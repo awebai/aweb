@@ -258,7 +258,11 @@ complete head before accepting new ordinary effects. The work for one observed
 head is at most its position minus the retained prefix position in handles,
 read in bounded pages.
 
-Without a verified prefix and deny state, establish an admission floor. Use
+Without a verified prefix and deny state, establish an admission floor. At a
+registry whose feed has marks, ask without a place: the signed answer begins
+with the ends of the last hour, and its `after` is the floor. That is enough,
+since a statement that can still be accepted was issued within the last 30
+minutes, for a member who had not ended then. At a registry without marks, use
 the cut of an independently verified fresh complete head observation if one
 is available. The range read pages from a supplied position and has no
 separate head lookup. Otherwise, a verified unexpired statement from the
@@ -266,7 +270,13 @@ selected issuer supplies a starting cut. Fetch and apply the complete signed
 suffix after that cut through a fresh head in the background. Refuse while
 the floor or suffix is unverified. Keep the floor with the applied cut and
 deny state. A statement below the floor refuses and the member can renew it.
-Do not move a verified applied position backward or clear an applicable deny.
+Within one history, do not move a verified applied position backward. When the
+registry signs that it does not know the server's place, take the place that the
+answer names as position and floor, keep every deny, forget the observations,
+and accept nothing until a fresh complete head is applied. Never clear an
+applicable deny. A statement that is still ahead after a read that began when it
+came and applied a complete head is of a history that the registry has lost:
+refuse it as `standing_invalid`, and the member's client reads a new one.
 
 Issuance attests a credential live at its cut. Any later termination
 advances the feed strictly past that cut, so the verified suffix covers
@@ -301,6 +311,37 @@ own registry and apply its deny. The seat's next ordinary request refuses.
 A same-issuer ordinary request carries the team statement in a one-element
 array.
 
+#### A removed person's agents
+
+Removing a person from a team revokes their certificate, and their agents
+stop being accepted by the team. A local agent's team certificate names no
+person, so the service keeps the link itself. At live `/v1/connect`, when the
+member's verified ID chain names a nearest human other than the member, the
+service reads the team's certificates and records on the member's row that
+person and their active certificate in the team. A row whose recorded person
+is not the one its chain names resolves the same way, once, at its next
+ordinary request: this covers rows connected before the link was recorded.
+The link is recorded only from a verified chain, and a connect that names no
+person leaves it in place.
+
+- A person whose certificates in the team are all revoked refuses the
+  connect.
+- A person who never held a certificate in the team records no certificate,
+  and the agent is admitted as before.
+- Every ordinary request of a row with a recorded certificate checks it in
+  the team's cached revocation list, the read and bound the member's own
+  certificate has without member standing, and with member standing on or
+  off. A removal reaches a connected agent at its next request within 60
+  seconds, 120 at worst. A stream already open ends by its 300-second limit
+  and cannot be opened again.
+- The refusal is 403 `standing_denied`, "The person this agent answers to is
+  no longer a member of this team", distinct from the member's own
+  revocation. A revocation list that cannot be read past its outage grace is
+  a 503, never an admission.
+
+A revoked ID of the person needs no link: the member's chain no longer
+verifies.
+
 ### Alias vs Address
 
 An **alias** is the routing name for a local identity:
@@ -320,9 +361,9 @@ An **address** is the stable handle for a global identity:
 - Address assignment is separate from delivery authorization; aweb delivery is
   controlled by `inbound_mode=open|team_and_contacts|contacts_only`
 
-### Lifecycle: Delete vs Self-retirement vs Archive vs Replace
+### Lifecycle: Delete vs Self-retirement vs Removal vs Archive vs Replace
 
-Four distinct lifecycle stories that must not be conflated:
+Five distinct lifecycle stories that must not be conflated:
 
 - **Delete**: local workspace-path teardown. It does not by itself retire the
   identity's team membership, revoke its certificate, or release its member
@@ -348,6 +389,37 @@ Four distinct lifecycle stories that must not be conflated:
   workspaces, and their names are released by team-authorized removal only.
   Retiring another member is also not this story; that requires an explicit
   team-authorized retirement operation.
+- **Removal**: when the team's authority revokes a member's certificate, the
+  member is retired at the team's server, at the latest when another key
+  connects with its name; its name is then reusable, under a new agent ID,
+  and nothing of the old member's mail, chats or tasks passes to the new
+  holder.
+  - The revocation is the authority, and the server applies it when the name
+    is contested. At that connect it reads the holder's certificates in the
+    team live at the registry. It retires the holder only when the holder's
+    key has at least one certificate there, every one is revoked, and the
+    row's own certificate is among them. The registry keeps one active
+    certificate per name in a team, but the new agent's certificate is not
+    the evidence: the holder's own revocation is.
+  - The holder and its workspaces are archived through the lifecycle
+    cascade, in the connect's own transaction, and the new agent gets a new
+    agent ID. A holder with a current certificate, with none in the
+    registry, or whose row records no certificate keeps the name: 409
+    `alias_active`. A holder that changed
+    between the read and the lock keeps it too. A registry that cannot be
+    read is 503 `evidence_unavailable`, never a free name.
+  - The name is free at the first connect after the revocation is in the
+    registry. Standing is per team: removal from one team frees the name
+    there only.
+  - A name identifies whoever holds it now; history is told apart by agent
+    ID. A member's own mail, chats, events and grants are keyed by agent ID
+    or DID, so the new holder reads none of the old member's. A third
+    party's views keyed by name or team address can show both holders'
+    history under that name, as can a free-text label such as a task's
+    assignee. They carry no authority: delivery policy is by DID.
+  - A thread with the removed member does not forward to the new holder.
+    Continuing it is refused 410 `participant_retired`: "The participant you
+    wrote to has left this team; X now names a different member".
 - **Archive**: global identity lifecycle cleanup with no continuity claim.
   Stops active participation, keeps history.
 - **Replace**: global identity continuity via owner-authorized replacement
@@ -414,10 +486,11 @@ the [server embedding guidance](../server/README.md#http-request-compression).
 aweb has three authentication classes:
 
 - **Team-certificate auth** for coordination and team-scoped routes:
-  `Authorization`, `X-AWEB-Timestamp`, `X-AWID-Team-Certificate`, and,
-  for request-bound v2, `X-AWEB-Signed-Payload`.
+  `Authorization`, `X-AWEB-Timestamp`, `X-AWEB-Signed-Payload` and
+  `X-AWID-Team-Certificate`.
 - **Identity-only auth** for identity-scoped messaging routes:
-  `Authorization`, `X-AWEB-Timestamp`, and optional `X-AWEB-DID-AW`. A
+  `Authorization`, `X-AWEB-Timestamp`, `X-AWEB-Signed-Payload`, and optional
+  `X-AWEB-DID-AW`. A
   global caller must send its `did:aw`; a local caller omits the header.
 - **Identity-grant auth** for messaging routes only: a session key acting
   as a durable identity under a scoped, expiring, revocable grant.
@@ -432,17 +505,18 @@ aweb has three authentication classes:
   `coord.read`, `coord.write`, `presence.write`, `contacts.read`,
   `contacts.write`; `GET /v1/agents`, `GET /v1/agents/by-alias/{alias}` and
   `GET /v1/agents/by-did/{did}` are allowed for recipient resolution).
-  Everything else — including minting or revoking grants, session leases,
-  and team lifecycle — is refused. Actions resolve
+  Everything else — including minting grants, revoking another grant, session
+  leases, and team lifecycle — is refused. Actions resolve
   to the subject identity for attribution and carry typed grant provenance;
   `certificate_id` is not overloaded with grant ids. Grants are minted and
-  revoked only under team-certificate auth via `/v1/identity-grants`.
+  revoked under team-certificate auth via `/v1/identity-grants`; a grant can
+  also [revoke itself](identity.md).
 
 ```
 Authorization: DIDKey <did:key:z6Mk...> <base64-signature>
 X-AWEB-Timestamp: <RFC 3339 UTC timestamp, e.g. 2026-04-09T08:47:23Z>
 X-AWID-Team-Certificate: <base64-encoded certificate JSON; team auth only>
-X-AWEB-Signed-Payload: <optional base64url canonical JSON for team-auth v2>
+X-AWEB-Signed-Payload: <base64url canonical JSON, request-bound v2>
 X-AWEB-DID-AW: <optional did:aw; global identity-only auth only>
 ```
 
@@ -453,22 +527,19 @@ answer (`{"detail":"Not Found"}`) supports the minimum-server diagnostic; that
 diagnostic ends with an action to upgrade the server or select the intended
 service URL.
 
-Team-certificate routes accept two signed envelopes:
+Both forms of auth sign one envelope, the request-bound v2 of
+[team-auth-envelope-v2](team-auth-envelope-v2.md): canonical JSON containing
+`v: 2`, `aud`, `method`, the raw request `path` including query, `body_sha256`,
+`timestamp`, and `team_id` for a team certificate or `did_aw` for an identity
+alone, carried byte-for-byte in `X-AWEB-Signed-Payload`. A request without that
+header is refused with HTTP 401.
 
-- **Compact v1 compatibility:** canonical JSON of `{team_id, timestamp,
-  body_sha256}`.
-- **Request-bound v2:** canonical JSON containing `v: 2`, `aud`, `method`,
-  the raw request `path` including query, `team_id`, `body_sha256`, and
-  `timestamp`, carried byte-for-byte in `X-AWEB-Signed-Payload`.
+The server verifies every one of those values against the live request. The
+signed timestamp has a 300-second skew window and there is no nonce store, so
+this is a request-integrity envelope, not a replay-proof one: an identical
+signed request can be replayed inside the accepted window.
 
-The server verifies v2's audience, method, path, team, timestamp, and body hash
-against the live request. Both versions use the signed timestamp's 300-second
-skew window and have no nonce store, so they are request-integrity envelopes,
-not replay-proof envelopes: an identical signed request can be replayed inside
-the accepted window.
-
-For identity-only auth, the signed canonical JSON is
-`{did_aw, timestamp, body_sha256}`. `did_aw` is exactly the trimmed
+For identity-only auth, `did_aw` is exactly the trimmed
 `X-AWEB-DID-AW` value, or the empty string when the header is absent. A global
 caller sends the header; the server resolves that DID through AWID and requires
 its current `did:key` to match `Authorization`. A local caller omits it, signs
@@ -511,17 +582,15 @@ remains the canonical credential.
 1. Parse `Authorization` → extract did:key and signature, then enforce the
    signed timestamp's ±300-second skew.
 2. Compute the request-body SHA256 digest.
-3. For team-certificate auth, select compact v1 when
-   `X-AWEB-Signed-Payload` is absent; otherwise decode canonical v2 and bind all
-   request fields listed above. Verify the Ed25519 signature over the selected
-   canonical bytes.
+3. Decode `X-AWEB-Signed-Payload` as canonical v2 (a missing header is
+   refused) and bind all request fields listed above. Verify the Ed25519
+   signature over the presented canonical bytes.
 4. Decode `X-AWID-Team-Certificate`; resolve the current team public key from
    AWID; verify the controller signature; require
    `certificate.member_did_key` to match the signing did:key; and reject a
    certificate listed in AWID revocations.
-5. For identity-only auth, verify canonical JSON of `{did_aw, timestamp,
-   body_sha256}`. A non-empty `did_aw` must resolve to the signing key and binds
-   a global caller; an empty value binds a local caller by `did:key`, with local
+5. For identity-only auth, a non-empty signed `did_aw` must resolve to the
+   signing key and binds a global caller; an empty value binds a local caller by `did:key`, with local
    projection lookup required to be unambiguous. No team certificate is
    required for that path.
 6. Team-certificate routes extract coordination `team_id`, alias, identity
@@ -791,6 +860,8 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `replacement_announcements`
 - `mail_thread_state_backfill`
 - `conversation_thread_lines`
+- `machines`
+- `agent_states`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
 `maintenance_leases` holds one row per periodic
@@ -890,6 +961,7 @@ router entry.
 - `session_leases`
 - `service_registration`
 - `team_admission_requests`
+- `agent_states`
 - `workspaces`
 <!-- END SOURCE INVENTORY: aweb-routers -->
 
@@ -941,11 +1013,39 @@ shared team membership authorizes delivery when the recipient uses
    `team_and_contacts` accepts verified same-team members plus exact active
    identity contacts for the verified sender address.
 
+**Which registry answers.** One rule decides for every domain that the server
+reads: an address that it sends to, a contact, a sender's address, a foreign team
+that connects.
+
+- The registry that the domain's nearest `_awid` record names answers. The record
+  may be a parent's, up to the registrable domain, and its controller plays no
+  part in the choice.
+- With no record, or one that names no registry, the server's own registry
+  (`AWID_REGISTRY_URL`) answers. No public default does.
+- A look-up that fails selects no registry: the read is unavailable (`503`). A
+  record that cannot be read, or that names the frozen `https://api.awid.ai`
+  while the server is configured with another, is refused.
+
+`AWEB_REGISTRY_DISCOVERY` is `dns` (this rule, the default) or `own`: a closed
+world, where the server's own registry answers for every domain and nothing is
+looked up. Any other value refuses start-up, and the server logs at start which
+registry it uses. A registry that a record names is reached only over `https`, at
+public addresses that are checked before the connection. The server's own may be
+private, since its operator named it; that admits no message delivery there.
+
+A server looks a domain up at most once in 60 seconds, for all of its processes
+that share a Redis; without Redis, each read looks it up. A domain that moves to
+another registry is therefore read at the old one for up to 60 seconds. A failed
+look-up is not kept.
+
+A permanent ID names no domain. The server reads it at its own registry, and one
+that is not there is not known here.
+
 **Strict cross-registry sender authority:** the receiver's configured home AWID
 client continues to serve its own identities, teams, and ordinary same-registry
 reads. A global sender from an external registry is verified through a separate
 strict external-address path selected only by the client-signed sender address.
-Wrapper registry hints, the home client's fallback, general caches, TOFU pins,
+Wrapper registry hints, general caches, TOFU pins,
 and bare `did:aw` never select external authority. The path verifies DNS
 controller, exact namespace/address/DID/key/origin, and a genesis-anchored DID
 log before PostgreSQL compare-and-swap commits the checkpoint and complete
@@ -1119,9 +1219,9 @@ reassignment or remove/recreate never silently transfers the old contact or
 conversation.
 
 **Auth for messaging endpoints:** the sender authenticates with a
-DIDKey signature over `{body_sha256, did_aw, timestamp}`. A global sender puts
-its `did:aw` in `X-AWEB-DID-AW`; a local sender omits the header and signs an
-empty `did_aw`. A team certificate is not required for messaging. The server
+DIDKey signature over the request-bound envelope, which names its `did_aw`. A
+global sender puts its `did:aw` in `X-AWEB-DID-AW`; a local sender omits the
+header and signs an empty `did_aw`. A team certificate is not required for messaging. The server
 resolves a supplied global identity through AWID; local identity-only auth
 requires an unambiguous active local projection. Delivery then evaluates the
 recipient's `inbound_mode` against the verified sender identity/address and any
@@ -1176,6 +1276,20 @@ recipient identifier (`to_stable_id`, `to_did`, `to_address`,
 same target agent. Conflicting bindings return HTTP 422 instead of
 silently choosing one selector by precedence.
 
+A name (`to_alias`, `to_aliases`, or an MCP tool's `to`) and a `to_agent_id`
+reach a current member of the team, whoever it is: a person or an agent whose
+certificate stands under the team's current key. The answer comes from the same
+cached team lists that admit a member's own request, with the same bounds
+([Caching from awid](#caching-from-awid)), read once for a send. A name whose
+member the team has removed is refused with 404, `reason`
+`recipient_identity_not_found`, "NAME is not a current member of TEAM.
+Nothing was sent.",
+and one name of several refuses the whole send. A name that no current member
+holds, as when its agent has yet to reconnect after the team changed its key,
+is refused with 404 and asks for that. When the lists cannot be read
+the send is refused with 503 and can be tried again. An address reaches its
+identity, in the team or not.
+
 **Mutation event attribution:** aweb mutation contexts backfill and
 carry the authenticated caller's canonical `did:aw`
 (`actor_did_aw` / `from_did_aw` / `holder_did_aw`) so downstream event
@@ -1204,13 +1318,16 @@ transient `did:key`.
 | `GET /v1/events/stream` | Agent SSE. With `after=<cursor>`, replay the selected identity’s committed recipient changes. An empty cursor opens with state and a new position. Absent `after` uses the released stream form. |
 | `POST /v1/agents/heartbeat` | Keep-alive |
 | `POST /v1/agents/suggest-alias-prefix` | Suggest the next available classic alias prefix |
-| `GET /v1/agents/by-alias/{alias}`, `GET /v1/agents/by-did/{did}` | One current member of the caller's team by alias, or by `did:key` or verified `did:aw`: one keyed read. The answer is the member's roster entry plus `team_id` and `standing` (`active`, `inactive` or `unknown`: the `sender_membership` state for that member, certificate-checked) and its encryption-key assertion. No current member, and a member of another team, give one byte-identical 404 `{"detail":{"code":"member_not_found"}}`; a malformed DID gives 422. Every answer carries `Cache-Control: no-store`. The member row is read live. `standing` is current to the server's certificate cache: with `AWEB_MEMBER_STANDING` on, the certificate status cache (60 s); off (the default), the team revocations cache (60 s, 120 s at worst with stale-while-revalidate); in a registry outage, the last-known-good revocations for up to 15 minutes, then `unknown`. Team removal is live. A client maps only `member_not_found` to "not a member"; a 404 or 405 without that code is a server that predates the routes, and the client reads the roster instead. |
+| `GET /v1/agents/by-alias/{alias}`, `GET /v1/agents/by-did/{did}` | One current member of the caller's team by alias, or by `did:key` or verified `did:aw`: one keyed read. Unlike the roster, which lists agents only, it also finds a verified human member, with `agent_type: "human"`: a sender reads from it that its recipient is a person ([Mail with a person](e2e-messaging-contract.md#mail-with-a-person)). A member whose human label is not verified is found by neither. The answer is the member's roster entry plus `team_id` and `standing` (`active`, `inactive` or `unknown`: the `sender_membership` state for that member, certificate-checked) and its encryption-key assertion. No current member, and a member of another team, give one byte-identical 404 `{"detail":{"code":"member_not_found"}}`; a malformed DID gives 422. Every answer carries `Cache-Control: no-store`. The member row is read live. `standing` is current to the server's certificate cache: with `AWEB_MEMBER_STANDING` on, the certificate status cache (60 s); off (the default), the team revocations cache (60 s, 120 s at worst with stale-while-revalidate); in a registry outage, the last-known-good revocations for up to 15 minutes, then `unknown`. Team removal is live. A client maps only `member_not_found` to "not a member"; a 404 or 405 without that code is a server that predates the routes, and the client reads the roster instead. |
 | `GET /v1/agents?limit=N&cursor=C` | The team roster as a keyset page ordered by alias (unique among a team's live members). `N` is 1-200; `cursor` is the opaque `next_cursor` of the previous page. The answer adds `has_more` and `next_cursor`. A page may hold fewer than `N` entries while `has_more` holds, since a member whose certificate is out of standing is not listed. A cursor without `limit` is refused with 422. |
 | `GET /v1/agents` | The complete team roster, unchanged, for the released callers that read it: the frozen `aw` (`cli/go/awid/agents.go` ListAgents), the deployed aweb clients from `f37fdf17`, and the downstream client fork. It is removed in a later release once nothing calls it, theirs included, with its removal agreed with that fork's client owner. New clients pass `limit`. |
 | `PATCH /v1/agents/me` | Update workspace info |
+| `PUT /v1/agents/me/machine` | A permanent agent's run, under its session grant, names the computer it is on, once: that computer may then report its state ([agent-state.md](agent-state.md)) |
+| `POST /v1/machines/agent-states` | A computer's signed report of what its agents do, or that it is there ([agent-state.md](agent-state.md)). Each member that the roster and the keyed reads give carries it as `live` |
 | `POST /v1/agents/{alias}/replace-key` | Compare-and-swap a local identity key and append the audit record; auth is a request signature by the team's controller `did:key`, not member team-cert auth |
 | `POST /v1/agents/{alias}/control` | Control signals |
 | `GET /v1/conversations` | List conversations visible to the authenticated identity across mail and chat. Auth: MessagingAuth (identity-scoped, not team-scoped). |
+| `GET /v1/conversations/{id}` | One item of that list by conversation, chat session or legacy message ID; the same 404 `conversation_not_found` for unknown, not a participant, or a grant without the item's read scope. Auth: MessagingAuth (identity-scoped). |
 | `GET /v1/contacts` | List contacts |
 | `POST /v1/contacts` | Add an identity-bound contact after strict resolution |
 | `POST /v1/contacts/{contact_id}/bind` | Bind an inert contact or explicitly accept a controller-proved reassignment |
@@ -1651,9 +1768,24 @@ needed for two rare administrative events:
   member with one installed membership can continue an existing mail
   conversation with the current key for the same `did:aw`. Use
   `aw mail reply <message-id> --body-file <file>` without `--team`.
-  A new certificate alone leaves the aweb runtime projection bound to the
-  old key. While that binding occupies the previous alias, sending new team
-  mail requires re-admission under a new alias.
+  For each team the controller removes the member and adds it again, since a
+  name has one active certificate; the member then fetches the new certificate
+  and connects. `aw` opens no mail that was encrypted to the member before the
+  new key; `aweb` finds it by the member's `did:aw`.
+  Until it connects with its new certificate (`aw init`), the service holds the
+  member under the old key. The connect, under the same verified `did:aw` and
+  the same name, is the same member: its row takes the new key and certificate
+  and keeps its agent ID, chats, workspace and tasks, also when the team had
+  removed it and takes it in again, as for the same key, unless another member
+  took the name in between. The old key is refused, and its session lease and
+  the session grants issued under it end for new requests. An event stream that
+  is already open ends within 30 seconds; until then it still gets what the
+  stream carries, the text of plaintext chats and of drafts included. One that
+  is open on a grant with an end date can last up to 5 minutes. A connect whose
+  key was replaced while it was verified changes nothing (`member_key_changed`). Each team is connected
+  again. One ID has one row in a team: a certificate for another name is refused
+  (`alias_mismatch`, which gives the name to use). Another `did:aw`, or none, under a removed member's name is a new
+  agent ("Removal", above).
 - **Team key rotation**: the old certificates were signed by the old
   team key. All active members need new certificates signed by the
   new key.
@@ -1924,15 +2056,15 @@ order:
    trusted when the opt-in is off, and an enabled proxy without the shared
    secret fails closed.
 2. **Identity-only DIDKey auth.** A DIDKey request without
-   `X-AWID-Team-Certificate` uses the same `{body_sha256, did_aw, timestamp}`
-   contract as identity-scoped REST messaging. A global caller supplies
+   `X-AWID-Team-Certificate` uses the same request-bound contract as
+   identity-scoped REST messaging. A global caller supplies
    `X-AWEB-DID-AW`; a local caller omits it. The middleware may enrich the
    context from one matching active local agent row. No matching row leaves the
    team/agent/workspace fields empty; more than one matching row is ambiguous
    and returns HTTP 409 rather than choosing a team.
 3. **Team-certificate DIDKey auth.** A DIDKey request with
-   `X-AWID-Team-Certificate` uses compact v1 or request-bound v2 team auth,
-   verifies the certificate against current AWID team key/revocation state,
+   `X-AWID-Team-Certificate` uses request-bound team auth, verifies
+   the certificate against current AWID team key/revocation state,
    requires a connected active agent projection, and resolves its latest
    team-scoped workspace when one exists.
 
@@ -1941,6 +2073,7 @@ Identity-only request headers are:
 ```
 Authorization: DIDKey <did:key:z6Mk...> <base64-signature>
 X-AWEB-Timestamp: <RFC 3339 UTC timestamp>
+X-AWEB-Signed-Payload: <base64url canonical JSON, request-bound v2>
 X-AWEB-DID-AW: <required for a global caller; omitted for local>
 ```
 
@@ -1949,7 +2082,7 @@ Team-certificate request headers are:
 ```
 Authorization: DIDKey <member did:key> <signature>
 X-AWEB-Timestamp: <RFC 3339 UTC timestamp>
-X-AWEB-Signed-Payload: <optional base64url canonical JSON for v2>
+X-AWEB-Signed-Payload: <base64url canonical JSON, request-bound v2>
 X-AWID-Team-Certificate: <base64-encoded certificate JSON>
 ```
 
@@ -2212,8 +2345,11 @@ DATABASE_URL=postgresql://aweb:password@localhost:5432/aweb
 # or
 AWEB_DATABASE_URL=postgresql://aweb:password@localhost:5432/aweb
 
-# awid registry (optional; default https://api.awid.ai)
-AWID_REGISTRY_URL=https://api.awid.ai
+# awid registry, by the public URL that domains' _awid records name
+# (optional; default https://api.awdid.org)
+AWID_REGISTRY_URL=https://api.awdid.org
+# Which registry answers for another domain: dns (default) or own
+AWEB_REGISTRY_DISCOVERY=dns
 # Required trusted caller lane; load the same generated secret on AWID first.
 AWID_SERVICE_TOKEN="${AWID_SERVICE_TOKEN:?load the shared generated secret first}"
 
@@ -2236,6 +2372,8 @@ AWEB_REDIS_URL=redis://localhost:6379/0
 AWEB_PRESENCE_TTL_SECONDS=1800
 AWEB_DATABASE_USES_TRANSACTION_POOLER=false
 AWEB_DATABASE_STATEMENT_CACHE_SIZE=
+AWEB_DATABASE_MIN_CONNECTIONS=
+AWEB_DATABASE_MAX_CONNECTIONS=
 
 # How long an app may reuse its grant answer (1-60 seconds)
 AWEB_APP_GRANT_MAX_AGE_SECONDS=60
@@ -2249,6 +2387,18 @@ file that holds the whole URL instead (never both); `AWEB_DATABASE_USES_TRANSACT
 falls back to `DATABASE_USES_TRANSACTION_POOLER`, and
 `AWEB_DATABASE_STATEMENT_CACHE_SIZE` falls back to
 `DATABASE_STATEMENT_CACHE_SIZE`.
+
+`AWEB_DATABASE_MIN_CONNECTIONS` and `AWEB_DATABASE_MAX_CONNECTIONS` size the
+standalone server's database pool (min at least 0, max at least 1), and change
+only the pool size, not the statement cache or `search_path`. An embedded
+server borrows its host's pool and reads neither.
+
+- On a direct connection the pool uses pgdbm's defaults (10 and 20) for a side
+  left unset, and the minimum must not exceed the maximum after that: a
+  maximum below 10 needs a minimum too, and a minimum above 20 needs a maximum.
+- With the transaction pooler the defaults are 1 and 5. A maximum above 5 is
+  cut to 5, and a minimum above the resulting maximum is cut to it, so either
+  side can be set alone.
 
 ---
 

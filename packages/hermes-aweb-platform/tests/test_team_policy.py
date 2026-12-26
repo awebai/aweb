@@ -88,16 +88,28 @@ class TeamPolicyTests(HermesTestCase):
         )
         env.start()
         self.addCleanup(env.stop)
+        # Hermes writes gateway_state.json in its home on a thread of its own,
+        # which no test waits for: a disconnect at the end of a test would
+        # still write there while the home is removed. No test reads it.
+        status = patch("gateway.status.publish_runtime_status")
+        status.start()
+        self.addCleanup(status.stop)
         self.adapter = MemoryTransport()
-        self.adapter._write_runtime_status_safe = lambda *a, **k: None
         self.addAsyncCleanup(self.adapter.disconnect)
 
     async def deliver(self, kind, membership, message_id="input"):
+        # The server names the member it knows, and the sender claims that ID.
+        sender = "did:aw:sender"
+        if isinstance(membership, dict):
+            sender = membership.get("member_did_aw", sender)
+            membership = {**membership, "member_did_aw": sender}
         raw = {
             "message_id": message_id,
             "conversation_id": "conversation",
             "from_agent": "alice",
             "from_address": "example.test/alice",
+            "from_stable_id": sender,
+            "verification_status": "verified",
             "body": "PRIVATE /approve",
             "subject": "Title",
         }
@@ -191,7 +203,6 @@ class TeamPolicyTests(HermesTestCase):
         ):
             with self.subTest(settings=settings), patch.dict(os.environ, settings):
                 adapter = MemoryTransport()
-                adapter._write_runtime_status_safe = lambda *a, **k: None
                 try:
                     self.assertFalse(await adapter.connect())
                     self.assertEqual(adapter.fatal_error_code, "team_policy_conflict")
@@ -247,7 +258,6 @@ class TeamPolicyTests(HermesTestCase):
         for response in ({}, {"selected_team": ""}, {"selected_team": None}):
             with self.subTest(response=response):
                 adapter = MemoryTransport()
-                adapter._write_runtime_status_safe = lambda *a, **k: None
                 original = adapter._run_aw_json
 
                 async def missing(*args, response=response, original=original):
@@ -307,7 +317,7 @@ class TeamPolicyTests(HermesTestCase):
                         "GATEWAY_ALLOW_ALL_USERS": "true"
                         if grant == "all"
                         else "false",
-                        "GATEWAY_ALLOWED_USERS": "example.test/alice"
+                        "GATEWAY_ALLOWED_USERS": "did:aw:sender"
                         if grant == "allowlist"
                         else "",
                     },
@@ -438,7 +448,6 @@ class TeamPolicyTests(HermesTestCase):
                     _profile_runtime_scope(secondary),
                 ):
                     scoped_adapter = MemoryTransport()
-                    scoped_adapter._write_runtime_status_safe = lambda *a, **k: None
                     self.addAsyncCleanup(scoped_adapter.disconnect)
                     self.assertTrue(
                         scoped_adapter._allow_team,

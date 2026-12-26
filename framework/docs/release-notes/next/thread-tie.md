@@ -26,3 +26,13 @@
   after it tried to launch records it in the home's kernel file
   `.oats-start-failed.json`, never in `instance.json`; the next start that
   succeeds removes it. The text of status does not change.
+- **A spawn in an organisation's directory records the souls of the agent's
+  team that may hold top-level threads** (`instance.json`
+  `teamTopLevelThreads`: the sorted names of the souls its team offers whose
+  `threads.topLevel` is `true`, `[]` for none). There is no record outside an
+  organisation's directory, for a team `aweb-org.yaml` does not list, or when
+  a soul the team offers could not be read on this host; only the spawn
+  writes it. The aweb client reads it beside `topLevelThreads`, and refuses
+  a new thread with the person that names no parent (`thread_needs_parent`)
+  for an agent whose soul says `false` while its team has a soul that says
+  `true` ([aweb-threads.md](../aweb-threads.md#who-may-hold-a-top-level-thread)).

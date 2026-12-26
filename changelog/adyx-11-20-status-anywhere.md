@@ -1,1 +1,0 @@
-- `aweb status` outside an organisation's directory says who is signed in, their organisations, whether this machine is added and by whom, whether the wake service runs, and the command to run next (aweb-adyx.11.20).

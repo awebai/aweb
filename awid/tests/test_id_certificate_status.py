@@ -24,9 +24,8 @@ from awid.ratelimit import NoOpRateLimiter
 from awid_service import id_status
 from awid_service.deps import get_domain_verifier
 
-from conftest import build_signed_headers
+from conftest import controller_auth
 from identity_support import request_rotation
-from lock_waits import wait_until_blocked_on_lock
 from id_tree_support import (
     DOMAIN,
     VECTORS,
@@ -289,9 +288,8 @@ async def test_public_chain_not_private_team_read_authority(case, tree):
             "team_did_key": did_from_public_key(team_public),
             "visibility": "private",
         },
-        headers=build_signed_headers(
+        auth=controller_auth(
             seed("root"),
-            did_key("root"),
             domain=DOMAIN,
             operation="create_team",
             team_did_key=did_from_public_key(team_public),
@@ -459,24 +457,34 @@ async def test_an_id_registered_in_another_domain_is_missing_here(tree):
 
 
 @pytest.mark.asyncio
-async def test_the_snapshot_is_coherent_while_a_revocation_commits(tree, awid_db_infra):
-    db = awid_db_infra.get_manager("aweb")
-    async with db.transaction() as holder:
-        # The status snapshot reads each identity's key history after its
-        # other rows, so holding that table pauses it part-way through.
-        await holder.execute(
-            "LOCK TABLE {{tables.did_aw_log}} IN ACCESS EXCLUSIVE MODE"
-        )
-        status = asyncio.create_task(_status(tree, VECTORS["batch_example"]["request"]))
-        await wait_until_blocked_on_lock(db, status)
-        revoked = await tree.revoke(
-            "root",
-            "other_human",
-            expected_head=certificate_id("other-human"),
-            when=at("2026-10-26T00:20:00Z"),
-        )
-        assert revoked.status_code == 200, revoked.text
-        tree.clock.now = OBSERVED_AT
+async def test_the_snapshot_is_coherent_while_a_revocation_commits(tree, monkeypatch):
+    # The status transaction's snapshot is taken by its first statement. The
+    # read is paused after that, before read_snapshot reads any identity,
+    # while a revocation commits; it must still answer as of its snapshot.
+    # A table lock cannot pause it: the revocation reads the tables the
+    # snapshot reads, did_aw_log included (aweb-adyx.51).
+    reached, release = asyncio.Event(), asyncio.Event()
+    original = id_status.read_snapshot
+
+    async def paused(tx, **kwargs):
+        # id_status.status_snapshot has already read the namespace, so the snapshot is
+        # taken; read_snapshot has read nothing yet.
+        reached.set()
+        await release.wait()
+        return await original(tx, **kwargs)
+
+    monkeypatch.setattr(id_status, "read_snapshot", paused)
+    status = asyncio.create_task(_status(tree, VECTORS["batch_example"]["request"]))
+    await asyncio.wait_for(reached.wait(), 10)
+    revoked = await tree.revoke(
+        "root",
+        "other_human",
+        expected_head=certificate_id("other-human"),
+        when=at("2026-10-26T00:20:00Z"),
+    )
+    assert revoked.status_code == 200, revoked.text
+    tree.clock.now = OBSERVED_AT
+    release.set()
     resp = await status
 
     assert resp.status_code == 200, resp.text

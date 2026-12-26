@@ -1,3 +1,6 @@
+# The services on your own machine, to develop on them: plain HTTP, and a registry
+# without a signing key, so `aweb mail` does not work with it. To run them for
+# people, add docker-compose.own.yml: docs/own-servers-install.md.
 services:
   redis:
     image: redis:7-alpine
@@ -76,7 +79,7 @@ services:
       AWEB_PUBLIC_ORIGIN: ${AWEB_PUBLIC_ORIGIN:-http://localhost:8000}
       APP_ENV: ${APP_ENV:-development}
       AWEB_FEDERATION_TEST: ${AWEB_FEDERATION_TEST:-}
-      AWEB_FEDERATION_TEST_DEFAULT_REGISTRY: ${AWEB_FEDERATION_TEST_DEFAULT_REGISTRY:-}
+      AWEB_REGISTRY_DISCOVERY: ${AWEB_REGISTRY_DISCOVERY:-dns}
       AWEB_FEDERATION_PRIVATE_DELIVERY_ORIGINS: ${AWEB_FEDERATION_PRIVATE_DELIVERY_ORIGINS:-}
       AWEB_FEDERATION_OUTBOUND: ${AWEB_FEDERATION_OUTBOUND:-}
       AWEB_LOG_JSON: ${AWEB_LOG_JSON:-true}

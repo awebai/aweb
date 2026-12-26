@@ -15,10 +15,13 @@ import (
 // verified, so a question their words closed stays closed for its asker
 // (aweb-aeif). The key was the ID's when the service received the mail: the
 // registry log's rotation entry is later than the row's receipt time.
-func TestAClosedQuestionStaysClosedAfterThePersonsKeyRotates(t *testing.T) {
+func TestAClosedQuestionStaysClosedAfterThePersonsKeyRotatesAndTheyLeave(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	w, agent, person, both := personAndHelper(t, ctx)
+	previous := identityPinResolver
+	identityPinResolver = w.op.stack.TXTResolver()
+	t.Cleanup(func() { identityPinResolver = previous })
 
 	text := "Which shape?"
 	asked := agent("ask", "--subject", "Shape", "--body", text, "--choice", "Round", "--choice", "Square").thread(t)
@@ -51,12 +54,30 @@ func TestAClosedQuestionStaysClosedAfterThePersonsKeyRotates(t *testing.T) {
 		t.Fatalf("rotate the person's key at the registry: %v", err)
 	}
 
-	shown := agent("show", "--conversation-id", conversation).thread(t)
-	if got := message(t, awid.InboxResponse{Messages: shown.Messages}, words.MessageID); got.VerificationStatus != awid.Verified {
-		t.Fatalf("the person's words, signed before their key rotated, read %s", got.VerificationStatus)
+	stays := func(after string) awid.InboxMessage {
+		t.Helper()
+		shown := agent("show", "--conversation-id", conversation).thread(t)
+		got := message(t, awid.InboxResponse{Messages: shown.Messages}, words.MessageID)
+		if got.VerificationStatus != awid.Verified {
+			t.Fatalf("the person's words from before %s read %s, %+v", after, got.VerificationStatus, got.Responsibility)
+		}
+		if want := (threadState{Questions: []threadQuestion{inWords}}); !reflect.DeepEqual(shown.Thread, want) {
+			t.Fatalf("after %s the agent reads %+v; want %+v", after, shown.Thread, want)
+		}
+		return got
 	}
-	if want := (threadState{Questions: []threadQuestion{inWords}}); !reflect.DeepEqual(shown.Thread, want) {
-		t.Fatalf("after the person's key rotated the agent reads %+v; want %+v", shown.Thread, want)
+	stays("the key rotated")
+
+	// The person leaves: what they answered before stays answered, and says so.
+	head, err := idRevokeHead(ctx, idStatusAt(registry, w.op.stack.TXTResolver(), w.person.Person.RegistryURL), w.person.Domain, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.RevokeIDCertificateAt(ctx, w.person.Person.RegistryURL, w.person.Domain, id, awid.KeySigner(w.person.NamespaceKey), &head, nil); err != nil {
+		t.Fatalf("end the person's ID: %v", err)
+	}
+	if got := stays("the person's ID ended"); got.Responsibility == nil || got.Responsibility.EndedAt == "" {
+		t.Errorf("the person's words do not say that their ID has ended since: %+v", got.Responsibility)
 	}
 }
 

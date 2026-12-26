@@ -6,9 +6,6 @@ import json
 
 import httpx
 import pytest
-
-from awid.did import generate_keypair
-from awid.registry import CachedRegistryClient, RegistryClient, RegistryError
 from test_registry_client import FakeRedis
 from test_team_visibility_enforcement import (
     SERVICE_TOKEN,
@@ -17,6 +14,14 @@ from test_team_visibility_enforcement import (
     _revoke_member,
     _setup_namespace,
     service_client,  # noqa: F401
+)
+
+from awid.did import generate_keypair
+from awid.registry import (
+    CachedRegistryClient,
+    RegistryClient,
+    RegistryDiscovery,
+    RegistryError,
 )
 
 DOMAIN = "visibility-client.example"
@@ -37,7 +42,9 @@ def _registry(service_client, *, cached=False, transport=None, **kwargs):
         **kwargs,
     }
     if cached:
-        return CachedRegistryClient(redis_client=FakeRedis(), **options)
+        return CachedRegistryClient(
+            redis_client=FakeRedis(), **options, discovery=RegistryDiscovery.OWN
+        )
     return RegistryClient(**options)
 
 

@@ -115,6 +115,7 @@ HOSTED_ENDPOINT_BASELINE = {
     # proofs, never hosted account schemas.
     "/api/v1/organisations/member-invitations",
     "/api/v1/organisations/member-invitations/{invite_id}",
+    "/api/v1/cli/sessions/{session_id}/team-invitations/identity",
     "/api/v1/cli/sessions/{session_id}/team-invitations/inspect",
     "/api/v1/cli/sessions/{session_id}/team-invitations/accept",
     # A person whose key the service holds adds their machine (aweb-aeie,
@@ -126,6 +127,49 @@ HOSTED_ENDPOINT_BASELINE = {
     # registry. No hosted account schema crosses.
     "/api/v1/cli/sessions/{session_id}/machine/prepare",
     "/api/v1/cli/sessions/{session_id}/machine/issue",
+    # A person whose key the service holds starts an agent in a team of
+    # theirs (person-model build plan, head C5; Fable 424e6fd6 and 7a431a97,
+    # P1; Juan, 24 Dec 2026: "a hosted person should participate in the
+    # system as any other person"). Deliberate public operator interface,
+    # agreed with the service (aweb-cloud-expert-pilot e44d6191, e94bec1e,
+    # 92641c9b): under this path the signed-in session reads the person's
+    # own team certificate and the team's roster, and asks for the
+    # invitation of an agent the person's machine issued, which the service
+    # signs as the person. The answers are the registry's own certificate
+    # and roster rows and the team server's own invitation; the client
+    # proves the certificate and the invitation itself. No hosted account
+    # schema crosses.
+    "/api/v1/cli/sessions/{session_id}/teams/{team_id}",
+    # A person whose key the service holds reads their mail on their own
+    # computer (decided by aweb-fable, 24 December 2026, 110b9698: exactly
+    # these three). The service runs the person's client and gives its lines,
+    # as docs/mail-and-chat.md, "A held person's own computer", and
+    # docs/design/aweb-cli.md state them. No hosted account schema crosses.
+    # The path the two reads share, as the design page names it:
+    "/api/v1/cli/sessions/{session_id}/teams/{team_id}/mail",
+    # the person's mail in the team, followed as `aweb mail sync --json`:
+    "/api/v1/cli/sessions/{session_id}/teams/{team_id}/mail/stream",
+    # and one thread of it, as `aweb mail show --json`:
+    "/api/v1/cli/sessions/{session_id}/teams/{team_id}/mail/threads/{conversation_id}",
+    # A machine the service rents is added at its first boot, with nobody
+    # signed in on it (aweb-aein.4, Protocol's ruling of 22 December 2026;
+    # docs/design/oats-machine-identity.md §3.2.1, "The enrolment service's
+    # interface", which states both routes for any service that rents
+    # machines). Deliberate public operator interface (servers 4094659a):
+    # the machine presents a one-time secret with its public did:aw and key,
+    # then its own signed request; the answers are the contract's invitation
+    # and certificate response, registered by the machine at the registry.
+    # No hosted account schema crosses.
+    "/api/v1/machine-enrolments/prepare",
+    "/api/v1/machine-enrolments/issue",
+    # A machine asks a service for its owner's signed requests (aweb-aein.5,
+    # servers 1abce6eb; docs/machine-act.md, "The service's part" and "The
+    # wire to the service"). Deliberate public operator interface: that
+    # document is the whole contract, and any service may implement it. The
+    # machine signs its list statement and its answers, the owner signs each
+    # act, and the machine proves every act itself at the registries before
+    # it runs one. No hosted account schema crosses.
+    "/api/v1/machine-acts",
     "/api/v1/teams/byoidt/projection-delete",
     # Public sibling-team creation (aweb-abkh.2): selected member certificate
     # authorizes a hosted service request; response is an ordinary invite plus

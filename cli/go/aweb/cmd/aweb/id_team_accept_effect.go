@@ -60,8 +60,68 @@ func hostedAcceptPendingAnswer(e seatBindingEffect, r *hostedAcceptRecord, reaso
 	return hostedAcceptPending{hostedAcceptStamp: hostedAcceptOutputStamp(e), Status: admissionStatusPending, Registration: registrationUnknown, Reason: reason, Result: ids, RetryAfterSeconds: hint}
 }
 
+// notAdmitted is refused, the refusal of a seat's accept, carrying the code
+// of why the team's service did not admit the seat.
+func notAdmitted(code string, refused *refusal) *refusal {
+	refused.notAdmitted = code
+	return refused
+}
+
+// hostedAcceptOutcome is what the seat's own record says of its accept.
+type hostedAcceptOutcome struct {
+	hostedAcceptStamp
+	Status    string               `json:"status"`
+	Code      string               `json:"code,omitempty"`
+	Admission *admissionCommitment `json:"admission,omitempty"`
+}
+
+const (
+	hostedOutcomeAdmitted    = "admitted"
+	hostedOutcomeNotAdmitted = "not_admitted"
+	hostedOutcomeUnknown     = "unknown"
+)
+
+// readHostedAcceptOutcome answers, from the bound seat's record alone and
+// sending nothing, whether its accept made it a member: not_admitted when
+// the seat kept no request, since a request is kept before it is sent, or
+// when its record says it was refused; admitted when its record holds the
+// confirmed admission; unknown whenever the record cannot say, as for a
+// request sent with no answer kept.
+func readHostedAcceptOutcome(home standinghome.Home, e seatBindingEffect) (hostedAcceptOutcome, error) {
+	b := e.binding
+	out := hostedAcceptOutcome{hostedAcceptStamp: hostedAcceptOutputStamp(e), Status: hostedOutcomeUnknown}
+	if err := hostedAcceptHere(home, e); err != nil {
+		return out, err
+	}
+	var err error
+	var kept *hostedAcceptRecord
+	if err := withHomeLock(home, func() error {
+		kept, err = readHostedAcceptRecord(home.Root, b.BindingID)
+		return err
+	}); err != nil {
+		return out, err
+	}
+	if kept == nil {
+		out.Status = hostedOutcomeNotAdmitted
+		return out, nil
+	}
+	if err := kept.boundTo(e); err != nil {
+		return out, err
+	}
+	m := kept.meta
+	switch m.State {
+	case "refused":
+		out.Status, out.Code = hostedOutcomeNotAdmitted, m.RefusalCode
+	case "confirmed":
+		out.Status = hostedOutcomeAdmitted
+		out.Admission = &admissionCommitment{TeamID: m.TeamID, RegistryURL: m.RegistryURL, MemberDIDKey: m.MemberDIDKey, CertificateID: m.CertificateID, CertificateSHA256: m.CertificateSHA256}
+	}
+	return out, nil
+}
+
 func newTeamAcceptInvitationCmd() *cobra.Command {
-	var file, team, namespace, name, service, binding string
+	var file, team, namespace, name, service, binding, ownerAct string
+	var outcome bool
 	cmd := &cobra.Command{Use: "accept-invitation", Short: "Accept the bound seat's explicit hosted invitation, using its own key", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
 			return usage("hosted acceptance answers only as JSON: pass --json")
@@ -78,7 +138,26 @@ func newTeamAcceptInvitationCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		out, err := executeHostedAccept(cmd.Context(), home, e, teamServiceResolver)
+		if outcome {
+			if ownerAct != "" {
+				return usage("--outcome reads the seat's record and takes no --owner-act")
+			}
+			out, err := readHostedAcceptOutcome(home, e)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(out)
+		}
+		out, err := executeHostedAccept(cmd.Context(), home, e, ownerAct, teamServiceResolver)
+		if ownerAct != "" {
+			// What the machine may say of this accept is what the seat's
+			// record has settled, which is what its retire will be told.
+			settled := hostedOutcomeUnknown
+			if read, readErr := readHostedAcceptOutcome(home, e); readErr == nil {
+				settled = read.Status
+			}
+			leaveSeatRefusal(ownerAct, settled, out, err, teamServiceResolver)
+		}
 		if err != nil {
 			if errors.Is(err, awconfig.ErrLockUnavailable) {
 				return seatBindingUnavailable("the seat home is held; keep the original hosted attempt and run the same expected-binding file once the lock is released")
@@ -93,10 +172,24 @@ func newTeamAcceptInvitationCmd() *cobra.Command {
 	cmd.Flags().StringVar(&name, "name", "", "The seat's final local alias")
 	cmd.Flags().StringVar(&service, "service", "", "The bound team's exact API base")
 	cmd.Flags().StringVar(&binding, "expected-binding-file", "", "The original accept effect input")
+	cmd.Flags().StringVar(&ownerAct, "owner-act", "", "The act this machine handed to the seat's start, when the invitation came with it")
+	cmd.Flags().BoolVar(&outcome, "outcome", false, "Send nothing: answer what the seat's own record says of this accept, as admitted, not_admitted or unknown")
 	for _, flag := range []string{"invitation-file", "team", "namespace", "name", "service", "expected-binding-file"} {
 		_ = cmd.MarkFlagRequired(flag)
 	}
 	return cmd
+}
+
+// seatAdmissionRefused is the code of a refusal whose own code is the
+// service's to read: it named an admission and refused it.
+const seatAdmissionRefused = "admission_refused"
+
+// refusal is the code of why a refused record's seat was not admitted.
+func (r *hostedAcceptRecord) refusal() string {
+	if r.meta.RefusalCode != "" {
+		return r.meta.RefusalCode
+	}
+	return seatAdmissionRefused
 }
 
 func (r *hostedAcceptRecord) boundTo(e seatBindingEffect) error {
@@ -107,14 +200,28 @@ func (r *hostedAcceptRecord) boundTo(e seatBindingEffect) error {
 	return nil
 }
 
-func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBindingEffect, resolver awid.TXTResolver) (any, error) {
+// hostedAcceptHere holds unless e is the accept of the bound hosted team, at
+// its exact service, and home is the seat home the binding was made for.
+func hostedAcceptHere(home standinghome.Home, e seatBindingEffect) error {
 	b, a := e.binding, e.arguments
 	if b.Team.Admission != "hosted" || b.Team.AdmissionHome != "" || a["team"] != b.Team.Name || a["namespace"] != b.Team.Namespace || a["api_base"] != b.Team.APIBase {
-		return nil, seatBindingMismatch("hosted acceptance must name the bound hosted team and exact service without a local team-key home")
+		return seatBindingMismatch("hosted acceptance must name the bound hosted team and exact service without a local team-key home")
 	}
 	bound, err := standinghome.Resolve("", &b.SeatHome)
 	if err != nil || bound.Root != home.Root {
-		return nil, seatBindingMismatch("hosted acceptance must run in the original bound seat home")
+		return seatBindingMismatch("hosted acceptance must run in the original bound seat home")
+	}
+	return nil
+}
+
+// ownerAct, when given, is the file of the owner's act this seat's start runs
+// on (docs/machine-act.md): the invitation is then the one the service gave
+// with that act, which names no seat, and the first accept carries the
+// machine's statement that it is this seat's.
+func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBindingEffect, ownerAct string, resolver awid.TXTResolver) (any, error) {
+	b, a := e.binding, e.arguments
+	if err := hostedAcceptHere(home, e); err != nil {
+		return nil, err
 	}
 	issued, err := readIssuedSeat(b, e.seat)
 	if err != nil {
@@ -153,7 +260,7 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 		return verifyHostedAcceptResult(ctx, home, e, issued, kept, resolver, admissionStatusAlready)
 	}
 	if kept != nil && kept.meta.State == "refused" {
-		return nil, seatBindingMismatch("the original hosted admission was refused; keep its used invitation and ask the team owner")
+		return nil, notAdmitted(kept.refusal(), seatBindingMismatch("the original hosted admission was refused; keep its used invitation and ask the team owner"))
 	}
 	client, err := awid.NewWithIdentity(b.Team.APIBase, issued.self.key, e.seat.DIDKey)
 	if err != nil {
@@ -187,16 +294,36 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 		if err != nil {
 			return nil, err
 		}
-		inspection, err := inspectHostedAccept(ctx, client, token, b, e.seat)
+		var stated *machineSeatStatement
+		if ownerAct != "" {
+			if stated, err = stateMachineSeat(ctx, ownerAct, token, b, e.seat, a["name"].(string), resolver); err != nil {
+				return nil, err
+			}
+		}
+		inspection, err := inspectHostedAccept(ctx, client, token, b, e.seat, a["name"].(string), stated)
 		if err != nil {
 			return nil, err
 		}
-		body, err := agentinvitation.BuildAccept(prepared, token, a["name"].(string))
+		var body agentinvitation.Request
+		if stated != nil {
+			body, err = agentinvitation.BuildMachineSeatAccept(prepared, token, a["name"].(string), stated.text, stated.signature)
+		} else {
+			body, err = agentinvitation.BuildAccept(prepared, token, a["name"].(string))
+		}
 		if err != nil {
 			return nil, seatBindingInputRefusal("the hosted invitation requires a supported final local alias and prepared subject")
 		}
+		private := hostedAcceptPrivate{Request: body.Body()}
+		if stated != nil {
+			private.Stated = private.Request
+			if private.Request, err = withoutStatement(private.Stated); err != nil {
+				return nil, seatBindingUnavailable("the original hosted admission cannot be encoded")
+			}
+		}
 		q, s := prepared.PreparationHashes()
-		candidate := newHostedAcceptRecord(hostedAcceptMeta{Version: 1, BindingID: b.BindingID, AttemptKey: e.attemptKey, IntentSHA256: e.intent, TeamID: b.Team.ID, TeamDIDKey: team.TeamDIDKey, RegistryURL: b.Team.RegistryURL, APIBase: b.Team.APIBase, MemberDIDKey: e.seat.DIDKey, Alias: a["name"].(string), CreatorID: b.Issuer.ID, SubjectDomain: b.Issuer.Domain, InvitationFile: a["invitation_file"].(string), InviteID: inspection.InviteID, State: "prepared"}, hostedAcceptPrivate{Request: body.Body(), RequestSHA256: hostedAcceptDigest(body.Body()), TokenSHA256: hostedAcceptDigest([]byte(token.Encoded())), PreparationRequestSHA256: hex.EncodeToString(q[:]), PreparationResponseSHA256: hex.EncodeToString(s[:])})
+		private.RequestSHA256, private.TokenSHA256 = hostedAcceptDigest(private.Request), hostedAcceptDigest([]byte(token.Encoded()))
+		private.PreparationRequestSHA256, private.PreparationResponseSHA256 = hex.EncodeToString(q[:]), hex.EncodeToString(s[:])
+		candidate := newHostedAcceptRecord(hostedAcceptMeta{Version: 1, BindingID: b.BindingID, AttemptKey: e.attemptKey, IntentSHA256: e.intent, TeamID: b.Team.ID, TeamDIDKey: team.TeamDIDKey, RegistryURL: b.Team.RegistryURL, APIBase: b.Team.APIBase, MemberDIDKey: e.seat.DIDKey, Alias: a["name"].(string), CreatorID: b.Issuer.ID, SubjectDomain: b.Issuer.Domain, InvitationFile: a["invitation_file"].(string), InviteID: inspection.InviteID, State: "prepared"}, private)
 		err = withHomeLock(home, func() error {
 			if err := sameHostedAcceptHome(b, e.seat, issued); err != nil {
 				return err
@@ -209,7 +336,7 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 				if err := original.boundTo(e); err != nil {
 					return err
 				}
-				if !bytes.Equal(original.private().Request, candidate.private().Request) {
+				if !bytes.Equal(original.private().body(), candidate.private().body()) {
 					return seatBindingMismatch("another request was retained while hosted acceptance was checked")
 				}
 				kept = original
@@ -264,9 +391,9 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 		return verifyHostedAcceptResult(ctx, home, e, issued, kept, resolver, admissionStatusAlready)
 	}
 	if kept.meta.State == "refused" {
-		return nil, seatBindingMismatch("the original hosted admission was refused; keep its used invitation and ask the team owner")
+		return nil, notAdmitted(kept.refusal(), seatBindingMismatch("the original hosted admission was refused; keep its used invitation and ask the team owner"))
 	}
-	response, err := client.PostAgentInvitation(ctx, awid.AgentInvitationAccept, kept.private().Request)
+	response, err := client.PostAgentInvitation(ctx, awid.AgentInvitationAccept, kept.private().body())
 	if err != nil {
 		return hostedAcceptPendingAnswer(e, kept, "transport_uncertain", nil), nil
 	}
@@ -276,6 +403,18 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 	}
 	fields := decoded.Fields()
 	if decoded.Kind() == awid.AgentAdmissionCodeOnly {
+		// A refusal with only a code, to the first send of this request, is
+		// the whole of what the service did with it: the record says so,
+		// and the seat was not admitted. To a later send it is no proof of
+		// what an earlier one did, and the record stays as it is.
+		if fresh && awid.AgentAdmissionCodeRefuses(fields.Code) {
+			if kept, err = changeHostedAcceptRecord(home, e, issued, kept, func(m *hostedAcceptMeta) error {
+				m.State, m.RefusalCode = "refused", fields.Code
+				return nil
+			}); err != nil {
+				return nil, err
+			}
+		}
 		return hostedAcceptCodeOnlyAnswer(e, kept, fields.Code)
 	}
 	kept, err = retainHostedAcceptIDs(home, e, issued, kept, fields)
@@ -298,7 +437,7 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 		if err != nil {
 			return nil, err
 		}
-		return nil, seatBindingMismatch("the original hosted admission was refused; keep its used invitation and ask the team owner")
+		return nil, notAdmitted(seatAdmissionRefused, seatBindingMismatch("the original hosted admission was refused; keep its used invitation and ask the team owner"))
 	case awid.AgentAdmissionNotCurrent:
 		return hostedAcceptNotCurrentAnswer(e, kept, fields.Code), nil
 	case awid.AgentAdmissionAdmitted:
@@ -337,7 +476,7 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 	return nil, errors.New("unsupported hosted admission observation")
 }
 
-func inspectHostedAccept(ctx context.Context, client *awid.Client, token awid.HostedInvitationToken, b seatBinding, seat seatBindingSeat) (awid.AgentInvitationCommitment, error) {
+func inspectHostedAccept(ctx context.Context, client *awid.Client, token awid.HostedInvitationToken, b seatBinding, seat seatBindingSeat, alias string, stated *machineSeatStatement) (awid.AgentInvitationCommitment, error) {
 	request, err := agentinvitation.BuildInspect(token)
 	if err != nil {
 		return awid.AgentInvitationCommitment{}, seatBindingInputRefusal("supply one complete supported hosted invitation")
@@ -351,29 +490,50 @@ func inspectHostedAccept(ctx context.Context, client *awid.Client, token awid.Ho
 		return awid.AgentInvitationCommitment{}, seatBindingMismatch("the service returned no supported fixed-agent invitation claim")
 	}
 	if reply.Kind() != awid.AgentInvitationInspectClaim {
-		return awid.AgentInvitationCommitment{}, seatBindingMismatch("the service could not identify the selected fixed-agent invitation")
+		return awid.AgentInvitationCommitment{}, notAdmitted(reply.Fields().Code, seatBindingMismatch("the service could not identify the selected fixed-agent invitation"))
 	}
 	fields := reply.Fields()
-	if err := matchHostedAcceptCommitment(fields.Commitment, b, seat); err != nil {
+	match := func() error { return matchHostedAcceptCommitment(fields.Commitment, b, seat) }
+	if stated != nil {
+		match = func() error { return matchMachineSeatCommitment(fields.Commitment, b, alias, stated.requestID) }
+	}
+	if err := match(); err != nil {
 		return awid.AgentInvitationCommitment{}, err
+	}
+	if fields.Status == "accepted" {
+		return awid.AgentInvitationCommitment{}, notAdmitted("invitation_already_accepted", seatBindingMismatch("the invitation is already accepted; a new native accept requires the original open invitation"))
 	}
 	if fields.Status != "open" {
 		return awid.AgentInvitationCommitment{}, seatBindingMismatch("a new native accept requires the original open invitation; keep any earlier native attempt")
 	}
 	expires, err := time.Parse(time.RFC3339Nano, fields.Commitment.ExpiresAt)
 	if err != nil || !time.Now().Before(expires) {
-		return awid.AgentInvitationCommitment{}, seatBindingMismatch("the original invitation has expired; no acceptance was sent")
+		return awid.AgentInvitationCommitment{}, notAdmitted("invitation_expired", seatBindingMismatch("the original invitation has expired; no acceptance was sent"))
 	}
 	return fields.Commitment, nil
 }
 
 // A code-only refusal never clears the original request or its learned IDs.
 func hostedAcceptCodeOnlyAnswer(e seatBindingEffect, kept *hostedAcceptRecord, code string) (any, error) {
-	if code == "evidence_unavailable" {
+	if !awid.AgentAdmissionCodeRefuses(code) {
 		return hostedAcceptPendingAnswer(e, kept, "unavailable", nil), nil
 	}
-	if code == "team_not_in_service_custody" {
-		return nil, seatBindingMismatch("the selected team is not in this service's custody; keep this original attempt and ask the team owner to use its controller-owned admission route")
+	// A machine seat's refusals, in words a person can act on. A new start by
+	// the owner makes a new attempt.
+	switch code {
+	case "statement_stale":
+		return nil, notAdmitted(code, seatBindingMismatch("the service took this machine's statement for the seat as too old (statement_stale): check this machine's clock, then have its owner start the agent again"))
+	case "not_the_bound_machine":
+		return nil, notAdmitted(code, seatBindingMismatch("the service does not hold this invitation for this machine and its owner's act, under the machine's current key (not_the_bound_machine): have the owner start the agent again"))
+	case "name_taken":
+		return nil, notAdmitted(code, seatBindingMismatch("the team already has a member of this name (name_taken): have the owner start the agent under another name"))
+	case "seat_key_already_a_member":
+		return nil, notAdmitted(code, seatBindingMismatch("this seat's key already holds an invitation in the team (seat_key_already_a_member): a key is one seat's; have the owner start the agent under a new name, which makes a new seat"))
+	case "invitation_expired":
+		return nil, notAdmitted(code, seatBindingMismatch("the invitation expired before the seat accepted it (invitation_expired): have the owner start the agent again"))
 	}
-	return nil, seatBindingMismatch("the hosted service refused this original invitation; keep its attempt and check with the team owner")
+	if code == "team_not_in_service_custody" {
+		return nil, notAdmitted(code, seatBindingMismatch("the selected team is not in this service's custody; keep this original attempt and ask the team owner to use its controller-owned admission route"))
+	}
+	return nil, notAdmitted(code, seatBindingMismatch("the hosted service refused this original invitation; keep its attempt and check with the team owner"))
 }

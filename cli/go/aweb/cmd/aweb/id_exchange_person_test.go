@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -199,6 +200,24 @@ func (w personWorld) machineUnderPerson(t *testing.T, ctx context.Context) (stan
 func (w personWorld) seatUnderMachine(t *testing.T, ctx context.Context, machine standinghome.Home, machineID string) standinghome.Home {
 	t.Helper()
 	seat, _ := localSeat(t, ctx)
+	return w.importSeat(t, ctx, machine, machineID, seat)
+}
+
+// seatUnderMachineAt is seatUnderMachine with the seat's home at root.
+func (w personWorld) seatUnderMachineAt(t *testing.T, ctx context.Context, machine standinghome.Home, machineID, root string) standinghome.Home {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(root), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeUnaddressedCreate(ctx, freshHomeAt(t, root), unaddressedCreate{}); err != nil {
+		t.Fatalf("seat create --local: %v", err)
+	}
+	return w.importSeat(t, ctx, machine, machineID, resolvedHome(t, root))
+}
+
+// importSeat makes seat, a local seat, the machine's child.
+func (w personWorld) importSeat(t *testing.T, ctx context.Context, machine standinghome.Home, machineID string, seat standinghome.Home) standinghome.Home {
+	t.Helper()
 	invitation, err := executeIDChildInvite(ctx, issuerSelection{Home: machine}, idChildInviteRequest{Kind: "agent", Recipient: "seat", Expires: time.Hour, Resolver: w.Resolver})
 	if err != nil {
 		t.Fatalf("machine invites its seat: %v", err)

@@ -67,6 +67,14 @@ export interface AgentEvent {
   room_id?: string;
   conversation_id?: string;
   from_alias?: string;
+  /**
+   * A mail's event: the sender that the service names. Not authority: it only
+   * lets the registry reads of that sender begin beside the inbox read.
+   */
+  from_stable_id?: string;
+  from_address?: string;
+  /** A mail's event: the mail is end-to-end encrypted. */
+  encrypted?: boolean;
   session_id?: string;
   subject?: string;
   signal_id?: string;
@@ -435,7 +443,9 @@ export function streamErrorCause(err: unknown): string {
   if (code === "ENOTFOUND" || code === "EAI_AGAIN" || detail.includes("getaddrinfo")) return "DNS lookup failed";
   if (code === "ECONNREFUSED" || detail.includes("connection refused")) return "connection refused";
   if (code === "ETIMEDOUT" || detail.includes("timed out") || detail.includes("timeout")) return "connection timed out";
-  if (code.startsWith("CERT_") || detail.includes("certificate") || detail.includes("tls")) return "TLS connection failed";
+  if (code === "CERT_HAS_EXPIRED") return "the service's certificate has expired";
+  if (code.startsWith("CERT_") || detail.includes("certificate")) return "the service's certificate is not trusted";
+  if (detail.includes("tls")) return "TLS connection failed";
   if (detail.includes("network") || detail.includes("fetch failed")) return "network unavailable";
   if (detail.includes("terminated") || detail.includes("closed")) return "connection closed";
   return "connection failed";

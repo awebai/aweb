@@ -171,6 +171,23 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 			return exit, true, err
 		}
 	}
+	if verb == "spawn" {
+		parsed, err := parseForThreadArgs(frameworkArgs, globals.json)
+		if err != nil {
+			return 1, true, err
+		}
+		if parsed.present {
+			// --for-thread runs the framework itself, and does not carry a
+			// permanent spawn's foreground startup.
+			if owner != nil {
+				return 1, true, usage("--for-thread cannot be given with --identity-home before spawn")
+			}
+			if err := runSpawnForThread(root.Context(), root.OutOrStdout(), root.ErrOrStderr(), parsed); err != nil {
+				return 1, true, err
+			}
+			return 0, true, nil
+		}
+	}
 	if globals.json {
 		frameworkArgs = withFrameworkJSON(verb, frameworkArgs)
 	}

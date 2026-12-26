@@ -60,14 +60,19 @@ func TestContinuationEncryptionIsTheOneContinuationRule(t *testing.T) {
 
 // A successful answer establishes a plaintext conversation only when it
 // carries the message list both routes return: an answer without one is
-// unknown, an empty list is plaintext. Mail asks for the latest page, so a
-// recent encrypted row is seen in a conversation longer than the page.
+// unknown, an empty list is plaintext. Mail takes the server's `encrypted`
+// field, which answers for the whole conversation, and from a server
+// without it asks for the latest page, so a recent encrypted row is seen in
+// a conversation longer than the page.
 func TestConversationEncryptionNeedsTheMessageListAndTheLatestPage(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		mail      bool
 		body      string
 		wantState ConversationEncryption
+		// wantLimits are the page sizes the mail read asks, in order; nil
+		// means one request.
+		wantLimits []string
 	}{
 		{name: "chat answer without a message list", body: `{}`, wantState: ConversationEncryptionUnknown},
 		{name: "chat answer with a null list", body: `{"messages":null}`, wantState: ConversationEncryptionUnknown},
@@ -75,11 +80,14 @@ func TestConversationEncryptionNeedsTheMessageListAndTheLatestPage(t *testing.T)
 		{name: "mail answer without a message list", mail: true, body: `{"has_more":false}`, wantState: ConversationEncryptionUnknown},
 		{name: "mail empty list", mail: true, body: `{"messages":[],"has_more":false}`, wantState: ConversationPlaintext},
 		{name: "mail latest page shows a recent encrypted row", mail: true, body: `{"messages":[{"content_mode":"encrypted_v2","message_version":2}],"has_more":true}`, wantState: ConversationEncrypted},
+		{name: "mail field says encrypted beyond a plaintext page", mail: true, body: `{"messages":[{"content_mode":"legacy_plaintext_v1"}],"has_more":true,"encrypted":true}`, wantState: ConversationEncrypted, wantLimits: []string{"1"}},
+		{name: "mail field says plaintext beyond a full page", mail: true, body: `{"messages":[{"content_mode":"legacy_plaintext_v1"}],"has_more":true,"encrypted":false}`, wantState: ConversationPlaintext, wantLimits: []string{"1"}},
+		{name: "mail without the field and a full page asks for the latest 500", mail: true, body: `{"messages":[{"content_mode":"legacy_plaintext_v1"}],"has_more":true}`, wantState: ConversationEncryptionUnknown, wantLimits: []string{"1", "500"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var query url.Values
+			var queries []url.Values
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				query = r.URL.Query()
+				queries = append(queries, r.URL.Query())
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(tc.body))
 			}))
@@ -103,8 +111,21 @@ func TestConversationEncryptionNeedsTheMessageListAndTheLatestPage(t *testing.T)
 			if tc.wantState == ConversationEncryptionUnknown && reading.Reason == "" {
 				t.Fatal("an unknown reading carries no reason")
 			}
-			if tc.mail && (query.Get("order") != "desc" || query.Get("limit") != "500") {
-				t.Fatalf("mail read query=%v, want the latest 500 (order=desc)", query)
+			if tc.mail {
+				want := tc.wantLimits
+				if want == nil {
+					want = []string{"1"}
+				}
+				var got []string
+				for _, q := range queries {
+					if q.Get("order") != "desc" {
+						t.Fatalf("mail read query=%v, want order=desc", q)
+					}
+					got = append(got, q.Get("limit"))
+				}
+				if strings.Join(got, ",") != strings.Join(want, ",") {
+					t.Fatalf("mail read asked limits %v, want %v", got, want)
+				}
 			}
 		})
 	}

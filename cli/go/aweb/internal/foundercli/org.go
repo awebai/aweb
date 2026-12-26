@@ -13,11 +13,20 @@ import (
 	"strings"
 )
 
+// endPersonCommand and nameFounderCommand are the key holder's own commands
+// (key-holder/README.md), which its operator runs on its host.
+const endPersonCommand = "aweb-key-holder revoke-person --person ITS-ID"
+
+func nameFounderCommand(person, identityKey string) string {
+	return "aweb-key-holder found --person " + person + " --identity-key " + identityKey
+}
+
 func AddFlags(cmd *cobra.Command, create bool) {
 	cmd.Flags().String("root-domain", "", "Your organization's own domain, exactly; no hosted sign-in is needed")
 	cmd.Flags().String("registry", "", "Registry origin (prepare defaults to "+orgcreate.DefaultFounderRegistry+"; create checks saved/DNS selection)")
 	cmd.Flags().String("home", "", "Protected founder setup directory (default: with your other keys, outside this directory)")
 	cmd.Flags().String("member-name", "", "Your name in the organisation's teams (default: yours from your email address, or your account on this computer)")
+	cmd.Flags().String("holder", "", "The address of the server that keeps your organization's key: your computer then keeps the keys of its teams only")
 	if create {
 		cmd.Flags().String("controller-key", "", "The organization's key, as a protected Ed25519 PEM file (direct create)")
 		cmd.Flags().String("founder-key", "", "Protected Ed25519 PEM founder-subject key file (direct create)")
@@ -54,12 +63,22 @@ func formatAnswer(out orgcreate.Result) string {
 		if out.DefinitionMissing {
 			settings = "Its settings have changed since you made it: put your copy of its aweb-org.yaml in this directory."
 		}
-		fmt.Fprintf(&b, "%s is ready, at %s. %s\n", out.Name, out.Domain, settings)
+		if out.Directory != "" {
+			// Made before, on the site or on another computer: only the
+			// directory is new.
+			fmt.Fprintf(&b, "%s is in %s.\n", out.Domain, underHome(out.Directory))
+		} else {
+			fmt.Fprintf(&b, "%s is ready, at %s. %s\n", out.Name, out.Domain, settings)
+		}
 		if out.Selection != nil {
 			fmt.Fprintln(&b, out.Selection.Message)
 		}
-		if out.KeysDirectory != "" {
+		if out.KeysDirectory != "" && out.Holder != "" {
+			fmt.Fprintf(&b, "The keys of its teams are in %s. Back them up, and keep them private: whoever has them controls its teams.\n", out.KeysDirectory)
+			fmt.Fprintf(&b, "Its own key is kept on the server at %s. If the key of one of its people is stolen or lost, whoever runs that server ends that ID there, with: %s\n", out.Holder, endPersonCommand)
+		} else if out.KeysDirectory != "" {
 			fmt.Fprintf(&b, "Its keys are in %s. Back them up, and keep them private: whoever has them controls it.\n", out.KeysDirectory)
+			fmt.Fprintf(&b, "If the key of one of its people or agents is stolen or lost, end that ID: run aweb id revoke ITS-ID --domain %s, with that directory as --founder-home.\n", out.Domain)
 		}
 		if out.Service != "" {
 			fmt.Fprintf(&b, "Its teams are served at %s.\n", out.Service)
@@ -77,7 +96,19 @@ func formatAnswer(out orgcreate.Result) string {
 		}
 		b.WriteString("\nNext, so your agents can run on this computer:\n\n  aweb machine add\n")
 		if out.MainTeamID != "" {
-			fmt.Fprintf(&b, "\nThen start your first one:\n\n  aweb spawn %s\n", orgcreate.FirstSoul)
+			b.WriteString("\nThen start your first one:\n\n" + FirstAgent())
+		}
+	} else if out.Code == "dns_pending" && out.Holder != "" {
+		if out.Name != "" {
+			fmt.Fprintf(&b, "%s is not ready: the DNS record is not there yet.\n\n", out.Name)
+		}
+		fmt.Fprintf(&b, "The key of %s is kept on the server at %s. Whoever runs it does two things before you go on.\n\n", out.Domain, out.Holder)
+		fmt.Fprintf(&b, "They add this record to the DNS of %s:\n\n", out.Domain)
+		fmt.Fprintf(&b, "  Type:   TXT\n  Name:   %s\n  Value:  %s\n\n", out.DNS.Name, out.DNS.Value)
+		fmt.Fprintf(&b, "And they name you as its founder, on that server:\n\n  %s\n\n", nameFounderCommand(out.FounderID, out.FounderKey))
+		fmt.Fprintf(&b, "Once both are done, run:\n\n  %s\n", out.FinishCommand)
+		if out.Name == "" {
+			b.WriteString("\nNAME is what to call your organisation, in lowercase letters, digits and hyphens.\n")
 		}
 	} else if out.Code == "dns_pending" {
 		if out.Name != "" {

@@ -18,10 +18,13 @@ class GrantContext:
 
     grant_id: str
     session_did_key: str
-    issuing_certificate_id: str | None
+    issuing_certificate_id: str
     scopes: tuple[str, ...]
     expires_at: datetime
     never_expires: bool = False
+    # The subject is a verified person, whose grant posts only mail that the
+    # person's own key signed (person_grant.py).
+    subject_is_person: bool = False
 
 
 GRANT_SCOPE_ANY = "__any_grant__"

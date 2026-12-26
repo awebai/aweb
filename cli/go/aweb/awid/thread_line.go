@@ -2,6 +2,7 @@ package awid
 
 import (
 	"encoding/json"
+	"errors"
 	"regexp"
 	"strings"
 	"unicode"
@@ -31,6 +32,11 @@ const (
 	LineWorking = "working"
 	LineWaiting = "waiting"
 	LineIdle    = "idle"
+	// LineRead is the stream bridge's receipt for one message of the
+	// person's: the turn on it ended with no answer. It is no state of the
+	// thread: a reader never takes it as the newest state, and the service
+	// never points at it.
+	LineRead = "read"
 )
 
 const (
@@ -61,6 +67,9 @@ type ThreadLine struct {
 	Agent string
 	// Task is the task an agent line's agent works on; optional.
 	Task string
+	// Answers is the message that a read state is the receipt for. A mail's
+	// reply-to is neither signed nor kept, so the line carries it.
+	Answers string
 }
 
 // LineValue is a thread line's value.
@@ -113,6 +122,9 @@ func (l ThreadLine) fields() (map[string]any, bool) {
 	if l.Task != "" && l.Key != LineAgent {
 		return nil, false
 	}
+	if l.Answers != "" && (l.Key != LineState || l.Value == nil || *l.Value != LineRead) {
+		return nil, false
+	}
 	switch l.Key {
 	case LinePoints, LineView:
 		return fields, l.Value == nil
@@ -128,6 +140,11 @@ func (l ThreadLine) fields() (map[string]any, bool) {
 	}
 	switch l.Key {
 	case LineState:
+		if value == LineRead {
+			// A receipt names its message, and says nothing more.
+			fields["answers"] = l.Answers
+			return fields, l.Note == "" && l.On == "" && lineUUID.MatchString(l.Answers)
+		}
 		if value != LineWorking && value != LineWaiting && value != LineIdle {
 			return nil, false
 		}
@@ -175,6 +192,17 @@ func (l ThreadLine) Valid() bool {
 	return ok
 }
 
+// MarshalJSON writes the line as its signed field writes it (canonical
+// JSON of fields), so a program that reads it reads what a sender signs. A
+// value that is not a line is an error: there is no other form of a line.
+func (l ThreadLine) MarshalJSON() ([]byte, error) {
+	fields, ok := l.fields()
+	if !ok {
+		return nil, errors.New("awid: not a thread line")
+	}
+	return []byte(canonicaljson.Object(fields)), nil
+}
+
 // UnmarshalJSON reads a line, keeping a parent's null value apart from no
 // value; whether it is a line is fields' to say.
 func (l *ThreadLine) UnmarshalJSON(raw []byte) error {
@@ -204,6 +232,8 @@ func (l *ThreadLine) UnmarshalJSON(raw []byte) error {
 			line.Agent = text
 		case "task":
 			line.Task = text
+		case "answers":
+			line.Answers = text
 		}
 	}
 	*l = line
@@ -308,4 +338,58 @@ func (l ThreadLine) AgreesWithBody(body string) bool {
 		return rest == "" || rest[0] == '\n' || rest[0] == ' '
 	}
 	return rest == "" || rest[0] == '\n'
+}
+
+// ThreadLineOfBody is the line that body says in words, as BodyLine writes
+// it, or false: no line, a line this grammar refuses, or a read state, whose
+// message no body names. It is the only way a line becomes a field from a
+// body, and it gives only a line that agrees with the body
+// (AgreesWithBody), so a field never says what its body does not.
+func ThreadLineOfBody(body string) (ThreadLine, bool) {
+	text := strings.TrimLeftFunc(strings.ReplaceAll(body, "\r\n", "\n"), unicode.IsSpace)
+	first, rest, _ := strings.Cut(text, "\n")
+	second, _, _ := strings.Cut(rest, "\n")
+	key, value, found := strings.Cut(first, ":")
+	var line ThreadLine
+	switch {
+	case !found:
+		return ThreadLine{}, false
+	case key == LinePoints && (value == "" || value[0] == ' '):
+		line = ThreadLine{Key: LinePoints}
+	case key == LineView && value == "":
+		line = ThreadLine{Key: LineView}
+	case !strings.HasPrefix(value, " "):
+		return ThreadLine{}, false
+	default:
+		value = value[1:]
+		line = ThreadLine{Key: key, Value: LineValue(value)}
+		switch key {
+		case LineParent:
+			if value == "none" {
+				line.Value = nil
+			}
+		case LineState:
+			state, note, _ := strings.Cut(value, " ")
+			line.Value, line.Note = LineValue(state), note
+			if state == LineRead {
+				return ThreadLine{}, false
+			}
+			if on, ok := strings.CutPrefix(second, "on: "); ok && state == LineWaiting {
+				line.On = on
+			}
+		case LineStarting, LineAgent:
+			agent, what, ok := strings.Cut(value, " | ")
+			if !ok {
+				return ThreadLine{}, false
+			}
+			line.Agent, line.Value = agent, LineValue(what)
+			if task, ok := strings.CutPrefix(second, "task: "); ok && key == LineAgent {
+				line.Task = task
+			}
+		}
+	}
+	if !line.Valid() || !line.AgreesWithBody(body) {
+		return ThreadLine{}, false
+	}
+	return line, true
 }

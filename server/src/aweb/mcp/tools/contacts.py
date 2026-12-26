@@ -9,12 +9,13 @@ from uuid import UUID
 
 from awid.federation_errors import FederationAuthorityError
 from aweb.mcp.tools.errors import messaging_tool
-from aweb.messaging.sender_membership import sender_memberships
+from aweb.messaging.sender_reading import sender_readings
 from aweb.messaging.kinds import MessageKind
 from aweb.mcp.tools.refusals import send_refusal
 from fastapi import HTTPException
 from aweb.identity_auth_deps import participant_dids
 from aweb.mcp.auth import get_auth
+from aweb.mcp.tools._common import told_of_sender
 from aweb.mcp.tools.mail import mcp_mail_message_from_row
 from aweb.messaging.handle_addresses import normalize_hosted_handle_reference
 from aweb.messaging.contacts import (
@@ -291,16 +292,16 @@ async def _read_mail_messages_from_target(
         target_addresses,
         limit,
     )
-    memberships = await sender_memberships(auth.request, db_infra, rows)
+    readings = await sender_readings(
+        auth.request,
+        db_infra,
+        rows,
+        kind=MessageKind.MAIL,
+        own_did_keys=[auth.did_key],
+    )
     return [
-        mcp_mail_message_from_row(
-            dict(row),
-            include_bodies=True,
-            sender_membership=memberships[
-                (str(row.get("team_id") or ""), str(row.get("from_agent_id") or ""))
-            ],
-        )
-        for row in rows
+        mcp_mail_message_from_row(dict(row), reading=reading, include_bodies=True)
+        for row, reading in zip(rows, readings, strict=True)
     ]
 
 
@@ -329,8 +330,10 @@ async def _read_chat_messages_from_target(
         )
         SELECT m.message_id, m.session_id, m.from_did, m.from_alias, m.from_address,
                m.body, m.sender_leaving, m.hang_on, m.created_at,
-               m.signature, m.signed_payload, m.content_mode
+               m.signature, m.signed_payload, m.content_mode, m.encrypted_envelope,
+               m.from_agent_id, m.session_id AS conversation_id, s.team_id
         FROM {{tables.chat_messages}} m
+        JOIN {{tables.chat_sessions}} s ON s.session_id = m.session_id
         WHERE m.session_id IN (SELECT session_id FROM matching_sessions)
         ORDER BY m.created_at DESC, m.message_id DESC
         LIMIT $4
@@ -340,23 +343,33 @@ async def _read_chat_messages_from_target(
         target_addresses,
         limit,
     )
+    readings = await sender_readings(
+        auth.request,
+        db_infra,
+        rows,
+        kind=MessageKind.CHAT,
+        own_did_keys=[auth.did_key],
+    )
     return [
-        {
-            "message_id": str(row["message_id"]),
-            "session_id": str(row["session_id"]),
-            "conversation_id": str(row["session_id"]),
-            "from_did": row["from_did"],
-            "signature": row.get("signature"),
-            "signed_payload": row.get("signed_payload"),
-            **verified_signed_recipient_fields(
-                {**row, "conversation_id": str(row["session_id"])}
-            ),
-            "from_alias": row["from_alias"],
-            "from_address": row["from_address"],
-            "body": row["body"],
-            "sender_leaving": bool(row["sender_leaving"]),
-            "hang_on": bool(row["hang_on"]),
-            "created_at": row["created_at"].isoformat(),
-        }
-        for row in rows
+        told_of_sender(
+            {
+                "message_id": str(row["message_id"]),
+                "session_id": str(row["session_id"]),
+                "conversation_id": str(row["session_id"]),
+                "from_did": row["from_did"],
+                "signature": row.get("signature"),
+                "signed_payload": row.get("signed_payload"),
+                **verified_signed_recipient_fields(
+                    {**row, "conversation_id": str(row["session_id"])}
+                ),
+                "from_alias": row["from_alias"],
+                "from_address": row["from_address"],
+                "body": row["body"],
+                "sender_leaving": bool(row["sender_leaving"]),
+                "hang_on": bool(row["hang_on"]),
+                "created_at": row["created_at"].isoformat(),
+            },
+            reading,
+        )
+        for row, reading in zip(rows, readings, strict=True)
     ]

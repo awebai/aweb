@@ -297,3 +297,41 @@ async def test_the_newest_line_of_each_key_is_pointed_at(privacy_app):
     assert all(
         c.thread_lines is None and c.state_evidence is None for c in page.conversations
     )
+
+
+@pytest.mark.asyncio
+async def test_a_read_receipt_is_quiet_and_never_the_state(privacy_app):
+    env = privacy_app
+    agent, person = _agent(env, "alice"), await _person(env, "receipt-person")
+    thread = await _Thread(env, agent, person).open()
+    await thread.mail("question", person, agent, "Can you look at the login?")
+    waiting = {"key": "state", "value": "waiting", "on": f"thread:{OTHER}"}
+    assert (
+        await thread.mail(
+            "waiting", agent, person, f"state: waiting\non: thread:{OTHER}", waiting
+        )
+        == "state"
+    )
+    receipt = {
+        "key": "state",
+        "value": "read",
+        "answers": str(thread.ids["question"]),
+    }
+    # The receipt is a quiet line of the key state: out of unread, wakes
+    # nobody...
+    assert await thread.mail("read", agent, person, "state: read", receipt) == "state"
+    assert (await thread.summary(person))["unread_count"] == 0
+    # ...and the waiting before it still holds: the service points at it.
+    item = await thread.item(person)
+    names = {str(v): k for k, v in thread.ids.items()}
+    assert [names[m.message_id] for m in item.thread_lines] == ["waiting"]
+    # A read that names no message, or says more, is mail.
+    assert (
+        await thread.mail(
+            "bare", agent, person, "state: read", {"key": "state", "value": "read"}
+        )
+        is None
+    )
+    noted = {**receipt, "note": "seen"}
+    assert await thread.mail("noted", agent, person, "state: read seen", noted) is None
+    assert (await thread.summary(person))["unread_count"] == 2

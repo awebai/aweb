@@ -27,7 +27,7 @@ import (
 )
 
 // This is a completion-boundary component fixture, not a Cloud or AWID
-// producer. Actual finish/Enroll/CreateOrganisation and strict cryptographic
+// producer. Actual Finish/registerFounder/CreateOrganisation and strict cryptographic
 // consumers read signed corpus/HTTP answers. No service-policy or installed
 // journey qualification is claimed by it.
 type completionPeer struct {
@@ -143,7 +143,7 @@ func newCompletionPeerAt(t *testing.T, hosted, loopbackPin bool) *completionPeer
 	if err := awid.SaveSigningKey(filepath.Join(p.Home(), "signing.key"), p.key); err != nil {
 		t.Fatal(err)
 	}
-	retainRequest(t, p)
+	retainRequest(t, p, "example.com")
 	request, err := p.checkRequest()
 	if err != nil {
 		t.Fatal(err)
@@ -156,7 +156,7 @@ func newCompletionPeerAt(t *testing.T, hosted, loopbackPin bool) *completionPeer
 		t.Fatal(err)
 	}
 	session := answer(peer.URL)
-	session.Person = &Person{ID: p.ID(), Key: p.Key()}
+	session.Person = &Person{ID: p.ID(), Key: p.Key(), Custody: CustodySelf, Domain: "example.com"}
 	if err := p.accept(session); err != nil {
 		t.Fatal(err)
 	}
@@ -199,6 +199,7 @@ func newCompletionPeerAt(t *testing.T, hosted, loopbackPin bool) *completionPeer
 		f.options.ControllerKey = filepath.Join(keyDir, "controller")
 		f.options.FounderKey = filepath.Join(keyDir, "subject")
 		f.options.AdminKey = filepath.Join(keyDir, "admin")
+		f.options.MemberName = "founder"
 		if _, err := orgcreate.Prepare(f.options); err != nil {
 			t.Fatal(err)
 		}
@@ -211,11 +212,20 @@ func newCompletionPeerAt(t *testing.T, hosted, loopbackPin bool) *completionPeer
 		if err != nil {
 			t.Fatal(err)
 		}
-		// A founding set up before organisations had a first team.
-		delete(state, "member_name")
-		delete(state, "main_did")
-		delete(state, "main_certificate")
-		state["chain"], state["writes_started"], state["admin_certificate"], state["organisation"] = f.chain, true, f.certificate, f.record
+		// The founding's own certificates and record are what the registry
+		// holds: the founder is in the admin team and the first team under
+		// their name, which is their address.
+		var prepared struct {
+			Admin *awid.TeamCertificate `json:"admin_certificate"`
+			Main  *awid.TeamCertificate `json:"main_certificate"`
+		}
+		if err := json.Unmarshal(raw, &prepared); err != nil || prepared.Admin == nil || prepared.Main == nil {
+			t.Fatalf("the prepared founding: %v", err)
+		}
+		f.main, f.record = true, state["organisation"].(map[string]any)
+		f.certificate, f.act = prepared.Admin, f.teamAct(t, controller, "admin", prepared.Admin.TeamDIDKey)
+		f.mainCertificate, f.mainAct = prepared.Main, f.teamAct(t, controller, "main", prepared.Main.TeamDIDKey)
+		state["chain"], state["writes_started"] = f.chain, true
 		raw, err = json.Marshal(state)
 		if err != nil {
 			t.Fatal(err)
@@ -301,7 +311,7 @@ func (f *completionPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 		}
 		answer = coordinates
 	case strings.HasPrefix(path, "/api/v1/cli/sessions/") && strings.HasSuffix(path, "/person/bind"):
-		answer = map[string]any{"person": Person{ID: f.p.ID(), Key: f.p.Key()}}
+		answer = map[string]any{"person": Person{ID: f.p.ID(), Key: f.p.Key(), Custody: CustodySelf, Domain: "example.com"}}
 	case strings.HasPrefix(path, "/api/v1/cli/sessions/"):
 		session := answerSession(f.p)
 		answer = session
@@ -319,6 +329,9 @@ func (f *completionPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 			return
 		}
 		answer = map[string]any{"certificate": header, "team_id": certificate.Team}
+	case strings.HasPrefix(path, "/v1/namespaces/"+f.domain+"/addresses/"):
+		answer = map[string]any{"address_id": "30000000-0000-4000-8000-000000000001", "domain": f.domain, "name": strings.TrimPrefix(path, "/v1/namespaces/"+f.domain+"/addresses/"),
+			"did_aw": f.p.ID(), "current_did_key": f.p.Key(), "reachability": "public", "created_at": "2026-12-07T00:00:00Z"}
 	case path == "/v1/namespaces/"+f.domain:
 		answer = map[string]any{"domain": f.domain, "controller_did": f.act.SignerDIDKey, "organisation_record": f.record}
 	default:
@@ -332,8 +345,23 @@ func (f *completionPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 }
 func answerSession(p *Profile) sessionAnswer {
 	a := answer(p.state.Origin)
-	a.Person = &Person{ID: p.ID(), Key: p.Key()}
+	a.Person = &Person{ID: p.ID(), Key: p.Key(), Custody: CustodySelf, Domain: "example.com"}
 	return a
+}
+
+// signIn finishes the fixture's sign-in as a person whose first organisation
+// issued their ID: the retained response registers, read current at the
+// registry, and the sign-in ends as `aweb auth login` ends it.
+func (f *completionPeer) signIn(t *testing.T) IdentityResult {
+	t.Helper()
+	if err := f.p.registerFounder(t.Context(), f.p.state.Response); err != nil {
+		t.Fatalf("register the issued ID: %v", err)
+	}
+	result, err := f.p.Finish(t.Context())
+	if err != nil || result.Status != "registered" || result.ID != f.p.ID() || result.Domain != "example.com" {
+		t.Fatalf("the completed sign-in: %+v, %v", result, err)
+	}
+	return result
 }
 
 // A hosted completion asks the service once more after it installs, and
@@ -445,11 +473,7 @@ func TestCompletedFounderAndLoginKeepTheOtherSelectedPerson(t *testing.T) {
 			}
 			var advisory *personlocal.SelectionAdvisory
 			if login {
-				result, err := f.p.Enroll(t.Context())
-				if err != nil || result.Status != "registered" {
-					t.Fatalf("completed login: %+v %v", result, err)
-				}
-				advisory = result.Selection
+				advisory = f.signIn(t).Selection
 			} else {
 				result, err := orgcreate.Create(t.Context(), f.options)
 				if err != nil || result.Status != "created" {
@@ -477,9 +501,7 @@ func TestSelectedPersonSignsWithoutAskingTheRegistry(t *testing.T) {
 		t.Run(fmt.Sprintf("hosted_%v", hosted), func(t *testing.T) {
 			f := newCompletionPeerAt(t, false, true)
 			if hosted {
-				if result, err := f.p.Enroll(t.Context()); err != nil || result.Status != "registered" {
-					t.Fatalf("prepare hosted original: %+v %v", result, err)
-				}
+				f.signIn(t)
 			} else if result, err := orgcreate.Create(t.Context(), f.options); err != nil || result.Status != "created" {
 				t.Fatalf("prepare founder original: %+v %v", result, err)
 			}
@@ -544,9 +566,7 @@ func TestCommandsThatOnlySignShareTheSelectedPerson(t *testing.T) {
 			}
 			original := filepath.Join(f.options.Home, "founder.json")
 			if hosted {
-				if _, err := f.p.Enroll(t.Context()); err != nil {
-					t.Fatal(err)
-				}
+				f.signIn(t)
 				change = func() (func(), error) {
 					p, err := OpenExisting(options)
 					if err != nil {
@@ -670,18 +690,25 @@ func TestHostedOrganisationStartsWithAFirstTeam(t *testing.T) {
 	create := func(name string) (orgcreate.Result, error) {
 		return f.p.CreateOrganisation(t.Context(), "acme", f.options.Directory, name, false)
 	}
+	// The first-run analysis, J12: the name given, and what a name is.
+	if _, err := f.p.CreateOrganisation(t.Context(), "Acme Co", f.options.Directory, "", false); err == nil ||
+		err.Error() != `"Acme Co" cannot be an organization name. Use lowercase letters, digits and hyphens, such as acme or my-company.` {
+		t.Fatalf("a name that cannot be one: %v", err)
+	}
 	if _, err := create(""); err == nil {
 		t.Fatal("a lost answer was taken as accepted")
 	}
 	// Another address, or another name asked for, changes nothing already sent.
 	f.p.state.Address = "other@mail.example"
-	if _, err := create("other"); !isCode(err, "organisation_pending") {
+	// The first-run analysis, J11.
+	if _, err := create("other"); !isCode(err, "organisation_pending") || err.Error() != "acme is being set up. This can take a minute. Run the same command again to check." {
 		t.Fatalf("accepted instruction: %v", err)
 	}
 	if len(f.instructions) != 2 || f.instructions[0] != f.instructions[1] || !strings.Contains(f.instructions[0], `"name":"ada-byron"`) {
 		t.Fatalf("instructions: %q", f.instructions)
 	}
-	if _, err := create("other"); !isCode(err, "organisation_original_conflict") {
+	// The first-run analysis, J13.
+	if _, err := create("other"); !isCode(err, "organisation_original_conflict") || err.Error() != "You are already in acme as ada-byron. Run the same command without --member-name." {
 		t.Fatalf("another name than the one created: %v", err)
 	}
 	result, err := create("")
@@ -695,6 +722,18 @@ func TestHostedOrganisationStartsWithAFirstTeam(t *testing.T) {
 	definition, err := os.ReadFile(filepath.Join(f.options.Directory, "aweb-org.yaml"))
 	if err != nil || !strings.Contains(string(definition), "main: {souls: [aweb-agent]}") {
 		t.Fatalf("definition: %q, %v", definition, err)
+	}
+	// Another organization's file in the directory is kept, and the person is
+	// told where to go (the first-run analysis, J14).
+	other := []byte("organization: other.example\nteams:\n  admin: {}\n")
+	if err := os.WriteFile(filepath.Join(f.options.Directory, "aweb-org.yaml"), other, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := create(""); !isCode(err, "definition_conflict") || err.Error() != "This directory already holds an aweb-org.yaml that is not the one this command writes, and it is kept as it is. Make an empty directory, go to it, and run the same command there." {
+		t.Fatalf("another organization's file: %v", err)
+	}
+	if kept, _ := os.ReadFile(filepath.Join(f.options.Directory, "aweb-org.yaml")); string(kept) != string(other) {
+		t.Fatalf("the file was changed: %q", kept)
 	}
 }
 

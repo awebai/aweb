@@ -90,4 +90,38 @@ async def test_registration_with_no_rotation_meanwhile_is_registered(controller_
         "team_did_key": env.team[1],
         "status": "active",
         "revoked_at": None,
+        "replaced_by": None,
     }
+
+
+@pytest.mark.asyncio
+async def test_visibility_set_under_a_key_rotated_out_meanwhile_is_refused(
+    controller_app,
+):
+    env = controller_app
+    new = keypair()
+    claims = {
+        "domain": "local",
+        "operation": "set_team_visibility",
+        "team_name": "base",
+        "visibility": "private",
+    }
+    async with paused_rotation(
+        env.db, domain="local", name="base", rotate=lambda: _rotate(env, new[1])
+    ) as barrier:
+        pending = await barrier.start_competing(
+            lambda: send(
+                env,
+                "POST",
+                f"{BASE}/visibility",
+                claims,
+                {"visibility": "private"},
+                signer=env.team,
+            )
+        )
+    assert barrier.rotation.result().status_code == 200
+    refused = pending.result()
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"]["code"] == "team_key_not_current"
+    team = await env.client.get(BASE)
+    assert team.json()["visibility"] == "public"

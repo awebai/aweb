@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -23,6 +24,10 @@ const (
 // ErrMalformedIDStatus is a successful status answer that is not a JSON
 // object within the response size bound.
 var ErrMalformedIDStatus = errors.New("malformed identity-tree status answer")
+
+// errNoNamespaceRecord: DNS answered that neither the domain nor one above it has
+// an _awid record, so nobody can say under whom its status counts.
+var errNoNamespaceRecord = fmt.Errorf("the domain has no _awid record: %w", idCertificateRefusal(IDRefusalEvidenceUnavailable))
 
 // IDStatusClient reads identity-tree status for the chain verifier. Evidence
 // aged 60 seconds or less is reused with no DNS or HTTP work. Older evidence
@@ -171,7 +176,7 @@ func (c *IDStatusClient) evidence(ctx context.Context, request map[string]any) (
 		if cached != nil {
 			return idStatusEvidence(cached, readAt-cached.fetchedAt), nil
 		}
-		attempt := c.attempt(key, request)
+		attempt := c.attempt(ctx, key, request)
 		select {
 		case <-attempt.done:
 		case <-ctx.Done():
@@ -207,7 +212,7 @@ func (c *IDStatusClient) cachedEntry(key string, now int64) *idStatusEntry {
 // attempt joins the in-flight refresh for key or starts one. The refresh runs
 // detached from any caller, so a cancelled caller leaves it running for the
 // others.
-func (c *IDStatusClient) attempt(key string, request map[string]any) *idStatusAttempt {
+func (c *IDStatusClient) attempt(caller context.Context, key string, request map[string]any) *idStatusAttempt {
 	domain := request["domain"].(string)
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -219,7 +224,7 @@ func (c *IDStatusClient) attempt(key string, request map[string]any) *idStatusAt
 		c.inflight = map[string]*idStatusAttempt{}
 	}
 	c.inflight[key] = a
-	go c.refresh(key, domain, request, a)
+	go c.refresh(senderReadingOf(caller), key, domain, request, a)
 	return a
 }
 
@@ -227,13 +232,19 @@ func (c *IDStatusClient) attempt(key string, request map[string]any) *idStatusAt
 // timeout. The entry is stamped when the attempt began. A malformed
 // successful answer is not an outage: it removes the entry, so no older tree
 // outlives it.
-func (c *IDStatusClient) refresh(key, domain string, request map[string]any, a *idStatusAttempt) {
+func (c *IDStatusClient) refresh(reading *senderReading, key, domain string, request map[string]any, a *idStatusAttempt) {
 	started := c.now()
 	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout)
 	defer cancel()
+	if reading != nil {
+		ctx = context.WithValue(ctx, senderReadingKey{}, reading)
+	}
 	authority, err := c.Authority(ctx, domain)
 	var status map[string]any
-	if err == nil && (authority.ControllerDID == "" || authority.DNSName == "") {
+	if err == nil && authority.DNSName == "" {
+		err = errNoNamespaceRecord
+	}
+	if err == nil && authority.ControllerDID == "" {
 		err = idCertificateRefusal(IDRefusalEvidenceUnavailable)
 	}
 	if err == nil {

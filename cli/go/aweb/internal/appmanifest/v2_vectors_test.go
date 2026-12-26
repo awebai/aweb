@@ -3,6 +3,7 @@ package appmanifest
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -54,6 +55,19 @@ type v2CallCase struct {
 	Tool        string          `json:"tool"`
 	Attestation json.RawMessage `json:"attestation"`
 	Expected    string          `json:"expected"`
+}
+
+// agentCalls are the vector's call cases of an agent caller, the only caller
+// this client is: the cases that carry a principal attestation are for a
+// consumer that reads one, and this client reads none.
+func (v v2VectorFile) agentCalls() []v2CallCase {
+	var calls []v2CallCase
+	for _, tc := range v.CallCases {
+		if len(tc.Attestation) == 0 || string(tc.Attestation) == "null" {
+			calls = append(calls, tc)
+		}
+	}
+	return calls
 }
 
 type v2AnswerCase struct {
@@ -218,21 +232,17 @@ func TestManifestV2LoadVectors(t *testing.T) {
 
 func TestManifestV2CallContextVectors(t *testing.T) {
 	vectors, reserved := loadV2Vectors(t)
-	for _, tc := range vectors.CallCases {
+	if calls := vectors.agentCalls(); len(calls) == 0 || len(calls) == len(vectors.CallCases) {
+		t.Fatalf("%d of the vector's %d call cases are an agent caller's", len(calls), len(vectors.CallCases))
+	}
+	for _, tc := range vectors.agentCalls() {
 		t.Run(tc.Name, func(t *testing.T) {
 			resolved, err := Load(mutatedManifest(t, vectors.BaseManifests[tc.Base], tc.Mutations), reserved)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var attestation *Attestation
-			if len(tc.Attestation) > 0 && string(tc.Attestation) != "null" {
-				attestation = &Attestation{}
-				if err := json.Unmarshal(tc.Attestation, attestation); err != nil {
-					t.Fatal(err)
-				}
-			}
 			got := "context_allowed"
-			if err := resolved.CheckInvocationContext(tc.Tool, attestation); err != nil {
+			if err := resolved.CheckAgentTool(tc.Tool); err != nil {
 				got = ErrorCode(err)
 			}
 			if got != tc.Expected {
@@ -326,6 +336,56 @@ func TestManifestDiscoveryVectors(t *testing.T) {
 				if path != DiscoveryCatalogPath && path != LegacyManifestPath && path != strings.TrimPrefix(got.URL, tc.Origin) {
 					t.Fatalf("fetched unexpected path %s", path)
 				}
+			}
+		})
+	}
+}
+
+// A team's installation pins one variant: exactly it is read, and an origin
+// that no longer serves it is refused, whatever else it serves.
+func TestPinnedVariantIsTheInstalledOneOrNone(t *testing.T) {
+	const origin = "https://app.example.test"
+	manifest := func(version int, id string) string {
+		return fmt.Sprintf(`{"manifest_version":%d,"app":{"id":%q}}`, version, id)
+	}
+	digest := func(body string) string { return ManifestDigest([]byte(body)) }
+	v2, v3 := manifest(2, "fixture"), manifest(3, "fixture")
+	catalog := func(second string) string {
+		return fmt.Sprintf(`{"catalog_version":1,"app_id":"fixture","variants":[{"manifest_version":2,"url":"/v2.json","digest":%q},{"manifest_version":3,"url":"/v3.json","digest":%q}]}`, second, digest(v3))
+	}
+	v1 := manifest(1, "fixture")
+	for name, tc := range map[string]struct {
+		responses map[string]string
+		version   int
+		digest    string
+		want      string // the URL read, or the error code
+	}{
+		"an older variant than the highest": {map[string]string{DiscoveryCatalogPath: catalog(digest(v2)), "/v2.json": v2, "/v3.json": v3}, 2, digest(v2), origin + "/v2.json"},
+		"another digest for the version":    {map[string]string{DiscoveryCatalogPath: catalog(digest(v3)), "/v2.json": v3, "/v3.json": v3}, 2, digest(v2), CodeVariantDigestMismatch},
+		"the version is gone":               {map[string]string{DiscoveryCatalogPath: catalog(digest(v2)), "/v2.json": v2, "/v3.json": v3}, 4, digest(v2), CodeNoSupportedVariant},
+		"other bytes than the catalog says": {map[string]string{DiscoveryCatalogPath: catalog(digest(v2)), "/v2.json": manifest(2, "other")}, 2, digest(v2), CodeVariantDigestMismatch},
+		"another app's bytes":               {map[string]string{DiscoveryCatalogPath: catalog(digest(manifest(2, "other"))), "/v2.json": manifest(2, "other")}, 2, digest(manifest(2, "other")), CodeVariantMismatch},
+		"no catalog, a version 1 pin":       {map[string]string{LegacyManifestPath: v1}, 1, digest(v1), origin + LegacyManifestPath},
+		"no catalog, a newer pin":           {map[string]string{LegacyManifestPath: v2}, 2, digest(v2), CodeNoSupportedVariant},
+		"no catalog, other legacy bytes":    {map[string]string{LegacyManifestPath: v1 + " "}, 1, digest(v1), CodeVariantDigestMismatch},
+		"a version this client cannot read": {map[string]string{DiscoveryCatalogPath: catalog(digest(v2))}, 99, digest(v2), CodeNoSupportedVariant},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := PinnedVariant(origin, tc.version, tc.digest, func(path string, _ int64) (int, []byte, error) {
+				body, ok := tc.responses[path]
+				if !ok {
+					return 404, nil, nil
+				}
+				return 200, []byte(body), nil
+			})
+			if err != nil {
+				if ErrorCode(err) != tc.want {
+					t.Fatalf("refused %q, want %q (%v)", ErrorCode(err), tc.want, err)
+				}
+				return
+			}
+			if got.URL != tc.want || got.Digest != tc.digest || got.ManifestVersion != tc.version || ManifestDigest(got.Bytes) != tc.digest {
+				t.Fatalf("read %+v, want %s", got, tc.want)
 			}
 		})
 	}

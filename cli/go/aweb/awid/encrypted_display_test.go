@@ -13,7 +13,7 @@ import (
 // envelope authenticates decrypted content, but must also bind the outer IDs.
 func TestEncryptedDisplayBinding(t *testing.T) {
 	for _, kind := range []string{"mail", "chat"} {
-		for _, mode := range []string{"matching", "message_id", "conversation_id", "empty_message_id", "empty_conversation_id", "missing_key", "bad_signature"} {
+		for _, mode := range []string{"matching", "message_id", "conversation_id", "empty_message_id", "empty_conversation_id", "missing_key", "bad_signature", "another_sender"} {
 			t.Run(kind+"/"+mode, func(t *testing.T) {
 				sender := newE2EETestLocalIdentity(t)
 				recipient := newE2EETestLocalIdentity(t)
@@ -28,8 +28,10 @@ func TestEncryptedDisplayBinding(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				raw := InboxMessage{MessageID: "message", ConversationID: "conversation", ContentMode: ContentModeEncryptedV2, MessageVersion: 2, Encrypted: envelope, Body: "untrusted body", Subject: "untrusted subject", FromDID: "untrusted sender", ToDID: "untrusted recipient"}
+				raw := InboxMessage{MessageID: "message", ConversationID: "conversation", ContentMode: ContentModeEncryptedV2, MessageVersion: 2, Encrypted: envelope, Body: "untrusted body", Subject: "untrusted subject", FromDID: sender.did, SenderMembership: memberRow("crew:test.local", "sender", sender.did), ToDID: "untrusted recipient"}
 				switch mode {
+				case "another_sender":
+					raw.FromDID = "untrusted sender"
 				case "message_id":
 					raw.MessageID = "unsigned message"
 				case "conversation_id":
@@ -91,9 +93,16 @@ func TestEncryptedDisplayBinding(t *testing.T) {
 					if got.VerificationStatus != Verified || got.Body != params.Body || got.FromDID != sender.did || got.ToDID != recipient.did {
 						t.Fatalf("authenticated projection lost: %+v", got)
 					}
+				} else if mode == "another_sender" {
+					// The text is the envelope's, and its sender is not the row's.
+					if got.VerificationStatus != IdentityMismatch || got.Body != params.Body || got.FromDID != sender.did {
+						t.Fatalf("a row that names another sender: %+v", got)
+					}
 				} else {
-					if got.VerificationStatus != Failed || got.Body != raw.Body || got.FromDID != raw.FromDID || got.ToDID != raw.ToDID {
-						t.Fatalf("mismatch must fail and preserve raw display: %+v", got)
+					// The text beside an envelope that is not this row's is the
+					// service's: neither is shown.
+					if got.VerificationStatus != Failed || got.Subject != "" || got.Body != "" || got.Encrypted != nil || got.FromDID != raw.FromDID || got.ToDID != raw.ToDID {
+						t.Fatalf("mismatch must fail with neither text nor envelope: %+v", got)
 					}
 				}
 			})

@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 from uuid import uuid4
 
+from request_signing import signed_request_headers, team_auth
 import pytest
 from test_dashboard_privacy import TEAM, privacy_app, registered_privacy_app  # noqa: F401
 from test_member_standing import Registry
@@ -99,7 +100,6 @@ async def _replace_and_reconnect(env, alias="alice"):
     from test_messages_http import (
         _encode_certificate,
         _make_certificate,
-        _signed_team_headers,
     )
 
     from aweb.application_state import application_registry_client
@@ -133,10 +133,8 @@ async def _replace_and_reconnect(env, alias="alice"):
     connected = await env.client.post(
         "/v1/connect",
         content=b"{}",
-        headers={
-            **_signed_team_headers(actor.sk, actor.did, TEAM, header, b"{}"),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(actor.sk, actor.did, TEAM, header),
+        headers={"Content-Type": "application/json"},
     )
     assert connected.status_code == 200, connected.text
 
@@ -340,6 +338,8 @@ async def test_after_a_wait_the_row_must_still_bind_this_credential(
 async def test_a_stream_ends_when_its_row_no_longer_binds_the_credential(
     registered_privacy_app, monkeypatch
 ):
+    from fastapi import HTTPException
+
     from aweb.grant_streams import standing_stream_terminal_reason
 
     env = registered_privacy_app
@@ -359,10 +359,11 @@ async def test_a_stream_ends_when_its_row_no_longer_binds_the_credential(
     feeds = env.app.state.standing_feeds
     current = feeds.clock
     feeds.clock = lambda: _exact(_now() + timedelta(seconds=31))
-    assert (
+    # A view of the feed that is not fresh ends no membership: the stream says
+    # that it could not check, and the member tries again.
+    with pytest.raises(HTTPException) as unchecked:
         await standing_stream_terminal_reason(request, env.db, agent_id=agent_id)
-        == "team_membership_not_current"
-    )
+    assert unchecked.value.detail["code"] == "standing_unavailable"
     feeds.clock = current
     await _replace_and_reconnect(env)
     assert (
@@ -378,33 +379,18 @@ class _NoRegistry:
         raise AssertionError(f"ordinary standing admission used the registry: {name}")
 
 
-def _actor_v2_headers(env, actor, *, method, path, body=b"", **overrides):
-    import base64
-    import hashlib
-
-    from awid.signing import canonical_json_bytes, sign_message
-
-    timestamp = _now().isoformat()
-    payload = {
-        "v": 2,
-        "aud": str(env.client.base_url).rstrip("/"),
-        "method": method,
-        "path": path,
-        "body_sha256": hashlib.sha256(body).hexdigest(),
-        "timestamp": timestamp,
-        "team_id": TEAM,
-        **overrides,
-    }
-    canonical = canonical_json_bytes(payload)
-    return {
-        "Authorization": f"DIDKey {actor.did} {sign_message(actor.sk, canonical)}",
-        "X-AWEB-Timestamp": timestamp,
-        "X-AWEB-Signed-Payload": base64.urlsafe_b64encode(canonical)
-        .rstrip(b"=")
-        .decode(),
-        "X-AWID-Team-Certificate": actor.certificate,
-        "User-Agent": "aw/1.36.44 (test/test)",
-    }
+def _actor_headers(env, actor, *, method, path, body=b"", **changes):
+    return signed_request_headers(
+        actor.sk,
+        actor.did,
+        audience=str(env.client.base_url).rstrip("/"),
+        method=method,
+        path=path,
+        body=body,
+        team_id=TEAM,
+        certificate=actor.certificate,
+        **changes,
+    )
 
 
 @pytest.mark.asyncio
@@ -449,7 +435,7 @@ async def test_a_global_member_is_admitted_on_its_connect_snapshot_with_no_regis
     monkeypatch.setattr(env.app.state, "awid_registry_client", _NoRegistry())
     response = await env.client.get(
         "/v1/team",
-        headers=_actor_v2_headers(
+        headers=_actor_headers(
             env, actor, method="GET", path="/v1/team", standing=[statement]
         ),
     )
@@ -479,7 +465,7 @@ async def _live_write(env, method, path, payload):
         path,
         content=body,
         headers={
-            **_actor_v2_headers(
+            **_actor_headers(
                 env, env.actors["alice"], method=method, path=path, body=body
             ),
             "Content-Type": "application/json",
@@ -550,7 +536,6 @@ async def _contact_bind_while_the_row_is_held(env, monkeypatch, *, deny: bool):
         )
         monkeypatch.setenv("APP_ENV", "development")
         monkeypatch.setenv("AWEB_FEDERATION_TEST", "1")
-        monkeypatch.setenv("AWEB_FEDERATION_TEST_DEFAULT_REGISTRY", "1")
         monkeypatch.setenv("AWID_REGISTRY_URL", registry_origin)
         env.app.state.federation_authority = build_federation_authority_activation(
             env.infra, public_origin=str(env.client.base_url).rstrip("/")
@@ -584,7 +569,7 @@ async def _contact_bind_while_the_row_is_held(env, monkeypatch, *, deny: bool):
                 path,
                 content=body,
                 headers={
-                    **_actor_v2_headers(
+                    **_actor_headers(
                         env,
                         owner,
                         method="POST",

@@ -16,30 +16,22 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
+from request_signing import team_auth
 import pytest
 from aweb.api import create_app
 from aweb.team_key_pins import AdmittedTeamKeys
 from awid.registry import CachedRegistryClient
-from awid.signing import canonical_json_bytes, sign_message
 from awid_service.testing import TXTAnswers
+from controller_requests import rotate_team_key_at_registry
 from test_dashboard_privacy import TEAM, TEAM_NAME
 from test_dashboard_privacy import privacy_app as privacy_app
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
     _make_keypair,
-    _signed_team_headers,
 )
 
 __all__ = ["privacy_app"]
-
-
-def _controller_headers(sk, did, payload):
-    timestamp = datetime.now(timezone.utc).isoformat()
-    signature = sign_message(
-        sk, canonical_json_bytes({**payload, "timestamp": timestamp})
-    )
-    return {"Authorization": f"DIDKey {did} {signature}", "X-AWEB-Timestamp": timestamp}
 
 
 async def register_namespace_controller(env, did: str) -> None:
@@ -52,27 +44,17 @@ async def register_namespace_controller(env, did: str) -> None:
 async def rotate_team_key(
     env, controller_sk, controller_did, expected_team_did: str, new_team_did: str
 ) -> None:
-    keys = {
-        "expected_team_did_key": expected_team_did,
-        "new_team_did_key": new_team_did,
-    }
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=env.registry_app),
         base_url="http://registry.test",
     ) as registry_http:
-        rotated = await registry_http.post(
-            f"/v1/namespaces/example.test/teams/{TEAM_NAME}/rotate",
-            json=keys,
-            headers=_controller_headers(
-                controller_sk,
-                controller_did,
-                {
-                    "domain": "example.test",
-                    "operation": "rotate_team_key",
-                    "name": TEAM_NAME,
-                    **keys,
-                },
-            ),
+        rotated = await rotate_team_key_at_registry(
+            registry_http,
+            controller_sk,
+            domain="example.test",
+            name=TEAM_NAME,
+            expected=expected_team_did,
+            new=new_team_did,
         )
     assert rotated.status_code == 200, rotated.text
 
@@ -112,16 +94,20 @@ async def _connect(env, member):
             "agent_type": "agent",
         }
     ).encode()
-    headers = _signed_team_headers(agent_sk, agent_did, TEAM, certificate, body)
-    headers["Content-Type"] = "application/json"
-    return await env.client.post("/v1/connect", content=body, headers=headers)
+    auth = team_auth(agent_sk, agent_did, TEAM, certificate)
+    return await env.client.post(
+        "/v1/connect",
+        content=body,
+        auth=auth,
+        headers={"Content-Type": "application/json"},
+    )
 
 
 async def _roster(env, member):
     agent_sk, agent_did, certificate = member
     return await env.client.get(
         "/v1/agents",
-        headers=_signed_team_headers(agent_sk, agent_did, TEAM, certificate),
+        auth=team_auth(agent_sk, agent_did, TEAM, certificate),
     )
 
 
@@ -148,7 +134,7 @@ async def test_substituted_registry_team_key_does_not_admit_a_forged_member(pinn
     bob = env.actors["bob"]
     admitted = await env.client.get(
         "/v1/agents",
-        headers=_signed_team_headers(bob.sk, bob.did, TEAM, bob.certificate),
+        auth=team_auth(bob.sk, bob.did, TEAM, bob.certificate),
     )
     assert admitted.status_code == 200, admitted.text
 
@@ -202,7 +188,7 @@ async def test_rotation_signed_by_the_dns_controller_moves_the_pin(pinning):
     bob = env.actors["bob"]
     former = await env.client.get(
         "/v1/agents",
-        headers=_signed_team_headers(bob.sk, bob.did, TEAM, bob.certificate),
+        auth=team_auth(bob.sk, bob.did, TEAM, bob.certificate),
     )
     assert former.status_code == 401, former.text
 
@@ -348,7 +334,7 @@ async def test_an_embedding_app_without_a_resolver_still_authenticates(pinning):
     bob = env.actors["bob"]
     response = await env.client.get(
         "/v1/agents",
-        headers=_signed_team_headers(bob.sk, bob.did, TEAM, bob.certificate),
+        auth=team_auth(bob.sk, bob.did, TEAM, bob.certificate),
     )
     assert response.status_code == 200, response.text
 
@@ -431,9 +417,13 @@ async def _connect_to(env, team_id, team_sk, team_did, alias):
             "agent_type": "agent",
         }
     ).encode()
-    headers = _signed_team_headers(agent_sk, agent_did, team_id, certificate, body)
-    headers["Content-Type"] = "application/json"
-    return await env.client.post("/v1/connect", content=body, headers=headers)
+    auth = team_auth(agent_sk, agent_did, team_id, certificate)
+    return await env.client.post(
+        "/v1/connect",
+        content=body,
+        auth=auth,
+        headers={"Content-Type": "application/json"},
+    )
 
 
 @pytest.mark.asyncio

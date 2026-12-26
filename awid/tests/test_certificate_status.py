@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 
 from awid.did import did_from_public_key, generate_keypair
-from conftest import build_signed_headers as _sign
+from conftest import controller_auth
 from test_team_visibility_enforcement import (
     _assert_team_private,
     _create_team,
@@ -39,6 +39,7 @@ async def test_status_active_revoked_and_private_read_boundary(
         "team_did_key": did,
         "status": "active",
         "revoked_at": None,
+        "replaced_by": None,
     }
     if visibility == "private":
         for suffix in ("", "/certificates", "/revocations", "/members/alice"):
@@ -47,7 +48,13 @@ async def test_status_active_revoked_and_private_read_boundary(
     response = await client.get(path)
     assert response.status_code == 200, response.text
     body = response.json()
-    assert set(body) == {"team_id", "team_did_key", "status", "revoked_at"}
+    assert set(body) == {
+        "team_id",
+        "team_did_key",
+        "status",
+        "revoked_at",
+        "replaced_by",
+    }
     assert body["team_id"] == team["team_id"]
     assert body["team_did_key"] == did
     assert body["status"] == "revoked"
@@ -92,9 +99,8 @@ async def test_rotation_returns_current_key_even_for_active_old_certificate(
     response = await client.post(
         f"/v1/namespaces/{domain}/teams/ops/rotate",
         json={"expected_team_did_key": did, "new_team_did_key": new_did},
-        headers=_sign(
+        auth=controller_auth(
             ns_key,
-            ns_did,
             domain=domain,
             operation="rotate_team_key",
             name="ops",

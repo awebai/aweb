@@ -12,6 +12,20 @@ from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
 __all__ = ["privacy_app"]
 
 
+async def _seal(env, message_id):
+    """Store one mail as an end-to-end encrypted row."""
+    await env.db.execute(
+        """UPDATE {{tables.messages}} SET subject='', body='', content_mode='encrypted_v2',
+        message_version=2, encrypted_envelope='{"ciphertext":"opaque"}',
+        encrypted_ciphertext='opaque', encrypted_key_wraps='[]',
+        encrypted_ciphertext_hash='sha256:test', encrypted_ciphertext_size=6,
+        encrypted_key_wraps_hash='sha256:test', encrypted_inner_header_hash='sha256:test',
+        encrypted_suite='test', encrypted_signing_key_id='test', signed_envelope_hash='sha256:test'
+        WHERE message_id=$1""",
+        UUID(message_id),
+    )
+
+
 async def _conversation(env, count=507):
     sent = await _request(
         env,
@@ -324,16 +338,7 @@ async def test_pagination_keeps_encrypted_projection_and_public_dashboard_isolat
     env = privacy_app
     conversation, ascending = await _conversation(env, 2)
     encrypted_id = ascending[-1]
-    await env.db.execute(
-        """UPDATE {{tables.messages}} SET subject='', body='', content_mode='encrypted_v2',
-        message_version=2, encrypted_envelope='{"ciphertext":"opaque"}',
-        encrypted_ciphertext='opaque', encrypted_key_wraps='[]',
-        encrypted_ciphertext_hash='sha256:test', encrypted_ciphertext_size=6,
-        encrypted_key_wraps_hash='sha256:test', encrypted_inner_header_hash='sha256:test',
-        encrypted_suite='test', encrypted_signing_key_id='test', signed_envelope_hash='sha256:test'
-        WHERE message_id=$1""",
-        UUID(encrypted_id),
-    )
+    await _seal(env, encrypted_id)
     path = f"/v1/messages/conversations/{conversation}?order=desc&limit=1"
     for actor in ("alice", "bob"):
         response = await _request(env, actor, "GET", path)
@@ -346,6 +351,7 @@ async def test_pagination_keeps_encrypted_projection_and_public_dashboard_isolat
         cursor = page["next_cursor"]
         next_page = await _request(env, actor, "GET", path + "&cursor=" + cursor)
         assert next_page.json()["messages"][0]["content_mode"] == "legacy_plaintext_v1"
+        assert page["encrypted"] is True and next_page.json()["encrypted"] is True
     for headers in ({}, {"X-Dashboard-Token": _make_jwt([TEAM])}):
         response = await env.client.get(path + "&cursor=" + cursor, headers=headers)
         assert response.status_code == 401
@@ -364,6 +370,7 @@ async def test_pagination_keeps_encrypted_projection_and_public_dashboard_isolat
         "has_more": False,
         "next_cursor": None,
         "after_cursor": None,
+        "encrypted": False,
     }
 
 
@@ -397,3 +404,24 @@ async def test_direct_handler_old_arguments_keep_native_defaults(privacy_app):
     assert result.has_more is True
     assert result.next_cursor
     assert result.after_cursor
+
+
+@pytest.mark.asyncio
+async def test_encrypted_answers_for_every_mail_not_the_page(privacy_app):
+    # A reader decides whether to encrypt a continuation, or to send a live
+    # draft, from `encrypted`. It holds for the whole conversation: a page of
+    # the latest plaintext mails says true when an older mail is encrypted.
+    env = privacy_app
+    conversation, ascending = await _conversation(env)
+    path = f"/v1/messages/conversations/{conversation}"
+    plain = await _request(env, "bob", "GET", path + "?order=desc&limit=500")
+    assert plain.status_code == 200, plain.text
+    assert plain.json()["encrypted"] is False
+    assert plain.json()["has_more"] is True
+
+    await _seal(env, ascending[0])
+    for reader in ("alice", "bob"):
+        latest = await _request(env, reader, "GET", path + "?order=desc&limit=1")
+        assert latest.status_code == 200, latest.text
+        assert latest.json()["encrypted"] is True
+        assert latest.json()["messages"][0]["message_id"] == ascending[-1]

@@ -76,7 +76,7 @@ func (p *orgPlan) resolvePermanentAgent(ctx context.Context, resolver awid.TXTRe
 	}
 	// The parent link proves responsibility. Read the person's own current
 	// identity for the key that their team membership must bind.
-	person, err := resolveRegisteredPerson(ctx, resolver, owner, issuer, true)
+	person, err := resolveRegisteredPerson(ctx, resolver, owner, issuer, "", true)
 	if err != nil {
 		return orgPermanentIdentity{}, fmt.Errorf("verify the declared owner of %s: %w", agent.Address, err)
 	}

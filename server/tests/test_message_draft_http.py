@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+from request_signing import team_auth
 import pytest
 import pytest_asyncio
 
@@ -18,7 +19,6 @@ from aweb.message_draft import MAX_DRAFT_STEP_CHARS, MAX_DRAFT_TEXT_BYTES
 from test_coordination_state_http import request_as
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401  (fixture)
 from test_inbox_page_reads import _encrypted_mail
-from test_messages_http import _signed_team_headers
 
 
 @pytest_asyncio.fixture
@@ -56,7 +56,7 @@ async def _events(env, alias):
         "GET",
         "/v1/events/stream",
         params={"deadline": deadline.isoformat()},
-        headers=_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate),
+        auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
     ) as response:
         assert response.status_code == 200, await response.aread()
         frames = _frames(response.aiter_lines())
@@ -259,6 +259,12 @@ async def test_a_sent_mail_has_no_more_drafts(draft_app):
     assert sent["conversation_id"] == asked["conversation_id"]
     late = await _draft(env, sender="alice", seq=2, **payload)
     assert late.status_code == 409, late.text
+    # A program matches the code; the sentence is the one the released stream
+    # bridge matches, unchanged.
+    assert late.json()["detail"] == {
+        "code": "mail_already_sent",
+        "message": "This mail is sent: it has no more drafts",
+    }
 
 
 @pytest.mark.asyncio
@@ -449,10 +455,10 @@ async def test_a_thread_that_holds_an_encrypted_mail_has_no_drafts(draft_app):
                 text="server-readable",
             )
             assert response.status_code == 409, response.text
-            assert (
-                response.json()["detail"]
-                == "An encrypted conversation has no live drafts"
-            )
+            assert response.json()["detail"] == {
+                "code": "encrypted_conversation_no_drafts",
+                "message": "An encrypted conversation has no live drafts",
+            }
         # Nothing was forwarded to the other participant.
         with pytest.raises(TimeoutError):
             await bob_next("message_draft", timeout=0.5)

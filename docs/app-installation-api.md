@@ -128,6 +128,63 @@ Pending or uninstalled records confer no ordinary authority. Management views
 also expose the pinned declarations and the hook owner's authorization states;
 install authority never activates an owner-controlled hook.
 
+## Commands from the team's installation
+
+A member's client may show and dispatch an app's commands from its selected
+team's active installation, with no per-home `plugin install`. This changes
+which commands a home offers, not who may call what: a call is still the
+member's team-auth request, which the app authorizes under that installation
+and its grants. It holds only under these rules.
+
+1. **The team's pin is the manifest.** The client reads the installation
+   record above (`origin`, `digest`, `manifest_version`, `installation_id`)
+   through the team's server and fetches the pinned variant from that
+   `origin`. It does not select the highest version it supports, as
+   [variant discovery](app-manifest.md#variant-discovery) does for an
+   install: it takes the catalog variant whose `manifest_version` equals the
+   pin, requires that variant's catalog digest to equal the pin's `digest`,
+   and checks the bytes as discovery does (they hash to that digest, declare
+   that version and name the catalog's app id). With no catalog (404), the
+   legacy path is read only for a `manifest_version` 1 pin. If the pinned
+   variant is missing or any check fails, it offers nothing for that app and
+   says the installation changed. It never takes another variant, and never
+   uses a manifest the installation did not pin, newer or older.
+2. **Every manifest rule applies as at an install.** The size bounds, the
+   single-document parse, refused unknown fields, reserved names and
+   relative tool paths ([app-manifest.md](app-manifest.md#security-invariants))
+   all apply.
+3. **Manifest HTTP tools only.** Executable plugins never arrive this way.
+4. **The team's view governs.** Only an `active` installation offers
+   commands. A pending or uninstalled one offers none, and a re-pin or
+   replacement is followed at the next read. A home offers commands from its
+   selected team's installations only, and `--team` chooses another of its
+   teams for one command. One command therefore has one installation and one
+   signing team, that team's certificate, and the same `app_id` installed in
+   two of the home's teams is never ambiguous.
+5. **No installation, no commands.** A team with no installation record,
+   including a team with no coordination server, offers nothing this way.
+   A per-home install remains the path there.
+6. **Identity tools are not team authority.** A version 4 manifest's
+   `"identity"` tools may be offered beside the team's tools and are signed
+   identity-only ([Manifest version 4](app-manifest.md#manifest-version-4)).
+   Offering them because a team installed the app grants nothing.
+
+**Owner and holder commands.** The commands for an app's human roles
+(`app credential register`, `app human`, `app role designate|revoke`,
+`app credential replace`) take the app's manifest, and with it the human
+origin and session actions, from the same source: the team's active
+installation, read and checked as rule 1 requires. A person need not know which
+home installed the app to become a holder or an owner, and no home's manifest
+is read. A team with no active installation is told the app is not installed
+in it: what these commands sign and start names the installation. The owner still
+sees the act, the app and its origin before signing, and every check those
+commands make is unchanged.
+
+This rule changes no consent. Minting a grant that carries app tools still
+needs the explicit per-resident approval of the current installation, as
+[CLI upgrade and replacement approval](#cli-upgrade-and-replacement-approval)
+requires. Offering a command is not approving it for a grant.
+
 ## Pending verification
 
 Existing rows migrate to `pending_origin_verification`, preserving pins,

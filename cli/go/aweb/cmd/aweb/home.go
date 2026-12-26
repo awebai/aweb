@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
@@ -42,14 +43,15 @@ func notSignedInText(err error, msg string) string {
 // noAgentHere is what it says to a person signed in on this machine, in a
 // directory with no agent: the next steps after signing in
 // (docs/native-aweb-install.md, sections 4 to 6). An own-domain founder
-// has an organization already; an email sign-in may not, and org create
-// makes a hosted one.
+// has an organization already; an email sign-in may have none, or one made
+// on the site or on another computer, which status lists; org create makes a
+// hosted one, or gives one the person has its directory here.
 func noAgentHere(selection personlocal.Selection) string {
-	const agent = "in your organization's directory, add this machine once with: aweb machine add, and start an agent with: aweb spawn aweb-agent"
+	agent := "in your organization's directory, add this machine once with: aweb machine add, and start an agent with: " + foundercli.FirstAgentCommand()
 	if selection.Kind == "founder" {
 		return "there is no agent in this directory; you are signed in, so next, " + agent
 	}
-	return "there is no agent in this directory; you are signed in, so next, if you have no organization yet, make one with: aweb org create <name>; then, " + agent
+	return "there is no agent in this directory; you are signed in, so next, see your organizations with: aweb status; make one, or give one you already have a directory, with: aweb org create <name>; then, " + agent
 }
 
 // noIdentity is a command's refusal of a home that holds no identity. When

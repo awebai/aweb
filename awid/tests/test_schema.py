@@ -141,6 +141,6 @@ async def test_the_retired_team_lock_is_absent_and_custody_tables_remain(
 
     assert not await exists("team_protection")
     assert not await exists("protected_effect_receipts")
-    # The separate, released attestation feature is not the lock.
+    # The attestation records are gone too (migration 005).
     for table in ("team_custodians", "member_custody", "member_person"):
-        assert await exists(table), table
+        assert not await exists(table), table

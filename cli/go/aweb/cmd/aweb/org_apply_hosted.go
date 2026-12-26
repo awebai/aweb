@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
@@ -31,8 +30,6 @@ var hostedApplyRefusals = map[string]string{
 	"team_not_registered":     "aweb-org.yaml names a team that the service does not hold. Create it with aweb id team create --name NAME",
 	"admins_admit_moved":      "the operation admins.admit cannot move to another team yet",
 }
-
-var serviceCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
 // applyHostedOrg asks the service that holds the organisation's key to apply
 // plan's record, as the person's member of the admin team. It is applied
@@ -168,7 +165,7 @@ func hostedApplyAnswer(domain, instruction string, status int, answer []byte) (s
 		}
 		return want == "applied", named, nil
 	}
-	if !serviceCode.MatchString(said.Code) || (said.Reason != "" && !serviceCode.MatchString(said.Reason)) {
+	if !serviceCodePattern.MatchString(said.Code) || (said.Reason != "" && !serviceCodePattern.MatchString(said.Reason)) {
 		return false, "", unknown
 	}
 	why, ok := hostedApplyRefusals[said.Code]

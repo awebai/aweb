@@ -277,9 +277,6 @@ func TestOrgPermanentAgentAppliesTheDefinitionOnly(t *testing.T) {
 	if out, said, err := applyCommand(); err != nil || said != "" || !strings.Contains(out, nothingToApply) {
 		t.Fatalf("unchanged reapply: %q %q, %v", out, said, err)
 	}
-	if out, said, err := applyCommand("--membership-evidence", "-"); err != nil || !strings.Contains(out, nothingToApply) || !strings.Contains(said, "--membership-evidence is no longer needed") {
-		t.Fatalf("reapply with the released handback flag: %q %q, %v", out, said, err)
-	}
 	assertUnchanged(t, readback.current)
 
 	// Removing the owner from the team is refused while they own the

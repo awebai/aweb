@@ -52,17 +52,12 @@ func (status VerificationStatus) Trusted() bool {
 	return status == Verified || status == VerifiedLegacy || status == VerifiedCustodial
 }
 
-// WithholdsMessageContent reports whether an autonomous notice may include the
-// durable message's subject and body. Explicit CLI reads keep the original.
-func (status VerificationStatus) WithholdsMessageContent() bool {
-	return status == Failed || status == IdentityMismatch
-}
-
+// SignedPayloadConversationStatus is what a verified signed payload says of
+// the conversation its message is read in: Verified when it names that
+// conversation, or when neither names one; VerifiedLegacy when the payload
+// names none; Failed when it names another.
 func SignedPayloadConversationStatus(signedPayload, conversationID string) VerificationStatus {
 	conversationID = strings.TrimSpace(conversationID)
-	if conversationID == "" {
-		return Verified
-	}
 	var payload struct {
 		ConversationID string `json:"conversation_id"`
 	}
@@ -124,6 +119,8 @@ type MessageEnvelope struct {
 	ThreadAct *ThreadAct `json:"-"`
 	// ThreadLine is signed as thread_line, under the same rule.
 	ThreadLine *ThreadLine `json:"-"`
+	// ThreadReaders is signed as thread_readers, under the same rule.
+	ThreadReaders *ThreadReaders `json:"-"`
 
 	RequireRecipientBinding       bool `json:"-"`
 	AllowStoredRouteGlobalBinding bool `json:"-"`
@@ -162,9 +159,6 @@ func SignMessage(key ed25519.PrivateKey, env *MessageEnvelope) (string, error) {
 // HTML escaping disabled. Python writes them as UTF-8, so this function does
 // too (rawLineSeparators). Other unicode is tested by
 // TestCanonicalJSONValuePreservesUnicode.
-//
-// This matches the shared onboardingDIDKeySignPayload helper used by the
-// onboarding signing family (cli-signup, claim-human).
 //
 // Struct fields are written in declaration order, so callers pass maps.
 func CanonicalJSONValue(v any) (string, error) { return canonicaljson.Marshal(v) }
@@ -499,6 +493,11 @@ func CanonicalJSON(env *MessageEnvelope) string {
 	if env.ThreadLine != nil {
 		if line, ok := env.ThreadLine.fields(); ok {
 			fields["thread_line"] = line
+		}
+	}
+	if env.ThreadReaders != nil {
+		if readers, ok := env.ThreadReaders.fields(); ok {
+			fields["thread_readers"] = readers
 		}
 	}
 	return canonicaljson.Object(fields)

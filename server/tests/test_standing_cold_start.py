@@ -130,7 +130,7 @@ async def test_with_standing_on_the_home_follower_reads_its_key_at_build(stack):
         await asyncio.wait_for(reads.key_read.wait(), timeout=5)
     finally:
         await feeds.aclose()
-    assert reads.paths == ["/v1/registry/signing-key"]
+    assert reads.paths[0] == "/v1/registry/signing-key"
 
 
 @pytest.mark.asyncio

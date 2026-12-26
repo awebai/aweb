@@ -2,12 +2,14 @@
 
 from team_facts_fixtures import LegacyTeamFacts
 
+import base64
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import asyncpg
+from request_signing import identity_auth, team_auth
 import pytest
 
 from aweb.federation.errors import LocalRecipientNotFoundError
@@ -22,6 +24,8 @@ from awid.registry import Address, Namespace
 from awid.signing import sign_message
 from aweb.internal_auth import build_internal_auth_header_value
 from aweb.messaging.address_auth import unreachable_address_refusal
+from aweb.messaging.mail_fields import mail_fields
+from aweb.messaging.mail_route import named_recipient
 from aweb.messaging.mail_send import _validate_signed_mail_payload
 from aweb.mcp.server import create_mcp_app
 from aweb.mcp.signing import HostedMessageSigningResult, canonical_signed_payload
@@ -30,8 +34,6 @@ from test_messages_http import (
     _insert_agent,
     _insert_team,
     _make_keypair,
-    _signed_identity_headers,
-    _signed_team_headers,
 )
 
 REGISTRY_ORIGIN = "https://registry.test"
@@ -113,7 +115,9 @@ async def mail_server(shared_test_pool, monkeypatch):
             human_actor.did_key,
             human_actor.agent_id,
         )
-        custody = SimpleNamespace(payloads=[], wrong_conversation=False)
+        custody = SimpleNamespace(
+            payloads=[], wrong_conversation=False, sender_address="acme.com/pilot"
+        )
 
         async def signer(**kwargs):
             payload = dict(kwargs["payload"])
@@ -137,7 +141,7 @@ async def mail_server(shared_test_pool, monkeypatch):
                 sender_stable_id=pilot_actor.stable_id,
                 recipient_did=recipient["did_key"],
                 recipient_stable_id=recipient["did_aw"],
-                sender_address=payload["from"],
+                sender_address=custody.sender_address,
                 recipient_address=recipient.get("address") or "",
                 message_id=payload["message_id"],
                 conversation_id=payload["conversation_id"],
@@ -169,13 +173,8 @@ async def mail_server(shared_test_pool, monkeypatch):
                 response = await client.post(
                     "/v1/messages",
                     content=data,
-                    headers={
-                        "Content-Type": "application/json",
-                        "X-Team-ID": team,
-                        **_signed_identity_headers(
-                            human_key, human_did, human_actor.stable_id, data
-                        ),
-                    },
+                    auth=identity_auth(human_key, human_did, human_actor.stable_id),
+                    headers={"Content-Type": "application/json", "X-Team-ID": team},
                 )
                 assert response.status_code == 200, response.text
                 return response.json()
@@ -330,16 +329,10 @@ async def test_mcp_new_conversation_does_not_bypass_recipient_policy(mail_server
     changed = await server.client.patch(
         "/v1/agents/me/inbound-mode",
         content=raw,
-        headers={
-            **_signed_team_headers(
-                server.human_key,
-                server.human_did,
-                other.team_id,
-                other.certificate,
-                raw,
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(
+            server.human_key, server.human_did, other.team_id, other.certificate
+        ),
+        headers={"Content-Type": "application/json"},
     )
     assert changed.status_code == 200, changed.text
     result = await server.mcp_mail(to=server.human_stable, plaintext=True)
@@ -414,15 +407,17 @@ async def test_mcp_lookup_preserves_its_existing_selector_validation(mail_server
 async def test_http_selected_team_human_alias_and_discovery(mail_server):
     server = mail_server
     raw = json.dumps({"to_alias": "human", "body": "first contact"}).encode()
-    headers = {
-        "Content-Type": "application/json",
-        **_signed_identity_headers(server.pilot_key, server.pilot_did, "", raw),
-    }
-    sent = await server.client.post("/v1/messages", content=raw, headers=headers)
+    auth = identity_auth(server.pilot_key, server.pilot_did, "")
+    sent = await server.client.post(
+        "/v1/messages",
+        content=raw,
+        auth=auth,
+        headers={"Content-Type": "application/json"},
+    )
     assert sent.status_code == 200, sent.text
     found = await server.client.get(
         "/v1/messaging/participants/human",
-        headers=_signed_identity_headers(server.pilot_key, server.pilot_did, "", b""),
+        auth=identity_auth(server.pilot_key, server.pilot_did, ""),
     )
     assert found.status_code == 200, found.text
     assert found.json()["did_aw"] == server.human_stable
@@ -454,10 +449,8 @@ async def test_human_alias_refusal_has_no_message_or_mutation(mail_server, failu
     response = await server.client.post(
         "/v1/messages",
         content=raw,
-        headers={
-            "Content-Type": "application/json",
-            **_signed_identity_headers(server.pilot_key, server.pilot_did, "", raw),
-        },
+        auth=identity_auth(server.pilot_key, server.pilot_did, ""),
+        headers={"Content-Type": "application/json"},
     )
     assert response.status_code in (404, 422), response.text
     assert (await server.db.fetch_one("SELECT count(*) AS n FROM {{tables.messages}}"))[
@@ -506,7 +499,7 @@ async def test_mcp_lists_threads_from_the_participant_http_index_without_ack(
     response = await server.client.get(
         "/v1/conversations",
         params={"conversation_type": "mail", "participant_did": server.human_stable},
-        headers=_signed_identity_headers(server.pilot_key, server.pilot_did, "", b""),
+        auth=identity_auth(server.pilot_key, server.pilot_did, ""),
     )
     assert response.status_code == 200, response.text
     over_http = response.json()
@@ -516,6 +509,24 @@ async def test_mcp_lists_threads_from_the_participant_http_index_without_ack(
         [] if plaintext else None
     ]
     assert [item.pop("thread_lines") for item in over_http["conversations"]] == [[]]
+    # Nor does the tool send in a team that its caller names.
+    assert [item.pop("team_id") for item in over_http["conversations"]] == [
+        "ops:acme.com"
+    ]
+    # The tool also says whose the words it shows are.
+    said = {
+        name: item.pop(name)
+        for name in (
+            "verification_status",
+            "sender_membership",
+            "sender_notice",
+            "content_withheld",
+            "title_verification_status",
+            "title_sender_notice",
+        )
+    }
+    assert said["verification_status"] == "verified", said
+    assert said["title_verification_status"] == "verified", said
     assert listed == over_http
     assert before == await server.db.fetch_all(
         "SELECT message_id,read_at FROM {{tables.messages}} ORDER BY message_id"
@@ -625,12 +636,8 @@ async def test_a_failed_message_insert_leaves_no_conversation_through_either_ada
             response = await server.client.post(
                 "/v1/messages",
                 content=raw,
-                headers={
-                    "Content-Type": "application/json",
-                    **_signed_identity_headers(
-                        server.human_key, server.human_did, "", raw
-                    ),
-                },
+                auth=identity_auth(server.human_key, server.human_did, ""),
+                headers={"Content-Type": "application/json"},
             )
         except (QueryError, asyncpg.PostgresError):
             response = None
@@ -691,12 +698,8 @@ async def _publish_hosted_key(
     response = await server.client.put(
         "/v1/agents/me/encryption-key",
         content=raw,
-        headers={
-            **_signed_team_headers(
-                signing_key, did_key, actor.team_id, actor.certificate, raw
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(signing_key, did_key, actor.team_id, actor.certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert response.status_code == 200, response.text
 
@@ -743,6 +746,37 @@ async def test_mcp_encrypted_mail_to_a_hosted_recipient_needs_the_senders_hosted
             "reason": "recipient_custodial_no_e2ee",
         }
         assert await _mail_state(server) == (0, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["send_mail", "send_chat"])
+async def test_mcp_does_not_reach_a_removed_member_by_name(mail_server, tool):
+    from messaging_actor_support import admit_messaging_actor
+
+    server = mail_server
+    dev = await admit_messaging_actor(
+        server.fixture, alias="dev-1", team_id="ops:acme.com"
+    )
+    certificate = json.loads(base64.b64decode(dev.certificate))
+    await server.registry.revoke_team_certificate(
+        "acme.com",
+        "ops",
+        team_controller_signing_key=server.fixture.team_sk,
+        certificate_id=certificate["certificate_id"],
+    )
+    before = await _mail_state(server)
+    refused = (
+        await server.mcp_mail(to="dev-1", plaintext=True)
+        if tool == "send_mail"
+        else await server.mcp_call(
+            "send_chat", to="dev-1", message="hello", plaintext=True
+        )
+    )
+    assert refused == {
+        "error": "dev-1 is not a current member of ops:acme.com. Nothing was sent.",
+        "reason": "recipient_identity_not_found",
+    }
+    assert await _mail_state(server) == before
 
 
 @pytest.mark.asyncio
@@ -885,23 +919,13 @@ SIGNED_SELECTORS = [
 def test_the_fields_mcp_signs_for_a_first_mail_satisfy_the_send_validation(
     named, field, recipient, priority
 ):
-    from aweb.mcp.auth import AuthContext
-    from aweb.mcp.tools.mail import _signed_mail_fields, _signed_recipient
-
     sender_key, _, sender_did = _make_keypair()
-    auth = AuthContext(
-        team_id="ops:acme.com",
-        agent_id=str(uuid4()),
-        alias="pilot",
-        did_key=sender_did,
-        did_aw="did:aw:pilot",
-        address="acme.com/pilot",
-    )
     message_id, conversation_id = str(uuid4()), str(uuid4())
-    fields = _signed_mail_fields(
-        auth,
-        signed_from="pilot",
-        to=_signed_recipient(named, recipient["alias"]),
+    fields = mail_fields(
+        sender="pilot",
+        sender_did_key=sender_did,
+        sender_did_aw="did:aw:pilot",
+        to=named_recipient(named, recipient["alias"]),
         to_did=recipient["did_key"],
         to_stable_id=recipient["did_aw"] or "",
         subject="status",
@@ -933,23 +957,13 @@ def test_the_fields_mcp_signs_for_a_first_mail_satisfy_the_send_validation(
 
 
 def test_the_fields_mcp_signs_for_a_reply_satisfy_the_send_validation():
-    from aweb.mcp.auth import AuthContext
-    from aweb.mcp.tools.mail import _signed_mail_fields
-
     sender_key, _, sender_did = _make_keypair()
-    auth = AuthContext(
-        team_id="ops:acme.com",
-        agent_id=str(uuid4()),
-        alias="pilot",
-        did_key=sender_did,
-        did_aw="did:aw:pilot",
-        address="acme.com/pilot",
-    )
     message_id, conversation_id = str(uuid4()), str(uuid4())
     # A reply to a local participant names its stable identity and no current key.
-    fields = _signed_mail_fields(
-        auth,
-        signed_from="pilot",
+    fields = mail_fields(
+        sender="pilot",
+        sender_did_key=sender_did,
+        sender_did_aw="did:aw:pilot",
         to="",
         to_did="",
         to_stable_id="did:aw:bob",
@@ -1132,6 +1146,7 @@ def test_an_envelope_for_a_key_this_server_does_not_record_is_refused_as_a_chang
     from aweb.identity_auth_deps import MessagingAuth
     from aweb.mcp.tools.refusals import send_refusal
     from aweb.messaging.mail_send import _validate_encrypted_payload
+    from aweb.messaging.recipient import Recipient
     from aweb.messaging.refusals import DeliveryRefusal
     from aweb.routes.messages import SendMessageRequest
 
@@ -1163,11 +1178,13 @@ def test_an_envelope_for_a_key_this_server_does_not_record_is_refused_as_a_chang
                 did_key=pilot_did, did_aw="did:aw:pilot", address="acme.com/pilot"
             ),
             sender_did="did:aw:pilot",
-            recipient={
-                "did_key": recorded_did,
-                "did_aw": "did:aw:bob",
-                "address": "acme.com/bob",
-            },
+            recipient=Recipient.from_local_projection(
+                {
+                    "did_key": recorded_did,
+                    "did_aw": "did:aw:bob",
+                    "address": "acme.com/bob",
+                }
+            ),
             recipient_did="did:aw:bob",
         )
 

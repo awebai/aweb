@@ -16,6 +16,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/personmembership"
@@ -59,7 +60,7 @@ func bindPersonExportSelection(p *personSelection) (*exportedPerson, error) {
 // selectedExport makes p the retained selected person and answers them, with
 // the certificate of domain/team their record on this machine holds when
 // certificateID names none.
-func selectedExport(p *personSelection, domain, team, certificateID string) (string, *exportedPerson, error) {
+func selectedExport(ctx context.Context, p *personSelection, domain, team, certificateID string) (string, *exportedPerson, error) {
 	selection, err := personlocal.Selected()
 	if err != nil {
 		return "", nil, err
@@ -81,13 +82,19 @@ func selectedExport(p *personSelection, domain, team, certificateID string) (str
 		}
 	}
 	// A hosted service holds the keys of the teams of the organisations it
-	// made, each one label under the domain it issues IDs under.
-	if label, hosted := strings.CutSuffix(domain, "."+awconfig.NormalizeDomain(selection.Domain)); selection.Kind == "hosted" && hosted && label != "" && !strings.Contains(label, ".") {
-		person.HostedTeam = true
-	}
+	// made.
+	person.HostedTeam = founderauth.MadeAtService(selection, domain)
 	// A missing team or namespace is executeTeamExportCert's to refuse.
 	if strings.TrimSpace(certificateID) != "" || team == "" || domain == "" {
 		return certificateID, person, nil
+	}
+	// A person whose key the service holds has no record here: the service
+	// gives their certificate (heldTeamExport).
+	if held, _, err := heldSignIn(ctx, selection.ID, selection.Domain, nil); err != nil {
+		return "", nil, err
+	} else if held != nil {
+		held.Close()
+		return "", person, nil
 	}
 	selected, err := loadHumanParent(awconfig.NormalizeDomain(selection.Domain), selection.ID)
 	if err != nil {
@@ -114,10 +121,17 @@ func formatTeamExportCert(v any) string {
 // executeTeamExportCert is `fetch-cert --human DID --human-domain D --export
 // FILE`: the self-held person's member read of their own certificate
 // certificateID of domain/team (fetchPersonCertificate), written to path as
-// the membership artifact, with nothing installed and no home written. It is
+// the membership artifact, with nothing installed and no home written. A
+// person whose key their service holds is given it there (heldTeamExport). It is
 // runHumanFetchCert's read (cmd/aw/human_participation.go:338-404) without
 // its install. The file is created exclusively, by write.
 func executeTeamExportCert(ctx context.Context, p *personSelection, domain, team, certificateID, registry, path string, resolver awid.TXTResolver, write func(string, []byte) error) (teamExportCertOutput, error) {
+	if held, selection, err := heldSignIn(ctx, p.ID, p.Domain, resolver); err != nil {
+		return teamExportCertOutput{}, err
+	} else if held != nil {
+		defer held.Close()
+		return heldTeamExport(ctx, held, selection, domain, team, certificateID, registry, path, resolver, write)
+	}
 	request, err := checkMembershipRequest(domain, team, certificateID, registry)
 	if err != nil {
 		return teamExportCertOutput{}, err
@@ -173,19 +187,28 @@ type membershipRequest struct {
 }
 
 func checkMembershipRequest(domain, team, certificateID, registry string) (membershipRequest, error) {
+	request, err := membershipTarget(domain, team, registry)
+	if err != nil {
+		return membershipRequest{}, err
+	}
+	if request.certificateID = strings.TrimSpace(certificateID); request.certificateID == "" {
+		return membershipRequest{}, usage("--cert-id is required")
+	}
+	return request, nil
+}
+
+// membershipTarget is the team a read of a membership names, and the
+// registry given for it, canonical. It names no certificate.
+func membershipTarget(domain, team, registry string) (membershipRequest, error) {
 	team = strings.ToLower(strings.TrimSpace(team))
 	domain = awconfig.NormalizeDomain(domain)
-	certificateID = strings.TrimSpace(certificateID)
 	if team == "" {
 		return membershipRequest{}, usage("--team is required")
 	}
 	if domain == "" {
 		return membershipRequest{}, usage("--namespace is required")
 	}
-	if certificateID == "" {
-		return membershipRequest{}, usage("--cert-id is required")
-	}
-	request := membershipRequest{domain: domain, team: team, teamID: awid.BuildTeamID(domain, team), certificateID: certificateID}
+	request := membershipRequest{domain: domain, team: team, teamID: awid.BuildTeamID(domain, team)}
 	if registry = strings.TrimSpace(registry); registry != "" {
 		canonical, err := awid.CanonicalRegistryServerOrigin(registry)
 		if err != nil {
@@ -194,6 +217,28 @@ func checkMembershipRequest(domain, team, certificateID, registry string) (membe
 		request.registry = canonical
 	}
 	return request, nil
+}
+
+// teamRegistryFor is the registry of domain's teams for a reader who has no
+// installed membership that pins it: the one the domain's _awid record
+// names, read from the given registry, or from the reader's own when none
+// is given. A given registry the domain does not name is refused.
+func teamRegistryFor(ctx context.Context, resolver awid.TXTResolver, domain, given, own string) (string, error) {
+	from := given
+	if from == "" {
+		from = own
+	}
+	pin, err := registrysel.DomainRegistry(ctx, resolver, domain, from)
+	if err != nil {
+		return "", err
+	}
+	if given != "" && !awid.SameRegistryOrigin(given, pin) {
+		return "", fmt.Errorf("%s names the registry %s, not the given %s", awid.AWIDTXTName(domain), pin, given)
+	}
+	if _, err := registrysel.CheckPin(ctx, resolver, domain, pin); err != nil {
+		return "", err
+	}
+	return pin, nil
 }
 
 // personCertificate is a person's member read of their own certificate: the
@@ -243,18 +288,8 @@ func fetchPersonCertificate(ctx context.Context, p *personSelection, request mem
 	if _, err := registrysel.CheckPin(ctx, resolver, personDomain, pin); err != nil {
 		return nil, err
 	}
-	given := request.registry
-	if given == "" {
-		given = pin
-	}
-	teamRegistry, err := registrysel.DomainRegistry(ctx, resolver, request.domain, given)
+	teamRegistry, err := teamRegistryFor(ctx, resolver, request.domain, request.registry, pin)
 	if err != nil {
-		return nil, err
-	}
-	if request.registry != "" && !awid.SameRegistryOrigin(request.registry, teamRegistry) {
-		return nil, fmt.Errorf("%s names the registry %s, not the given %s", awid.AWIDTXTName(request.domain), teamRegistry, request.registry)
-	}
-	if _, err := registrysel.CheckPin(ctx, resolver, request.domain, teamRegistry); err != nil {
 		return nil, err
 	}
 	registry, err := registrysel.Client(resolver, teamRegistry)
@@ -293,13 +328,21 @@ func checkPersonCurrent(ctx context.Context, resolver awid.TXTResolver, personDo
 	subject := awid.IDChainSubject{ID: record.StableID, DIDKey: record.DIDKey}
 	verdict := awid.VerifyIDChain(selected.chain, subject, status.IDChainEvidence(ctx, selected.chain, subject, personDomain), personDomain)
 	if verdict.IdentityValid == nil || !*verdict.IdentityValid {
-		return fmt.Errorf("human %s is not current at %s: %s", record.StableID, pin, verdict.Reason)
+		err := fmt.Errorf("human %s is not current at %s: %s", record.StableID, pin, verdict.Reason)
+		if verdict.IdentityValid != nil {
+			return &personNotCurrent{err}
+		}
+		return err
 	}
 	if verdict.Kind == nil || *verdict.Kind != "human" {
 		return fmt.Errorf("human %s's chain is not a human's", record.StableID)
 	}
 	return nil
 }
+
+// personNotCurrent is the registry's answer that a person is not current,
+// apart from a registry that could not say.
+type personNotCurrent struct{ error }
 
 // checkPersonCertificate requires cert to name the person, at the record's
 // key, globally, in teamID.

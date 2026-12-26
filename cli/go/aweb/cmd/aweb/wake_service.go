@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,7 +64,7 @@ func newWakeServiceCommand() *cobra.Command {
 					case status.PID == 0:
 						return fmt.Sprintf("The wake service is installed (%s) and not running.\n", status.Path)
 					default:
-						return fmt.Sprintf("The wake service is running (pid %d, %s).\n", status.PID, status.Path) + keyHolderLines(status.Broker.KeyHolder)
+						return fmt.Sprintf("The wake service is running (pid %d, %s).\n", status.PID, status.Path) + keyHolderLines(status.Broker.KeyHolder) + machineActsLines(status.Broker.MachineActs) + agentStatesLines(status.Broker.AgentStates)
 					}
 				})
 			},
@@ -199,10 +201,14 @@ func bareWakeService() (wakeservice.Service, error) {
 	if current, err := user.Current(); err == nil {
 		name = current.Username
 	}
+	// The harnesses a machine signs in for its owner, whose own commands
+	// the service must find.
+	harnesses := slices.Sorted(maps.Keys(harnessSignIns))
 	return wakeservice.Service{
-		Host:    wakeservice.Host{GOOS: runtime.GOOS, UID: os.Getuid(), User: name, Home: home, Systemd: wakeservice.SystemdRuns},
-		Version: version,
-		Commit:  commit,
+		Host:      wakeservice.Host{GOOS: runtime.GOOS, UID: os.Getuid(), User: name, Home: home, Systemd: wakeservice.SystemdRuns},
+		Version:   version,
+		Commit:    commit,
+		Harnesses: harnesses,
 		CustodyDrainRecorded: func(context.Context) (bool, error) {
 			if os.Getenv(standingwake.EnvVar) != "" {
 				return false, nil
@@ -238,7 +244,7 @@ func bareWakeService() (wakeservice.Service, error) {
 				// A broker that does not answer is not running.
 				return wakeservice.Daemon{}, err
 			}
-			return wakeservice.Daemon{Running: status.DaemonRunning, PID: status.DaemonPID, Version: status.DaemonVersion, Commit: status.DaemonCommit, KeyHolder: status.KeyHolder}, nil
+			return wakeservice.Daemon{Running: status.DaemonRunning, PID: status.DaemonPID, Version: status.DaemonVersion, Commit: status.DaemonCommit, KeyHolder: status.KeyHolder, MachineActs: status.MachineActs, AgentStates: status.AgentStates}, nil
 		},
 	}, nil
 }

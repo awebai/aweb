@@ -25,9 +25,11 @@ import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
 from pgdbm import AsyncDatabaseManager, DatabaseConfig  # noqa: E402
 
-from awid.db_config import build_database_config  # noqa: E402
 from aweb.connection_scope import DatabaseManager  # noqa: E402
 from aweb.migrations import apply_native_migrations  # noqa: E402
+from awid.did import did_from_public_key, generate_keypair  # noqa: E402
+from awid_service.testing_dns import Zone, served  # noqa: E402
+from awid_service.testing_templates import fresh_test_database_pool  # noqa: E402
 from tests.connection_held_guard import ConnectionHeldGuard, install  # noqa: E402
 
 # aweb-aegq.2.9: no product code waits on the network while it holds a
@@ -39,6 +41,21 @@ pytest_plugins = (
     "pgdbm.fixtures.conftest",
     "tests.real_stack",
 )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def no_domain_has_a_record():
+    """Look-ups are real, and a domain that a test does not name has no record:
+    its registry is the client's own. No test asks the internet."""
+    with served(Zone(did_from_public_key(generate_keypair()[1]))):
+        yield
+
+
+@pytest.fixture
+def zone():
+    """The domains' records of one test (awid_service.testing_dns)."""
+    with served(Zone(did_from_public_key(generate_keypair()[1]))) as records:
+        yield records
 
 
 @pytest.fixture(scope="session")
@@ -80,26 +97,13 @@ class SharedTestDatabase:
 
 
 @pytest_asyncio.fixture
-async def shared_test_database(test_db_factory):
-    db_manager = await test_db_factory.create_db(suffix="aweb_server")
-    # Pre-provision pgcrypto in public at the point the fresh database is
-    # materialized (pgdbm creates test databases from template0, so no
-    # template can carry it): migration 001's unqualified CREATE EXTENSION
-    # then no-ops instead of resolving into the pinned pg_catalog and
-    # colliding with the built-in gen_random_uuid.
-    await db_manager.execute(
-        "CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public"
-    )
-    config = build_database_config(
-        connection_string=db_manager.config.get_dsn(),
-        min_connections=2,
-        max_connections=5,
-    )
-    pool = await AsyncDatabaseManager.create_shared_pool(config)
-    try:
-        yield SharedTestDatabase(config=db_manager.config, pool=pool)
-    finally:
-        await pool.close()
+async def shared_test_database():
+    async with fresh_test_database_pool("aweb_server") as (config, pool):
+        # Pre-provision pgcrypto in public. On a fresh template0 database,
+        # migration 001's unqualified CREATE EXTENSION would otherwise use
+        # the pinned pg_catalog and collide with the built-in gen_random_uuid.
+        await pool.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public")
+        yield SharedTestDatabase(config=config, pool=pool)
 
 
 @pytest_asyncio.fixture
@@ -160,6 +164,13 @@ async def aweb_cloud_db(shared_test_pool):
     await apply_native_migrations(aweb_db)
 
     yield DatabaseManagers(aweb_db)
+
+
+@pytest.fixture(autouse=True)
+def _registry_public_origins(monkeypatch):
+    """The origin an in-process registry is reached at, set as a deployment
+    sets it; a test that serves one elsewhere sets its own."""
+    monkeypatch.setenv("AWID_PUBLIC_ORIGINS", "http://registry.test")
 
 
 @pytest.fixture(autouse=True)

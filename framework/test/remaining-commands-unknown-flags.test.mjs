@@ -124,7 +124,9 @@ test("the commands that answer in their own words keep them, and nothing changes
     "instance suggest-name takes no --server: it runs this machine's harness, for a spawn that may land on another; the host it lands on makes the name unique (or names an unnamed --suggest-name spawn itself)");
   assertUnknown(d.refusal(["instance", "suggest-name", "--soul", "dev", "--taks", "t", "--json"]), "instance suggest-name", "--taks", "suggest-name");
   assertUnknown(d.refusal(["session", "resume", "--plna", "--json"]), "session resume", "--plna", "session resume");
-  assert.deepEqual(d.refusal(["session", "resume", "--server", "build", "--json"]), { code: "E_BAD_ARGS", message: "session resume and session start --resume act on this machine's instances only; a server runs oats session resume itself", details: { flag: "--server" } });
+  const localOnly = "session resume, and session start with --resume or --continue, act on this machine's instances only; a server runs oats session resume itself";
+  assert.deepEqual(d.refusal(["session", "resume", "--server", "build", "--json"]), { code: "E_BAD_ARGS", message: localOnly, details: { flag: "--server" } });
+  for (const own of ["--resume", "--continue"]) assert.equal(d.refusal(["session", "start", "--server", "build", "--instance", "x", own, "--json"]).message, localOnly, own);
   for (const sub of [["input"], ["receive"], ["upload"], ["attach"], ["start"], ["restart"], ["resume"]]) {
     assert.deepEqual(d.refusal(["session", ...sub, "--native-record", "x", "--json"]), { code: "E_BAD_ARGS", message: "--native-record outcome inspection is gone (the captured/portable path was removed in 0.26)", details: { flag: "--native-record" } }, sub[0]);
   }

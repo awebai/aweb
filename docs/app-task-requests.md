@@ -93,8 +93,7 @@ signature     = Ed25519(member signing key, signing bytes)
 ```
 
 The prefix ends in one literal newline byte. The signature is base64url
-without padding, with exactly one accepted encoding, as in
-[principal-attestation.md](principal-attestation.md) "Signed bytes". The
+without padding, with exactly one accepted encoding. The
 prefix differs from every other signed artifact, so a task authorization never
 verifies as a team-auth payload, an attestation or another record.
 

@@ -1,4 +1,5 @@
 export { APIClient, APIError, signIdentityGrantHeaders, signRequestHeaders, type APIClientAuth, type MemberStandingSource } from "./api/client.js";
+export { nameRequests } from "./api/user_agent.js";
 export { startPresenceHeartbeat, PRESENCE_HEARTBEAT_INTERVAL_MS } from "./presence.js";
 export { ReceiveStreamReceipt, type ReceiveReceiptOptions } from "./receive.js";
 export { streamAgentEvents, parseAgentEvent, formatEventStreamState, localClockTime, streamErrorCause, type AgentEvent, type AgentEventType, type EventStreamOptions, type EventStreamState } from "./api/events.js";
@@ -96,13 +97,15 @@ export {
   type ChannelCredentialReloadOptions,
   type ChannelLoopOptions,
   type ChannelTraceEntry,
+  type MailEventNotice,
   type RegistryIdentityConfig,
   type SelfIdentity,
 } from "./channel.js";
 
 export { IdStatusClient } from "./identity/id_status.js";
 export { readReceivedIdChain, type ReceivedIdChain } from "./identity/received_id_chain.js";
-export { parseStdioLine, stdioAwakening, streamStateLine, type StdioLine, type StreamStateLine } from "./stdio_wire.js";
+export { hearing, type Hearing } from "./hearing.js";
+export { mailEventLine, parseStdioLine, stdioAwakening, streamStateLine, type MailEventLine, type StdioLine, type StreamStateLine } from "./stdio_wire.js";
 export { AW_CLI, channelInstructions, externalDeliveryInstructions, type ChannelCLI } from "./channel_instructions.js";
 export { handleClaudeStreamState, notifyClaudeAwakening, type ClaudeNotifier } from "./claude_channel.js";
 export {

@@ -12,9 +12,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/founderauth"
+	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/termtext"
@@ -28,14 +28,22 @@ import (
 type statusAnywhere struct {
 	Person        *statusPerson `json:"person"`
 	Organizations []string      `json:"organizations"`
-	Machine       statusMachine `json:"machine"`
-	WakeService   statusService `json:"wake_service"`
-	Next          string        `json:"next"`
+	// OrganizationsUnread is why the person's organizations at their
+	// service could not be read: Organizations then holds only those this
+	// computer keeps.
+	OrganizationsUnread string        `json:"organizations_unread,omitempty"`
+	Machine             statusMachine `json:"machine"`
+	WakeService         statusService `json:"wake_service"`
+	Next                string        `json:"next"`
 
 	lines []string
 	step  string
 	login string // the aweb auth login command of a signed-out person
 	kept  string // where a damaged sign-in is kept
+	// undirected is the organizations the person has at their
+	// service that have no directory on this computer
+	// (founderauth.Undirected).
+	undirected []founderauth.Organisation
 }
 
 // statusPerson is the person in use on this computer. signed_out is a
@@ -80,15 +88,22 @@ func statusHereIsOurs(args []string, globals dispatchGlobals) bool {
 // walking up, as its loadLocal finds one with existsSync
 // (framework/lib/workspace.mjs).
 func inOrganizationDirectory(dir string) bool {
+	_, in := organizationDirectoryOf(dir)
+	return in
+}
+
+// organizationDirectoryOf is the directory inOrganizationDirectory finds dir
+// in.
+func organizationDirectoryOf(dir string) (string, bool) {
 	for current := filepath.Clean(dir); ; current = filepath.Dir(current) {
 		for _, name := range []string{"aweb-org.yaml", "oats-local.yaml"} {
 			// existsSync follows a link, and a dangling one is no file.
 			if _, err := os.Stat(filepath.Join(current, name)); err == nil {
-				return true
+				return current, true
 			}
 		}
 		if filepath.Dir(current) == current {
-			return false
+			return "", false
 		}
 	}
 }
@@ -103,14 +118,19 @@ func runStatusAnywhere(cmd *cobra.Command, jsonOutput bool) error {
 	if jsonOutput {
 		return json.NewEncoder(out).Encode(status)
 	}
-	text := strings.Join(status.lines, "\n") + "\n" + status.step + ":\n\n  " + status.Next + "\n"
+	next := "  " + status.Next + "\n"
+	if status.Next == foundercli.FirstAgentCommand() {
+		next = foundercli.FirstAgent()
+	}
+	text := strings.Join(status.lines, "\n") + "\n" + status.step + ":\n\n" + next
 	_, err = io.WriteString(out, termtext.Body(text))
 	return err
 }
 
 func readStatusAnywhere(cmd *cobra.Command) (statusAnywhere, error) {
 	s := statusAnywhere{Organizations: []string{}}
-	selected, err := personlocal.Selected()
+	// Whoever is signed in is in use here, an account with no ID yet too.
+	selected, err := personlocal.SignedIn()
 	switch {
 	case err == nil:
 		s.Person = &statusPerson{Name: selected.Name(), ID: selected.ID}
@@ -130,18 +150,42 @@ func readStatusAnywhere(cmd *cobra.Command) (statusAnywhere, error) {
 		default:
 			s.lines = append(s.lines, "Signed in as "+selected.Name()+".")
 		}
-		if s.Organizations, err = organizationsOf(selected); err != nil {
+		if s.Organizations, err = personlocal.Organizations(selected); err != nil {
 			return statusAnywhere{}, err
+		}
+		// A person signed in at a service is also in the organizations it
+		// knows: one made on the site, or on another computer.
+		if selected.Kind == "hosted" && session == "held" {
+			served, undirected, err := servedOrganizations(cmd.Context(), selected)
+			if err != nil {
+				s.OrganizationsUnread = err.Error()
+			}
+			s.undirected = undirected
+			for _, organization := range served {
+				s.Organizations = append(s.Organizations, organization.Domain)
+			}
+			slices.Sort(s.Organizations)
+			s.Organizations = slices.Compact(s.Organizations)
 		}
 	case errors.Is(err, personlocal.ErrNoSelection):
 		s.lines = append(s.lines, "Nobody is signed in on this computer.")
 	default:
 		return statusAnywhere{}, err
 	}
-	if len(s.Organizations) == 0 {
+	switch {
+	case s.OrganizationsUnread != "":
+		known := "none on this computer"
+		if len(s.Organizations) > 0 {
+			known = strings.Join(s.Organizations, ", ")
+		}
+		s.lines = append(s.lines, "Organizations: "+known+". Those you have at aweb could not be read: "+strings.SplitN(s.OrganizationsUnread, "\n", 2)[0])
+	case len(s.Organizations) == 0:
 		s.lines = append(s.lines, "Organizations: none yet.")
-	} else {
+	default:
 		s.lines = append(s.lines, "Organizations: "+strings.Join(s.Organizations, ", ")+".")
+	}
+	for _, o := range s.undirected {
+		s.lines = append(s.lines, "If "+o.Domain+" has no directory on this computer yet, run: "+foundercli.DirectoryCommand(o))
 	}
 
 	if s.Machine, err = thisMachine(); err != nil {
@@ -192,6 +236,8 @@ func nextStep(s statusAnywhere) (string, string) {
 		return "Restore " + s.kept + " from a backup. To see the other sign-ins on this computer, run", "aweb auth list"
 	case s.Person.SignedOut:
 		return "To sign in again as " + s.Person.Name + ", run", s.login
+	case len(s.Organizations) == 0 && s.OrganizationsUnread != "":
+		return "To read your organizations again, run", "aweb status"
 	case len(s.Organizations) == 0:
 		return "To make your organization, run", "aweb org create NAME"
 	case s.Machine.State == "other_person":
@@ -199,38 +245,14 @@ func nextStep(s statusAnywhere) (string, string) {
 			return "To carry on as " + adder.Name() + ", run", adder.SelectCommand()
 		}
 		return "To remove it, so that you can add it, run", "aweb machine remove"
+	case s.Machine.State != "added" && len(s.undirected) > 0:
+		return foundercli.DirectoryStep(s.undirected[0]), foundercli.DirectoryCommand(s.undirected[0])
 	case s.Machine.State != "added":
 		return "To let your agents run on this computer," + inOrg, "aweb machine add"
 	case s.WakeService.State != "running":
 		return "To start it, run", "aweb wake service install"
 	}
-	return "To start an agent," + inOrg, "aweb spawn aweb-agent"
-}
-
-// organizationsOf is the domains of the organizations the person is in:
-// a founder's own, and every team their record holds a membership of.
-func organizationsOf(person personlocal.Selection) ([]string, error) {
-	domains := []string{}
-	if person.Kind == "founder" && person.Domain != "" {
-		domains = append(domains, person.Domain)
-	}
-	dir, err := awconfig.HumanRecordDir(person.Domain, person.ID)
-	if err != nil {
-		return nil, err
-	}
-	state, err := awconfig.LoadTeamStateFromIdentityHome(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
-	if state != nil {
-		for _, membership := range state.Memberships {
-			if domain, _, err := awid.ParseTeamID(membership.TeamID); err == nil {
-				domains = append(domains, domain)
-			}
-		}
-	}
-	slices.Sort(domains)
-	return slices.Compact(domains), nil
+	return "To start an agent," + inOrg, foundercli.FirstAgentCommand()
 }
 
 // thisMachine reads this machine's identity from its home: its installed

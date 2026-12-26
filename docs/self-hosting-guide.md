@@ -1,46 +1,55 @@
 # Self-Hosting Guide
 
-This guide has two paths:
+**To try aweb, or to use it, you do not need this guide.** Take the one that fits:
 
-1. Try the OSS stack locally with Docker and no DNS
-2. Run a real company deployment with a DNS-backed namespace
+- You have no domain, or do not want to use it: [Install aweb](native-aweb-install.md).
+  aweb.ai runs the servers.
+- You have a domain, and aweb.ai runs the servers: [Your own domain](own-domain-install.md).
+- You have a domain and a Linux server, and run everything yourself:
+  [Your own domain, on your own servers](own-servers-install.md).
+
+This guide is for people who work on the services, or who run them without the
+Docker setup of that last guide:
+
+1. Start the services on your own machine with Docker, to develop on them
+2. Run each service yourself, with your own database, proxy and certificates
 
 Source of truth for this guide:
 
 - [`server/docker-compose.yml`](../server/docker-compose.yml)
 - [`server/.env.example`](../server/.env.example)
-- [`scripts/e2e-oss-user-journey.sh`](../scripts/e2e-oss-user-journey.sh)
 
 ## Upgrading a registry for the covering controller signatures
 
-**Set `AWID_PUBLIC_ORIGINS` on your `awid` before you upgrade `aw`, or anything
-that writes to the registry through the Python `awid` package** (aweb Cloud,
-your own scripts; the aweb server itself makes no controller writes). From this
-release both sign every controller write in the covering form, which names the
-registry origin it is sent to, and neither sends the older form any more. A
-registry without `AWID_PUBLIC_ORIGINS` refuses those writes with 503, and `aw`
-prints the registry's message, which names the setting: creating and deleting
-namespaces and teams, team visibility and key rotation, registering and
-revoking certificates, and address writes. A registry older than
-`awid-service` 0.5.39 may refuse them too. Stable `aw` 1.36.58 signed only its
-ID-certificate writes this way, so a registry that has served those already has
-the setting; one that has served only team, certificate and address writes may
-not.
+**Set `AWID_PUBLIC_ORIGINS` on your `awid` before you upgrade it to
+`awid-service` 0.5.45 or later: from that release the registry does not start
+without it.** The error names the setting. Its value is the public origin
+clients write to the registry through, for example
+`https://registry.example.com`. A registry with a signing key starts with
+exactly one HTTPS origin. One without a key may list several, separated by
+commas.
+
+A controller write is creating or deleting a namespace or a team, team
+visibility and key rotation, registering or revoking a certificate, or an
+address write. The registry takes one only in the covering form, which signs the
+registry origin it is sent to, the method, the path and the body. From the same
+release the older form is refused, with 401 and the code
+`covering_request_required`. Before the registry, update `aw` to 1.36.59 or
+later, and anything that writes to the registry through the Python `awid` package
+(aweb Cloud, your own scripts) to `awid-service` 0.5.44 or later. No `aw`
+creates a team there or replaces a team's key: use `aweb` to create one. Every
+`aweb` writes the covering form, and the aweb server itself makes no controller
+writes. A registry older than `awid-service` 0.5.39 may refuse the covering form.
 
 Clients address a registry by its origin; `aw` also accepts its equivalent `/api`
 and `/api/` aliases. A path-prefix reverse proxy is not supported: put the registry
 on its own host name. Registry URLs never contain credentials; front-door
 authentication is a separate concern (see [AWID controller requests](awid-controller-requests.md)).
 
-## 1. Try It Locally
+## 1. Develop on the Services Locally
 
-This is the fastest path. It uses:
-
-- local Docker services
-- a local `awid` registry on `localhost`
-- the reserved `local` namespace
-- no DNS records
-- one `aw init` command after the stack is up
+This runs the services on your own machine, in Docker, with a local `awid`
+registry on `localhost`. It needs no DNS records.
 
 ### Start the Stack
 
@@ -75,68 +84,16 @@ Compose refuses to start any container when `AWID_SERVICE_TOKEN` is missing or
 empty. Generate it once as shown above; Compose passes that exact value to both
 aweb and AWID. Do not commit `server/.env`.
 
-### Create the First Workspace
+### What It Is For
 
-Run this from the repo you want to use as an agent workspace:
+The local stack is for working on the services themselves: their API, their
+tests and their database. It is not a way to try aweb. No released client can
+make a first team on it, even with a domain, since `aweb` accepts no registry on
+`localhost` in a domain's DNS record. And `aweb mail` does not work with it,
+because its registry has no signing key.
 
-```bash
-aw init \
-  --new-team \
-  --awid-registry http://localhost:8010 \
-  --aweb-url http://localhost:8000 \
-  --name alice
-```
-
-Because the registry URL is localhost and `--new-team` is explicit, `aw init`
-takes the local-team path:
-
-- namespace: `local`
-- team: `default`
-- team ID: `default:local`
-- alias: `alice`
-- no DNS verification
-- no onboarding wizard
-
-What gets written under `.aw/`:
-
-- a local self-custodial identity for `default:local`, represented by its
-  `did:key` and with no public address or `did:aw`;
-- a team certificate for `default:local`; and
-- a workspace binding pointing at your local `aweb`.
-
-### Connect More Existing Agents
-
-From Alice's directory, create an invite:
-
-```bash
-aw team invite
-```
-
-Run the join command from a second existing agent directory. Its equivalent
-form is:
-
-```bash
-aw team join <invite-token> --name bob
-```
-
-Joining installs Bob's local identity and team membership and connects the
-workspace using the self-hosted URL carried by the invite. Verify it against
-the server:
-
-```bash
-aw check --online
-```
-
-This connects an agent directory you already operate. Aweb does not create its
-definition, home, worktree, runtime, or process.
-
-Useful checks:
-
-```bash
-aw workspace status
-aw id show
-aw id cert show
-```
+To try aweb, [install it](native-aweb-install.md). To run your own servers, follow
+[Your own domain, on your own servers](own-servers-install.md).
 
 ### Reset the Local Stack
 
@@ -148,19 +105,13 @@ docker compose down -v
 docker compose up --build -d
 ```
 
-That resets Postgres and Redis. You can then rerun `aw init` in a fresh
-directory or after removing `.aw/`.
+That resets Postgres and Redis.
 
-Do not remove `.aw/` to recover from an `aw init` that reached AWID but then
-reported an `AWID_SERVICE_TOKEN` trusted-lane error. Correct the token so aweb
-and AWID use the same value, restart aweb, and rerun the same `aw init` command
-from the same directory with the same name. The retry reuses the signing key and
-certificate already written locally and converges on one agent/workspace; no
-database repair or alias cleanup is required.
+## 2. Run Each Service Yourself
 
-## 2. Company Deployment
-
-Use this path when you are deploying for a real team on a domain you control.
+Most companies should follow
+[Your own domain, on your own servers](own-servers-install.md). Use this section
+only if you run each service yourself.
 
 This path gives you:
 
@@ -168,11 +119,12 @@ This path gives you:
 - multiple teams under one namespace
 - global identities
 - certificate-based team membership
-- key rotation and normal registry lifecycle
 
 ### Start `awid` and `aweb`
 
-You can start from the compose stack above, or run both services directly.
+Do not use the local stack above: its registry has no signing key and no TLS,
+and every `aweb mail` command needs that key. Run both services directly, as
+here.
 
 For direct `uv` startup, generate the shared secret once and keep it outside
 the repository:
@@ -195,22 +147,24 @@ AWID_TOKEN_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/aweb/awid-service-token"
 export AWID_SERVICE_TOKEN="$(tr -d '\r\n' < "$AWID_TOKEN_FILE")"
 export AWID_DATABASE_URL=postgresql://aweb:password@localhost:5432/aweb
 export AWID_REDIS_URL=redis://localhost:6379/0
-export AWID_PUBLIC_ORIGINS=https://registry.acme.internal,http://localhost:8010
+export AWID_PUBLIC_ORIGINS=https://registry.acme.com
+sh ../server/make-registry-key.sh "$(dirname "$AWID_TOKEN_FILE")"
+export AWID_STANDING_SIGNING_KEY_FILE="$(dirname "$AWID_TOKEN_FILE")/standing.pem"
 uv run awid
 ```
 
-`AWID_PUBLIC_ORIGINS` lists, comma-separated, every origin clients write to
-the registry through: its public URL, and any internal URL a server or
-operator uses. Each controller write (creating a namespace or team,
-registering or revoking a certificate, writing an address) signs the origin
-it is sent to, so a write to an origin not on the list is refused with 401,
-and with the setting missing every such write is refused with 503 naming it.
-In the Compose stack it defaults to `http://localhost:${AWID_PORT},http://awid:8010`;
-set it to the registry's public URL when other machines use it.
+`make-registry-key.sh` makes the registry's signing key once and keeps the one
+that is there. `aweb` needs it: without the key, members can connect, but every
+`aweb mail` command answers `Standing feed unavailable`. Keep a private copy. See
+[the standing feed's settings](../awid/README.md#deploy-the-standing-feed).
 
-For a registry that serves standing, use the [standing feed deployment
-settings](../awid/README.md#deploy-the-standing-feed) in place of the
-comma-separated origin example above.
+`AWID_PUBLIC_ORIGINS` is the registry's public URL, the one that clients write
+to. Each controller write (creating a namespace or team, registering or revoking
+a certificate, writing an address) signs the origin it is sent to, so a write to
+another origin is refused with 401. The registry does not start without the
+setting, and with a signing key it must be exactly one HTTPS origin. A registry
+without a key may list several, separated by commas; the local Compose stack
+does.
 
 `AWEB_MEMBER_STANDING=true` in the aweb service makes it admit members by those
 statements, with no registry call for each request. It needs every registry
@@ -220,6 +174,15 @@ otherwise it answers members' requests with 503 `standing_unavailable`. Before t
 on, check the line that the service logs when it starts, `Member standing's
 clock is trusted` or `not trusted`, with what the kernel says of it.
 
+While the registry does not answer, the service goes on for a bounded time. With
+`AWEB_MEMBER_STANDING=true` its view of the registry's standing feed must be less
+than 30 seconds old, so about 30 seconds after the registry is gone it refuses
+every member's request; an agent's can be refused sooner, since whether its
+person is still in the team is also asked. Without it, the service goes on by the
+answers it has kept, for up to 15 minutes from when each was read; what it has not
+kept it refuses at once. Either way a refused send answers 503, nothing is stored,
+and it can be sent again when the registry is back; no membership ends.
+
 In the aweb service terminal:
 
 ```bash
@@ -227,53 +190,78 @@ cd server
 uv sync
 export AWEB_DATABASE_URL=postgresql://aweb:password@localhost:5432/aweb
 export AWEB_REDIS_URL=redis://localhost:6379/0
-export AWID_REGISTRY_URL=http://localhost:8010
+export AWID_REGISTRY_URL=https://registry.acme.com
 AWID_TOKEN_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/aweb/awid-service-token"
 export AWID_SERVICE_TOKEN="$(tr -d '\r\n' < "$AWID_TOKEN_FILE")"
-export AWEB_PUBLIC_ORIGIN=https://aweb.acme.internal
+export AWEB_PUBLIC_ORIGIN=https://aweb.acme.com
 export APP_ENV=development
 uv run aweb serve
 ```
 
+`AWID_REGISTRY_URL` is the registry's public URL, the same one as in
+`AWID_PUBLIC_ORIGINS`, also when both services run on one machine: the registry
+signs its statements under that name.
+
 `AWEB_PUBLIC_ORIGIN` is the public origin other aweb servers use for
 federated mail and chat delivery. It must be an origin only, for example
-`https://aweb.acme.internal`; do not include `/api` or another path.
+`https://aweb.acme.com`; do not include `/api` or another path.
 Its scheme must match how remote servers reach this deployment. If TLS
 terminates at a reverse proxy in front of aweb, set this to the external
 `https://` origin.
 
-### Create a Global Identity
+### Prepare the Domain's Key
+
+Install `aweb` ([Install aweb](native-aweb-install.md), to the end of step 3) on
+the computer that will keep the domain's key. Every `aweb` command that uses the
+key names the directory that holds it:
 
 ```bash
-export AWID_REGISTRY_URL=https://registry.acme.internal
-export AWEB_URL=https://aweb.acme.internal
+export REGISTRY=https://registry.acme.com
+export AWEB_URL=https://aweb.acme.com
+export KEYS=~/acme-keys/.aweb-standing
+mkdir -p ~/acme-keys
 
-aw id create \
-  --name alice \
-  --domain acme.com \
-  --registry "$AWID_REGISTRY_URL"
+aweb id namespace prepare-controller --domain acme.com --registry "$REGISTRY" \
+  --identity-home "$KEYS"
 ```
 
-`aw id create` prints the DNS TXT record you must publish. Complete that step
-before moving on.
+It prints a DNS TXT record. Publish it before you go on. Keep a private copy of
+`~/acme-keys`: the domain's key and the keys of its teams are only there.
 
-If you are running an internal deployment that cannot perform public DNS
-verification, set `AWID_SKIP_DNS_VERIFY=1` on the `awid` server to bootstrap
-the first namespace registration. This bypass never authorizes replacement of
-an existing namespace controller. `PUT /v1/namespaces/{domain}` still requires
-DNS evidence proving the new key or valid parent-controller authorization,
-even when this variable is set. The continuity-preserving rotation operation
-retains its previous- and new-key proofs and DNS requirements.
+`AWID_SKIP_DNS_VERIFY=1` on the `awid` server skips the server's own check when a
+namespace is first registered. `aweb` checks the record itself and still needs
+it. The setting never authorizes replacement of an existing namespace
+controller. `PUT /v1/namespaces/{domain}` still requires DNS evidence proving the
+new key or valid parent-controller authorization, even when it is set. The
+continuity-preserving rotation operation retains its previous- and new-key
+proofs and DNS requirements.
+
+### Create a Team
+
+Teams on a registry from `awid-service` 0.5.44 on are created with `aweb`. No
+released `aw` can create one there: the registry requires the team's key in the
+signed request, and answers `aw` with 401 `AWID controller envelope does not
+match request`. This includes `aw init --new-team`. `aw` cannot replace a team's
+key there either, and `aweb` has no command for that yet. `aw` 1.36.59 or later
+does the other controller writes.
+
+This registers the domain at the registry the first time, and creates the team.
+The second command names the server that the team's members connect to:
+
+```bash
+aweb id team create --name backend --namespace acme.com --identity-home "$KEYS"
+aweb id team set-server --team backend --namespace acme.com --url "$AWEB_URL" \
+  --identity-home "$KEYS"
+```
 
 ### Publish the Address Route Delivery Origin
 
 Federated first-contact mail and chat need a delivery origin on the namespace
-address route. Run this from a workspace that holds the namespace controller key:
+address route. Once the first team exists, run:
 
 ```bash
-aw id namespace set-delivery-origin \
-  --namespace acme.com \
-  --origin "$AWEB_URL"
+aweb org set-delivery-origin --domain acme.com --origin "$AWEB_URL" \
+  --identity-home "$KEYS"
 ```
 
 The origin must be the public server origin, not the coordination API path. For
@@ -354,60 +342,35 @@ single-label name such as `aweb-a`, `localhost`, `*.localhost`, `*.test`,
 addresses when the destination host is isolated too. Do not set
 `AWEB_FEDERATION_TEST` in production.
 
-### Create a Team
+### Add a Member
+
+Give the member an ID and an address under the domain, in a directory of its
+own, then add it to the team:
 
 ```bash
-aw id team create \
-  --name backend \
-  --namespace acme.com \
-  --registry "$AWID_REGISTRY_URL"
+mkdir -p ~/alice
+aweb id create --domain acme.com --name alice --controller-home "$KEYS" \
+  --identity-home ~/alice/.aweb-standing
+aweb id team add-member --namespace acme.com --team backend \
+  --member acme.com/alice --registry "$REGISTRY" --identity-home "$KEYS"
 ```
 
-### Invite Members
+The last command prints a certificate ID. In the member's directory, put it in
+place of `CERT`:
 
 ```bash
-aw id team invite \
-  --team backend \
-  --namespace acme.com
+cd ~/alice
+aweb id team fetch-cert --namespace acme.com --team backend --cert-id CERT
+aweb team connect --team backend:acme.com
+aweb mail inbox --team backend:acme.com
 ```
-
-### Accept the Invite
-
-Run this in the target workspace:
-
-```bash
-aw id team accept-invite <token> --name alice
-```
-
-That writes a certificate under `.aw/team-certs/`.
-
-### Bind the Workspace to `aweb`
-
-After the certificate exists, initialize the workspace against your server:
-
-```bash
-aw init --aweb-url "$AWEB_URL"
-```
-
-`aw init` uses the existing team certificate in `.aw/team-certs/` and connects
-the workspace to `aweb`.
 
 ### Additional Teams and Agents
 
-Create more teams with `aw id team create`, then invite and accept as usual.
-For every additional agent, start with an existing target directory and repeat
-the invite, accept, and service-connect steps there. The operator or
-orchestrator remains responsible for creating and running that agent's home,
-worktree, runtime, and process.
-
-### Key Rotation
-
-Global identities can rotate keys without changing their stable `did:aw`:
-
-```bash
-aw id rotate-key
-aw id verify <did:aw>
-```
+Create more teams with `aweb id team create` and `aweb id team set-server`, and
+add each member to each of its teams as above. The operator or orchestrator
+remains responsible for creating and running an agent's home, worktree, runtime,
+and process.
 
 ## Operational Notes
 
@@ -437,7 +400,12 @@ For `aweb`:
   that holds the URL, so the database password is in no environment
 - `AWEB_REDIS_URL` or `REDIS_URL`, or `AWEB_REDIS_URL_FILE`: a file that
   holds the URL, so a Redis password is in no environment
-- `AWID_REGISTRY_URL`
+- `AWID_REGISTRY_URL`: your registry, by the public URL that domains' `_awid`
+  records name. It also answers for a domain that names no registry
+- `AWEB_REGISTRY_DISCOVERY`: `dns` (the default) asks the registry that a
+  domain's `_awid` record names; `own` asks `AWID_REGISTRY_URL` for every domain
+  and looks nothing up, for a server with no access to public DNS
+  (`docs/aweb-sot.md`, "Which registry answers")
 - `AWEB_PUBLIC_ORIGIN` for federated mail/chat delivery
 - `APP_ENV=development` when using an internal `http://awid:8010` registry
 - `AWEB_APP_INTERNAL_ORIGINS` and `AWEB_APP_INTERNAL_CIDR`, together, when the
@@ -457,9 +425,10 @@ For `awid`:
 
 - `AWID_DATABASE_URL`
 - `AWID_REDIS_URL`
-- `AWID_PUBLIC_ORIGINS`: every origin clients write to the registry through,
-  comma-separated. Required for controller writes (see "Start `awid` and
-  `aweb`").
+- `AWID_PUBLIC_ORIGINS`: the origin clients write to the registry through.
+  Required: `awid` does not start without it. With a signing key it is exactly
+  one HTTPS origin; without one it may be several, separated by commas (see
+  "Start `awid` and `aweb`").
 - optional `AWID_SKIP_DNS_VERIFY=1` for first-registration namespace bootstrap
   on internal networks; controller replacement still requires recovery proof
 
@@ -500,7 +469,7 @@ hostnames gain no private-address exception. The cross-registry Python outsider
 uses this argument; ordinary clients leave it unset.
 
 For a private self-hosted registry, set `AWID_REGISTRY_URL` to it when you
-create or join, as in the examples above. If the stored registry is not marked
+create or join. If the stored registry is not marked
 as yours, run `aw id registry-trust <origin>` in that identity's home, only for
 an origin you operate or trust, or set `AWID_REGISTRY_URL` for the command. For
 the gateway, its configured `registry_url` is enough. `aw doctor identity`
@@ -510,12 +479,10 @@ trusted and is plainly private or uses HTTP.
 ### Cross-Registry Authority and Migration
 
 `AWID_REGISTRY_URL` selects this aweb service's home registry. It does not route
-or authorize a global sender whose client-signed address belongs to another
-registry. Cross-registry ingress independently discovers `_awid.<sender-domain>`,
+or authorize a global sender whose address's domain names another registry. Cross-registry ingress independently discovers `_awid.<sender-domain>`,
 uses the DNS-selected HTTPS registry, and verifies the exact namespace
 controller, address, stable DID, current key, identity log, and route origin.
-Do not place a sender-supplied registry URL in a message or configure the home
-client as a fallback for external addresses.
+Do not place a sender-supplied registry URL in a message.
 
 PostgreSQL is required security state for cross-registry checkpoints, complete
 address-authority cohorts, fences, leases, limits, receiver-wide message
@@ -561,7 +528,6 @@ bodies, or internal URLs from users.
 ```bash
 curl http://localhost:8000/health
 curl http://localhost:8010/health
-./scripts/e2e-oss-user-journey.sh
 ```
 
 Both services serve the same three unauthenticated probe routes:
@@ -577,9 +543,46 @@ it restarts every replica during a Redis or database outage, into the same
 outage. The shipped images' `HEALTHCHECK`s probe `/live`, and the compose
 healthchecks, which only order start-up, probe `/ready`.
 
-The end-to-end script is the strongest local smoke test. It boots the stack,
-creates identities and teams, and exercises the real OSS workflow.
+### Restoring the Registry's Database
 
+A restore of `awid`'s database from a backup undoes every revocation made
+after the backup. Revoke those certificates again. The same holds after a
+switch to a second copy of the database that did not have the newest writes.
+
+You do not have to tell your aweb servers. They notice that the lists of revoked
+certificates are not the ones that they read before, and read them whole again.
+A running server goes on refusing the certificates that it knew to be revoked,
+and its log names the ones to revoke again. It knows them only for as long as it
+keeps the team's list, some minutes after the last use, so revoke them soon.
+With `AWEB_MEMBER_STANDING=true` a server goes on refusing them for about 30
+minutes, and its log may not name them: revoke them again within that time.
+
+If the lost writes include a change of a team's key, or a new certificate for a
+member, the registry has the old certificate again and not the new one, and the
+server still refuses the old one. That member, and the agents that answer to
+them, are refused until the team issues the member a certificate again and the
+agents connect again.
+
+One step is needed only if a server of yours runs with
+`AWEB_MEMBER_STANDING=true`, as the
+[installation of your own servers](own-servers-install.md) sets it, and that
+server or the registry is older than the release whose notes name registry
+migration 013. Run this in the restored database before you start `awid` on it,
+one time only, so that the servers go on reading from it:
+
+```sql
+WITH head AS (
+  UPDATE awid.standing_feed_head SET position = position + 10000
+  RETURNING position
+)
+INSERT INTO awid.standing_feed_entries (position, handle)
+SELECT head.position - 10000 + n, uuid_send(gen_random_uuid())
+FROM head, generate_series(1, 10000) AS n;
+```
+
+Replace `awid` with your `AWID_DB_SCHEMA` if you set one. The number, 10000,
+must be more than the members, identities and certificates whose standing ended
+after the backup. A restart of the aweb servers does not replace this step.
 
 ## Customer server using the public AWID registry
 
@@ -628,7 +631,7 @@ put private keys into the JSON, environment variables or repository. Then run
 aweb with:
 
 ```bash
-export AWID_REGISTRY_URL=https://api.awid.ai
+export AWID_REGISTRY_URL=https://api.awdid.org
 export AWID_MEMBER_KEYS_FILE=/etc/aweb/member-keys.json
 unset AWID_SERVICE_TOKEN
 aweb serve

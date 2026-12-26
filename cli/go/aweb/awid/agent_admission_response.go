@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -93,6 +94,10 @@ func DecodeAgentAdmissionResponse(status int, body []byte) (AgentAdmissionRespon
 		kind, required = AgentAdmissionUnsettled, "status invite_id admission_id certificate_id retry_after_seconds"
 	case 403:
 		kind, required = AgentAdmissionRefused, "status invite_id admission_id code"
+		// A machine seat's statement is refused before any slot is taken.
+		if _, present := m["status"]; !present {
+			kind, required = AgentAdmissionCodeOnly, "code"
+		}
 	case 409, 503:
 		if _, present := m["status"]; present {
 			kind = AgentAdmissionNotCurrent
@@ -142,27 +147,46 @@ func DecodeAgentAdmissionResponse(status int, body []byte) (AgentAdmissionRespon
 	case AgentAdmissionNotCurrent:
 		valid = fields.Status == "admitted_not_current" && admissionResponseOneOf(fields.Code, "certificate_revoked", "team_key_rotated", "certificate_unregistered", "certificate_conflict")
 	case AgentAdmissionUnavailable:
-		valid = fields.Status == "unavailable" && fields.Code == "evidence_unavailable"
+		valid = fields.Status == "unavailable" && fields.Code == agentAdmissionUnavailable
 	case AgentAdmissionCodeOnly:
-		switch status {
-		case 400:
-			valid = fields.Code == "malformed"
-		case 401:
-			valid = fields.Code == "possession_unproved"
-		case 404:
-			valid = fields.Code == "invitation_unknown"
-		case 409:
-			valid = admissionResponseOneOf(fields.Code, "commitment_mismatch", "invitation_already_accepted", "human_condition_mismatch", "team_not_in_service_custody")
-		case 410:
-			valid = admissionResponseOneOf(fields.Code, "invitation_expired", "invitation_revoked")
-		case 503:
-			valid = fields.Code == "evidence_unavailable"
-		}
+		valid = slices.Contains(agentAdmissionCodes[status], fields.Code)
 	}
 	if !valid {
 		return AgentAdmissionResponse{}, ErrInvalidAgentAdmissionResponse
 	}
 	return AgentAdmissionResponse{kind: kind, fields: func() AgentAdmissionResponseFields { return fields }}, nil
+}
+
+// agentAdmissionUnavailable is the code of an answer that refuses nothing:
+// the service could not read what it decides by, and the same request may
+// be sent again.
+const agentAdmissionUnavailable = "evidence_unavailable"
+
+// agentAdmissionCodes are the codes a service answers an admission with
+// when it gives only a code, by the HTTP status each goes with.
+var agentAdmissionCodes = map[int][]string{
+	400: {"malformed"},
+	401: {"possession_unproved", "statement_stale"},
+	403: {"not_the_bound_machine"},
+	404: {"invitation_unknown"},
+	409: {"commitment_mismatch", "invitation_already_accepted", "human_condition_mismatch", "team_not_in_service_custody", "name_taken", "seat_key_already_a_member"},
+	410: {"invitation_expired", "invitation_revoked"},
+	503: {agentAdmissionUnavailable},
+}
+
+// AgentAdmissionCodeRefuses reports whether code, of an answer that gives
+// only a code, refuses the admission: any code of such an answer but the
+// one that refuses nothing. A code no such answer gives refuses nothing.
+func AgentAdmissionCodeRefuses(code string) bool {
+	if code == agentAdmissionUnavailable {
+		return false
+	}
+	for _, codes := range agentAdmissionCodes {
+		if slices.Contains(codes, code) {
+			return true
+		}
+	}
+	return false
 }
 
 func admissionResponseOneOf(value string, choices ...string) bool {

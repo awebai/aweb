@@ -21,9 +21,7 @@ legitimate controller or member private keys or the plaintext of self-custodial
 
 A registry's trusted service token (`AWID_SERVICE_TOKEN`) lists the private
 teams on that registry and reads their roster, certificate metadata and
-revocation history (`awid/src/awid_service/routes/teams.py`). It can enumerate
-team-signed server, custodian, member-custody and member-person records
-(`routes/attestation_records.py`), and it bypasses the rate limit on the routes
+revocation history (`awid/src/awid_service/routes/teams.py`). It bypasses the rate limit on the routes
 that allow the trusted service (`awid/src/awid/ratelimit.py`). It is not a
 controller signing key: issuing or revoking a certificate still needs the
 controller, and fetching a signed certificate blob still needs that member's

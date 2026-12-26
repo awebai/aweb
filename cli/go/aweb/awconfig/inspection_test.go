@@ -103,7 +103,7 @@ func TestInspectionRejectsUnknownSchemaWithRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := InspectWorktreeWorkspaceFrom(path)
-	if err == nil || !strings.Contains(err.Error(), "unknown_field") || !strings.HasSuffix(err.Error(), "Fix the YAML syntax and use only supported fields, then rerun aw doctor.") {
+	if err == nil || !strings.Contains(err.Error(), "unknown_field") || !strings.HasSuffix(err.Error(), "Fix the YAML syntax and use only supported fields, then run the command again.") {
 		t.Fatalf("unknown diagnostic input = %v", err)
 	}
 	if _, err := LoadWorktreeWorkspaceFrom(path); err == nil {

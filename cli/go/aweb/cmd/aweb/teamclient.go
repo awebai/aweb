@@ -95,7 +95,8 @@ var identityPinResolver awid.TXTResolver = &awid.NetTXTResolver{}
 // (cli/go/cmd/aw/helpers.go newSelectionRegistryResolver), trusting only the
 // home's pinned registry: no command-line or environment registry is trusted.
 // An addressed identity pins its own domain to the registry; an addressless
-// one keeps aw's hard pin. The pin is the only registry that stands in for a
+// one pins every domain, which is right for the team's registry alone: a reader
+// of mail sets its own domain too (configureSenderResolution). The pin is the only registry that stands in for a
 // domain whose record names none, so the frozen registry is refused here as
 // wherever it is named.
 func pinnedRegistryResolver(c *aweb.Client, registryURL, address string) (*awid.RegistryResolver, error) {
@@ -164,14 +165,18 @@ func loadTrustPins() (*awid.PinStore, string, error) {
 }
 
 // configureStandingClient gives a client built from the reading the
-// identity's address, stable ID and chain, the trust pins and aw's resolvers,
-// with every registry the home's pinned one.
+// identity's stable ID and chain, the address the team's certificate names,
+// the trust pins and aw's resolvers, with every registry the home's pinned
+// one. The certificate alone selects the sender's address: an identity may
+// hold several, and the one its home names is not this team's
+// (docs/trust-model.md).
 func configureStandingClient(c *aweb.Client, signed standinghome.SignedService, pins *awid.PinStore, pinPath string) error {
 	service, identity := signed.Service, signed.Identity
 	global := strings.TrimSpace(identity.IdentityScope) == awid.IdentityModeGlobal
-	c.SetAddress(strings.TrimSpace(identity.Address))
+	address := strings.TrimSpace(signed.Certificate.MemberAddress)
+	c.SetAddress(address)
 	if global {
-		c.SetE2EESenderAddress(strings.TrimSpace(identity.Address))
+		c.SetE2EESenderAddress(address)
 	} else {
 		c.SetE2EESenderAddress("")
 	}
@@ -201,10 +206,27 @@ func configureSenderResolution(c *aweb.Client, pins *awid.PinStore, pinPath stri
 		return err
 	}
 	registry.TeamReadSigningKey = c.SigningKey()
+	// Either registry may be the home of an identity (awid/home_registry.go).
+	if err := registry.TrustRegistryOrigin(service.Registry); err != nil {
+		return err
+	}
+	if _, _, addressed := awconfig.CutIdentityAddress(address); !addressed {
+		// Its own domain is the team's, and every other one is looked up.
+		teamDomain, _, err := awid.ParseTeamID(service.Team)
+		if err != nil {
+			return err
+		}
+		if err := registry.SetAddresslessReaderRegistryURL(service.IdentityRegistry, service.Registry, teamDomain); err != nil {
+			return fmt.Errorf("invalid registry URL: %w", err)
+		}
+	}
 	// Received addressless identities are verified at the selected team's
 	// registry, which for a standing home is its team pin.
 	teamRegistry, err := pinnedRegistryResolver(c, service.Registry, "")
 	if err != nil {
+		return err
+	}
+	if err := teamRegistry.TrustRegistryOrigin(service.IdentityRegistry); err != nil {
 		return err
 	}
 	// A received sender's presented ID chain names a domain whose own _awid

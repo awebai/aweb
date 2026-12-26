@@ -6,6 +6,7 @@ from dataclasses import replace
 from awid.dns_auth import enforce_timestamp_skew, parse_didkey_auth, require_timestamp
 from awid.signing import verify_did_key_signature
 from fastapi import Depends, HTTPException, Request
+from fastapi.security import SecurityScopes
 
 from aweb.application_state import application_registry_client
 from aweb.awid_error_handling import AWID_DEPENDENCY_ERRORS
@@ -16,7 +17,6 @@ from aweb.auth_context import (
     TeamIdentity,
     has_verified_team_certificate,
 )
-from aweb.auth_metrics import count_legacy_request_auth
 from aweb.deps import get_db
 from aweb.id_chain_auth import authenticate_id_chain
 from aweb.identity_address import AddressResolution, AddressResolutionState
@@ -33,7 +33,7 @@ from aweb.member_team_key import (
 from aweb.request_body import request_body_sha256
 from aweb.service_errors import IdentityBindingError
 from aweb.team_auth_deps import get_team_identity
-from aweb.team_auth_envelope import identity_auth_signature_payload
+from aweb.team_auth_envelope import envelope_refusal, identity_auth_signature_payload
 from aweb.team_registry import (
     native_database_manager,
     request_auth_audiences,
@@ -89,12 +89,10 @@ async def resolve_identity_auth(
             did_aw=did_aw,
             timestamp=timestamp,
             body_sha256=request_body_sha256(request),
-            allowed_audiences=request_auth_audiences(request)
-            if request.headers.get("X-AWEB-Signed-Payload")
-            else [],
+            allowed_audiences=request_auth_audiences(request),
         )
     except ValueError as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
+        raise envelope_refusal(exc) from exc
     try:
         verify_did_key_signature(
             did_key=did_key,
@@ -108,8 +106,6 @@ async def resolve_identity_auth(
         await authenticate_id_chain(
             request, IdentityBinding(did_key=did_key), live=live
         )
-        if envelope.version == 1:
-            count_legacy_request_auth(request, "identity")
         return IdentityAuth(did_key=did_key, did_aw=None, address=None)
 
     try:
@@ -154,8 +150,6 @@ async def resolve_identity_auth(
             did_key=did_key,
             binding=key_binding if key_binding.fresh_observation else binding,
         )
-    if envelope.version == 1:
-        count_legacy_request_auth(request, "identity")
     return IdentityAuth(
         did_key=did_key, did_aw=did_aw, address=address, address_resolution=outcome
     )
@@ -266,13 +260,42 @@ async def lookup_identity_agent_context(
     return dict(rows[0])
 
 
-async def get_messaging_auth(request: Request, db=Depends(get_db)) -> MessagingAuth:
-    """Resolve one original messaging principal for HTTP and native MCP consumers."""
+_NO_GRANT_SCOPES = SecurityScopes()
+
+
+async def get_messaging_auth(
+    request: Request,
+    db=Depends(get_db),
+    grant_scopes: SecurityScopes = _NO_GRANT_SCOPES,
+) -> MessagingAuth:
+    """Resolve one original messaging principal for HTTP and native MCP consumers.
+
+    A route declares the session-grant scopes that admit a request, any one of
+    them, with ``Security(get_messaging_auth, scopes=[...])``; GRANT_SCOPE_ANY
+    admits every grant. A route that declares none refuses grants. The scopes
+    concern grants alone: a certificate or an identity signature has none.
+    """
+    if tuple(grant_scopes.scopes) not in _SENDS:
+        return await _messaging_auth(request, db, grant_scopes)
+    from aweb.messaging.refusals import before_a_message_is_stored
+
+    with before_a_message_is_stored():
+        return await _messaging_auth(request, db, grant_scopes)
+
+
+# What a route that sends declares: its one scope. A route that prepares a send,
+# or asks what became of one, declares both, and says nothing of a send.
+_SENDS = (("mail.send",), ("chat.send",))
+
+
+async def _messaging_auth(
+    request: Request, db, grant_scopes: SecurityScopes
+) -> MessagingAuth:
     if (request.headers.get("Authorization") or "").lstrip().startswith("AWEB-Grant "):
         # Imported lazily: identity_grant_auth imports MessagingAuth from here.
         from aweb.identity_grant_auth import verify_identity_grant_auth
 
-        return await verify_identity_grant_auth(request, db)
+        return await verify_identity_grant_auth(request, db, any_of=grant_scopes.scopes)
 
     if request.headers.get("X-AWID-Team-Certificate"):
         team_identity: TeamIdentity = await get_team_identity(request, db)

@@ -2,8 +2,11 @@ package foundercli
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"io"
 	"testing"
+	"time"
 
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
@@ -28,20 +31,20 @@ func TestPeopleAreToldInWords(t *testing.T) {
 		}, "", true},
 		"an organisation": {func(cmd *cobra.Command) error {
 			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "acme", Domain: "acme.aweb.ai", FounderID: "did:aw:alice", MainTeamID: "main:acme.aweb.ai"}, nil)
-		}, "acme is ready, at acme.aweb.ai. Its settings are in aweb-org.yaml, in this directory.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n\nThen start your first one:\n\n  aweb spawn aweb-agent\n", false},
+		}, "acme is ready, at acme.aweb.ai. Its settings are in aweb-org.yaml, in this directory.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n\nThen start your first one:\n\n" + FirstAgent(), false},
 		"an organisation on your own domain": {func(cmd *cobra.Command) error {
 			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", KeysDirectory: "/home/bob/keys", Service: "https://dashboard.aweb.ai/api"}, nil)
-		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\nIts teams are served at https://dashboard.aweb.ai/api.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},
+		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\nIf the key of one of its people or agents is stolen or lost, end that ID: run aweb id revoke ITS-ID --domain bobco.example, with that directory as --founder-home.\nIts teams are served at https://dashboard.aweb.ai/api.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},
 		"an organisation whose addresses have no delivery origin": {func(cmd *cobra.Command) error {
 			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", KeysDirectory: "/home/bob/keys", Service: "https://dashboard.aweb.ai/api",
 				DeliveryOriginCommand: "aweb org set-delivery-origin --domain bobco.example --origin https://dashboard.aweb.ai --founder-home /home/bob/keys"}, nil)
-		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\nIts teams are served at https://dashboard.aweb.ai/api.\n" +
+		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\nIf the key of one of its people or agents is stolen or lost, end that ID: run aweb id revoke ITS-ID --domain bobco.example, with that directory as --founder-home.\nIts teams are served at https://dashboard.aweb.ai/api.\n" +
 			"\nMail from other servers reaches its addresses only once bobco.example names where to deliver it. To name its service, run:\n\n  aweb org set-delivery-origin --domain bobco.example --origin https://dashboard.aweb.ai --founder-home /home/bob/keys\n" +
 			"\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},
 		"an organisation whose delivery origin could not be checked": {func(cmd *cobra.Command) error {
 			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", KeysDirectory: "/home/bob/keys", Service: "https://dashboard.aweb.ai/api",
 				DeliveryOriginCommand: "aweb org set-delivery-origin --domain bobco.example --origin https://dashboard.aweb.ai --founder-home /home/bob/keys", DeliveryOriginUnchecked: true}, nil)
-		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\nIts teams are served at https://dashboard.aweb.ai/api.\n" +
+		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\nIf the key of one of its people or agents is stolen or lost, end that ID: run aweb id revoke ITS-ID --domain bobco.example, with that directory as --founder-home.\nIts teams are served at https://dashboard.aweb.ai/api.\n" +
 			"\nMail from other servers reaches its addresses only once bobco.example names where to deliver it. Whether it does could not be read; if it does not, run this to name its service:\n\n  aweb org set-delivery-origin --domain bobco.example --origin https://dashboard.aweb.ai --founder-home /home/bob/keys\n" +
 			"\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},
 		"an organisation that changed": {func(cmd *cobra.Command) error {
@@ -49,7 +52,7 @@ func TestPeopleAreToldInWords(t *testing.T) {
 		}, "bobco is ready, at bobco.example. Its settings have changed since you made it: put your copy of its aweb-org.yaml in this directory.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},
 		"an organisation nothing serves": {func(cmd *cobra.Command) error {
 			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", KeysDirectory: "/home/bob/keys", FinishCommand: "aweb org create --root-domain bobco.example bobco"}, nil)
-		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\n\nNothing serves its teams yet, so no agent can start in them. To have a server of yours do it, run this with its address:\n\n  aweb org create --root-domain bobco.example bobco --service https://YOUR-SERVER\n", false},
+		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\nIf the key of one of its people or agents is stolen or lost, end that ID: run aweb id revoke ITS-ID --domain bobco.example, with that directory as --founder-home.\n\nNothing serves its teams yet, so no agent can start in them. To have a server of yours do it, run this with its address:\n\n  aweb org create --root-domain bobco.example bobco --service https://YOUR-SERVER\n", false},
 		"a service it does not have": {func(cmd *cobra.Command) error {
 			return WriteAnswer(cmd, false, dns, &orgcreate.Error{Code: "team_served_elsewhere", Message: "it is served elsewhere"})
 		}, "", true},
@@ -68,6 +71,21 @@ func TestPeopleAreToldInWords(t *testing.T) {
 				"  Type:   TXT\n  Name:   _awid.bobco.example\n  Value:  awid=v1; controller=did:key:zC;\n\n" +
 				"Some of them add the domain to the name themselves; leave it off there.\n" +
 				"Once it is there, which can take a while, run:\n\n  aweb org create --root-domain bobco.example bobco\n", false},
+		"a founding whose key a holder keeps": {func(cmd *cobra.Command) error {
+			asked := dns
+			asked.Holder, asked.FounderID, asked.FounderKey = "https://holder.bobco.example", "did:aw:bob", "did:key:zB"
+			return WriteAnswer(cmd, false, asked, nil)
+		},
+			"The key of bobco.example is kept on the server at https://holder.bobco.example. Whoever runs it does two things before you go on.\n\n" +
+				"They add this record to the DNS of bobco.example:\n\n" +
+				"  Type:   TXT\n  Name:   _awid.bobco.example\n  Value:  awid=v1; controller=did:key:zC;\n\n" +
+				"And they name you as its founder, on that server:\n\n  aweb-key-holder found --person did:aw:bob --identity-key did:key:zB\n\n" +
+				"Once both are done, run:\n\n  aweb org create --root-domain bobco.example NAME\n\nNAME is what to call your organisation, in lowercase letters, digits and hyphens.\n", false},
+		"an organisation whose key a holder keeps": {func(cmd *cobra.Command) error {
+			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", KeysDirectory: "/home/bob/keys", Holder: "https://holder.bobco.example", Service: "https://dashboard.aweb.ai/api"}, nil)
+		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nThe keys of its teams are in /home/bob/keys. Back them up, and keep them private: whoever has them controls its teams.\n" +
+			"Its own key is kept on the server at https://holder.bobco.example. If the key of one of its people is stolen or lost, whoever runs that server ends that ID there, with: aweb-key-holder revoke-person --person ITS-ID\n" +
+			"Its teams are served at https://dashboard.aweb.ai/api.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},
 		"a failure after the record is there": {func(cmd *cobra.Command) error {
 			return WriteAnswer(cmd, false, dns, errors.New("the registry can't be reached"))
 		}, "To try again, run:\n\n  aweb org create --root-domain bobco.example NAME\n", true},
@@ -113,5 +131,21 @@ func TestTheCodePromptInWords(t *testing.T) {
 				t.Fatalf("read %q, %v", code, err)
 			}
 		})
+	}
+}
+
+// Input that stays open, such as a terminal the person walked away from,
+// ends with the command's deadline instead of holding the sign-in past it.
+func TestTheCodeReadEndsWithTheDeadline(t *testing.T) {
+	open, writer := io.Pipe()
+	t.Cleanup(func() { writer.Close() })
+	cmd := &cobra.Command{}
+	cmd.SetIn(open)
+	cmd.SetErr(io.Discard)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	code, err := codeReader(cmd, "alice@example.com")(ctx)
+	if code != "" || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("read %q, %v", code, err)
 	}
 }

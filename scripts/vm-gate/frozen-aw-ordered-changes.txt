@@ -1,0 +1,11 @@
+# Changes to frozen aw paths that Juan ordered by name, one per line:
+# <mode> <blob id> <path>, as ordered, or: deleted <path>
+# The frozen check accepts a listed path only in exactly that state.
+#
+# Juan, 24 Dec: the frozen aw's tests, vectors and helpers that only keep the
+# deleted custodian, member-custody and member-person records alive are deleted
+# in the head that makes them dead (a19383727f).
+deleted cli/go/cmd/aw/id_team_rotate_key_members_test.go
+100644 e4ebd4583306f65723b0a94508d50441e07f7751 cli/go/cmd/aw/id_team_rotate_key_test.go
+100644 cc4ef1595fb0260ebe675aebc2e36f08ac8a0c96 cli/go/cmd/aw/real_awid_fixture_test.go
+deleted cli/go/internal/conformance/attestation_records_test.go

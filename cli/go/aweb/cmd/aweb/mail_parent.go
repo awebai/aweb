@@ -325,7 +325,7 @@ type parentLineCheck func(ctx context.Context, c messaging, message awid.InboxMe
 
 // verifiedParentAgent checks that the thread's own agent sent a parent line.
 func verifiedParentAgent(ctx context.Context, c messaging, message awid.InboxMessage, sender, other string) parentProof {
-	if c.person == nil {
+	if !c.readsAsPerson() {
 		if sender != c.identity().id() {
 			return parentLineRefused
 		}
@@ -471,7 +471,7 @@ func foldParentLines(ctx context.Context, c messaging, id string, rows []awid.In
 		if state.parentLines == nil {
 			state.parentLines = make(map[string]verifiedParentLine)
 		}
-		state.parentLines[row.MessageID] = verifiedParentLine{sender: sender, body: row.Body}
+		state.parentLines[row.MessageID] = verifiedParentLine{sender: sender}
 		if valid {
 			state.ParentConversationID, state.ParentSourceID, state.ParentCheck = "", row.MessageID, nil
 			if value != "none" {
@@ -655,77 +655,4 @@ func sendMailAndParent(send mailRequestSender, req *awid.SendMessageRequest, par
 
 type verifiedParentLine struct {
 	sender string
-	body   string
-}
-
-func (line verifiedParentLine) matches(row awid.InboxMessage) bool {
-	if line.sender == "" || line.body != row.Body {
-		return false
-	}
-	sender, _ := signedParentParties(row)
-	return sender == line.sender
-}
-
-// visibleParentMail is a presentation view. The JSON history still contains
-// every message and continues to expose the original ordering.
-func visibleParentMail(rows []awid.InboxMessage, parentLines map[string]verifiedParentLine) []awid.InboxMessage {
-	visible := make([]awid.InboxMessage, 0, len(rows))
-	for _, row := range rows {
-		if parentLines[row.MessageID].matches(row) {
-			continue
-		}
-		visible = append(visible, row)
-	}
-	return visible
-}
-
-func adjustParentThreadSummary(item *awid.ConversationItem, rows []awid.InboxMessage, parentLines map[string]verifiedParentLine, self string) {
-	if len(parentLines) == 0 {
-		return
-	}
-	for _, row := range rows {
-		line := parentLines[row.MessageID]
-		if row.ReadAt == nil && line.sender != self && line.matches(row) {
-			item.UnreadCount = max(0, item.UnreadCount-1)
-		}
-	}
-	last := rows[len(rows)-1]
-	if !parentLines[last.MessageID].matches(last) {
-		return
-	}
-	item.LastMessagePreview, item.LastMessageFrom, item.LastMessageAt = "", "", ""
-	if visible := visibleParentMail(rows, parentLines); len(visible) != 0 {
-		last = visible[len(visible)-1]
-		item.LastMessageAt = last.CreatedAt
-		item.LastMessageFrom = firstNonEmpty(last.FromAlias, last.FromAddress, last.FromStableID, last.FromDID)
-		if last.DecryptError == "" {
-			item.LastMessagePreview = strings.TrimSpace(last.Body)
-		}
-	}
-}
-
-// Inbox metadata alone cannot establish the child's participant pair. Read
-// the ordinary authorized thread only for a verified candidate and reuse its
-// proof for the rest of the listing.
-func inboxWithoutParentLines(ctx context.Context, c messaging, rows []awid.InboxMessage, known map[string]map[string]verifiedParentLine) []awid.InboxMessage {
-	visible := make([]awid.InboxMessage, 0, len(rows))
-	for _, row := range rows {
-		if _, prefix := parentLine(row.Body); prefix && row.ConversationID != "" {
-			if sender, _ := signedParentParties(row); sender != "" {
-				lines, seen := known[row.ConversationID]
-				if !seen {
-					_, state, err := readThread(ctx, c, row.ConversationID, nil)
-					if err == nil {
-						lines = state.parentLines
-					}
-					known[row.ConversationID] = lines
-				}
-				if lines[row.MessageID].matches(row) {
-					continue
-				}
-			}
-		}
-		visible = append(visible, row)
-	}
-	return visible
 }

@@ -157,7 +157,7 @@ dev = [
 
 [[package]]
 name = "awid-service"
-version = "0.5.43"
+version = "0.5.45"
 source = { editable = "../awid" }
 dependencies = [
     { name = "asyncpg" },

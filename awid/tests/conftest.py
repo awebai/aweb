@@ -15,19 +15,20 @@ from datetime import datetime, timezone
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from pgdbm import AsyncDatabaseManager
 
 from awid.did import did_from_public_key, generate_keypair
 from awid.signing import canonical_json_bytes, sign_message
-from awid.db_config import build_database_config
 from awid.dns_verify import DomainAuthority
 from awid.ratelimit import RedisFixedWindowRateLimiter
+from awid.registry_auth import covering_request_headers
 
 from awid_service.db import AwidDatabaseInfra
 from awid_service.deps import get_domain_verifier
 from awid_service.main import create_app
+from awid_service.testing_dns import Zone, served
 from awid_service.testing_templates import (
     AWID_MIGRATION_DIRECTORY,
+    fresh_test_database_pool,
     migrated_test_database,
 )
 
@@ -38,6 +39,21 @@ os.environ.setdefault("ENVIRONMENT", "testing")
 os.environ.setdefault("AWID_LOG_JSON", "false")
 os.environ.setdefault("AWID_RATE_LIMIT_BACKEND", "redis")
 os.environ.setdefault("AWID_DATABASE_URL", "postgresql://unused/test")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def no_domain_has_a_record():
+    """Look-ups are real, and a domain that a test does not name has no record:
+    its registry is the client's own. No test asks the internet."""
+    with served(Zone(did_from_public_key(generate_keypair()[1]))):
+        yield
+
+
+@pytest.fixture
+def zone():
+    """The domains' records of one test (awid_service.testing_dns)."""
+    with served(Zone(did_from_public_key(generate_keypair()[1]))) as records:
+        yield records
 
 
 class FakeRedis:
@@ -88,19 +104,16 @@ def fake_domain_verifier(controller_identity):
     return _verify_domain
 
 
+@pytest.fixture(autouse=True)
+def _public_origins(monkeypatch):
+    """The origin the test clients write to, set as a deployment sets it."""
+    monkeypatch.setenv("AWID_PUBLIC_ORIGINS", "http://testserver")
+
+
 @pytest_asyncio.fixture
-async def shared_test_pool(test_db_factory):
-    db_manager = await test_db_factory.create_db(suffix="awid_service")
-    config = build_database_config(
-        connection_string=db_manager.config.get_dsn(),
-        min_connections=2,
-        max_connections=5,
-    )
-    pool = await AsyncDatabaseManager.create_shared_pool(config)
-    try:
+async def shared_test_pool():
+    async with fresh_test_database_pool("awid_service") as (_, pool):
         yield pool
-    finally:
-        await pool.close()
 
 
 @asynccontextmanager
@@ -149,21 +162,51 @@ async def client(awid_db_infra, fake_redis, fake_domain_verifier):
             yield test_client
 
 
-def build_signed_headers(signing_key, did_key, *, domain, operation, **extra):
-    """Build DIDKey Authorization + Timestamp headers for a signed request."""
-    ts = (
-        datetime.now(timezone.utc)
-        .replace(microsecond=0)
-        .isoformat()
-        .replace("+00:00", "Z")
-    )
-    payload = {"domain": domain, "operation": operation, "timestamp": ts}
-    payload.update(extra)
-    sig = sign_message(signing_key, canonical_json_bytes(payload))
-    return {
-        "Authorization": f"DIDKey {did_key} {sig}",
-        "X-AWEB-Timestamp": ts,
-    }
+class controller_auth(httpx.Auth):
+    """Signs the request being sent, as the registry client signs one.
+
+    ``extra`` are the operation's claims; ``parent`` is the (key, operation,
+    claims) of a parent namespace's authorization of the same request.
+    """
+
+    requires_request_body = True
+
+    def __init__(self, signing_key, *, domain, operation, parent=None, **extra):
+        self._signatures = [(signing_key, operation, extra, False)]
+        if parent is not None:
+            self._signatures.append((*parent, True))
+        self._domain = domain
+
+    def auth_flow(self, request):
+        for signing_key, operation, claims, parent in self._signatures:
+            request.headers.update(
+                covering_request_headers(
+                    signing_key,
+                    registry_url=f"{request.url.scheme}://{request.url.netloc.decode()}",
+                    method=request.method,
+                    path=request.url.raw_path.decode(),
+                    body=request.content,
+                    domain=self._domain,
+                    operation=operation,
+                    claims=claims,
+                    parent=parent,
+                )
+            )
+        yield request
+
+
+class misattributed_auth(controller_auth):
+    """A controller's signature presented as ``claimed_did``'s."""
+
+    def __init__(self, signing_key, claimed_did, **request):
+        super().__init__(signing_key, **request)
+        self._claimed_did = claimed_did
+
+    def auth_flow(self, request):
+        for signed in super().auth_flow(request):
+            signature = signed.headers["Authorization"].split(" ")[2]
+            signed.headers["Authorization"] = f"DIDKey {self._claimed_did} {signature}"
+            yield signed
 
 
 class ManualClock:
@@ -311,7 +354,6 @@ async def controller_app(awid_db_infra):
                     "/v1/namespaces",
                     {"domain": "local", "operation": "register"},
                     {"domain": "local"},
-                    covering=False,
                 )
                 assert response.status_code == 200, response.text
                 response = await send_controller_request(
@@ -329,7 +371,6 @@ async def controller_app(awid_db_infra):
                         "team_did_key": env.team[1],
                         "visibility": "public",
                     },
-                    covering=False,
                 )
                 assert response.status_code == 200, response.text
                 try:

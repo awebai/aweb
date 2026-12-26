@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
+from request_signing import signed_request_headers
 import pytest
 import pytest_asyncio
 from cryptography.hazmat.primitives import serialization
@@ -30,8 +31,8 @@ TEAM_ID = f"{TEAM}:{DOMAIN}"
 BASE = f"/v1/namespaces/{DOMAIN}/teams/{TEAM}"
 OTHER_TEAM_ID = f"other:{DOMAIN}"
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
-# The registry client reads revocations 200 per page.
-REVOCATION_PAGE = 200
+# A small page of revocations, so that a few make a second one.
+REVOCATION_PAGE = 2
 
 
 def configure_member(monkeypatch, tmp_path):
@@ -143,10 +144,11 @@ def assert_signed_by(request: httpx.Request, did: str) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cached", [False, True])
 async def test_server_without_service_token_signs_all_private_and_fresh_reads(
-    real_stack, private_team, redis, cached
+    real_stack, private_team, redis, cached, monkeypatch
 ):
     team = private_team.team
     # A second revocation page: the client must sign the cursor read as well.
+    monkeypatch.setattr(registry_module, "_REVOCATION_PAGE_ROWS", REVOCATION_PAGE)
     revoked = []
     for index in range(REVOCATION_PAGE + 1):
         cert = await team.issue(
@@ -180,7 +182,10 @@ async def test_server_without_service_token_signs_all_private_and_fresh_reads(
         ] == "server"
         for request in calls[first_read:]:
             assert_signed_by(request, private_team.server_did)
-        assert sum("cursor=" in str(request.url) for request in calls[first_read:]) == 2
+        # A client that keeps the list reads on from it, and signs that too.
+        urls = [str(request.url) for request in calls[first_read:]]
+        assert sum("cursor=" in url for url in urls) == (1 if cached else 2)
+        assert sum("after=" in url for url in urls) == (1 if cached else 0)
         assert private_team.server_key.hex() not in repr(client)
     finally:
         await client.aclose()
@@ -363,13 +368,11 @@ async def test_real_private_team_verification_revocation_and_recovery(
     real_stack, private_team, redis, monkeypatch
 ):
     """Real AWID gates + aweb's member and hook authority consumers."""
-    import hashlib
     from datetime import datetime, timedelta, timezone
 
     from fastapi import HTTPException
     from starlette.requests import Request
     from awid.signing import sign_message
-    from aweb.team_auth_envelope import compact_team_auth_payload
     from aweb.team_auth_deps import verify_request_certificate
     from aweb.hook_bindings import core_owner_act_verifier, OwnerActTeamKeyUnavailable
     from awid_service.testing import TXTAnswers
@@ -391,17 +394,14 @@ async def test_real_private_team_verification_revocation_and_recovery(
         REGISTRY_URL, service_token=real_stack.service_token, transport=real_stack.awid
     )
     unsigned = RegistryClient(REGISTRY_URL, transport=real_stack.awid)
-    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    envelope = compact_team_auth_payload(
+    headers = signed_request_headers(
+        member_key,
+        member_did,
+        audience="https://aweb.example",
+        path="/v1/agents",
         team_id=TEAM_ID,
-        timestamp=timestamp,
-        body_sha256=hashlib.sha256(b"").hexdigest(),
+        certificate=_encode_certificate(member_cert),
     )
-    headers = {
-        "Authorization": f"DIDKey {member_did} {sign_message(member_key, envelope)}",
-        "X-AWEB-Timestamp": timestamp,
-        "X-AWID-Team-Certificate": _encode_certificate(member_cert),
-    }
     request = Request(
         {
             "type": "http",
@@ -412,7 +412,7 @@ async def test_real_private_team_verification_revocation_and_recovery(
             "app": SimpleNamespace(
                 state=SimpleNamespace(
                     awid_registry_client=client,
-                    public_origin="",
+                    public_origin="https://aweb.example",
                     db=SimpleNamespace(get_manager=lambda _name: real_stack.aweb_db),
                 )
             ),

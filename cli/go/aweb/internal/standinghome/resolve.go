@@ -24,6 +24,10 @@ const (
 	EnvVar = "AWEB_STANDING_IDENTITY_HOME"
 	// DefaultDirName is the standing home under the working directory.
 	DefaultDirName = ".aweb-standing"
+	// SeatDirName is the home of the agent whose directory the working
+	// directory is, as `aweb spawn` makes it (the framework's aweb.messaging,
+	// lib/receipt.mjs SEAT_HOME).
+	SeatDirName = ".aweb-standing-seat"
 	// MarkerFile is written first in a standing home and identifies it.
 	MarkerFile = "standing-home.json"
 	// CreateAttemptFile is aw's resumable unaddressed identity record.
@@ -46,6 +50,13 @@ const (
 	maxMarkerBytes = 1024
 )
 
+// ActServiceFile names the service a machine asks for the acts of its owner
+// (docs/machine-act.md). It is configuration, and no part of the identity:
+// it is kept beside the machine's home (BesidePath). Its line in entries
+// admits a home an unreleased build left it in until that is moved
+// (MoveBeside), and goes with that function.
+const ActServiceFile = "act-service.json"
+
 // After checking the marker, check the files supported by the standing
 // commands. Their names and formats are shared with aw.
 var entries = map[string]bool{
@@ -54,6 +65,7 @@ var entries = map[string]bool{
 	CreateAttemptFile + ".lock": true,
 	SeatCreateFile:              true,
 	MachineStatementFile:        true,
+	ActServiceFile:              true,
 	AdmissionsDir:               true,
 	"signing.key":               true,
 	"identity.yaml":             true,
@@ -122,6 +134,9 @@ const (
 	SourceFlag        Source = "flag"
 	SourceEnvironment Source = "environment"
 	SourceDefault     Source = "default"
+	// SourceAgentDirectory is the agent that was started in the working
+	// directory (SeatDirName).
+	SourceAgentDirectory Source = "agent_directory"
 )
 
 type State string
@@ -168,7 +183,8 @@ type marker struct {
 }
 
 // Resolve selects the home: an explicit path (explicit non-nil), then EnvVar
-// when it is set, then DefaultDirName under workingDir. A frozen selector
+// when it is set, then DefaultDirName under workingDir, or, without one, the
+// SeatDirName of an agent that was started there. A frozen selector
 // beside the default requires an explicit standing selection. A selection
 // is used byte for byte: an empty, relative or unusable selection fails
 // without falling back.
@@ -185,6 +201,9 @@ func Resolve(workingDir string, explicit *string) (Home, error) {
 			return Home{}, err
 		}
 		source, root = SourceDefault, filepath.Join(dir, DefaultDirName)
+		if seat := filepath.Join(dir, SeatDirName); !exists(root) && exists(seat) {
+			source, root = SourceAgentDirectory, seat
+		}
 		if err := checkDefaultSelection(dir, root); err != nil {
 			return Home{}, err
 		}
@@ -229,6 +248,11 @@ func checkDefaultSelection(workingDir, root string) error {
 	return nil
 }
 
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
 func classify(root string) (State, error) {
 	info, err := os.Lstat(root)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -252,6 +276,8 @@ func classify(root string) (State, error) {
 	}
 	if link, err := findLink(root, names); err != nil {
 		return "", err
+	} else if link != "" && exists(filepath.Join(root, SeatDirName)) {
+		return "", &NotStandingError{Root: root, Reason: ReasonLinked, Detail: "it is the directory of an agent, whose ID is in its " + SeatDirName + "; run the command in that directory, or name that one"}
 	} else if link != "" {
 		return "", &NotStandingError{Root: root, Reason: ReasonLinked, Detail: "its entry " + link + " is a symbolic link"}
 	}

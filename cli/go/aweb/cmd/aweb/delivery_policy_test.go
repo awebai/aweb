@@ -80,7 +80,7 @@ func TestContactsAdmitExactlyTheActiveContactsUnderContactsOnly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	bin := buildAweb(t, ctx)
-	w := newTeamWorld(t, ctx, "AW_COMMAND_SERVER_HOST=localhost", "AWEB_FEDERATION_TEST=1", "AWEB_FEDERATION_TEST_DEFAULT_REGISTRY=1", "SSL_CERT_FILE="+filepath.Join(testRegistryTLSDirectory(t), "ca.pem"))
+	w := newTeamWorld(t, ctx, "AW_COMMAND_SERVER_HOST=localhost", "AWEB_FEDERATION_TEST=1", "SSL_CERT_FILE="+filepath.Join(testRegistryTLSDirectory(t), "ca.pem"))
 	pat, _, _ := registeredMember(t, ctx, w, "pat", "agent")
 	rae, _, _ := registeredMember(t, ctx, w, "rae", "agent")
 	registeredMember(t, ctx, w, "sol", "agent")
@@ -157,5 +157,49 @@ func TestContactsAdmitExactlyTheActiveContactsUnderContactsOnly(t *testing.T) {
 	policyRefused("a removed contact's mail", send("after removal"))
 	if r := run(pat.Root, "contacts", "remove", raeAddress, "--json"); r.exit == 0 {
 		t.Fatalf("removing an absent contact: exit 0; stdout=%s", r.stdout)
+	}
+}
+
+// A person reads and sets who may write to them, signed through their own
+// custody as their mail is, and the service holds them to it: under
+// contacts-only a teammate's mail is refused, under team-and-contacts it is
+// delivered. The person's session is closed after each run, so every run asks
+// for their passphrase once.
+func TestAPersonShowsAndSetsWhoMayWriteToThem(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newPersonTeamWorld(t, ctx).connected(t, ctx)
+	prompts := 0
+	w.asPerson(t, &prompts)
+	t.Chdir(canonicalDir(t))
+	mode := func(args ...string) inboundModeOutput {
+		t.Helper()
+		run := w.personRun(t, &prompts, append([]string{"inbound-mode"}, args...)...)
+		var out inboundModeOutput
+		if run.exit != 0 || json.Unmarshal(run.stdout, &out) != nil {
+			t.Fatalf("inbound-mode %v: exit %d: %s %s", args, run.exit, run.stdout, run.stderr)
+		}
+		return out
+	}
+	if out := mode(); !out.Configurable || out.IdentityMode != "global" || out.Alias != "person" {
+		t.Fatalf("the person's mode: %+v", out)
+	}
+	if out := mode("contacts-only"); out.InboundMode != "contacts_only" {
+		t.Fatalf("set contacts-only: %+v", out)
+	}
+	if out := mode(); out.InboundMode != "contacts_only" {
+		t.Fatalf("after the set the person's mode reads %+v", out)
+	}
+	if run := w.agentRun(t, "mail", "send", "--to", "person", "--subject", "Hello", "--body", "Refused"); run.exit == 0 {
+		t.Fatalf("a teammate's mail reached a contacts-only person: %s", run.stdout)
+	}
+	if out := mode("team-and-contacts"); out.InboundMode != "team_and_contacts" {
+		t.Fatalf("set team-and-contacts: %+v", out)
+	}
+	if run := w.agentRun(t, "mail", "send", "--to", "person", "--subject", "Hello", "--body", "Delivered"); run.exit != 0 {
+		t.Fatalf("a teammate's mail to a team-and-contacts person: exit %d: %s %s", run.exit, run.stdout, run.stderr)
+	}
+	if got := w.personRun(t, &prompts, "mail", "inbox").inbox(t); len(got.Messages) != 1 || got.Messages[0].Body != "Delivered" {
+		t.Fatalf("the person's inbox shows %+v, want only the delivered mail", got.Messages)
 	}
 }

@@ -319,9 +319,11 @@ func TestRegistryRequestsOfAFounding(t *testing.T) {
 		}
 	}
 	// Status is read to issue the founder's certificate, to see whether it is
-	// registered, and for the result.
-	if len(founding) == 0 || len(founding) > 21 || status > 3 {
-		t.Errorf("the founding asked the registry %d times, %d for status; it may ask 21 and 3", len(founding), status)
+	// registered, and for the result. The founder's address is asked for,
+	// registered, read back before the founder is admitted, and read with the
+	// result: four of the 25.
+	if len(founding) == 0 || len(founding) > 25 || status > 3 {
+		t.Errorf("the founding asked the registry %d times, %d for status; it may ask 25 and 3", len(founding), status)
 	}
 }
 
@@ -355,8 +357,9 @@ func TestRegistryRequestsOfAMachineAndAJoin(t *testing.T) {
 	person := signInHostedFounder(t, ctx, w)
 	// The machine's ID is registered and read back; the person reads their own
 	// status and the machine's key to sign for it; the certificate is
-	// registered and its status read back.
-	measure("machine add", 6, 2, func() error {
+	// registered and its status read back; the machine's encryption key is
+	// published.
+	measure("machine add", 7, 2, func() error {
 		p := noKeychain(t, person.ID, person.Domain, &bytes.Buffer{})
 		p.Terminal = func() error { return nil }
 		p.Confirm = func(string) (bool, error) { return true, nil }
@@ -367,8 +370,10 @@ func TestRegistryRequestsOfAMachineAndAJoin(t *testing.T) {
 		_, err := executeMachineAdd(ctx, noKeychain(t, person.ID, person.Domain, &bytes.Buffer{}), person.Registry, resolver)
 		return err
 	})
+	// The team, the person's key and status, their address for the
+	// certificate, and the certificate.
 	var invited teamInviteOutput
-	measure("team invite", 4, 1, func() (err error) {
+	measure("team invite", 5, 1, func() (err error) {
 		invited, err = inviteToTeam(ctx, teamInviteRequest{Recipient: person.ID, HumanDomain: person.Domain, Team: awid.BuildTeamID(w.domain, "admin"), Name: "alice"}, resolver, founderTeamController(w.home, resolver))
 		return err
 	})
@@ -377,4 +382,78 @@ func TestRegistryRequestsOfAMachineAndAJoin(t *testing.T) {
 		_, err := executeTeamJoin(ctx, noKeychain(t, person.ID, person.Domain, &bytes.Buffer{}), invited.Invitation, resolver)
 		return err
 	})
+}
+
+// A thread of mail from one teammate who has an address asks the registry
+// for that address once for each response the command reads, however many
+// mails it holds: the fresh read that says who holds the sender's key is
+// shared by the response's rows (aweb-fable 89e06819).
+func TestRegistryRequestsOfAThreadFromAnAddressedTeammate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	asked := registryRequests{receipts: filepath.Join(canonicalDir(t), "requests.jsonl")}
+	t.Setenv("AW_COMMAND_HTTP_RECEIPTS", asked.receipts)
+	w := newFoundedWorld(t, ctx)
+	founder, teamID, run := w.mailing(t, ctx)
+	resolver := w.stack.TXTResolver()
+	invited, err := inviteToTeam(ctx, teamInviteRequest{
+		Recipient: w.person.Person.StableID, HumanDomain: w.person.Domain, Team: teamID, Name: "bob",
+	}, resolver, founderTeamController(w.home, resolver))
+	if err != nil {
+		t.Fatalf("invite: %v", err)
+	}
+	if _, err := executeTeamJoin(ctx, personTerminal(w.person), invited.Invitation, resolver); err != nil {
+		t.Fatalf("Bob joins: %v", err)
+	}
+	if _, err := executePersonConnect(ctx, personTerminal(w.person), w.stack.ServerURL, teamID, resolver); err != nil {
+		t.Fatalf("Bob connects: %v", err)
+	}
+	asBob := []string{"--team", teamID, "--human", w.person.Person.StableID, "--human-domain", w.person.Domain}
+	asFounder := []string{"--team", teamID, "--human", founder.ID, "--human-domain", founder.Domain}
+	sent := func(args ...string) map[string]any {
+		t.Helper()
+		out := run(append(args, asFounder...)...)
+		var answer map[string]any
+		if err := json.Unmarshal(out.stdout, &answer); err != nil || out.exit != 0 || answer["message_id"] == nil {
+			t.Fatalf("%v: exit %d, %s %s", args[:2], out.exit, out.stdout, out.stderr)
+		}
+		return answer
+	}
+	const mails = 30
+	first := sent("mail", "send", "--to", "bob", "--subject", "A long matter", "--body", "mail 1")
+	thread := first["conversation_id"].(string)
+	for i := 2; i <= mails; i++ {
+		sent("mail", "send", "--conversation-id", thread, "--body", fmt.Sprintf("mail %d", i))
+	}
+
+	const addressRead = "GET /v1/namespaces/{}/addresses/{}"
+	asked.receiving(t)
+	before := len(asked.since(t, 0))
+	out := run(append([]string{"mail", "show", "--conversation-id", thread}, asBob...)...)
+	var read struct {
+		Messages []struct {
+			VerificationStatus string `json:"verification_status"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(out.stdout, &read); err != nil || out.exit != 0 || len(read.Messages) != mails {
+		t.Fatalf("Bob reads the thread: exit %d, %d mails, %v: %s %s", out.exit, len(read.Messages), err, out.stdout, out.stderr)
+	}
+	for i, message := range read.Messages {
+		if message.VerificationStatus != "verified" {
+			t.Fatalf("mail %d of the thread reads %q", i+1, message.VerificationStatus)
+		}
+	}
+	requests := asked.since(t, before)
+	t.Logf("a thread of %d mails asked the registry %d times:\n%s", mails, len(requests), counted(requests))
+	reads := 0
+	for _, request := range requests {
+		if request == addressRead {
+			reads++
+		}
+	}
+	// The sender's address, once for the mails shown and once for the state
+	// of the whole thread, which mail show reads after them.
+	if reads != 2 {
+		t.Errorf("a thread of %d mails from one teammate read an address at the registry %d times; it reads the sender's twice", mails, reads)
+	}
 }

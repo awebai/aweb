@@ -1,1 +1,0 @@
-- aweb mail sync: `{"op":"sync"}` on stdin asks for a catch-up now: the threads whose row changed are printed again, then the last `synced` line (aweb-aegn.6; from the fork's 2ff492b4a1).

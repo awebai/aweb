@@ -34,6 +34,43 @@ type Status struct {
 	// none, and its last error: the one read-only answer to what a running
 	// holder does. Absent until the holder has started.
 	KeyHolder *KeyHolderStatus `json:"key_holder,omitempty"`
+	// MachineActs is which service this service asks for the acts of the
+	// machine's owner, or why it asks none. Absent until its loop has
+	// started.
+	MachineActs *MachineActsStatus `json:"machine_acts,omitempty"`
+	// AgentStates is each service that is told what this computer's agents
+	// do. Absent until one has been called.
+	AgentStates []AgentStatesStatus `json:"agent_states,omitempty"`
+}
+
+// AgentStatesStatus is one service that this computer tells what its agents
+// do (docs/agent-state.md).
+type AgentStatesStatus struct {
+	Service string `json:"service"`
+	// LastError is why the last call failed; empty when it did not.
+	LastError   string    `json:"last_error,omitempty"`
+	LastErrorAt time.Time `json:"last_error_at,omitzero"`
+}
+
+// MachineActsStatus is the state of the loop that takes the acts of this
+// machine's owner, as it reports it.
+type MachineActsStatus struct {
+	// Service is the service it asks, and Directory the organisation's
+	// directory it runs the acts in.
+	Service   string `json:"service,omitempty"`
+	Directory string `json:"directory,omitempty"`
+	// OwnDefinition says the organisation's definition in Directory is one
+	// the machine made itself, for its owner's starts.
+	OwnDefinition bool `json:"own_definition,omitempty"`
+	// None says why it asks no service, when it asks none.
+	None string `json:"none,omitempty"`
+	// LastError is the last failure it logged, and LastErrorAt when.
+	LastError   string    `json:"last_error,omitempty"`
+	LastErrorAt time.Time `json:"last_error_at,omitzero"`
+	// KeyError is why the machine's encryption key is not published at its
+	// registry, when it is not: until it is, the machine takes no typed
+	// line.
+	KeyError string `json:"key_error,omitempty"`
 }
 
 // KeyHolderStatus is the key holder's state, as it reports it. It names teams

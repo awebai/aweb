@@ -14,6 +14,7 @@ import logging
 import uuid
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import asyncpg
@@ -23,20 +24,38 @@ from pgdbm import AsyncDatabaseManager, TransactionManager
 from pgdbm.errors import QueryError
 from awid.log import canonical_server_origin
 from awid.registry import RegistryError
+from awid.team_certificate import decode_team_certificate
 from awid.team_ids import parse_team_id
 from pydantic import BaseModel, Field
 
+from aweb.answering_person import (
+    AnsweringPerson,
+    nearest_human,
+    nearest_machine,
+    person_removed,
+    resolve_answering_person,
+)
 from aweb.application_state import application_registry_client
 from aweb.certificate_auth import VerifiedCertificateGeneration
 from aweb.config import require_member_standing
 from aweb.controller_import import VerifiedControllerImportMember
 from aweb.coordination.workspace_registry import ensure_repo
-from aweb.deps import get_db
-from aweb.human_kind import IdentityKindObservation
-from aweb.identity_binding import IdentityBinding, refresh_projection_binding
+from aweb.deps import get_db, get_redis
+from aweb.human_kind import IdentityKindObservation, human_predicate_sql
+from aweb.identity_binding import (
+    IdentityBinding,
+    lock_identity_rows,
+    refresh_projection_binding,
+)
 from aweb.live_authority import LiveAuthority
+from aweb.removed_member_name import removed_name_holder, retire_removed_name_holder
 from aweb.identity_scope import normalize_identity_scope
-from aweb.inbound_modes import effective_inbound_mode
+from aweb.inbound_modes import (
+    INBOUND_MODE_OPEN,
+    INBOUND_MODE_TEAM_AND_CONTACTS,
+    effective_inbound_mode,
+    set_identity_inbound_mode,
+)
 from aweb.service_errors import ServiceError, ValidationError
 from aweb.team_admission import admit_team
 from aweb.standing_admission import (
@@ -215,8 +234,9 @@ class AliasConflictError(ValueError):
     """Raised when a connect would give an alias or a did_key two owners.
 
     code is the stable wire code: alias_active when another active agent holds
-    the alias, alias_mismatch when the did_key is already bound to another
-    alias in the team.
+    the alias, alias_mismatch when the did_key or the did:aw is already bound
+    to another alias in the team, member_key_changed when another key took the
+    member's row while the connect was verified.
     """
 
     def __init__(self, message: str, *, code: str) -> None:
@@ -311,6 +331,110 @@ def _standing_columns(standing: _StandingRow | None) -> tuple:
     )
 
 
+async def _first_as_person(db, did_aw: str) -> bool:
+    """Whether no live row of this identity is a verified person's yet."""
+    if not str(did_aw or "").startswith("did:aw:"):
+        return False
+    return not await db.fetch_value(
+        f"""
+        SELECT EXISTS (
+            SELECT 1 FROM {{{{tables.agents}}}}
+            WHERE did_aw = $1 AND deleted_at IS NULL AND {human_predicate_sql()}
+        )
+        """,
+        did_aw,
+    )
+
+
+async def _close_unchosen_open_mode(db, did_aw: str) -> str:
+    """The identity's mode at its first connect verified as a person.
+
+    A row made before the person was verified got an agent's default, which
+    the person did not choose: `open` becomes `team_and_contacts` on every
+    live row. A stricter mode stays. Returns the mode a new row takes.
+    """
+    mode = await effective_inbound_mode(
+        db, did_aw, for_update=True, default=INBOUND_MODE_TEAM_AND_CONTACTS
+    )
+    if mode != INBOUND_MODE_OPEN:
+        return mode
+    await set_identity_inbound_mode(db, did_aw, INBOUND_MODE_TEAM_AND_CONTACTS)
+    return INBOUND_MODE_TEAM_AND_CONTACTS
+
+
+async def _held_key(request: Request, db) -> str | None:
+    """The key that holds the name of this request's certificate in its team.
+
+    Read before the registry is asked, from a certificate that is not verified
+    yet: it only says which key a later move may replace.
+    """
+    try:
+        claims = decode_team_certificate(
+            request.headers.get("X-AWID-Team-Certificate", "")
+        )
+    except ValueError:
+        return None
+    return await db.fetch_value(
+        "SELECT did_key FROM {{tables.agents}} "
+        "WHERE team_id = $1 AND alias = $2 AND deleted_at IS NULL",
+        str(claims.get("team_id") or ""),
+        str(claims.get("alias") or ""),
+    )
+
+
+async def _member_under_new_key(
+    db, *, team_id: str, alias: str, did_aw: str, held_did_key: str | None
+):
+    """The team's live row of this permanent ID, for a connect under a new key.
+
+    The same permanent ID under a new key is the same member: its row keeps its
+    agent ID and what hangs on it (docs/aweb-sot.md, "Certificate reissuance").
+    ``did_aw`` is the connect's verified ID. The row's own verification mark is
+    not asked, since a connect in another team under the new key clears it.
+
+    The row moves only from ``held_did_key``, the key that was read before the
+    registry was asked: a connect that asked before another key took the row
+    does not take it back.
+    """
+    row = await db.fetch_one(
+        """
+        SELECT agent_id, did_key, alias, human_name, agent_type, human_verified_key
+        FROM {{tables.agents}}
+        WHERE team_id = $1 AND did_aw = $2 AND deleted_at IS NULL
+        ORDER BY alias = $3 DESC, agent_id
+        LIMIT 1 FOR UPDATE
+        """,
+        team_id,
+        did_aw,
+        alias,
+    )
+    if row is None:
+        return None
+    if row["alias"] != alias:
+        raise AliasConflictError(
+            f"{did_aw} is already in team {team_id} as {row['alias']!r}: connect "
+            "with a certificate for that name",
+            code="alias_mismatch",
+        )
+    if held_did_key is None:
+        return None
+    if row["did_key"] != held_did_key:
+        raise AliasConflictError(
+            f"the key of {alias!r} in team {team_id} changed meanwhile: connect again",
+            code="member_key_changed",
+        )
+    # The old key's session lease ends with it. Its session grants end by
+    # themselves, with the certificate that issued them, and its encryption keys
+    # are given out only beside the key that signed them.
+    await db.execute(
+        "DELETE FROM {{tables.session_admission_leases}} "
+        "WHERE team_id = $1 AND principal_agent_id = $2",
+        team_id,
+        row["agent_id"],
+    )
+    return row
+
+
 async def _ensure_agent(
     db: AsyncDatabaseManager | TransactionManager,
     team_id: str,
@@ -328,8 +452,14 @@ async def _ensure_agent(
     profile_update: _ProfileUpdate = _ProfileUpdate.RECONNECT,
     identity_kind: IdentityKindObservation | None = None,
     standing_credential: _StandingRow | None = None,
+    answers_to: AnsweringPerson | None = None,
+    held_did_key: str | None = None,
 ) -> str:
     """Find or create the agent row. Returns agent_id as string.
+
+    answers_to is the person this connect's verified chain names, with their
+    certificate in this team. A connect that names none leaves the row's
+    recorded person in place: only a verified chain replaces it.
 
     did_aw and address come from independently verified identity bindings. Empty strings are stored as NULL (local
     certificates do not carry these fields).
@@ -343,6 +473,16 @@ async def _ensure_agent(
     # The live-checked credential and identity evidence, or none: a write
     # without them leaves no earlier credential's standing binding.
     standing_values = _standing_columns(standing_credential)
+    person_values = (
+        (None, None)
+        if answers_to is None
+        else (answers_to.did_aw, answers_to.certificate_id)
+    )
+    machine_values = (
+        (None, None)
+        if answers_to is None
+        else (answers_to.machine_id, answers_to.machine_domain)
+    )
 
     async def _update_existing_agent(existing_agent) -> str:
         _require_planned_id(existing_agent["agent_id"], planned_agent_id)
@@ -362,6 +502,9 @@ async def _ensure_agent(
         else:
             effective_name = human_name
             effective_type, effective_human_key = agent_type, human_verified_key
+        first_as_person = bool(effective_human_key) and await _first_as_person(
+            db, did_aw
+        )
         _recheck_id_standing(standing_credential)
         await db.execute(
             """
@@ -373,7 +516,18 @@ async def _ensure_agent(
                 standing_identity_issuer = $15, standing_id_chain = $16::jsonb,
                 standing_id_chain_result = $17::jsonb,
                 standing_id_certificate_sha256 = $18, standing_id_did_key = $19,
-                standing_id_handle = $20
+                standing_id_handle = $20,
+                answers_to_certificate_id = CASE
+                    WHEN $21::text IS NULL THEN answers_to_certificate_id ELSE $22
+                END,
+                answers_to_did_aw = COALESCE($21, answers_to_did_aw),
+                answers_to_machine_id = CASE
+                    WHEN $21::text IS NULL THEN answers_to_machine_id ELSE $24
+                END,
+                answers_to_machine_domain = CASE
+                    WHEN $21::text IS NULL THEN answers_to_machine_domain ELSE $25
+                END,
+                did_key = $23
             WHERE agent_id = $6
             """,
             did_aw or None,
@@ -387,7 +541,12 @@ async def _ensure_agent(
             effective_human_key,
             accepted_team_did_key,
             *standing_values,
+            *person_values,
+            did_key,
+            *machine_values,
         )
+        if first_as_person:
+            await _close_unchosen_open_mode(db, did_aw)
         return str(existing_agent["agent_id"])
 
     existing_agent = await db.fetch_one(
@@ -398,6 +557,14 @@ async def _ensure_agent(
         team_id,
         did_key,
     )
+    if existing_agent is None and did_aw:
+        existing_agent = await _member_under_new_key(
+            db,
+            team_id=team_id,
+            alias=alias,
+            did_aw=did_aw,
+            held_did_key=held_did_key,
+        )
     if existing_agent:
         return await _update_existing_agent(existing_agent)
 
@@ -415,11 +582,19 @@ async def _ensure_agent(
             code="alias_active",
         )
 
-    inbound_mode = "open"
+    # A person's address takes mail from their teams and contacts until they
+    # open it; an agent's is open (docs/mail-and-chat.md, "Who can write to a
+    # person"). The mode is the identity's: a later team keeps the one it has.
+    inbound_mode = (
+        INBOUND_MODE_TEAM_AND_CONTACTS if human_verified_key else INBOUND_MODE_OPEN
+    )
     if str(did_aw or "").startswith("did:aw:"):
-        inbound_mode = await effective_inbound_mode(
-            db, did_aw, for_share=True, default="open"
-        )
+        if human_verified_key and await _first_as_person(db, did_aw):
+            inbound_mode = await _close_unchosen_open_mode(db, did_aw)
+        else:
+            inbound_mode = await effective_inbound_mode(
+                db, did_aw, for_share=True, default=inbound_mode
+            )
     agent_id = planned_agent_id or uuid.uuid4()
     _recheck_id_standing(standing_credential)
     try:
@@ -434,10 +609,11 @@ async def _ensure_agent(
                      standing_did_aw, standing_address, standing_identity_issuer,
                      standing_id_chain, standing_id_chain_result,
                      standing_id_certificate_sha256, standing_id_did_key,
-                     standing_id_handle)
+                     standing_id_handle, answers_to_did_aw, answers_to_certificate_id,
+                     answers_to_machine_id, answers_to_machine_domain)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $12, $10, $11, $13, $14,
                         $15, $16, $17, $18, $19, $20, $21::jsonb, $22::jsonb,
-                        $23, $24, $25)
+                        $23, $24, $25, $26, $27, $28, $29)
                 ON CONFLICT (team_id, did_key) WHERE deleted_at IS NULL DO NOTHING
                 """,
                 agent_id,
@@ -456,6 +632,8 @@ async def _ensure_agent(
                 accepted_team_did_key,
                 extract_name_prefix(alias),
                 *standing_values,
+                *person_values,
+                *machine_values,
             )
     except (QueryError, asyncpg.exceptions.UniqueViolationError) as exc:
         if isinstance(exc, QueryError) and not isinstance(
@@ -694,6 +872,9 @@ async def connect_agent(
     standing_issuer: str | None = None,
     standing_identity: StandingIdentityEvidence | None = None,
     live_authority: LiveAuthority | None = None,
+    answers_to: AnsweringPerson | None = None,
+    release_name: Callable[[Any], Awaitable[bool]] | None = None,
+    held_did_key: str | None = None,
 ) -> dict[str, Any]:
     """Auto-provision team + agent + workspace from certificate info.
 
@@ -728,6 +909,9 @@ async def connect_agent(
             fingerprint it makes the row positive standing evidence
             (docs/aweb-sot.md, "Local membership evidence for standing").
             Without it, or for a controller import, the row carries none.
+        answers_to: The person this connect's verified chain names, with their
+            certificate in this team (aweb.answering_person). The caller
+            resolves it before its transaction; this function reads no registry.
 
     Returns:
         Dict with team_id, alias, agent_id, workspace_id.
@@ -866,8 +1050,14 @@ async def connect_agent(
                 raise ConnectIdentityRefusal(reason)
 
         await _lock_reconnecting_workspace(tx, team_id=team_id, alias=alias)
+        await lock_identity_rows(
+            tx, team_id=team_id, did_key=did_key, did_aw=did_aw, every_live_row=True
+        )
         if controller_import is not None:
             controller_import.require_freshness()
+        if release_name is not None:
+            # A removed member's name is reusable (aweb-aein.38).
+            await release_name(tx)
         profile_update = (
             _ProfileUpdate.IMPORT
             if controller_import is not None
@@ -891,6 +1081,8 @@ async def connect_agent(
             profile_update=profile_update,
             identity_kind=identity_kind,
             standing_credential=standing_credential,
+            answers_to=answers_to,
+            held_did_key=held_did_key,
         )
 
         if controller_import is not None:
@@ -1105,6 +1297,44 @@ async def _selected_registry_origin(request: Request, team_id: str) -> str | Non
         return None
 
 
+async def _answering_person(
+    request: Request, cert_info: dict
+) -> AnsweringPerson | None:
+    """The person this connect's verified chain answers to, in this team.
+
+    Product spec v1, section 7, "Removal is real": a connect whose person's
+    certificates in the team are all revoked is refused. A person who holds
+    none records no certificate, and the agent connects as before.
+    """
+    binding = cert_info.get("identity_binding")
+    human = nearest_human(
+        getattr(request.state, "id_chain_result", None),
+        member_did_aw=getattr(binding, "did_aw", "") or "",
+    )
+    if human is None:
+        return None
+    person = await resolve_answering_person(
+        application_registry_client(request.app.state),
+        team_id=cert_info["team_id"],
+        did_aw=human,
+    )
+    if person.revoked:
+        logger.warning(
+            "Refused the connect of certificate %s of team %s: the certificate %s "
+            "of the person it answers to is revoked",
+            cert_info.get("certificate_id"),
+            cert_info["team_id"],
+            person.certificate_id,
+        )
+        raise person_removed()
+    machine = nearest_machine(
+        request.state.id_chain, did_key=cert_info["did_key"], human_did_aw=human
+    )
+    if machine is None:
+        return person
+    return replace(person, machine_id=machine[0], machine_domain=machine[1])
+
+
 @router.post("/connect", response_model=ConnectResponse)
 async def connect_endpoint(
     request: Request, payload: ConnectRequest, db=Depends(get_db)
@@ -1114,6 +1344,7 @@ async def connect_endpoint(
     Uses certificate-only auth (no agent lookup) since the agent may not
     exist yet — this endpoint creates the agent row.
     """
+    held_did_key = await _held_key(request, db.get_manager("aweb"))
     try:
         cert_info = await verify_request_certificate(request, db, live=True)
     except HTTPException as exc:
@@ -1137,6 +1368,28 @@ async def connect_endpoint(
         identity=await _verified_standing_identity(request, cert_info),
     )
 
+    answers_to = await _answering_person(request, cert_info)
+
+    release_name = None
+    holder = await removed_name_holder(
+        aweb_db,
+        application_registry_client(request.app.state),
+        team_id=cert_info["team_id"],
+        alias=cert_info["alias"],
+        did_key=cert_info["did_key"],
+        did_aw=binding.did_aw if (binding := cert_info.get("identity_binding")) else "",
+    )
+    if holder is not None:
+
+        async def release_name(tx) -> bool:
+            return await retire_removed_name_holder(
+                tx,
+                get_redis(request),
+                holder,
+                team_id=cert_info["team_id"],
+                alias=cert_info["alias"],
+            )
+
     try:
         result = await connect_agent(
             db=aweb_db,
@@ -1153,6 +1406,9 @@ async def connect_endpoint(
             standing_issuer=standing_issuer,
             standing_identity=standing_identity,
             live_authority=cert_info["live_authority"],
+            answers_to=answers_to,
+            release_name=release_name,
+            held_did_key=held_did_key,
         )
     except AliasConflictError as exc:
         raise HTTPException(

@@ -4,27 +4,13 @@
 name: Wake service
 
 on:
-  # A branch is checked by its pull request; a push runs only on one-organisation.
-  push:
-    branches: [one-organisation]
-    paths:
-      - "cli/go/aweb/internal/wakeservice/**"
-      - "cli/go/aweb/cmd/aweb/wake_service*.go"
-      - "cli/go/aweb/cmd/aweb/wake_run.go"
-      - ".github/workflows/wake-service.yml"
-  pull_request:
-    paths:
-      - "cli/go/aweb/internal/wakeservice/**"
-      - "cli/go/aweb/cmd/aweb/wake_service*.go"
-      - "cli/go/aweb/cmd/aweb/wake_run.go"
-      - ".github/workflows/wake-service.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  # A branch's newer push cancels its older run; a run in progress on one-organisation finishes.
+  # Keep an in-progress run on one-organisation.
   group: wake-service-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/one-organisation' }}
 

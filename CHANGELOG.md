@@ -5,6 +5,650 @@ New entries go in files of their own under `changelog/`; see
 
 ## Unreleased
 
+- `aweb-key-holder found`, with which the operator names the founder, runs without `--registry-origin` and `--origin`, as `docs/own-servers-install.md` and `aweb org prepare` write it.
+- The command that aweb prints for your first agent fits your computer: `aweb spawn aweb-agent` with Claude Code, and with `--harness codex` or `--harness pi` where only Codex or Pi is installed. With none of them it says that you need one. The install guide names all three.
+- aweb: a person whose key their service holds can read their mail on their own computer, once the service offers it: `mail inbox`, `mail show --conversation-id`, `mail threads`, `mail sync` and `events stream` print what the service read for them, and `team connect` says whether the service has connected them. Nothing there sends as the person or marks mail read: those commands name the service's address in the browser.
+- A hosted identity can sign a mail with a thread act or a thread line. `aweb.messaging.mail_fields.mail_fields` builds the signed fields of any mail, and `aweb.messaging.mail_route.resolve_mail_route` resolves the names they carry; the MCP mail tool uses both. `awid.signing.canonical_payload` keeps `thread_act` and `thread_line`. A server with this change needs an `awid-service` that has it too.
+- Under a session grant of a verified person, the server refuses a mail that the person's own key did not sign (`403`, `reason` `person_signature_required`), refuses live drafts (`403`, `person_grant_no_drafts`) and refuses every chat send (`403`, `reason` `person_grant_no_chat`). It announces the rule as `person-grant-signed-mail-v1` in `GET /v1/messaging/capabilities`. A person who holds their own key sends from their own home, or has the mail signed through their resident custody, and not from the home of a grant. An agent's grant is unchanged.
+- aweb: signing in with `aweb auth login` makes an account and no ID. A person's ID comes with their first organisation: `aweb org create NAME` issues it for the key on their machine and registers their address. Somebody invited to a hosted team who has no ID joins with one command, `aweb team join`, and one emailed code: the organisation that invited them gives them their ID and address, and lets them in. `--member-name` must be lower case as given. A sign-in made by an earlier version keeps working.
+- **A person who signed up on the site can start agents from the command line.** `aweb auth login` now asks the service to let this computer read the person's teams and add the person's agents to them; `aweb spawn` needs both when the service holds the person's key. Before it asks for the code, the command prints what the sign-in allows, in the service's own words, the same as in the email. It needs a service that knows the two permissions and says them: it does not sign in at one that leaves them unsaid. A sign-in made before this keeps the permissions it asked for.
+- `aweb auth login` ends with the command that sets up your organization on this computer, for each one you made in your browser or elsewhere, and `aweb status` says the same step before `aweb machine add`. `aweb org create NAME` for an organization you have already says where it is now (`acme.aweb.ai is in ~/acme.`) and no longer reads as if it made another.
+- Contract: an invitation to a team that is sent to a mailbox address can also give the person their ID, when they have none. The inviter is told so first, and their signed request says it with `issue_id: true`.
+- aweb: `aweb team invite <email>` says, before anything is signed, that a person with no ID gets one from the organisation when they accept, and the signed request carries `issue_id: true`. A service older than this aweb makes no such invitation: the client says so and names the browser. An inviter who may not give out IDs is told that the invitation is for somebody who has one. The name in an invitation is a proposal: `aweb team join --name` takes another, and a name that is taken can be changed with the same invitation. A join whose invitation gives no ID says to ask for a new one.
+- A thread's row says which team the thread was started in (`team_id`), so somebody in several teams, as everyone who made an organization is, can write back into a thread from a page or an app. A send of `aweb mail sync` may name its team, and is then refused in a thread of another one.
+- MCP: `check_chats` shows the text of an encrypted chat to an agent whose keys the service holds, as `read_chat` does. It asked custody to open the last message without naming it, so custody refused.
+- The channel, the Pi extension and the wake: whether a sender's ID is enrolled, and so who is asked for its standing, is taken from the registry whose answer proved the sender's key. A teammate without an address who was accepted at another registry than the team's is shown as verified.
+- The wake: a message whose sender cannot be confirmed, or that cannot be opened, holds none of the messages behind it. It stays unread and is tried again by itself, also after a restart. The terminal gets one line that says how many such messages wait and how to list them.
+- Mail and chat to a name reach only a current member of the team, person or agent. To the name of somebody who is not a current member nothing is sent, and the sender is told: "dev-1 is not a current member of main:acme.com. Nothing was sent." An address reaches its identity as before.
+- A member who replaces their own key (`aw id rotate-key`), gets a new certificate and connects again is the same member: under the same `did:aw` and name they keep their agent ID, workspace and chats in each team they connect again. The session lease and the session grants of the old key end. Coming back under a new name is refused (`alias_mismatch`): use the name that the message gives. For each team: the controller removes the member and adds them again (`aw id team remove-member`, then `add-member`); the member fetches the new certificate (`aw id team fetch-cert --force`) and connects (`aw init`). Until then encrypted answers to them are refused. Read your encrypted mail before you replace your key: `aw` does not open mail that was encrypted to you before it, and `aweb` does.
+- When the service has no answer kept and its registry does not answer, each send says that nothing was sent, with the reason `recipient_registry_unavailable`: by `aweb mail send`, `aweb chat` and `aweb mail sync` (`not_sent`), to a name, to an address and into a thread. The same send, with the same `--message-id`, goes when the registry is back. That no one has an address is said only when the team has answered too.
+- awid: the registry no longer stores or serves the team-custodian, member-custody and member-person records. Their publish and read routes (`…/custodians/{custodian_id}`, `…/certificates/{certificate_id}/custody|person`) and the `signed-records` list are gone, migration `005_drop_attestation_records` drops their tables, and `docs/principal-attestation.md` and `docs/member-person.md` are deleted. Custody is read from the address (`identity_custody`), and a person is told by the kind of their registered ID. A team-key rotation's `resigned_records` carries only `team_server`, and `member_certificates` only the certificate; the contract is in `docs/awid-sot.md`, "Team-key rotation and the team-server record".
+- `aweb machine`: the machine's act service record (`act-service.json`) is kept beside the machine's home, in `~/.config/aw/machine-local`, and no longer in it. A released client (0.1.8 and older) refused a machine home that held it ("not a standing home (mixed)"), so an agent with an older client could not start on a machine whose service had been updated. A record an unreleased build left in the home is moved at the first read. A test runs the released 0.1.8 client, fetched by its digest, against the homes this client writes.
+- An address that two sends look up at once on the server no longer refuses one of them as `federation_resolver_busy` after 5 seconds when the answer is already known.
+- `aweb machine add --enrolment-stdin` adds a machine the service rents to a
+  person at its first boot, with nobody at its terminal: the machine presents
+  its own key once with the one-time secret the service placed on it, fed by
+  root on standard input, and keeps the secret nowhere (aweb-aein.4).
+  It records that service as the one it takes its owner's requests from,
+  with no organisation's directory yet, and waits for the signature no
+  longer than an enrolment lives.
+- `aweb plugin install <origin> --identity` installs an app's identity tools for a home that belongs to no team. It registers nothing on a team, and it records the selected manifest's digest and bytes in the home. Dispatch runs only that manifest's identity and none tools from the pinned bytes. `aweb plugin update <app> --identity` fetches the manifest again, and replaces it only when the new digest is confirmed with `--confirm-digest`. `aweb plugin remove <app>` removes the identity install. A plain install from a home with no team is refused, naming `--identity` (aweb-aeiz item 4).
+- A worker on a grant can call an installed app's signed tool: `aweb <app> <verb>` on a grant seat asks the resident's custody to sign the call from the grant's snapshot, as `aw` did. The pair's custody companion now serves `sign_app_request.v1`.
+- A person can sign a harness in and out on their own machine from their page: the machine runs the harness's own sign-in command (`codex login --device-auth`, `claude auth login`) for its owner, and what the command prints and what the person types pass sealed between the page and the machine, readable by nothing between them. See `docs/machine-act-harness.md`.
+- A machine's identity has its own encryption key: `aweb machine add` and `aweb id create --no-address` at a registry create and publish it, and `aweb wake run` gives one, once, to a machine added before, and publishes and renews it. `aweb wake status` says when it is not published.
+- `aweb wake service install` and `aweb machine add` put the directory of each harness they find (`claude`, `codex`) on the wake service's `PATH`, so that it can run the harness's own sign-in command, and name each one they do not find.
+- A start that failed now says what it left (`docs/machine-act.md`, "What a failed start left"): `failed`, `start_left_nothing` where the framework took the start back whole, in place of `E_REQUIRED_HOOK_FAILED`; `seat_not_released`, `seat_admission_unsettled` or `start_home_kept` where the framework kept the home, which holds the name. A start of a name held by the home of this machine's own failed start now retires that home first, with the framework's retire applied under the plan the machine checked the home in (the plan shows the home's marker and its revision binds it), and goes on on that retire's receipt, where it answered `refused`, `name_taken` until a person ran the retire; when the retire cannot complete it answers what still holds the name. The machine knows its own start's home by the framework's marker in it, which names the start by the key the machine gave it and says whether the start sent a launch; a home whose start sent one, one of another start, one a person stopped and one the machine has no record for are left alone. The rollback of a failed start now waits up to 20 seconds for the team's service to complete the seat's leave, so the ordinary failure leaves nothing.
+- A machine whose call for its acts fails, or is dropped, now asks again after a wait drawn at random between 1 second and a bound (5 seconds after the first failure, doubling to 5 minutes), where it waited exactly 1 second, then 2, 4 and so on. Machines dropped together by a deploy of their service no longer call back together. The wait after an answer is the service's `ask_again_in`, as before.
+- A start a machine ran on its owner's act in a hosted team, refused by the team's service, no longer leaves its home behind. The rollback's retire asks the seat's own record whether it was admitted (`aweb id team accept-invitation --outcome`, which sends nothing): not admitted, the home is removed and the owner's next start of that name is a new one; admitted, the member leaves through the service; anything else keeps the home as before. Before, such a home stayed with `seat_admission_unsettled` and the next start of its name was refused `E_INSTANCE_NAME_TAKEN`. A seat no act started retires as before.
+- A start in a team whose key a service holds, whose seat that service does not admit, now answers `refused` with the service's code (`name_taken`, `invitation_expired` and the others of `docs/machine-act.md`, "Why a seat was not admitted"), where it answered `failed`, `E_REQUIRED_HOOK_FAILED`. A code the machine does not know is `failed`, `start_unexplained`. `aweb id team accept-invitation --outcome` answers, from the seat's own record and sending nothing, whether an accept made the seat a member.
+- The aweb server reads `AWEB_DATABASE_MIN_CONNECTIONS` and `AWEB_DATABASE_MAX_CONNECTIONS` to size its database pool, as awid-service does with its own pair. Unset, the pool keeps its defaults (10 and 20).
+- `aweb`: a request to a service, a registry or a key holder says which client and version sent it: `aweb/<version> (<os>/<arch>)`, and `aweb-wake` and `aweb-channel` for the wake service and the channel. They were sent as `Go-http-client`, or as `node`, so a service could not tell which versions were in use. Two kinds are sent as before: a request to an app, and the read of a sender's own registry that accepts a cached answer.
+- awid-service 0.5.45 has no `awid.attestation_records`, which aweb-naapp 0.7.0 and aweb-naapp-testing 0.7.0 import: aweb-naapp 0.7.0 needs 0.9.0 with this release. Upgrade both in one step.
+- awid: the address of a revoked ID can be deleted by the namespace controller while team certificates still name it. Before, the registry refused with 409 "Address has active certificates", and a controller without the team's key could not give the address to a successor.
+- awid-service 0.5.45 does not start without `AWID_PUBLIC_ORIGINS`, the public origin clients write to, for example `https://registry.example.com`. A registry with a signing key starts with exactly one HTTPS origin; one without may list several, separated by commas. Set it before you upgrade the registry; the error names it.
+- awid-service 0.5.45 takes a controller write (namespaces, teams, certificates, addresses) only in the covering form, which signs the registry origin, method, path and body. The older form is refused with 401 and the code `covering_request_required`; `aw` before 1.36.59 and the Python package `awid-service` before 0.5.40 send it and have to be updated first: `aw` to 1.36.59 or later, the package to 0.5.44 or later. Every `aweb` writes the covering form. No `aw` creates a team or replaces a team's key on a registry from 0.5.44 on, which wants the team's key in what the controller signs for each: `aweb` creates teams, and the package from 0.5.44 on does both.
+- awid-service in this commit is 0.5.45: `awid.db_config.pool_sizes_from_env` reads a service's two pool-size settings, for awid-service and the aweb server alike. The aweb server of this commit needs it. It is not published as a package: take the server and the registry from the commit.
+- The channel begins the registry reads for a mail's sender at the mail's
+  event, beside the inbox read, and not after it, when the sender has no
+  address. They are the same requests, and the same checks run on the fetched
+  mail, so a mail from a person reaches the agent sooner.
+- The channel reads a mail or a chat message again when its fetch fails for a
+  reason that is transient by the event stream's policy
+  (`docs/event-stream-client-policy.md`): after 2, 5, 15 and 30 seconds, or
+  after a longer `Retry-After`, up to 60 seconds. Before, the
+  message waited for the next stream, for up to 4 minutes. The later mails, of
+  every sender, wait behind it, so they keep their order; for a chat, the later
+  messages of that session. Controls do not wait (`docs/channel.md`).
+- `aweb channel stdio` with `AWEB_CHANNEL_MAIL_EVENTS=1` also writes a line at
+  a mail's event, before it fetches the mail:
+  `{"type":"mail_event","message_id":…,"conversation_id":…,"encrypted":…}`. It
+  says that the seat has the mail, not that the mail is presented. Without the
+  variable nothing changes.
+- **The channel and the wake that `aweb` starts refuse a home whose team entry names `https://api.awid.ai`.** That registry is frozen. Move the home to its new service and registry first; `registry_url` in the home's `teams.yaml` and `identity.yaml` says which one it names. The Claude Code plugin `aweb-channel` and the Pi extension `@awebai/pi`, which work with `aw`, still start there.
+
+  The channel, the Pi extension and the wake now ask the registry that a sender's own domain names. Your own registry is asked only for your own domain, or your team's when you have no address, and for domains whose DNS record names no registry. When that record cannot be looked up, a first message is shown with the warning that it could not be checked now, the wake holds it until it verifies, and the log names the domain. A sender confirmed before stays confirmed.
+
+  The key of a sender with a permanent ID is taken from one registry alone, the one where you first accepted them, and only with its key history. While that registry cannot be read, a sender you accepted before stays `verified` under the key you accepted, now also one without an address; a first message waits. Nothing in a message changes what is stored for such a sender except a key change in that history. Update every client that shares a trust store, and restart the ones that run.
+
+  After a domain or a sender moved to another registry, your reader goes on asking the first one. Mail of the present holder can then read as `identity_mismatch`, and its text is withheld. No command chooses the new registry yet. `aweb mail show` still shows the message, marked `identity_mismatch`, so check with the sender in another way before you act on it.
+- The channel, the Pi extension and the wake judge a sender by the trust store as it is saved at that moment, also when another `aweb` on the same machine changed it since they started. While the store cannot be read, messages are shown as not checked.
+- The channel, the Pi extension and the wake: a sender whose registry or DNS does not answer does not hold the messages of others. Messages are checked side by side and shown in their order, and the registries of senders not seen before take at most 10 seconds together in half a minute. A registry's answer that names nobody counts as one that could not be read, and the message is shown as not checked, not as a mismatch.
+
+  A sender seen before is always asked about at the registry where they were accepted, whatever it said about others. Of a key history at another's registry at most 128 KB are read; with a longer one the message is shown as not checked.
+- The channel gives each mail and chat message its send time: `sent_at`, the
+  time that the server stamped on it, in UTC, absent when the server gave none.
+  `aweb channel stdio` and the wake runner carry it. A host that holds several
+  messages can give them in the order they were sent (`docs/channel.md`).
+- **Upgrade your server first**, to 1.27.57 or newer, before this aweb. The channel, the wake and the Pi extensions call a sender without a registered ID `verified` only when the server's member record names the key that signed, and the newest released server before it, 1.27.56, does not send that key. Against such a server, mail and chat from teammates without a registered ID are `verification_stale`: the Claude Code channel and the Pi extensions show them with a warning, and the wake, which serves Codex, holds them and says only that a message is held; the text is then read with `aweb mail inbox` or `aweb chat pending`. Such a sender is shown by name and team, never under an address, and nothing is stored for them under a name, so two members of one name in two teams are two senders. Whether a message is your own is decided by its IDs. Agents are told to answer a chat by its session (`chat send --session-id`), not by the sender's name.
+- The channel, the wake and the Pi extensions: two first messages of one sender that arrive at the same moment are both `verified`.
+- `aweb chat`: an encrypted answer to somebody without a published key goes out though an older message in the conversation can no longer be opened. Their key is taken from another message of theirs that can.
+- **`aweb` asks the registry that a domain's own record names**, to check who sent a mail or a chat message and to look up whom one goes to. Your own registry is asked only for your own domain, or your team's when you have no address, and for domains whose DNS record names no registry. When that record cannot be looked up, a first message waits, and a send is refused with nothing sent; both name the domain and what DNS said. On a computer where DNS does not work, mail from other domains waits until it does. A sender confirmed before stays confirmed.
+- **A sender whose registry or DNS does not answer does not hold the mail of others.** `aweb mail inbox`, `mail show`, `mail sync` and chat ask about all senders of one reading at once, and wait at most 5 seconds for registries that do not answer, whatever their number, and not again for them for half a minute. The mail of such a sender waits. What is asked about people you know already has a time of its own, which others cannot use up. A registry's answer that is broken, too large or names nobody counts as one that could not be read, not as a mismatch.
+- awid: an address or team write signed by a controller key that is rotated out while the request is in flight is refused and changes nothing. The registry checks the controller inside the transaction that writes, for address register, update, delete, reassign and atomic claim, and for team create, delete, key rotation and visibility.
+- The registry refuses, with 422, a DID-log entry its own verifiers would reject: `register_did`, `rotate_key` and the atomic address claim take a `timestamp` with whole seconds and `Z` or an offset, and a signature in unpadded standard base64. An entry stored earlier in another spelling is not changed: that identity stays unverifiable and is replaced by a new one. A `register_did` or `rotate_key` whose timestamp is outside the allowed window answers 401, as other signed requests do, instead of 400.
+- `awid.WatchMailChanges` is removed from the Go client library, with its tests: `aweb mail sync` follows the event stream and reads the participant change stream itself (`OpenMailChanges`), so nothing called it.
+- **An embedding host can deliver a hook-binding owner act in process.**
+  `aweb.embedding.activate_hook_binding` and `revoke_hook_binding` take the
+  binding ID, the signed `aweb.owner-act/1` bytes and the signature, and verify
+  the act exactly as `POST /v1/apps/hook-bindings/{binding_id}/activate|revoke`
+  do. The act is the only authority; the team is the binding's own. The HTTP
+  routes are unchanged.
+- **An embedding host can read a team's hook bindings and derive the subject
+  an owner signs.** `aweb.embedding.list_hook_bindings` lists an app's
+  bindings, each with the SHA-256 of the owner act that activated or revoked
+  it. `aweb.embedding.hook_binding_owner_act_subject` gives the subject for
+  `hook-binding.activate` or `hook-binding.revoke`, with the checks `aweb
+  hooks` makes first: activation needs the app's origin to serve the pinned
+  manifest and that manifest to declare the binding; revocation needs no
+  origin. The HTTP routes and their answers are unchanged.
+- `aweb mail send --conversation-id` finds the other participant by their ID, also when your team names another address for you than the conversation holds.
+- An encrypted reply goes only to a sender that `aweb` has confirmed. Nothing is encrypted to a key that its owner has since replaced.
+- The sender's address in an encrypted message must be the sender's own: the one the active team's certificate names, as in a signed plaintext message. `aweb` signs that address in every team, and none when the certificate names none. The server refuses another with the code `sender_address_mismatch`, and refuses a sender ID that is not the sender's. To send encrypted messages to an upgraded server, `aweb` 0.1.8 needs 0.1.9 in a second team whose certificate names another of your addresses, or none. `aw` in a home that has an address, acting in a team whose certificate names none, cannot send them; use `aweb` there.
+- An encrypted mail or chat thread with a teammate who has a permanent ID and no registered address goes on. The server stored such a teammate as `<team's domain>/<name>`, asked the next envelope to name that as their address, and refused it (`encrypted envelope recipient address mismatch`). It now asks only for the address that the registry gives the recipient. Threads that were stopped by this go on without any change to them, and so does a thread whose recipient has changed address. An envelope that names somebody else's address for its recipient is refused, also where the recipient has none. Clients need no update.
+- A message is `verified` only when the service's row or the registry confirms
+  every sender field it claims: the permanent ID, the address and the name. A
+  sender without a permanent ID is verified by the service's member row alone, so
+  a server that does not send `member_did_key` leaves their mail
+  `verification_stale`; upgrade the server.
+- `aweb team join` says what to do at each stop, in words. With no invitation given, it says to run the same command again and paste the line that starts with `aw_inv_v1_` or `aweb_team_invitation_v1_`. A line that is not an invitation says why ("it was cut short or changed"), and one of a newer kind says to update aweb. An email invitation with no `--address` says to run the same command again with `--address` added, so the other flags given stay. A join still waiting for approval says so and exits 1, not 2. A refused join is said once, under "You were not let in to <team>", with the reason and no code. A taken name says to run the same join again with another `--name`, and a join while another person is selected gives the exact `aweb auth select` command for the join's sign-in (first-run analysis W6: J25-J28, J30-J33).
+- `aweb org create` says what is happening and what to do, in words. While the service is still setting the organization up, it says "<name> is being set up. This can take a minute. Run the same command again to check." A name that cannot be one is quoted, with what a name is. A second `--member-name` says you are already in it, and as whom. A directory holding an `aweb-org.yaml` other than the one the command writes says the file is kept, and to run the command in an empty directory. A join that could not connect to its team's service puts the cause on a `Detail:` line before the `aweb team connect` command, which names the person who joined with `--human` and `--human-domain`, after the command that switches to their sign-in when it is saved (first-run analysis W9: J11-J15).
+- A session grant can end itself: `POST /v1/identity-grants/{grant_id}/revoke`, signed with that grant's own session key, revokes it whatever its scopes, and the same request again gets the same answer. It can revoke no other grant. The audit entry `identity_grant.revoke` says who ended it (`by`: `subject` or `grant`).
+- Under a grant, marking a mail read (`POST /v1/messages/{id}/ack`) is admitted with `mail.read` as well as `mail.send`. It needed `mail.send` before, so a grant that only reads could not move the read mark. Every other write on mail still needs `mail.send`.
+- Every messaging route declares the session-grant scopes that admit a request, with `Security(get_messaging_auth, scopes=[...])`; the map from URL to scope is gone. A host that puts `Depends(get_messaging_auth)` on a route of its own keeps it, and that route refuses grants until it declares a scope. `POST /v1/messaging/prepare` and `GET /v1/messaging/ingress-results/...` now need `mail.send` or `chat.send`; every other route keeps the scope it had.
+- Hermes plugins (`aweb-platform`, `aweb-platform-standing`): the allowed senders are named by ID (`did:aw:…`, or `did:key:…` for a sender without a permanent ID), never by address or name. An entry that is an address or a name stops the adapter's start with a sentence that says what to write and where to find it, and only a verified sender's message reaches Hermes. Whoever lists addresses today changes `AWEB_ALLOWED_USERS` or `AWEB_STANDING_ALLOWED_USERS` before the update; `docs/hermes.md` says what else changes. The channel gives a verified sender's ID as `sender_id`.
+- **`aweb id enroll` waits while the issuer signs.** An issuer that signs a moment after it answers made the command stop with "the issuer could not be reached", and the person had to run it again. The command now waits by itself, with one line saying so, for up to a minute, and finishes when the issuer has signed. If the issuer is still signing after that, it says so and the next run resumes the same request. An issuer that says it cannot sign (`issuer_unavailable`) now ends the command with that refusal, where it used to be reported as not reached.
+- **One command each to bring a person into a team on your own servers.** `aweb id invite ... --team main` also has your computer let the person into the team once they have their ID and address, and their `aweb id enroll` ends in the team, connected. Before, you waited for their ID, invited them a second time, and they joined with a second command. Your computer must be on, with aweb's background service running; it lets in one person for each invitation. `aweb id invite show` says whether it did, and `aweb id invite withdraw-team` stops it. A team with powers over the organization still takes a separate invitation. The person invited needs this version of aweb too: an older one does not read an invitation made with `--team`.
+- A person's first verified connect no longer fails with `500` when it meets a change of their inbound mode, a send to them, or their connect in another team. Every writer now locks an identity's agent rows in one order.
+- On Linux, aweb and its installer accept a directory above Node.js, or above the installed release, that only your own private group can write. This is the usual state under Ubuntu's umask 002, for Node.js from nvm and for `~/.local`. They first prove that nobody else can be in the group: `/etc/nsswitch.conf` reads accounts, groups and any `initgroups` only from `files` (or `files systemd`), every account whose primary group it is has your uid, every group entry with that gid lists no member but you, and no systemd userdb drop-in names it. Others' write, a file's group write and another owner stay refused. When the proof fails, the refusal says which condition failed, and still offers the `chmod`.
+- **A sender without a permanent ID is shown by name and team, never under an address.** An address belongs to the identity that the registry gives it to (`docs/identity-messaging-contract.md`, "How a sender without a `did:aw` is shown").
+- **`aweb machine add` names the machine's ID also when aweb cannot run in the background.** The machine is added then too, and `aweb id revoke` needs its ID when the machine is lost.
+- **`aweb machine add` prints the machine's ID.** To end a lost computer, `aweb id revoke` needs its ID, which only `--json` showed. Run the command again on a machine that is already added to see it. The guide for your own domain says to keep it with the copy of your keys.
+- The help of `aweb mail send`, `aweb mail reply` and `aweb mail ask` names the
+  lines that they refuse from an agent (`task:`, `parent:`, `state: working`,
+  `agent:`, `starting:`, `state: read`), and the command that sends each. The
+  help of `aweb mail answer` says that a mail that is only one `title: ` line
+  renames the thread and does not close a question. `aweb mail ask` in a thread
+  finds the person that the agent answers to one time, and no longer two.
+- `aweb mail send --conversation-id`, `aweb mail reply` and `aweb mail state` take
+  less time: when the mail goes in plaintext whatever the conversation's encryption
+  is, the client asks for that encryption and for the conversation's recipient at the
+  same time, and it asks the service whether it takes gzip beside its first reads.
+  The checks, the notices and the mail that is sent stay the same.
+- `aweb mail send` and `aweb chat` to an address whose namespace has no delivery
+  origin reach a recipient on the same server again. The client refused them before
+  the server could answer (`sender_route_missing`). For a recipient on another server
+  the refusal is the server's again: `recipient_route_missing`.
+- `aweb mail resolve <id> --dropped "<why>"` on a thread that is resolved
+  already sends the `dropped: <why>` line, and says so; the thread stays
+  resolved, with no second resolve. The same command again sends no second
+  line. Before, it printed the thread's state, sent nothing and exited 0.
+- aweb: `aweb mail serve --socket PATH` reads mail for many people from one process, each connection under one person's own grant: that person's `aweb mail sync` lines, one thread as `aweb mail show` answers it, and marking a mail read. It writes nothing to disk (`docs/design/aweb-cli.md`, "One reader for many people").
+- `aweb mail show --conversation-id ID --newest N --before MESSAGE_ID` reads on from a mail of a long thread. Every thread read now says whether mail was left out (`has_more`), and the note follows the service's answer: a window the thread exactly fills is no longer said to maybe hide more.
+- `aweb mail sync` answers each send that it took also when it ends. After
+  stdin EOF it still sends what it took. At SIGTERM a send that waits is
+  `not_sent`, and the mail that it is sending has 2 seconds for the service's
+  answer, and is `unknown_outcome` without one. The process also ends with the
+  process that started it.
+- aweb: `aweb mail sync` from a person's grant seat ends when the grant has ended, with an `error` line `read_failed` whose `reason` says how (`grant_expired`, `grant_revoked`, `grant_issuer_revoked`, `grant_subject_inactive`). It printed the refusal at each try and went on.
+- An `error` line of `aweb mail sync` may have a `reason` beside its `code`:
+  `encrypted_conversation_needs_key` on a `not_sent` line, when the thread is
+  end-to-end encrypted, and `selected_person_mismatch` on the `read_failed`
+  line that the process prints before it ends with exit status 2, when another
+  person is selected on the machine or their membership is another. Before,
+  only stderr or the text of `message` said so.
+- `aweb mail sync` takes mail from the person's event stream (`aweb events
+  stream`) and their list of threads, and follows the passive watch of mail
+  changes beside them for what makes no event: an agent's quiet lines, resolve
+  and reopen, and what the person sent with another program. Before, it
+  followed the passive watch alone. Its stdout has the event stream's lines
+  too (`connected`, `actionable_mail`, `message_draft`); an `actionable_mail`
+  line there has no subject and no sender but `from_alias`, since the client
+  did not check them. A catch-up prints thread by thread, a `thread` line and
+  then its mails. A `mail` line can come two times, so a program keys on
+  `message_id`. **The first start with a cursor of the earlier sync (`s2.`)
+  reads every thread again, whole,** after a `replay` line; its next `synced`
+  cursor resumes as before.
+- A mail whose evidence `aweb mail sync` cannot read for now
+  (`verification_stale`) has no line yet: the process reads it again by
+  itself, after 1 second and then longer, up to a minute, and prints it then.
+  It keeps no other mail back, and no `synced` cursor passes it. A mail that
+  the service gives in another thread than the one it is signed for is
+  `withheld` (`failed`), as is one signed for no thread (`verified_legacy`).
+- When the service refuses the passive watch of mail changes for good (401,
+  403 or 404, or it closes the watch for the person's authority), `aweb mail
+  sync` prints one `error` line with code `notices_stopped`, no `id`, and
+  `status` or `reason`, and goes on. Mail comes as before; an agent's quiet
+  lines, resolve and reopen, and what the person sent with another program,
+  come with the next catch-up, which `{"op":"sync"}` asks for. Before, the
+  process ended.
+- A `mail` line of `aweb mail sync` has `"thread_line": null` when the mail
+  has the signed field but the field is no line that the client knows, or the
+  body says something else. That is ordinary mail, whatever its body says.
+  A program reads the line from `thread_line` alone, never from the body.
+- `aweb mail sync` prints `{"type":"replay"}` before a catch-up that reads
+  again what the program may have: a start with no `--since`, with one that is
+  not a cursor of this person, team and service, or with one that holds
+  nothing, and when the passive watch skipped changes. The program takes each
+  line by its `message_id`, and removes nothing. The next `synced` line ends
+  it.
+- After an agent's resolve or reopen, `aweb mail sync` prints the notice's
+  `mail` line and then the thread's `thread` line with the thread's state
+  under `thread`, as `aweb mail threads --state --json` prints it. Before, the
+  program had the notice alone.
+- `aweb mail sync` prints a `withheld` line with `verification_stale` for a mail
+  when every question about its sender was answered and nothing confirms them: an
+  address that no longer exists, a sender of whom the service holds no member
+  row, or a member of another team with a permanent ID and no address. Its
+  cursor passes the mail. A mail whose evidence could not be read is still held
+  and read again.
+- `aweb mail sync` prints a `waiting` line, and says on stderr, how many mails
+  wait because their sender cannot be confirmed now, whom they claim to be from,
+  and why. The mails after them come out as before.
+- The mails that a mail thread's item carries as the evidence of its state are checked against that thread; a mail signed for another thread is `failed` there.
+- A mail whose signed field `thread_line` says something else than its body is
+  ordinary mail for the check of `aweb mail resolve` too: a person's mail that
+  reads as a rename, `title: ...`, and has another field counts as a message
+  after the agent's `dropped:` or `moved:` line. What a `waiting` state waits on
+  comes from the field when the mail has one, and not from an `on:` line of the
+  body that the field does not state.
+- `aweb`'s read of a mail thread checks every mail against the thread that was asked for: a mail signed for another thread is `failed` there. A signed payload that names a conversation is `verified` only when that conversation is asked for. A mail whose signature names no thread keeps `verified_legacy`.
+- `aweb mail threads` no longer reads each thread with unread mail whole. It
+  walks the unread inbox once, and reads only a thread that may hold a line in
+  its unread mail or as its last mail, or that has an encrypted mail. The rows
+  are the same as before. On a local service, a person's list of 50 unread
+  threads of 10 plain mails takes 0.3 s and 7 requests; before, 2.9 s and 57. A
+  list of encrypted threads takes as long as before.
+- **`aweb mail send` to one's own person asks the registry for status once, not
+  twice.** The agent's own chain names the person, so its status answers for
+  both. A send that the registry limits at its last check, of the person's
+  current key, now says that too (`http_error`, status 429), and no longer
+  `recipient_identity_unverified`. The same send made later goes through.
+- **`aweb mail send` to one's own person reports a registry limit as that.** An agent that opened many threads with its person in a short time was refused with `recipient_address_required`, "the addressless team member is not the sending agent's verified responsible person". The registry had limited the agent's reads, and the client read the missing answer as a verdict. The send now answers the registry's own refusal (`http_error`, status 429, "rate limit exceeded"), and the same send made later goes through.
+- MCP: `check_mail`, `check_chats`, `read_chat`, `list_threads` and `read_contact_messages` ask the registry that a sender's own domain names, on a server whose registry is not `api.awid.ai` too. A registry or DNS that cannot be reached gives `verification_stale`, with the text. A page asks a bounded number of outside domains, for five seconds at most, and what one registry answers touches its own senders alone.
+- MCP: every tool that shows a message's words (`check_mail`, `list_threads`, `check_chats`, `read_chat`, `send_chat` with `wait`, `read_contact_messages`) says whose they are in the client's own words: `verification_status`, `sender_membership`, and `sender_notice`, a sentence just before the text, such as "The sender is no longer in the team main:acme.com." The text of a message that is `failed` or `identity_mismatch` is withheld, with `content_withheld`. Beside a mail that it withholds, `check_mail` says how to list it again. A thread can still be answered whatever its last writer reads as.
+- The keyed member lookups (`GET /v1/agents/by-alias/{alias}`, `GET /v1/agents/by-did/{did}`) now find a verified human member, with `agent_type: "human"`, so a sender can tell that its recipient is a person. The roster still lists agents only.
+- **A mail or chat row that carries both an encrypted and a plaintext form is refused.** The Go client and the channel read which form a row has before they verify or open it. A row that carries both is not opened: a read of that one message fails with `decrypt_failed`, a listing shows it as `failed` with no content and no envelope, and the channel presents it as a message that could not be decrypted. The channel delivers the text of an encrypted message only beside a status that the local client gives a message it opened; `failed`, an unknown status or none delivers nothing. Messages the service stores have one form and are read as before. The rule and its cases are in `docs/trust-model.md` ("One signed form for each row") and `docs/vectors/message-row-form-v1.json`.
+- Update every client that shares a trust store together, and restart the ones that run.
+- **One ID, one home registry.** `aweb` takes the key of a permanent ID from one registry only: the first at which it has accepted a verified history of that ID. The registry of an address says whose the address is, never the key. While the home cannot be read, a sender stays verified by the key saved from it, and any other key waits. A first message waits until the history can be read. Nothing is sent to an ID while its address's registry and its home say different keys; the refusal names both. The rule and its price are in `docs/trust-model.md`.
+- An organisation can keep its own key in a key holder: `aweb org prepare DOMAIN --holder URL` and `aweb org create` found it from the founder's computer, which keeps the keys of its teams, and the holder's operator names the founder with `aweb-key-holder found --person ID --identity-key KEY`. People are then invited under the organisation's own domain. `aweb-key-holder issue-person` and `found --name` are removed. Every computer that opens the directory of such an organisation's team keys needs aweb 0.1.9 or later; older versions refuse it, and open every other organisation's as before.
+- docs/owner-act.md adds `hook-binding.activate-set`, one owner act that activates a set of pending hook bindings at the coordination server, all or none. Its subject commits to the set by count and by the SHA-256 of the bindings' full subjects, so one approval covers an installation's bindings and any change to the set is refused. The `aweb` client builds and signs it (`HookBindingSetSubject` in cli/go/aweb/awid/owneract.go), and a new vector, docs/vectors/owner-act-set-v1.json, freezes the cases. The released `aw` and owner-act-v1.json are unchanged. The coordination server's verifier is a separate change.
+- docs/owner-act.md: a custodian of the controller key signs an owner act on the authorized owner's own confirmation in a live session. An approval receipt is needed only where the organization's rule for the act requires a person; the rule is none by default, or a passkey or hardware key. The custodial criteria name what protects the session act: the act's facts shown before confirmation, one confirmation bound to the act's signing-bytes hash, and the session, the owner and the act's lifetime rechecked at signing. The disclosure is unchanged, and so is the owner-act wire.
+- aweb: `aweb app credential register`, `aweb app human`, `aweb app role designate|revoke` and `aweb app credential replace` take the app from the team's own installation, so nobody needs to know which agent's home installed it. `--app-home` is gone. If the app no longer serves the manifest the team installed, the command says so and starts nothing.
+- **`aweb chat pending` shows an encrypted preview only when it is that session's and its sender's.** The preview's envelope must be of the session it is listed under, and signed by the sender the row names: a DID, stable ID or address that is not the signer's refuses it, and the sender shown beside the text is the signer. A row that carries both an encrypted and a plaintext form is refused, as in mail and chat reads. Any other encrypted preview, one with no envelope included, is empty with `last_decrypt_error: "decrypt_failed"`, and the other sessions are listed as before. A send repeated under its `--message-id` is not settled by a stored row that carries both forms: its outcome stays unknown. The rule is in `docs/trust-model.md` ("One signed form for each row").
+- `aweb id create --name N --domain D --founder-home F` makes a permanent agent's ID and address also for an organization whose own key is kept on a server (`aweb org create --holder`). Before, it refused `namespace_key_at_holder`. The agent's key never leaves the computer it is made on; the person the agent answers to issues its ID certificate, as before.
+- aweb client: founding an organisation on your own domain registers the founder's address `DOMAIN/NAME` and both first memberships carry it. `aweb team invite <did:aw>` carries the address the organisation gave the person, and their name is that address's name; `--name` is needed only for a person another domain issued. A founding prepared before there was a first team is no longer resumed.
+- aweb client: a mail from an identity whose key a service holds reads `verified_custodial`. The client reads `identity_custody` from the sender's registry address, when the sender is reached by address and when a teammate is reached by name.
+- A session grant minted by a person reads that person's mail under its scopes, as an agent's grant does, and a person's grant with `mail.read` now opens the passive mail-change watch (`GET /v1/messages/changes`), which refused every grant before. Its hints carry IDs only, and the stream ends when the grant does. A grant of an agent, and a grant without `mail.read`, are still refused there. Under such a grant a send, an organisation or team act and a further grant are refused, as for any grant.
+- A grant seat whose subject is a person reads as that person. `aweb id grant seat --from FILE --out DIR` writes the seat of a grant whose session key another program holds, from one JSON file, with no call to any service; `subject.kind` `human` marks a person's grant in `grant.yaml`. From such a seat, `aweb --identity-home DIR mail sync --json` prints the person's copy with the lines of their own sync, and `aweb mail show --conversation-id ID --json` answers a thread's state as the person reads it. A person's seat with no custody socket sends no message: its client's signer refuses every mail and chat message with `send_needs_own_client`, so the stream answers a `send` with `not_sent` and that reason, and `mail send`, `mail reply` and the chat sends end with that code and post nothing. An agent's seat, and a person's own `aweb mail sync`, are unchanged.
+- aweb: a grant seat whose subject is a person reads a thread's parent as the person does. The agent's parent line was checked as if the reader were the agent, so the thread had no parent.
+- **Behaviour change:** a person's first connect to a team's server sets their `inbound_mode` to `team_and_contacts`: their teams and their contacts reach their address, and nobody else, until they open it. An agent's default stays `open`. For somebody already connected, the first connect verified as a person sets it on every row of the identity where it is `open`; a stricter mode stays. After that the mode is the person's own choice, and a later team takes it, as before.
+- **A person who made their organization on the site uses it from their computer.** After `aweb auth login`, `aweb status` said "Organizations: none yet" and told them to run `aweb org create NAME`, which refused them, and `aweb spawn` had no way to start an agent for a person whose key aweb holds. `aweb status` now lists the organizations the person has at aweb, and says when it could not read them. `aweb org create NAME` with the name of one they already have gives it a directory on this computer, after checking the organization and their membership at its registry. In that directory `aweb spawn` starts their agent: aweb gives the person's certificate, reads the team's members and signs the agent's invitation in their signed-in session, and the client checks each answer at the registry.
+- A person's commands ask the registry less. The registry's statement that the
+  person is a member in good standing is now kept with their membership on this
+  machine for the statement's 30 minutes, as an agent's home keeps its own.
+  Before, each command fetched it again: three requests to the registry, one
+  after the other, before the first request to the service.
+- aweb client: `aweb who`, for the person signed in, shows the registry addresses bound to their ID (`addresses`) and no longer shows the sign-in email as their address. `aweb inbound-mode` takes a person (`--human`, `--human-domain`, or the person signed in), so a person reads and sets who may write to them.
+- **Encrypted mail from before a change of your signing key can be read again.** `aweb` said "not a recipient" for it, and for encrypted mail sent to another address of yours, though it was yours. The identity a message is for now decides, not the signing key or the address it was sent to.
+- **Breaking** server, awid library: a signed request must carry `X-AWEB-Signed-Payload`, the request-bound v2 envelope that names its method, path and audience. A request without it is refused with HTTP 401, code `client_too_old`, whether it is signed under a team certificate or by an identity alone.
+  Cut off: `@awebai/claude-channel` up to its last release 1.8.3 and `@awebai/pi` up to its last release 0.5.0, on every ordinary request; and `aw` before 1.36.45, which cannot connect, stream or be woken against this server. Use the `aweb` client, which has its own channel.
+  Gone with it: the counter `aweb_legacy_request_auth_accepted_total`, `awid.request_auth.compact_team_auth_payload` and `TeamAuthEnvelope.version`; a verifier that read `version` deletes that check.
+- A first mail or chat to `<domain>/<name>` goes to the identity that the registry gives the address to, on this server or another. A teammate who has only that name receives it when nobody holds the address; write to a teammate by their name to reach them in any case. While the registry does not answer, the send is refused with `503` and the reason `recipient_registry_unavailable`: nothing is sent, and `aweb mail sync` answers `not_sent`, so the same send can be tried again. A send to a teammate's name and an answer in a conversation do not ask who holds an address; they go without the registry while the service still has its kept answers on who is a member.
+- aweb: `aweb mail serve` stops one sender, and not the reader, when the states that it is given hold two different registry histories of that sender: their mail is `withheld` with `reason` `registry_fork`, and all other mail reads as before (`docs/trust-model.md`).
+- An encrypted reply to a message signed by a key that its sender has replaced
+  says so.
+- A mail or a chat to an address whose namespace names no delivery origin reaches
+  its recipient when that identity lives on the same server, also when the server
+  does not serve the address's namespace. Before, the server refused it as
+  `recipient_route_missing` before it looked who lives there. A recipient that
+  lives elsewhere is refused with that reason in every case.
+- **`aweb retire` works for an agent whose key is lost.** The agent itself had to sign its own removal, so with its `signing.key` gone retire stopped and kept the home, and the name stayed taken. In a team of your own domain, retire now removes the agent with your authority, as it does for an agent whose machine was removed, and says so. After that `aweb spawn` can use the name again. An agent of a hosted team still needs its key to leave.
+- **The words about a revoked ID and a removed machine say what is left to do.** The agents under a revoked ID, or started on a removed machine, stay members of their teams, so after a stolen key or a lost machine each of them has to be removed from its team as well. The help of both commands, the question `aweb machine remove` asks and what it prints now say so, and name the command.
+- `aweb auth login`: when the service does not know a permission this version of `aweb` asks for, the refusal says that the two versions do not match and to update `aweb`.
+- **On your own registry, from awid-service 0.5.44 on, create teams with `aweb id team create`.** No released `aw` can: the registry answers 401 `AWID controller envelope does not match request`. `aw` cannot replace a team's key there either, and `aweb` has no command for that yet. `aw` 1.36.59 or later does the other controller writes. The self-hosting guide now uses `aweb`, gives the registry the signing key that `aweb mail` needs, and says that the local Compose stack is for developing on the services.
+- Programs that read aweb's JSON must check this change: a sender who has no
+  permanent ID (`did:aw`) no longer has `from_address` (in `chat pending`
+  `last_from_address`, in a thread the participant's `address`), in any command and
+  also for mail stored before. Compare a sender by `from_stable_id` when they
+  have a permanent ID and by `from_did` when they have none, never by an address
+  or a name (docs/mail-and-chat.md, "Who sent it"). In text such a sender is
+  shown by name, with the team when it is another one: `yara`, `ops~yara`.
+- The aweb server requires aweb-naapp 0.9.0.
+- server: every session grant names the certificate that issued it, and ends with it. Migration `027_grant_names_its_issuer` deletes the grants stored without their issuer, and the database refuses a grant without one. An agent that ran on such a grant needs a new one (`aweb id grant mint`).
+- `aweb auth login`, and a hosted `aweb team join`, now stop at their `--timeout` when no code is typed. Before, a prompt left open (a terminal the person walked away from, or input that never closed) waited past the deadline and held the sign-in lock until the process was killed, so every later sign-in on the machine was refused as "another invocation owns this retained sign-in". The command now says that no code was entered before it stopped waiting, restores the terminal's echo, frees the lock, and prints the rerun, which asks for the same emailed code while it is valid.
+- `aweb spawn --for-thread` says clearly when its agent line (`--doing`) or its
+  starting line (`--thread-title`) was not sent into the thread, for example when
+  the service refuses it (404) because the agent that spawns is not in that
+  thread. One line on stderr has the code `thread_line_not_sent`, says that the
+  new agent runs and that its tie to the thread holds, and gives the reason;
+  `--json` adds `warning: {code, message}` with the same words. The spawn still
+  succeeds (exit 0) and does not try again.
+- The stream bridge escapes every `</channel` in a mail's text, in any case and with white space or unseen characters in it, so the text stays inside its own notice.
+- The stream bridge of `aweb.messaging` loses no mail and no reply when it stops,
+  crashes or is killed. A message that waits behind a turn is a record in the
+  agent's home, without its text, and the next start reads it again with the
+  seat's client. A turn that was cut is told to the agent at the next start, with
+  the reply's text so far.
+- When Claude takes a second message in the middle of a turn on a mail, the stream
+  bridge sends the text of that turn to no reader, because it can hold words for
+  another one. The agent gets a notice for each mail and is asked for its reply.
+- The reader of a stream bridge's reply sees more before its first word: a mark
+  when the seat has the mail, a mark when the model starts to think, and each tool
+  call as a step, with the call's description and never the command or its result.
+  `AWEB_STREAM_MODEL_THINKING=on` also shows the model's thinking text.
+- The stream bridge never guesses whose turn a turn of Claude's is: only a turn
+  that Claude opened with the mail's echo answers that mail. After 2 minutes with no echo and no turn, nothing is sent: the
+  agent gets a notice that names the mail and asks for the reply, and the mail
+  stays unread until it is answered. An echo that comes late still gets the mail
+  its real answer.
+- The stream bridge sends the text of a turn that Claude started by itself, also right after a start, as no mail's reply: each mail gets its own answer.
+- Behavior change: in a turn on its person's mail the stream bridge keeps the
+  thread's state (`state: working` while it runs, `state: idle` when the thread
+  says nothing about what is next after the agent was asked one time) and answers
+  a mail that needs no reply with the receipt `state: read`. The person's messages
+  go before the others that wait. A thinking line in a turn on another agent's
+  mail is a live draft and no mail.
+- The stream bridge sends a turn's reply under one message ID in every try, so a
+  reply whose outcome was unknown never comes twice, and it sends no half answer
+  after a turn that ended in an error.
+- The stream bridge tells an agent, after a tool call, that a message waits behind
+  its turn: the sender's address, the message ID and the send time, never the
+  subject or the text.
+- The stream bridge no longer loses an answer that Claude wrote before its last
+  command: it tells the agent that the text did not reach the reader, and asks
+  one time for the whole answer before it sends a reply that is shorter than what
+  was lost.
+- `aweb mail sync` and other open event streams go on through an outage of the registry on a service that requires member standing: the stream says `verification_unavailable`, and no longer that the team membership is not current. The self-hosting guide says how long a service goes on without its registry.
+- docs: the `aweb mail sync` contract follows the fork's sync. A `mail` line's `thread_line` can be `null` (the signed field and the body disagree, or the field is no line the client knows). `{"type":"replay"}` comes before every catch-up that reads again what the program may have, and the program takes each line by its `message_id`. A refused passive watch is a `notices_stopped` line, and the process goes on with no mail lost.
+- `aweb mail sync` asks the registry for the person's member standing one time when
+  it starts. Before, its catch-up, its streams and its first send, which begin
+  together, asked up to three times.
+- When it accepts a message from another service, the server reads at most 128 KB of the sender's ID log, as the channel does, and of any other answer of their registry. More is refused as `sender_identity_evidence_too_large`.
+- aweb: reading a thread asks the registry for each sender's address once for each time the thread is read, not once for every mail. Showing a thread of 30 mails from one teammate asked the registry 65 times and now asks 7, so a long thread no longer runs into the registry's rate limit and reads as unverified.
+- aweb server: a mail or chat whose sender this server holds no member for, as one from another server, names no team as the sender's (`sender_membership.team_id` is empty, and the channel's `sender_team_id` with it). It reads `verification_stale` until something confirms the sender. `aweb` and the channel call a mail whose sender name contradicts its own team `identity_mismatch` in that case too.
+- docs/app-installation-api.md states the rule for a client to offer an app's commands from its team's active installation, with no per-home `plugin install`: the team's pinned manifest by origin and digest, every install rule, HTTP tools only, the team's view governing, nothing without an installation, identity tools granting nothing, and no change to grant consent. Contract text only; no behaviour changes. A person's owner and holder commands (`app credential register`, `app human`, `app role designate|revoke`, `app credential replace`) take the manifest from the same installation; `--app-home` is kept only for a team with no installation record.
+- docs/app-file-uploads.md specifies how a member sends one large file to an app in one signed request (aweb-aeke). The member signs the file's SHA-256 digest, length and media type. The app verifies the caller from the headers, refuses by signed length and type before reading the body, then streams the file and runs its handler only when the digest matches. Memory per request does not grow with the file. A later call may name the upload by digest, honoured only for the member who uploaded it. The page names the manifest `file` body mode, the client and app-library changes, and the vectors. This change is contract text only; no behaviour changes.
+- docs/design/human-confirmation-from-aw.md lets a `credential` handoff return to an `https` origin, for a person whose key a hosted custodian holds and who has no `aw`. The origin must be exactly that of the team's verified `aweb.team-server/1` record, which the app reads itself. The URI must already be in canonical form, with a bounded path; a fault is `redirect_uri_refused`, and an unreachable registry `503 team_server_record_unavailable`. The start is still signed by the person's own `did:aw`. A `session` handoff keeps the loopback only. The custodian's obligations are outlined: it signs only on the person's own live action, takes the code only in the session that started the handoff, and designates the credential with the person as owner and holder. Contract text only; no behaviour changes.
+- docs/naapp-access.md "Signing an app call through custody" states the contract the `aweb` client's custody port implements (aweb-aejw): the worker asks the resident's custody service to sign one installed-app call, and custody admits the grant, checks the grant's snapshot and the live installation, interprets the call itself and signs it with the resident's key. The app never sees the grant and no server scope is added. Custody signs the identity-only envelope only for a manifest version 4 identity tool in the snapshot. A version 5 file tool's claims are left to the large-file contract. The page names the refusal codes, and the vectors. docs/identity.md names the one identity-only exception. Contract text only; no behaviour changes.
+- Every aweb client release now carries `install-aweb.sh`, the tagged commit's installer, covered by `checksums.txt`, the manifest and the build attestation, so, from the first release that carries it, `curl -fsSLo install-aweb.sh https://github.com/awebai/aweb/releases/latest/download/install-aweb.sh && sh install-aweb.sh` runs the newest release's installer. The install guide pins the 0.1.8 installer.
+- `aweb plugin remove <app>` withdraws this home's approval of an app and keeps the team's installation, and `aweb plugin uninstall <app-id> [--expected-generation N]` removes the team's installation, as `aw plugin remove` and `aw plugin uninstall` do (aweb-adyx.11.4).
+- `aweb plugin update <app> [--grant-scope S]` refetches an installed app's manifest and confirms it on the team's installation, as `aw plugin update` does (aweb-adyx.11.4).
+- Mail to an address no registry holds now says "No one has the address X (asked: R). A person has no address outside the teams that admit them: to write to them, be in a team with them (aweb team invite). Nothing was sent", instead of "no registry holds address ... recipient_identity_not_found".
+- Automations: an automation that `aweb-org.yaml` declares under a team now
+  runs. A soul's automation runs on a schedule, in the machine's own time zone,
+  or on a pull request event of the team's repositories (or, with none, the
+  organisation's own). It runs exactly as the organisation applied it: from
+  the commit that the signed organisation record names, never from the working
+  file. It runs only on the machine that `aweb-local.yaml` names
+  (`machine: <team>/<machine>`). `aweb schedule list|show|test`,
+  `aweb trigger list|show|status|test` and `aweb automations refresh` show
+  them and their past runs. `aweb org check` refuses an automation of a
+  permanent agent, and one with neither a schedule nor a trigger: those do not
+  run yet.
+- In a directory with no aweb home, with nobody signed in, commands that need an identity now say how to sign in (`aweb auth login <email>`) instead of "no standing identity at .aweb-standing" (aweb-adyx.11.11).
+- The help a person reads says the product's words: an organization and its key instead of a namespace and its controller, "Start a new agent" for spawn, and no seat or standing; the framework's `--expected-binding-file` and the older `--namespace` spelling of `--domain` work as before, unlisted (aweb-adyx.11.11).
+- `aweb --help` now lists only the commands a person uses, as the install guides and the product spec name them; the plumbing commands (most of `aweb id`, wake registration, `mail sync`, contacts, events, plugins, sessions and others) are hidden from help and run as before (aweb-adyx.11.11).
+- `aweb workspace connect` is now `aweb team connect`, and `aweb id namespace set-delivery-origin` is now `aweb org set-delivery-origin`: a person's team commands are under `team` and an organization's under `org`. The old paths are gone, with no alias; the framework's agent start, the server's next step after a team registers its service, and the guides use the new ones. A command group followed by a word that is none of its subcommands is now refused (exit 2), run or with `--help` or after `aweb help`, instead of printing the group's help (aweb-adyx.11.11).
+- Teams: `aweb team remove NAME` takes a person out of a team by their name in it, or their address, with no certificate ID, and their agents with them; the `aweb team invite` help's example names the issuer domain `aweb who` prints (aweb-adyx.11.11).
+- After `aweb auth login` on a machine already set up as another person, the output says the sign-in worked, who the machine still acts as (an email, or the founder of a domain), and the exact `aweb auth select` command to switch. `aweb auth status` names a founder by their organization's domain, the sign-in flags say what they are, and a signed-in person in a directory with no agent is told what to type next instead of "no standing identity" (aweb-adyx.11.18).
+- Under aweb, the framework's messages and warnings start with `aweb:`, not `oats:`; for example `aweb status` in an organization with no agent (aweb-adyx.11.19).
+- Running `aweb auth login` or `aweb team join` again while the emailed code is still valid now says that the earlier code still works and that no new email was sent (aweb-adyx.11.19).
+- When the emailed code is entered after `aweb auth login` stopped waiting, it says the code came too late and to run the command again, instead of blaming the connection (aweb-adyx.11.19).
+- When `aweb machine add` adds the machine but its wake service does not start, it now says both in one message (the machine is yours, why the service did not start, and to run the command again), instead of a success line followed by a refusal (aweb-adyx.11.19).
+- Run from inside an agent session (Claude Code, Codex or an OATS instance) in a directory with no agent, an aweb command now tells the person signed in on the machine that there is no agent here and what to type next, as it does at a terminal, instead of "no standing identity at …" (aweb-adyx.11.19).
+- A Node.js that another user could change is refused once, by the installer and by `aweb machine add` alike, naming every file and directory in the way and its owner; your own files get a `chmod` that clears only the refused write bits, on a line of its own, and for files someone else owns it points to a Node.js you install yourself or to whoever administers them; the refusal no longer says to install aweb again (aweb-adyx.11.19).
+- Sign-in: `aweb auth list` names the people saved on this computer by
+  email (a sign-out keeps them saved), marks the one in use, and prints the
+  command that switches to another one.
+- Machines: when another sign-in on this computer added the machine,
+  `aweb machine add` now names that person by their email (or as the
+  founder of their organization) and prints the exact `aweb auth select`
+  command that switches to them. When nobody signed in on this computer
+  added it, it says so. The IDs follow on a trailing Detail line.
+- Machines: `aweb machine remove` removes this machine, whoever added it, so
+  that it can be added again. It says first that every agent started on the
+  machine stops, asks at the terminal, revokes the machine's ID with its own
+  key, and clears its local identity.
+- Sign-in: after `aweb auth login` leaves another person in use, the output says who the machine is still set up for and that commands and agents here belong to them, with the `aweb auth select` command on its own line. Two sign-ins with one email are told apart by service (aweb-adyx.11.20).
+- `aweb status` outside an organisation's directory says who is signed in, their organisations, whether this machine is added and by whom, whether the wake service runs, and the command to run next (aweb-adyx.11.20).
+- `aweb` carries the commands for an installed app's human roles (`owner_acts` in its manifest) and for its hook bindings (aweb-adyx.11.4). Who runs each differs:
+  - The team owner runs `aweb app role designate|revoke <app>` and `aweb app credential replace <app>`. Each signs the act with the team's controller key held in this home (or `--founder-home`) and delivers it to the app's `/.well-known/aweb-owner-act`. Designate shows the fingerprint of the holder's export, for the owner and the holder to compare before signing; `aweb` does not compare them itself, and `--yes` signs without asking. A hosted team's owner signs these through the hosted service, not this client (`owner_key_required`).
+  - The holder runs `aweb app credential register <app>`, which registers their passkey at the app's human origin in a browser `aweb` opens and exports its public credential for the owner, and `aweb app human <app> [<action>]`, which runs an action the app declares for its role holders in a passkey session.
+  - A member of the selected team runs `aweb hooks bindings <app-id>` to list an installed app's hook bindings. The team owner, with the controller key held locally, runs `aweb hooks activate|revoke <app-id> <binding-id>`, which posts the signed act to the coordination server.
+  - A holder whose ID is registered at another registry than the team's is refused as a known limit.
+- A member command made right after a registry write is no longer refused `standing_unavailable` while the server waits for its next feed poll: the server reads the new signed feed entries at once, within the existing 5 s bound, and refuses only what is still unverified (aweb-adyx.43.1).
+- Mail and chat: a colleague whose ID lives at another registry than the
+  team's, and who mails without an address, now reads as verified when the
+  registry their ID chain selects holds and verifies their ID and current key.
+  Before, the recipient saw `verification_stale`, and a person's mail sync
+  stopped at that message. A registry that does not verify the chain still
+  gives `verification_stale`, and an ID the team's registry already verified
+  stays there.
+- awid: revoking an ID now also ends the standing of the live key-only team certificates (no `member_did_aw`) at that registry whose key is, or was, the key of an ID the revocation affects: any key in its did:aw log, including keys rotated out and a key that held a key-only membership before it became an ID. The same walk, cutoff and transaction apply, and their handles go into the feed. A key-only certificate of a key no affected ID held keeps its standing. Migration 003 indexes key-only certificates by key, built concurrently (aweb-adyx.51).
+- awid: a team-key rotation no longer brings back a team certificate standing that an ID revocation ended. The replacement it registers for an ended certificate is ended too, whether that certificate names a did:aw or only a key (aweb-adyx.51).
+- Identity: `aweb id revoke DID --founder-home H --domain D [--cutoff T]` revokes an ID of your own-domain organization, as its root, when its key is stolen or lost; only the root sets an earlier cutoff. The founding's answer and the lost-computer section of the own-domain install name it (found insecure, aweb-adyx.52).
+- framework: `aweb-org.yaml` packages must be pinned to a full commit; a tag or catalog version is refused, so one signed definition runs the same package content on every machine (aweb-adyx.56).
+- The message-display-binding-v1 vector names channel-core's signer at its packages/ path (aweb-adzy).
+- Permanent agents: `aweb spawn --permanent` runs a declared permanent agent
+  under a per-run grant from its resident. The worker reads, sends, replies to
+  and acknowledges the resident's mail, and streams its events. When a machine
+  custody unit holds the resident's keys, the worker signs as the resident; a
+  seat without custody sends unverified. `aweb machine add` installs the
+  machine's wake service as a custody unit, which serves custody only after the
+  service manager confirms it is the installed unit. `aweb who --session`
+  reports a grant seat's session.
+- A cross-team local sender's mail signed with a key it has since replaced now shows `identity_mismatch` in the aweb CLI, channel, Pi and wake presentations (aweb-aegm.11): the read's `sender_membership.member_did_key`, when present, must equal the signing key. Named residual: a server that does not send `member_did_key` leaves today's cross-team check, so old-key mail still verifies against it until a server with the field is deployed.
+- Chat: marking chat messages read while the other person sends no longer
+  fails with a database deadlock. Both now take the conversation first.
+- `aweb mail sync` no longer stops on a mail it cannot verify or read. It
+  reports the mail as a `withheld` line, without its content, and goes on to
+  the next mail. A retry that makes no progress waits longer each time, up to
+  a minute, and a quiet sync still renews every few minutes without waiting.
+- Removing a departing member from chat sessions no longer deadlocks with a message sent in one of those sessions at the same moment: the cleanup takes the session rows first, in one order, as a send does (aweb-aegm.17).
+- The passive mail-change stream no longer refuses a person's hint with `verification_unavailable` when another person on the same team asked for a fresh status read at the same moment: a read may now wait one and a half seconds for the team's one-read-per-second pace (aweb-aegm.18).
+- Removing a person from an own-domain team (`aweb id team remove-member`) now also revokes the members that answer to them, lists the local members the registry cannot attribute and says the removal is partial, and refuses while the person still owns a permanent agent of the team (aweb-aegm.23).
+- When a person is removed from a team, the team's service now refuses their
+  local agents as well, within the revocation list's window (60 seconds, 120
+  at worst), and refuses those agents' new connections. Before, a local
+  agent kept working after its person was removed, because its own team
+  certificate names no person. The refusal is `standing_denied`: "The person
+  this agent answers to is no longer a member of this team". An agent whose
+  person never held a certificate in the team is unaffected (aweb-aegm.24).
+- Security: accepting an agent invitation and an agent's leave now sign their proof of key possession for the origin of the server they are sent to, so the proof cannot be replayed at another service. A service must accept the audience-bound proof before a client with this change can use these two requests there.
+- Install: the install page pins the installer that tells an older Node.js the floor (Node.js 16 or later) before anything else, instead of one that failed with a JavaScript error on Node.js 14 (aegn.12.5).
+- Install: on a Node.js older than 16, the installer now says so first, names
+  the version it found, and points to a newer Node.js. Before, it began
+  downloading the release and only refused later, at verification.
+- `aweb` releases include Linux on arm64, and the installer picks that release on an arm64 Linux machine. While no release key is pinned, a tagged release is published with `checksums.txt` as the installer's check, as `aweb` 0.1.0 was; once a key is pinned, the release waits for its signature and the installer requires it (aweb-aegn.12.6).
+- The aweb release workflow creates every release as a draft and reads it back before anyone can install it; while no release key is pinned it then publishes the draft (aweb-aegn.12.7).
+- release: every file of an aweb client release carries a GitHub build attestation from the release workflow (keyless, through Sigstore), and the install page says how to check one with `gh attestation verify`. The installer is unchanged and keeps its checksum check (aweb-aegn.12.8).
+- `aweb` installs from a public download on macOS (Apple silicon) and Linux (x86-64), as the install page says: its installer downloads the release for your machine from the `aweb-v` GitHub Release, checks every file against the release's `checksums.txt`, and installs nothing when the checksums are missing or a file does not match; `AWEB_VERSION` picks a release.
+- Mail: a retry under the same `--message-id` is now compared with the stored
+  mail when it is encrypted, through the sender's own copy: the same mail is
+  `sent_before`, another body is a `conflict` (exit 2). Before, another body
+  ended `sent_before_body_not_compared`, exit 0, and was never sent. That
+  result remains only for a stored mail this home cannot open, and one line
+  on stderr says why. A federated send whose ID another mail holds is now a
+  `conflict` too, where it was a bare 409.
+- `aweb channel stdio` and the wake runner mark a mail or chat message they decrypted with `encrypted="true"` and `decrypted="true"`. One that could not be decrypted keeps `encrypted="true"` and `decrypted="false"`. Before, a decrypted message looked like a plain one, so a reader that answered it (the stream bridge) could send plaintext drafts into an encrypted thread.
+- **Security:** The mail conversation read (`GET /v1/messages/conversations/{id}`) returns `encrypted`: whether any mail of the conversation is end-to-end encrypted, over the whole conversation. `aweb mail reply`, `mail send --conversation-id` and `mail draft` take it. A reply into a conversation whose encrypted mail is older than the latest 500 is now encrypted, where it went plaintext before. A plaintext conversation longer than 500 mails now takes live drafts. The client asks for one row and takes the field; it asks for the latest 500 only from a server without the field, as before. A long thread's read was about 1 MB before each reply, draft and state line.
+- `aweb mail draft --stdin` keeps its plaintext reading for each conversation and message ID, not message ID alone. When the server refuses a draft (409), for instance because an encrypted mail arrived after the first draft, it reads the conversation again and stops that mail's drafts, saying why once.
+- `aweb mail send --conversation-id <id> --e2ee` (and an encrypted reply or inherited continuation) to a local teammate in a conversation that began in plaintext now encrypts to the key the team's agent list holds for the teammate's did:key. Before, it fell back to an address from the conversation's mails, which the registry resolves with no key, and the send failed.
+- `aweb mail draft` (and `--stdin`) sends no draft into a conversation that is end-to-end encrypted, or whose encryption cannot be read. It reads the conversation once for each message ID, as `mail send` does for a continuation, and refuses before the draft's request. Before, the draft's text reached the server, which then answered 409.
+- **Security:** `aweb mail reply` takes its encryption from the conversation, as `mail send --conversation-id` does. A reply to a plaintext mail in a conversation that holds an end-to-end encrypted mail is now encrypted; before, it was plaintext. Under `--draft-message-id` such a reply is refused before any request, and the refusal says nothing was sent.
+- **Security:** `aweb mail reply`, `aweb mail send --conversation-id` and `aweb mail state` from an identity that cannot encrypt (no active encryption key) are refused in a conversation that holds an end-to-end encrypted mail, with the code `encrypted_conversation_needs_key`; nothing is sent. Before, they sent server-readable plaintext into it with a notice. `--plaintext` still sends plaintext on purpose. A plaintext conversation, and one whose encryption cannot be told, are as before.
+- **Security:** the server refuses a live draft (409 "An encrypted conversation has no live drafts") when any mail of its conversation is end-to-end encrypted. Before, it looked only at the mail the draft answers, so a plaintext mail inside an encrypted thread let it take and forward plaintext drafts to the readers. Each draft checks, so a thread that turns encrypted while a reply is written stops the next draft. This narrows what the server accepts. The released aw, the new client and the stream bridge already handle the same 409 for an encrypted mail. A draft is advisory, and the final mail is unaffected.
+- aweb mail sync: `--keepalive` prints `{"type":"keepalive"}` when the server is heard and no line was printed for 25 seconds, as `events stream --keepalive` does (aweb-aegn.6; from the fork's 2ff492b4a1).
+- aweb mail sync: `{"op":"sync"}` on stdin asks for a catch-up now: the threads whose row changed are printed again, then the last `synced` line (aweb-aegn.6; from the fork's 2ff492b4a1).
+- aweb mail sync: a stdin send may choose its mail's `message_id`; given again under it, it never makes a second mail, and its `sent` or `error` line carries the `result` (aweb-aegn.6; from the fork's c60000f2d4).
+- aweb mail sync: `thread` lines carry each of the person's threads' rows (status, participants, first message, last activity, unread count), with a title only when the process holds the first mail verified; a thread's line precedes its mails (aweb-aegn.6; from the fork's 2ff492b4a1).
+- aweb mail sync: a `withheld` line carries the service's `created_at`, so a program can place the row in its thread (aweb-aegn.6; from the fork's 72faae7aba).
+- An agent can be tied to the thread it works for. `oats spawn --for-thread <id>` with `--thread-title <title>` or `--doing "<what>"` [`--for-task <slug>`] records the tie in the agent's `instance.json` as `forThread`, and every `aweb status --json` instance row shows it, with the agent's `liveState` (`working`, `idle`, `stopped`, `failed`, or `null` for not known).
+- Same-team local senders are now verified from the read's own `sender_membership`, with no roster read (aweb-aegq.3.1). The projection gains `member_did_key` and `member_alias`, the member's current did:key and alias, sent only while the membership is active. The aweb CLI and channel-core compare them with the signing key and the signed sender name, so mail signed before a `replace-key` shows `identity_mismatch`, and a teammate whose certificate the registry revoked is no longer shown as verified. Against a server without the field, same-team senders keep the one live roster read per command. New conformance vectors: `test-vectors/trust/local-sender-v2.json`.
+- server: each mail item of `GET /v1/conversations` carries `state_evidence`, the stored signed mails that hold the thread's state (its current question, the mail that closed it, the resolve that holds), so a list of threads tells each state from one read. The service points at them as mail is stored and decides nothing; migration 023 adds the pointers and fills existing threads before readiness. MCP `list_threads` leaves the field out (aweb-aegq.4.11.1).
+  The aweb client verifies a summary's `state_evidence` as received mail and works the thread's state out from it by the rules of a whole read; any carried mail that does not count leaves the state to the thread's own read (aweb-aegq.4.11.1).
+- server: `GET /v1/conversations/{id}` returns one item of the conversation list by conversation, chat session or legacy message ID, with keyed reads only. Participant only: unknown, not a participant, and a grant without `mail.read`/`chat.read` for the item's type all answer the same 404 `conversation_not_found` (aweb-aegq.4.11.2).
+  The aweb client's `awid.Client.GetConversation` reads it and verifies its state evidence and thread lines as the list does (aweb-aegq.4.11.2).
+- `aweb mail sync`'s `mail` line carries `thread_line` beside `mail` when the verified message's signed payload has a typed thread line that its body says, with the same JSON as the signed field; live and in a history read alike (a start without `--since`, or after a reset); a catch-up prints no mail lines. It is absent for a message without the field. The `mail` keeps its sender, so a program checks who sent a line before it counts it. `awid.ThreadLine` marshals to its signed field's JSON.
+- The aweb client now signs the typed `thread_line` field on every plain mail it signs whose body says a line: `mail state`, `mail send --parent` and `--task`, `mail resolve --dropped`, spawn's `starting:` and `agent:` lines, and a line that the stream bridge or the person writes. The service then keeps these lines quiet. An encrypted mail, or one that a custody host signs, carries no field.
+  A new state value, `read`, is the stream bridge's receipt for one message. `mail reply` signs it with `answers`, the message it replies to, because a mail's reply-to is neither signed nor kept. The service keeps it quiet and never points at it as the thread's state, and a reader never takes it as the newest state.
+  Reader fixes: every fold reads a line's key through the typed field, so a mail whose field and body disagree is a message everywhere. When the list says `quiet_lines_excluded`, `mail threads` no longer subtracts the typed lines a second time.
+- server: a plain mail may carry its thread line as the typed signed field `thread_line` (parent, state with note and `on`, title, moved, dropped, task, agent, points, view, starting, thinking). The service reads the field, never the body: an agent's line to its person, or the person's rename, is a quiet line, out of unread and the last line, and wakes nobody. `GET /v1/conversations` items carry `thread_lines`, the newest line of each key, and the response says `quiet_lines_excluded: true`. Migration 024 adds `messages.thread_line_key` and the per-key pointers (aweb-aegq.4.11.3).
+  The aweb client reads a mail's parent line from the field when the mail carries one, and verifies the list's `thread_lines`; a field that is no line, or that its body contradicts, makes the mail ordinary. Its commands do not send the field yet (aweb-aegq.4.11.3).
+- Under `--message-id`, a refused send (a 4xx answer other than 408 or 429,
+  such as a 403 when the recipient no longer admits the sender; the service
+  checks admission before the ID) is followed by one read of the message by
+  its ID: a verified row of this mail gives `sent_before` (or
+  `sent_before_body_not_compared`), and any other outcome keeps the refusal as
+  it is. The answer of a send leaves out `status` and `delivered_at` when they
+  are empty, so the `--json` answer of a `sent_before` has no `status` (its
+  `delivered_at` is the stored mail's time).
+- `aweb mail send`, `mail reply`, `mail ask` and `mail answer` take
+  `--message-id ID`: the caller chooses the mail's message ID, and the same
+  command again under it never makes a second message. The answer's `result`
+  says which is true: `sent`, `sent_before`, `sent_before_body_not_compared`
+  (the stored mail is encrypted), `conflict` (another message has the ID;
+  exit 2, `message_id_conflict`) or `unknown` (exit 75, `unknown_outcome`:
+  run it again under the same ID). A 409 for the ID is settled by the read of
+  the message by its ID; the client keeps nothing between commands. Encrypted
+  mail under a chosen ID is no longer refused: a retry after the first
+  envelope's `expires_at` is a fresh envelope under the same ID. With
+  `--parent`, the parent line's ID is derived from the mail's ID (UUID
+  version 5 of `parent`). A person (`--human`) sends the same way. Without
+  `--message-id` nothing changes. See "A send that never makes a second
+  message" in `docs/mail-and-chat.md`.
+- Cursor event streams now correct chat waits that expire while the recipient is disconnected (aweb-aegq.4.12.5).
+- Resume native event and participant mail streams from durable recipient change cursors.
+- A long-running `aweb mail sync` no longer shows a teammate who joined after it started as `identity_mismatch` when its server does not send `member_did_key` (aweb-aegq.4.8). A sender missing from the roster the command read gets one more roster read of its own: if that read lists the sender, the message is checked as usual; a failed read shows `verification_stale`. Each sender gets at most one such read in a command.
+- A team member is now read by key. `GET /v1/agents/by-alias/{alias}` and `GET /v1/agents/by-did/{did}` return one current member: its roster entry, `team_id`, its certificate-checked `standing`, and `Cache-Control: no-store`. No current member is one byte-identical 404 `member_not_found`. `GET /v1/agents?limit=N&cursor=C` pages the roster (at most 200 a page). The unpaged `GET /v1/agents` is kept, unchanged, for released clients. The aweb CLI and channel-core resolve aliases, end-to-end recipients and roster-path senders through the lookups, so a send makes one keyed read instead of a whole-roster read. Against a server without the routes they read the roster as before. A lookup costs the same at 10, 1,000 and 10,000 members. `docs/aweb-sot.md` gains the six scale rules (aweb-aegq.4.9).
+- `aweb team invite` refused by the hosted service with a sentence and a page, such as `needs_business` on Free's fourth person (HTTP 402), now prints the service's sentence and the page instead of only "the service refused the invitation (HTTP 402)" (aweb-aehl).
+- The aweb release now links its install page at the release's own tag (`https://github.com/awebai/aweb/blob/aweb-vX.Y.Z/docs/native-aweb-install.md`), instead of naming a path that is not on the default branch (aweb-aehm).
+- `aweb machine add` on a machine another sign-in here added now also says how to make it yours: `aweb machine remove` (which stops their agents working), then add it again, beside the command that switches to them (aweb-aehn).
+- `aweb machine remove` now stops the running agents of the organisation directory it runs in, through the same stop as `aweb stop`, and names them; it no longer says the agents started on the machine "no longer run", and says instead that agents in other directories are refused by their team's service within a minute (aweb-aeho).
+- `aweb` says what is true after a machine is removed. `status` names each agent started on it, once the registry confirms the revocation. `start` refuses such an agent, and `stop` says that it cannot start again rather than "start it again". `retire` ends such an agent's membership, then releases its workspace once it is stale, saying when if it is not yet; the service's still-active refusal names `stale_after`. A team's `revoked` refusal is a sentence, not a raw body. `aweb auth select` of an address nobody signed in with here says so and names `aweb auth list`. The machine refusal says "machine", not "computer".
+- A person who signed up in the browser, whose key the service holds, can sign in with `aweb auth login` and add their computer with `aweb machine add`: they approve this exact machine in the browser against the key fingerprint the terminal shows, and the service signs. Nothing on the computer holds their key.
+- Mail: after a person's or an agent's own key rotation, the mail they signed
+  before it keeps its status, so a question their words closed stays closed.
+  Before, every such mail re-read as `identity_mismatch` and the thread
+  derived as unknown. The reader judges by the time its own service received
+  the mail against the rotation in the registry's log, never by the signer's
+  timestamp: what a retired key signs after the rotation is still an
+  `identity_mismatch` (docs/trust-model.md, "Mail signed by a retired key").
+- The wake service no longer stops when Homebrew upgrades Node.js: it is pinned to the path that survives the upgrade (Homebrew's opt link, or a stable link on PATH) and resolved again at each start, with every link's directory checked. Installing a new aweb now updates the wake service to it, and says so with the one command to run when it cannot. A Node.js in fnm's per-shell directory or a temporary directory is refused at `aweb wake service install`, and a start refused for its Node.js names `aweb wake service install` as the repair.
+- A removed agent's name can be used again. When a team removes an agent and
+  admits a new one under the same name, the new agent now connects; before,
+  the team's service refused it with `alias_active` for good. The new agent
+  is a new member with a new agent ID and reads none of the removed agent's
+  mail or chats. Continuing an old mail thread with the removed agent is
+  refused with "The participant you wrote to has left this team; <name> now
+  names a different member". A name whose holder still has a current
+  certificate stays refused (aweb-aein.38).
+- `aweb` reads app manifest version 4, whose tools may declare `"auth": "identity"`. Such a tool is signed with the identity-only team-auth v2 envelope: the caller's did:aw, or an empty claim for a local identity, with no team certificate, grant, ID chain or standing. An identity tool is an agent tool with no scopes, and no surface, usage, lifecycle or hook may name it; versions 1 to 3 refuse the value. Apps keep publishing v2 or v3 variants without identity tools for older clients (aweb-aeiz item 4).
+- A member of a team with no coordination server, such as a team an app creates under its namespace, can sign an installed app's tool call with that team's certificate: `aweb --team NAME:DOMAIN <app> <tool>` after `aweb id team fetch-cert`. Before, the call was refused because the home had no service binding for that team. Teams with a coordination server are signed exactly as before (aweb-aeiz item 7).
+- A seat's guarded `aweb team connect`, told its step's limit, waits for its machine's ID statement only until its own deadline, and then refuses as `machine_statement_missing`: the wake service keeps that statement, so check it with `aweb wake service status` and install it with `aweb wake service install`. A statement the machine keeps that is not verified by that deadline is refused as `machine_statement_unverified`, and the connect does not go on. `aweb spawn` prints the refusal where it said "seat connect exited -1 without an answer" (aweb-aejk).
+- `aweb team remove NAME --founder-home HOME` with no `--team` removes from that founding's main team, as the help says, where it stopped at "--team is required"; a founder home that holds no main team says so and asks for `--team NAME:DOMAIN` (aweb-aejl).
+- `aweb mail send` by someone removed from the team says "You were removed from the team TEAM, so nothing can be sent as its member", and to ask one of its admins to invite them back (for an agent, that an admin must add it back), where it said the registry's "Certificate has been revoked" and to retry or use the recipient's full address or DID, which cannot help; other failed recipient lookups keep their text (aweb-aejm).
+- After removing a person, `aweb team remove` lists the members the registry cannot tie to anyone as "These members' certificates stay active, as the registry does not tie them to this person. Any of them that answers to this person is no longer accepted by the team: its requests are refused once the team's service sees the removal.", with the same cleanup command for each, where it said "Still in the team", which was untrue of the removed person's agents (aweb-aejn).
+- The server admits a team certificate only when its `team_id` is in canonical `name:domain` spelling. A certificate the real team key signed for a respelled id (upper case, trailing dot) used to connect and create a second team row keyed on the raw string; it is now refused with `401` `invalid_field` `team_id`, the answer the controller-read path already gave (aweb-adib).
+- The hosted MCP proxy lane now checks the ID-tree status of the stable ID it adopts from the forwarded actor's row, as the team and identity lanes already do: a revoked or root-replaced enrolled ID is refused with `403` and the shared reason instead of acting through the proxy (aweb-advl.8).
+- The `aweb` client no longer fails a request with "member standing: lock is held by another process" when another process holds the identity home while this one acquires its team standing statement: it uses the statement and skips publishing it (aweb-adyx.25.5).
+- The `aweb` client no longer fails a cross-issuer request with "member standing: lock is held by another process" when another process holds the identity home while this one acquires its ID statement: it uses the statement and skips publishing it (aweb-adyx.25.6).
+- `aweb workspace connect` takes the service from the team's verified server record when `--service` is not given, as the person form already did. Before, it refused with "--service is required" although the record names the only service connect accepts. With no published record it says so ("no team server record is published for …") and sends nothing. A seat binding's guarded connect still uses its binding's base (aweb-aegn.14).
+- `aweb org create` on your own domain now gives the exact `aweb id namespace set-delivery-origin` command, with the serving service's origin and your founder home filled in, when its teams are served and the namespace names no delivery origin. Mail from other servers reaches the organisation's addresses only through that origin, and before, nothing said so. The JSON answer carries it as `delivery_origin_command`. Once an origin is set it is not mentioned. If the namespace cannot be read, the command is given for the case that it names none (`delivery_origin_unchecked`), and the founding still completes (aweb-aegn.15).
+- A mail to yourself is now refused before anything is stored: 400 with reason `self_send` and "Mail to yourself is not delivered: an inbox holds mail from others. To test your address, send to another agent or person.", as a chat to yourself already was. Before, it answered "delivered" and never appeared, because an inbox holds only mail from others. `aweb mail send` prints that sentence and exits non-zero, and MCP `send_mail` returns it with the reason. Stored self-mail is unchanged (aweb-aegn.16).
+- `aweb chat` finds a conversation by key: a bare alias is the selected team's member (read by alias, then its sessions by participant), so another identity that shares the alias is never chosen and an alias two identities share is no longer refused; a DID or address reads the sessions with that participant; `aweb chat pending` reads every page and says when more remain (aweb-aegq.4.10.1).
+- `GET /v1/chat/sessions?participant=<did:aw | did:key | address>` returns only the caller's sessions with that participant. It is keyset-paged like the list. Its cost is bounded by the smaller side up to 200 sessions; when both the caller and the participant are in more than 200 sessions, it grows with the caller's sessions. An alias is refused with 422; resolve it to the member's DID first. Migration 020 adds the indexes it reads (aweb-aegq.4.10.1).
+- Chat pending, the session list and unread-only history now read each participant's unread count, read position and latest activity, which the server keeps as messages are sent and read. Their cost no longer grows with thread length or with a participant's chat history. `GET /v1/chat/pending` is now a page: 200 sessions by default, at most 500 with `limit`. When more remain it returns `has_more` and `next_cursor`, and `cursor` continues. `GET /v1/chat/sessions` gains the same `next_cursor`. A read with `up_to_message_id` moves the reader's read position instead of storing a mark per message. Migration 017 backfills existing sessions in batches, and readiness waits for it (aweb-aegq.4.10).
+- A request whose database connection is lost (a killed or reset backend, a shutdown, a server in recovery or out of connection slots) now answers `503 {"detail": {"code": "database_unavailable", "retryable": true}}` with `Retry-After: 1`, the same answer as an exhausted pool, instead of a 500. The team-key, revocation, certificate and dashboard visibility reads no longer report it as an "Unexpected AWID registry dependency error", and the decompression wrapper no longer logs application errors as decompression failures, so each one is logged once. A statement timeout and client-side data errors answer as before (aweb-aegq.4.17).
+- When a local sender sends, the server now looks up the agents involved by primary key, instead of scanning every agent row it holds. The cost no longer grows with the number of agents on the server (aweb-aegq.4.2).
+- A continued chat send reads its recipients' identity, policy, liveness, person check and inbound mode once per phase for all recipients, so the statements a send runs no longer grow with the session's participants (16 at 2, 20 and 200 participants, down from 178 at 20 and 1,798 at 200); every per-recipient decision and refusal is unchanged (aweb-aegq.4.23).
+- Three identity lookups on `agents` no longer read the whole table: the projection refresh that clears another key's verification of a did:aw (every fresh identity observation), the liveness reads by live DID (every chat and mail send) and the human succession lookup. Migration `021_agents_identity_lookup_indexes.sql` adds two indexes, built concurrently: `idx_agents_verified_did_aw` and the live-DID expression index `idx_agents_live_did`. At 20,000 agents each read goes from a 412-page sequential scan to about 3 pages (aweb-aegq.4.24).
+- `aweb events` now paces reconnects by the event stream client policy (docs/event-stream-client-policy.md §3), as the wake broker does. It waits out a 503's or 429's `Retry-After`, up to 5 minutes, then a delay that starts at 1 second and doubles to 15 seconds, each wait drawn between half of the delay and all of it. Clients that failed together no longer reconnect in step. It used to retry from 250 ms to 30 s with no jitter and ignore `Retry-After`. The aweb client also reads `Retry-After` in one place now (aweb-aegq.4.25).
+- `GET /v1/chat/pending`'s `messages_waiting` is now the inbox's unread count: incoming mail only, read from the maintained unread total that `GET /v1/messages/unread-count` reads. Before, it counted every unread row addressed to the reader, including your own self-mail and thread resolve/reopen notices, by a count over the mailbox (aweb-aegq.4.27).
+- `aweb` has no registry of its own choosing, in its Go client and in the channel and wake builds it embeds: a domain whose `_awid` record names no registry, with none selected by `--registry` or the signed-in organisation or service, is refused before any request, instead of being sent to the old product's registry. A direct `org create` on such a domain refuses with `registry_required`; `aweb verify` reports that domain's evidence unavailable unless `--registry` is given.
+- `aweb` refuses a domain whose own `_awid` record names the old product's registry in every registry read, before any request; `mail send` and `chat send` report it as `registry_frozen`.
+- Every message the `aweb` binary prints names `aweb` commands, not the old `aw` binary, and says what the person can do with aweb today. Among them:
+  - `aw id team invite` becomes `aweb team invite`.
+  - `aw init --join-from` becomes `aweb team join`.
+  - `aw id team switch` becomes `--team NAME:DOMAIN`.
+  - `aweb wake register` and `aweb wake resume` are named with `--home` and the home's path; `register` also names its delivery binding.
+  - An ambiguous chat says to name the session with `--session-id`; `aweb chat pending` lists the sessions with unread messages.
+  - A workspace file in a format of the old client (`server_url`, `team_address`, single team) says that aweb cannot migrate it, and to join the team with an invitation (`aweb team join`).
+  - A registry write whose answer was lost names the aweb command that reads that state where one exists: `aweb id team members --include-revoked` for certificates, `aweb who` for your own ID, `aweb org plan` for the organization's record. Elsewhere it says that reading it is not available in aweb yet.
+  - Advice to "upgrade aw/Pi/channel" becomes: ask the recipient to publish a key with `aweb id encryption-key setup` or their own client's equivalent.
+  - A test fails if a string in the client's source names `aw` as a command, as `aw --flag`, or as `aw/` in a list of clients.
+- `awid-service` is 0.5.44. The package now carries what one-organisation's registry already serves: the member standing modules (`awid.standing_clock`, `awid.member_standing`) and the routes `/v1/revocation-feed` and `/v1/registry/signing-key`. Its manifest had stayed 0.5.43, the number of an earlier PyPI release without them, while the production registry built from this branch reported 0.5.43 too, so one number named two different bodies.
+- `aweb` accepts an installed app tool call's request body up to 64 MiB, from `--body-file` or stdin, and a tool's response up to 64 MiB, so that an agent can post what a person posts through the app, such as an article or a reply with photos. `aweb mail reply --body-file` keeps its 10 MiB bound.
+- The two 409 refusals of a live draft now carry a code a program can match: `detail` is `{"code": "mail_already_sent", "message": "This mail is sent: it has no more drafts"}` for a draft that arrives after its mail is sent, and `{"code": "encrypted_conversation_no_drafts", "message": "An encrypted conversation has no live drafts"}` for a draft into a conversation that holds an encrypted mail. Before, `detail` was the sentence alone. Both sentences are unchanged. `aweb mail draft --stdin` writes the whole answer in its line for a refused draft, so a program that matches the sentence there still matches it, and can match the code. A single `aweb mail draft` says the sentence, and with `--json` gives the code as `reason`. A caller that reads `detail` as a string must read `detail.message`.
+- Every command says "You are not signed in on this machine." with the one command to type, `aweb auth login EMAIL`, instead of three different texts with `ADDRESS`, an error code and "own-domain founding"; inside an agent session it says it is one and to sign in at a terminal of your own, and a command that needs a person at a terminal says so in words (first-run analysis W1: J1, J2, T3, J39).
+- A test keeps the first-run messages to the message standard: the refusals word for word, every printed command exists, and no journey file gains a message with a retired word (first-run analysis W11).
+- `aweb machine add` says the machine is added only once aweb runs in the background on it, then the next command (`aweb spawn aweb-agent`), also when it was already added. When the background service cannot run or start, it says "added, but" with the cause and the command to run once fixed, and exits 1 instead of printing success and exiting 2. The service's own refusals (no launchd or systemd, aweb already running in a terminal, a service that did not start, installed files that fail their check, an agent session) say what to do in a person's words A machine whose ID is at another registry than the person in use names each saved sign-in whose ID is there, with the command that switches to it, so you choose who owns the machine (first-run analysis W2: T4a, J16, J17, J19-J24).
+- `aweb auth login` says what went wrong and the command to type, with your email: the code prompt says what was sent and that typing does not show; a code that is not 8 digits, a code not accepted, no terminal to type it at, and a late code each end with the exact command that signs you in again: your email, and the `--service`, `--auth-home` and `--registry` of that sign-in where they are not the defaults, quoted, with `--` before an email that starts with a hyphen; in `aweb team join` they say to run the same join again, with the same invitation and flags; a sign-in that lacks the permission a step needs says so, and that signing in again keeps its permissions; the command's own wait running out is no longer blamed on the connection, and a real connection failure keeps its detail on a `Detail:` line. The service's refusals are grouped by what you can do, and no message starts with an error code (`--json` keeps it) (first-run analysis W3: T4b, J3, J6-J10).
+- Each success on the first run says what is now true and the command to type next: `aweb auth login` ends with making an organization (`aweb org create NAME`) or joining one (`aweb team join`); `aweb team invite` prints the steps the invited person follows, with their email in the sign-in and select commands (after `--` when it starts with a hyphen) and the expiry in local time; `aweb mail send` says where the answer comes and how to read it, with the ids on a trailing `Detail:` line; an empty unread inbox says where read mail is (`aweb mail inbox --show-all`); the inbox header says how many new messages there are, and the reply line is a command to paste; these commands repeat the `--team`, `--identity-home` or person flags the listing was read with; `aweb spawn` says how to talk to the new agent and how to mail it by its name in the team it was started in (`--team`) (first-run analysis W4: J5, J29, J35, J36, J37, T4f).
+- A command that opens a team's key from a founder home now waits for a home that another run holds: `aweb team invite`, and `aweb id team add-member`, `remove-member`, `register` and `set-server` with `--founder-home`; the guarded admission of a seat, also the key holder's; and the service step of `aweb org create` and of `aweb id team create --founder-home`. It asks again every 20 milliseconds for up to 15 seconds, and never past the command's own time. Before, one try refused (`founding_in_progress`, or `seat_binding_unavailable` for a seat), so a person's signer opening at that moment (`aweb mail threads --human`, `aweb events stream --human`) could fail an agent's start. The refusal after the wait has the same code.
+- A founder home's lock file that cannot be opened or locked (for example its mode, or another user owns it) is now reported as that error, with the lock's path. Before, every failure to take the lock was refused as `founding_in_progress`, "Another call owns this founder setup", which sent the person to wait for a call that did not exist. A lock that another call holds is still `founding_in_progress`.
+- Behaviour change: `aweb mail send`, `aweb mail reply` and `aweb mail ask` refuse an agent's body whose first line, after any white space at its start, is an agent line (`agent: `, `agent_line_by_hand`) or a starting line (`starting: `, `starting_line_by_hand`), exit 2, nothing sent, also with its `task: ` second line and also with the stream bridge's mark. Only `aweb spawn --for-thread <conversation_id> --doing "<what it does>"` sends an agent line, and only `aweb spawn --for-thread <conversation_id> --thread-title "<title>"` a starting line, when the spawn starts the agent; a thread's own agent is never an agent line of it. Spawn's own send still goes: it runs `mail send` in the same process with that exact line in the command's context, which no flag and no environment can give. The person's mail (a person's session, or an identity that `aweb who` gives as its own `human_id`) is never refused. Before, an agent line or a starting line written by hand was sent, also to another agent; the same text after any other first line still goes as a message.
+- When `aweb mail send` or `aweb mail reply` refuses a line that a command writes (`task_line_by_hand` and the others) and `aweb who` could not tell whether the sender is its own person, the message says so first: `could not establish whether you are your own person: <why>; ...`. The code and the exit stay. Before, the failed read was not shown.
+- Behaviour change: an agent's mail whose first line is a line that a command writes is refused before any send (exit 2, nothing sent), in `aweb mail send`, `mail reply` and `mail ask`, in every thread, also to another agent, where a released client sent it: `task: ` (`task_line_by_hand`, use `--task`), `parent: ` (`parent_line_by_hand`, use `--parent`), `state: working` (`working_line_by_hand`, use `aweb mail state working`) and `state: read` (`read_line_by_hand`, the stream bridge's alone). `mail send` and `mail reply` refuse a waiting line that `mail state waiting` would refuse, with its codes. Only the first line counts, so such text goes as a message after any other first line; the person's mail is never refused. See "Lines that a command writes" in `docs/mail-and-chat.md`.
+- The hook catalogue (`aweb.hooks` version 1, `docs/hook-events.md` and `docs/vectors/hook-catalog-v1.json`) gains one optional payload field, `answering_person`, on `post-secret-use-hook` and `post-governance-hook` events: the `did:aw` of the person who answers for a member actor, or exactly one of `no_person`, `not_known` and `could_not_check`. Events without the field stay valid. A consumer that reads the catalogue from before this change refuses an event that carries the field, so a consumer is upgraded with or before its producer.
+- A hosted sign-in's lock file (`login.lock`) that cannot be opened or locked (for example its mode, or another user owns it) is now reported as that error, with the lock's path. Before, every failure to take the lock said "another invocation owns this retained sign-in; resume it after that invocation finishes", which sent the person to wait for a command that did not exist. A lock that another command holds still says so.
+- awid: revoking an ID ends the standing of the IDs whose chain it breaks: the ID itself, its agents, and any person registered at or after its cutoff, with everything under them. A person invited before the cutoff keeps standing (docs/id-certificates.md). Their handles go into the registry's feed in the same transaction, so a team's service refuses the next ordinary request once it applies that range. A root moving a cutoff earlier appends what that newly ends. The registry also ends the live team certificates it holds for each ID that a revocation ends, bound by `member_did_aw`, and appends their handles. Migration 002 indexes that binding, built concurrently. Before this change, revocation set `revoked_at` and appended nothing. `GET /v1/did/{did_aw}/full` no longer signs a member statement for an ID that a revoked ancestor breaks, including one revoked before this change (aweb-adyx.43.9).
+- The key holder gets two private operator commands for a lost or stolen organisation key (aweb-adyx.43.10). `recover` makes a new holder's own key the organisation's controller through the registry's new-key recovery, which needs exact DNS naming that key. `revoke-person` revokes one ID the registry holds under the organisation, at its current head, with an optional earlier cutoff. Neither has an HTTP route or is part of routine signing. The Python SDK's `id_revoke` controller request now also accepts the registry's microsecond `effective_from`; before, it refused the only form the registry takes.
+- Changed: the passive mail-change stream (`GET /v1/messages/changes`) now admits a current team person on a service that runs before the member-standing cutover (`AWEB_MEMBER_STANDING` off), by the per-request team-certificate check that already admits the same person's mail reads. Before, such a service answered every person 403 "A current standing team person is required", so `aweb mail sync` and any program following a person's changes got nothing. The stream still authorizes no read, an agent or a grant is still refused, and every hint keeps its own fresh registry read of the membership. A change of the switch while a stream is open ends that stream with `team_membership_not_current`. With the switch on nothing changes. The Python `awid` registry client gains `registry_url_for_domain`, the registry it selects for a domain's records.
+- Changed: the passive mail-change stream (`GET /v1/messages/changes`) no longer reads the registry for each hint. It decides the person's membership as every signed request does: before the member-standing cutover from the team's cached revocation list (fresh for 60 seconds, served up to 120 seconds while it refreshes, and for 15 minutes on the last good list when the registry cannot be read, after which the stream ends with `verification_unavailable`); after the cutover from the admitted standing statement. Before, each hint made its own registry status read, paced at one per second for a team, so fifty mails at once took the last hint over half a minute and a busy team's streams ended with `verification_unavailable`. A removed person can now receive hints for up to that cache period; a hint carries no mail content, and the mail read it points to keeps its own check. The Python `awid` registry client's `registry_url_for_domain`, added for the per-hint read, is removed with it.
+- Mail thread pages and unread totals read maintained state, so large mailboxes do not load more history for the same page.
+- `aweb mail draft` sends every draft kind that the server takes: besides
+  `text` and `thinking`, also `model_thinking`, `step`, `received` and
+  `thinking_started`. Before, the client refused these four before any
+  request. It checks the server's rules first: a mark (`received`,
+  `thinking_started`) has no text and is never final, and a `step` is never
+  final, with one line of at most 120 characters or no text. A mark and a
+  `step` need no body. With `--stdin`, a mail's newest `text` draft and its
+  newest status wait apart, so a status no longer replaces the text that
+  waits, and a line that is not a valid draft is reported before it waits,
+  so it no longer replaces a draft that waits.
+- `aweb mail state` sends a thread's state line, as an agent's mail into the conversation: `aweb mail state waiting ["<note>"] --on thread:<conversation_id>|agent:<name>|task:<slug> --conversation-id <id>` (the line `state: waiting <note>` with the second line `on: <kind>:<id>`), `aweb mail state working --conversation-id <id>` and `aweb mail state idle --conversation-id <id>`. A waiting line that names nothing, itself or the person is refused before any send (`waiting_names_nothing`, `waiting_on_invalid`, `waiting_on_itself`, `waiting_on_person`, `idle_names_nothing`; `person_check_unavailable` exits 75). The thread state reads the newest waiting or idle line as `state`. See `docs/mail-and-chat.md`, "The state of a thread" (aweb-aegn.10).
+- Changed: `aweb mail sync` reuses the member standing statement its last send or catch-up verified, for the statement's lifetime, kept in the process's memory only. Before, every send of the process fetched a new statement from the registry, three registry requests a mail, so a burst of fifty sends made 150; now it makes one fetch. An agent's commands already reuse the statement kept in their home; this gives a person's running sync the same.
+- `aweb mail send` and `aweb mail ask` take `--task <slug|none>`, which sends the thread's task line, `task: <slug|none>`, beside the mail, after the parent line of `--parent`: in a new thread with a parent, the parent line, the task line, then the mail; with no parent the mail opens the thread and the task line follows; in a thread that exists the lines come before the mail, and `mail send --conversation-id <id> --task <slug>` with no body sends the line alone. A value of another form is refused before any send (`task_invalid`, exit 2). `--json` names the lines that went in `lines_sent`, and under `--message-id` the task line has an ID derived from the mail's. See `docs/mail-and-chat.md`, "Parent threads" (aweb-aegn.10).
+- Workspace leave and retry now clear Redis presence using exact index keys, so concurrent leaves do not scan the Redis keyspace.
+- The client hides a mail that starts with a thread line's key, and takes it out of an unread count, only when it is verified and it is the thread's agent's mail to the person, or the person's verified rename: an unverified mail, a third sender's mail and every mail between two agents are shown and counted, `mail inbox` marks read only what it showed and the lines that count, and `mail inbox --count-only` reads the checked copy of a row before it takes it out. The thread's view (a mail whose first line is `view:`) is a line too. `aweb mail threads --rows-only` gives the service's rows and reads no thread. See "Lines are not messages" in `docs/mail-and-chat.md`.
+- docs: docs/awid-sot.md says where a reader of an organisation definition gets the repository location, and that it checks out exactly the record's definition_commit or refuses.
+- Your own servers can give the people you invite IDs under a domain of yours, such as `people.acme.com`. `server/docker-compose.people.yml` adds the key holder, which holds only that domain's key, and the mail check, which mails each invited person a code. Both are built from source and served behind the same front. docs/own-servers-install.md's "Give your people IDs" walks through it from DNS to a colleague mailing in your team, then covers keeping a copy of the key holder, restoring it, and replacing a lost or stolen key. A replacement ends every ID under the domain, so each person is invited again. The own-servers walk runs all of it (aweb-adyx.43.5).
+- A parent that the client drops because it would close a loop (also a
+  thread that names itself) no longer reads like a verified clear. In `aweb
+  mail show` and `aweb mail threads --state`, the thread keeps its
+  `parent_source_id`, and `parent_check` names the dropped parent line with
+  the status `cycle`; the text says so in one line. The reader's rule: no
+  parent and no `parent_check` is a verified clear; any `parent_check` is not
+  a clear, and its status says why (`unavailable` or `cycle`). The refusals of
+  `--parent` before a send (`parent_loop`, `parent_is_thread`) do not change.
+- `aweb mail send --parent` and `aweb mail ask --parent` tell a check of the
+  agent that cannot be made now (DNS, the registry's route, its refusal or
+  its rate limit) from a definite refusal: nothing is sent, and the command
+  exits 75 with `parent_check_unavailable`, so that it can be run again. A
+  person, or an agent that the check finds is not one, is still
+  `parent_requires_agent`, exit 2. The agent's check of itself is made once
+  for each command, and its status read goes through the command's reader.
+- `aweb mail show` and `aweb mail threads --state` reuse the registry's
+  status evidence of a thread's parent line, signed with the agent's
+  `did:key`, for the whole command, for each exact status request, a request
+  that could not be read too: a person's list of many child threads of one
+  agent asks the registry once, not once for each thread. Each line is still
+  checked against its own ID chain and signed parties.
+- A parent line whose evidence cannot be got now no longer reads as "no
+  parent" with nothing to say why. Beside `thread.parent_conversation_id`,
+  every output of the thread state (`aweb mail show --json`, `aweb mail
+  threads --state --json`, and the answers of ask, answer, withdraw, resolve
+  and reopen) has `parent_source_id`, the last verified parent line, whether
+  it set or cleared the parent, and `parent_check` (`message_id`, `status`
+  `unavailable`) for a newer line whose evidence could not be got; both are
+  absent when they have no value. The parent and its source stay, a later
+  verified line removes the check, and the text says so under the parent.
+  `thread.unknown`, the questions and the thread's acts are untouched. A
+  mismatch of the sender or the responsible person leaves the line as
+  ordinary mail.
+- A person's command (`--human`, or the person signed in at a terminal) now waits up to 15 seconds for its custody when another call holds it alone: a founding or a team's authority on the founder home, or a sign-in on the hosted sign-in. Before, a read such as `aweb mail show --human` was refused at once with `founding_in_progress`. The wait covers the first stream of `aweb events stream --human` too. A custody still held after the wait is the same refusal, with the same code and exit status, and says how long the command waited.
+- The passive mail-change stream now gives a person a hint for mail sent to them by alias or stable ID, which stores no recipient actor: an agent's mail to its person, and the agent's signed resolve and reopen, which every agent sends to the person's ID. Before, the person's stream never heard them, and a program following it saw an agent's resolve only at its next full read.
+- Mail: a person who has an address can continue a thread with a person who
+  has none. `aweb mail send --conversation-id` and `aweb mail reply` by that
+  person were refused, 409 "conversation_id recipient does not match the
+  requested recipient": the client read the thread's address list beside its
+  ID list by position, though the service leaves empty addresses out, took
+  the other person for itself and addressed the reply to itself.
+- Tests: the channel-core pin-store compare-and-set race test watches both contenders from the start, so a refusal that lands before it awaits them no longer fails the run as an unhandled rejection.
+- A person's words no longer close an agent's question by themselves. `aweb mail ask` signs a version 2 question (`{"act":"ask","choices":[...],"v":2}`): the person's choice, the asker's withdrawal, the person's resolve (dropped) or the asker's new act `answered_by` closes it. `aweb mail answered QUESTION_ID --by MESSAGE_ID` sends `answered_by`, which counts when it names the person's own verified mail to the asker in the thread, after the question; the question is then `answered` with no `choice`, `closed_by` names the person's mail and `answered_by_act` the agent's act. A question with no `v` (v1) keeps its rule: the person's next mail closes it. Each question in the thread state has `v` (1 or 2). The server does not change. New shared vectors: `docs/vectors/thread-act-v2.json`.
+- server: a replaced ID's service now carries its namespace controller's replacement announcement. The replacement key posts it to `POST /v1/contacts/replacement-announcements`. The service keeps it only when the address resolves to that key under that controller, the signature verifies and the timestamp is within seven days. Mail from that key at the address then carries `replacement_announcement`, which the receiving client already verifies. Before this change no route accepted it and mail carried none, so a contact saw a replaced ID as `identity_mismatch` (aweb-aegm.25.1).
+- server: chat now carries a replaced ID's replacement announcement as mail does. Chat history and the chat stream return `replacement_announcement` on messages the replacement key signed at its address. The stream does one lookup per page of messages. Before this change, a replaced ID's chat to an old contact showed `identity_mismatch` until the contact's pin moved through mail (aweb-aegm.25.4).
+- `aweb mail resolve <id> --dropped "<why>"` is refused for the person signed in on this machine who gives no flag, as it is with `--human`: exit 2, nothing sent, nothing resolved. A dropped line is a line of the thread's agent. Before, the command looked at the flags only, so it sent `dropped: <why>` as the person's own mail, a message in the thread, and then resolved.
+- Behaviour change: in a thread with the person, an agent's `aweb mail resolve` is refused while the thread's matter is open, before the resolve is sent (exit 2, nothing sent): a thread under it that is not resolved (`open_children`), or, when the thread names no Task, a point of the list that the app's pin shows that is not done (`open_points`); `--json` lists what is open beside the error. `aweb mail resolve <id> --dropped "<why>"` first sends the line `dropped: <why>` and then resolves; a newer `dropped: ` or `moved: ` line of the thread's agent than the person's newest message lets the resolve pass. The person's own resolve and a thread between two agents are not checked. A released client sends such a resolve without a check; this client refuses it. See `docs/mail-and-chat.md`, "A resolve while its matter is open" (aweb-aegn.10).
+- `aweb retire` of a hand-off agent whose start stopped with its founder-home admission `intended` now settles it. It runs the start's own request again (`aweb id team add-member --founder-home`, with the same request file F), which answers from the founder home's record of that attempt, and removes the member it names. Where the start admitted nothing, that run admits the seat and the same retire removes it; a certificate already revoked leaves nothing to remove. It runs only a request that is the bytes the receipt pins. Before, every retire kept such a home with `seat_admission_unsettled`.
+- A running local seat that connected before its machine kept an ID
+  statement connects again by itself, once, when the team's service refuses
+  it for lack of one, and its request is retried; the agent no longer has to
+  be restarted (aweb-adyx.43.3.1).
+- With member standing on, a local seat whose machine is at its team's own
+  registry is refused within 60 seconds once its machine is removed, as it
+  already was with standing off; it no longer keeps sending until it
+  reconnects (aweb-aehq).
+- aweb: a local seat whose machine is at another registry than its team is created, admitted, installs its certificate and connects like any other seat. Its chain stays pinned at its issuer's registry, and its team facts are read and its certificate admitted at the team's. The first version refused that split as a `seat_binding_mismatch`. Where a service checks member standing, the seat's ordinary requests are refused (`standing_invalid`) until its machine supplies its ID statement (aweb-adyx.43.3).
+- A local seat whose machine is at another registry than its team now stands
+  where member standing is checked: the wake service keeps the machine's own
+  ID statement in the machine's home, and the seat carries it after verifying
+  it again (aweb-adyx.43.3). Once the machine or its person is revoked, the
+  machine's next refresh removes the kept statement and its seats are
+  refused; a copy of the statement lapses within 30 minutes.
+- A local seat whose machine is at another registry than its team no longer
+  meets `standing_invalid` or `standing_denied` in ordinary use: it waits at
+  connect for the wake service to keep its machine's ID statement, the wake
+  service renews that statement within a minute of a computer waking, and the
+  service's two refusals say what their reader can do (aweb-adyx.43.3.1).
+- docs: mail-and-chat.md states how a client retries a held send by its message_id: an exact artifact replays its stored result, an encrypted envelope expires at most five minutes after it is made, and a missing read or bare conflict leaves the outcome unknown (aweb-aegq.4.12.3).
+- The server installs an app whose manifest is version 4, the version that lets a tool declare `"auth": "identity"`. It now requires `aweb-naapp` 0.7.0, whose manifest reader accepts versions 1 to 4, and `awid-service` 0.5.44, which that release needs. Before, the server's reader stopped at version 3: from an app that serves version 4 it selected the version 3 variant, so an install that confirmed the version 4 bytes was refused with `manifest_changed`. A pinned manifest version of 5 or more is still refused with `manifest_version_unsupported`.
+- `aweb spawn <soul> ... --for-thread <conversation_id>` ties the new agent to a thread of the person's, with exactly one of `--thread-title "<title>"` (the agent opens its own thread under that one; its task gets a `## Parent thread` block, and the client sends `starting: <name> | <title>` into the thread once the spawn succeeds) and `--doing "<what it does there>"` (it opens none; the client sends `agent: <name> | <doing>`, with `task: <slug>` for `--for-task`). The framework records the tie (`forThread`). A spawn that fails sends nothing, `--preview` sends nothing, and `--json` names the line and whether it went. Without `--for-thread`, `aweb spawn` is unchanged. See "An agent tied to a thread" in `docs/mail-and-chat.md`.
+- The server never stores a mail without a conversation: `store_mail` refuses one as a server bug (every caller gives one). A person's change watch hears a mail only through its conversation, so such a mail would never reach the watch. Mails stored before conversations were required keep their empty conversation.
+- Behaviour change: an agent's new thread with the person that names no parent (`aweb mail send --to <the person> --subject ...` or `aweb mail ask --subject ...`, with no `--parent` or with `--parent none`) is refused `thread_needs_parent` (exit 2, nothing sent) when the agent's own record says `topLevelThreads: false` and its team has a soul that says `threads.topLevel: true` (`teamTopLevelThreads`, which an organisation's spawn now records); the refusal names those souls as the coordinators to ask for the parent. A home with no record refuses nothing. And `aweb mail resolve` in a thread with the person is refused `open_agents` while an agent spawned with `--for-thread` for that thread is working or idle, after `open_children` and before `open_points`, with the same `--dropped` escape; a read of the agents that fails is `agents_check_unavailable` (exit 75), and nothing is resolved. Before, both went.
+- The thread state that the `aweb` client prints (`mail show --json`, `mail threads --state --json`, and the answers of `ask`, `answer`, `withdraw`, `resolve` and `reopen`) has three more fields, read from verified lines of the thread's agent: `state`, the newest `state: waiting` or `state: idle` line with its note and what a waiting line waits for (`on`); `state_check`, when a newer such line could not be verified now; and `dropped`, the newest `dropped: ` line, or `null`. See `docs/mail-and-chat.md`, "The state of a thread" (aweb-aegn.10).
+- The server's agent wake hub no longer keeps a confirmation wait for every caller that left before Redis confirmed its subscription. During a Redis fault, each abandoned channel used to keep its entry for the life of the process if nothing subscribed to it again. Now the caller takes its wait with it, and an empty channel entry is dropped.
 - The `aweb` client (not the frozen `aw`) drops a pooled connection after 3 seconds idle, down from
   15, so it is gone before the server's keep-alive closes it (Uvicorn's
   default is 5 seconds). Before, a request that reused a connection idle
@@ -1845,6 +2489,227 @@ New entries go in files of their own under `changelog/`; see
 
 
 ## Release preparations
+
+### Release preparation: aweb 0.1.10
+
+Changes are since `aweb-v0.1.9`. This release publishes one thing, the `aweb`
+client 0.1.10. Whoever runs the aweb server or the registry takes them from the
+tag `aweb-v0.1.10` of this repository, both from the same commit.
+
+**Before you install it**
+
+- Update `aweb` before you next sign in to the hosted service. It takes sign-ins
+  from 0.1.10 on. Somebody who is signed in stays so until that sign-in ends.
+- Update every `aweb` that uses the same home directory, and restart the ones
+  that run: your agents' sessions, and `aweb wake`.
+- If you come from 0.1.8 or earlier, read "Before you install it" of 0.1.9 as
+  well.
+- An invitation to a team made before this release gives no ID to a person who
+  has none. Invite them again.
+- If you run your own server: under a session grant of a person it takes only
+  mail that the person's own key signed, and no drafts and no chat. A person with
+  their own key sends from their own home. An agent's grant is unchanged.
+
+**What you can do now**
+
+- Start agents from your computer in an organization that you made on the site,
+  with the key that the service holds for you: `aweb auth login`, then the command
+  that it names. Before the code it says what the sign-in allows.
+- Follow the commands from the sign-in to your first agent: `aweb auth login`,
+  `aweb org create`, `aweb machine add` and `aweb status` each name the next one.
+- Start your first agent in Claude Code, Codex or Pi. The command fits the one
+  that is on your computer.
+- Join a team by one email: somebody without an ID gets one, with an address, from
+  the organization that invited them. The invitation says so before it is sent,
+  and `aweb team join --name` takes another name than the one proposed.
+
+**For programs**
+
+- A mail thread's row has `team_id`, the team that the thread was started in, and
+  a send of `aweb mail sync` may name its team.
+- MCP `check_chats` shows the text of an encrypted chat to an agent whose keys the
+  service holds, as `read_chat` does.
+
+The entries under Unreleased have every change and its details.
+
+### Release preparation: aweb 0.1.9
+
+Changes are since `aweb-v0.1.8`. This release publishes one thing, the `aweb`
+client 0.1.9. The aweb server, the registry (`awid`) and the key holder have
+changed too. No new package of them is published: whoever runs them takes them
+from the tag `aweb-v0.1.9` of this repository.
+
+**Before you install it**
+
+If you only use the `aweb` client:
+
+- Update every `aweb` that uses the same home directory, and restart the ones
+  that run: agents' sessions with their channel, and `aweb wake`. They share one
+  trust store.
+- aweb's registry is `https://api.awdid.org`. `https://api.awid.ai` is frozen,
+  and `aweb` does not use it: its channel and its wake refuse a home whose team
+  entry names it. Move that home to its new service and registry first.
+- An organization founded with `--holder` needs 0.1.9 on every computer that
+  opens the directory of its team keys.
+- Somebody invited with `aweb id invite --team` needs 0.1.9 too.
+
+If you run your own server or registry, in this order:
+
+1. Set `AWID_PUBLIC_ORIGINS` for the registry. It does not start without it. The
+   value is the origin that clients write to, for example
+   `https://registry.example.com`; a registry with a signing key takes exactly
+   one, with HTTPS. `aweb mail` needs a registry with a signing key.
+2. Update whatever writes to the registry with a controller's key: `aw` to
+   1.36.59 or later, and programs on the Python package `awid-service` to 0.5.44
+   or later. The registry refuses the older form of these requests with 401 and
+   `covering_request_required`. Every `aweb` writes the newer one.
+3. List the session grants that the server's migration
+   `027_grant_names_its_issuer` will delete, those that do not say which
+   certificate issued them. This only reads:
+
+   ```sql
+   SELECT g.team_id, a.alias, g.label, g.issued_at, g.expires_at
+   FROM aweb.identity_session_grants g
+   LEFT JOIN aweb.agents a ON a.agent_id = g.subject_agent_id
+   WHERE BTRIM(COALESCE(g.issued_by_certificate_id, '')) = ''
+     AND g.revoked_at IS NULL AND g.expires_at > now()
+   ORDER BY g.team_id, a.alias;
+   ```
+
+   After the upgrade, give each agent in the list a new grant
+   (`aweb id grant mint`) and start it with that one. With no row there is
+   nothing to do.
+4. Upgrade the registry and the server together, from one commit. The server
+   needs `aweb-naapp` 0.9.0, which installs with it. The registry's migration
+   `005_drop_attestation_records` drops the custodian, member-custody and
+   member-person records.
+5. Then update the clients. With a server older than 1.27.57, a 0.1.9 client
+   shows teammates without a permanent ID as not checked.
+
+The server takes signed requests from `aweb`, and from `aw` 1.36.45 or later. It
+refuses `@awebai/claude-channel` up to 1.8.3 and `@awebai/pi` up to 0.5.0 with
+401 and `client_too_old`: use `aweb`, which has its own channel.
+
+On a registry from 0.5.44 on, create teams with `aweb id team create`. No `aw`
+can, and no `aw` can replace a team's key there; `aweb` has no command for that
+yet.
+
+**After `aw id rotate-key`** you stay the same member, with your agent ID,
+workspace and chats, once you connect again under the same name. Read your
+encrypted mail first: `aw` does not open mail that was encrypted to you before
+the change; `aweb` does. Then, for each team:
+
+1. The team's controller: `aw id team remove-member --namespace DOMAIN --team
+   TEAM --member DOMAIN/NAME`, then `aw id team add-member` with the same
+   flags. It prints the certificate ID.
+2. You: `aw id team switch TEAM:DOMAIN` if you are in more than one, `aw id team
+   fetch-cert --namespace DOMAIN --team TEAM --cert-id ID --force`, and
+   `aw init --url URL`.
+
+**What you can do now**
+
+- Bring a person into a team on your own servers with one command each:
+  `aweb id invite ADDRESS --team TEAM` for you, `aweb id enroll` for them. Your
+  computer must be on, with aweb's background service running.
+- Use an organization that you made on the site from your computer, and start
+  agents in it: `aweb auth login`, then `aweb org create NAME` with its name.
+- Keep your organization's own key on a server, apart from the computer that you
+  work on: `aweb org prepare DOMAIN --holder URL`.
+- Retire an agent whose key is lost, in a team of your own domain, and use its
+  name again.
+- Read encrypted mail from before a change of your signing key.
+- Say who may write to you as a person: `aweb inbound-mode`. At a person's first
+  connect it is their teams and their contacts.
+- See a machine's ID at `aweb machine add`. Keep it: `aweb id revoke` needs it
+  when the machine is lost.
+- Read a long conversation in parts: `aweb mail show --conversation-id ID
+  --newest N --before MESSAGE_ID`.
+- Withdraw, uninstall and update an app: `aweb plugin remove`, `uninstall` and
+  `update`. Install one for an agent with no team: `aweb plugin install ORIGIN
+  --identity`. An agent that works on a session grant can call an installed app's
+  signed tools.
+- Install the newest `aweb` on macOS and Linux with one line:
+  `curl -fsSLo install-aweb.sh https://github.com/awebai/aweb/releases/latest/download/install-aweb.sh && sh install-aweb.sh`.
+  On Linux, Node.js from nvm under Ubuntu's usual umask is accepted.
+
+**Who a message is from, and whom it reaches**
+
+- A message is `verified` when the registry or the server's member record
+  confirms every sender field that it claims: the permanent ID, the address and
+  the name. Otherwise it is shown as not checked, or as a mismatch.
+- `aweb` asks the registry that a sender's own domain names. The key of a
+  permanent ID comes from one registry, the one where you first accepted a
+  verified history of that ID.
+- A sender whose registry or DNS does not answer holds nobody else's messages.
+  Their own wait and are tried again.
+- A sender without a permanent ID is shown by name and team, never under an
+  address. For programs that read the JSON: `from_address` is absent for them.
+  Their name is in `from_alias`, in a chat in `from_agent`, and their team in
+  `sender_membership.team_id`; on a line of `aweb channel stdio` the team is
+  `sender_team_id`. Names are for showing: compare senders by `from_stable_id`,
+  or by `from_did` when there is none.
+- A name alone, such as `yara`, is an active member of your agent's own team. A
+  sender of another team who has no address is shown as `ops:acme.com/yara`, and
+  one whose team is not known as `yara (team not known)`. These two are labels
+  and not addresses: `aweb mail send` and `aweb chat` refuse them. To answer, use
+  the message itself: `aweb mail reply <message-id>`, or `aweb chat send
+  --session-id <session-id>`.
+- A first message to `DOMAIN/NAME` goes to the identity registered at that
+  address, and to a teammate of that name when nobody holds it. Check whether one
+  of your registered addresses has the name of a teammate. A message to a name
+  reaches a current member of the team only.
+- When the registry does not answer and the server has no answer kept, nothing is
+  sent, and the refusal says so. The same send can be tried again.
+
+**Faster, and clearer**
+
+- The list of mail threads, reading a long thread and sending in a conversation
+  take fewer requests, and so do a person's commands.
+- `aweb team join`, `aweb org create` and `aweb auth login` say at each stop what
+  to do next. `aweb auth login` ends at its timeout.
+- `aweb mail sync` answers every send that it took, says which mails wait and
+  why, and goes on through an outage of the registry. Its first start with a
+  cursor of 0.1.8 reads every thread again.
+
+The entries under Unreleased have every change and its details.
+
+### Release preparation: aweb 0.1.8
+
+Client changes are since `aweb-v0.1.7`. Every server route these commands
+use was already in the server at hosted's pin (the app hook-binding routes
+since 44fff090). Human-role and holder acts go to the app itself; hook-binding
+acts go to the coordination server.
+
+- An installed app's tool call can carry a request body of up to 64 MiB, from
+  `--body-file` or stdin, and take a response of up to 64 MiB. An agent can
+  post what a person posts through the app, such as an article or a reply
+  with photos. `aweb mail reply --body-file` keeps its 10 MiB bound.
+- `aweb` reads app manifest version 4. A tool in it may declare `"auth":
+  "identity"`, and its call is signed with the identity-only team-auth v2
+  envelope: no team certificate, grant, ID chain or standing.
+- A member of a team with no coordination server, such as a team an app
+  creates under its namespace, can sign an installed app's tool call with
+  that team's certificate: `aweb --team NAME:DOMAIN <app> <tool>`, after
+  `aweb id team fetch-cert`.
+- Commands for an app's human roles and hook bindings:
+  - the team owner, with the team's controller key in this home, runs
+    `aweb app role designate|revoke` and `aweb app credential replace`;
+    designate shows the holder's fingerprint for both people to compare
+    before signing (`--yes` skips the prompt). A hosted team's owner signs
+    these through the hosted service;
+  - the holder runs `aweb app credential register`, which registers their
+    passkey and exports its public credential for the owner, and
+    `aweb app human`, which runs a holder's actions in a passkey session;
+  - a team member lists an app's hook bindings with `aweb hooks bindings`;
+    the team owner, with the controller key held locally, runs
+    `aweb hooks activate|revoke`.
+- The server, from 5afd78fa (not in hosted's pin, 44fff090 or e1fb8966), answers the two 409
+  refusals of a live draft with a code: `mail_already_sent` and
+  `encrypted_conversation_no_drafts`. A single `aweb mail draft --json`
+  that gets such a coded response gives the code as `reason`. A refusal
+  `aweb` makes itself, before sending or after rechecking an encrypted
+  conversation, stays a sentence, and `--stdin` reports each draft's error
+  on stderr.
 
 ### Release preparation: aw 1.36.60
 

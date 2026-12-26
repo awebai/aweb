@@ -57,7 +57,10 @@ services:
       AWID_REGISTRY_URL: https://${REGISTRY_HOSTNAME}
       AWID_PUBLIC_REGISTRY_URL: https://${REGISTRY_HOSTNAME}
       # Every member proves standing with a statement its registry signs
-      # (docs/team-auth-envelope-v2.md); mail sync needs it.
+      # (docs/team-auth-envelope-v2.md); mail sync needs it. The registry must
+      # be reachable: about 30 seconds without it, the service refuses members'
+      # requests until it is back (without this setting, up to 15 minutes, by
+      # the answers it has kept). Nothing is lost, and no membership ends.
       AWEB_MEMBER_STANDING: "true"
     depends_on:
       front:

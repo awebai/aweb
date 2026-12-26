@@ -86,10 +86,6 @@ authority.
   recovery boundaries.
 - [Team-auth request envelope v2](team-auth-envelope-v2.md) — signed relying-party
   request contract.
-- [Principal attestation](principal-attestation.md) — custodian-signed
-  statement of custody and channel for a team-auth request (proposal).
-- [Member person declaration](member-person.md) — team controller's statement
-  that a certificate's member is one natural person (proposal).
 - [secrets runner protocol](https://github.com/awebai/naapp/blob/main/docs/secrets-runner-protocol.md) — signed runner requests
   and assignments, and HPKE credential sealing, between secrets and its runners.
 - [AWID A2A publication contract](a2a-awid-publication-contract.md) — publication
@@ -174,12 +170,22 @@ presented as shipped.
 - [Owner act](owner-act.md) — experimental controller-signed artifact for
   owner-only governance acts: the server and naapps verify it; the `aw` commands
   that sign it are open.
+- [Machine act](machine-act.md) — experimental contract for the request a
+  machine's owner signs so that the machine starts or stops an agent, or says
+  what it runs, and for the machine's signed answer.
+- [Agent state](agent-state.md) — built, not yet released: how a computer
+  tells the service whether its agents work, are idle, have stopped or need
+  somebody, and what a member of their team reads.
 - [Owner-act delivery](owner-act-delivery.md) — specified contract for how a
   client delivers an app's human-role owner act to the app's declared human
   origin; not shipped.
 - [App manifest](app-manifest.md) — current experimental manifest versions 1
   and 2, version 3 specified but not shipped, variant discovery, and the
   byte-identical CLI interpretation contract.
+- [Large files in signed app requests](app-file-uploads.md) — specified
+  contract for one large file per request: signed digest, length and type,
+  refusal before the bytes, streaming verification and reference by digest;
+  not shipped.
 - [App registry and team grants](app-registry.md) — current experimental install,
   digest-pin, and grants read surface.
 - [Typed controller signing](controller-signing-sdk.md) — the

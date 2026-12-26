@@ -38,7 +38,7 @@ func TestChatHistoryRefusesAnotherRecipientBeforeSenderLookup(t *testing.T) {
 		rosterReads int
 	}{
 		{name: "signed for another recipient", toDID: otherDID, want: IdentityMismatch, rosterReads: 0},
-		{name: "signed for this reader", toDID: selfDID, want: Verified, rosterReads: 1},
+		{name: "signed for this reader", toDID: selfDID, want: VerificationStale, rosterReads: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

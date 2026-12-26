@@ -3,7 +3,9 @@ package awid
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -22,8 +24,11 @@ type ErrorDetail struct {
 // DescribeError classifies err. Codes: http_error, alias_conflict (a refusal
 // coded alias_active or HTTP 409 alias_taken), the GrantRefusalCode of a
 // grant that ended, outcome_unknown,
-// encryption_key_missing, decrypt_failed, recipient_custodial_no_e2ee, and
-// error for any other error.
+// encryption_key_missing, decrypt_failed, recipient_custodial_no_e2ee,
+// sender_not_confirmed, sender_check_unavailable, recipient_identity_mismatch,
+// recipient_registry_unavailable
+// for a recipient that this client could not look up before the send, and error
+// for any other error.
 func DescribeError(err error) ErrorDetail {
 	detail := ErrorDetail{Code: "error"}
 	body, status, refused := refusalBody(err)
@@ -38,6 +43,12 @@ func DescribeError(err error) ErrorDetail {
 			detail.Code = grant
 		}
 	}
+	if !refused && RecipientRegistryUnavailable(err) {
+		detail.Code = ErrorCodeRecipientRegistryUnavailable
+	}
+	if RecipientRegistryUnavailable(err) {
+		detail.Reason = ErrorCodeRecipientRegistryUnavailable
+	}
 	var unknown *OutcomeUnknownError
 	if errors.As(err, &unknown) {
 		detail.Code = "outcome_unknown"
@@ -45,6 +56,14 @@ func DescribeError(err error) ErrorDetail {
 	var decryption *DecryptionError
 	if errors.As(err, &decryption) {
 		detail.Code = decryption.Code
+	}
+	var unconfirmed *SenderNotConfirmedError
+	if errors.As(err, &unconfirmed) {
+		detail.Code = unconfirmed.code()
+	}
+	var unknownKey *RecipientKeyUnknownError
+	if errors.As(err, &unknownKey) {
+		detail.Code = ErrorCodeRecipientIdentityMismatch
 	}
 	var custodial *CustodialRecipientError
 	if errors.As(err, &custodial) {
@@ -55,6 +74,65 @@ func DescribeError(err error) ErrorDetail {
 		}
 	}
 	return detail
+}
+
+// ErrorCodeRecipientRegistryUnavailable is the reason of a send that failed
+// because the registry that says who holds the recipient's address did not
+// answer, the service or this client. Nothing was sent, and the same send can
+// be tried again.
+const ErrorCodeRecipientRegistryUnavailable = "recipient_registry_unavailable"
+
+// UnansweredReadError is a read that a send needs first, of a teammate or of the
+// conversation, that nobody answered now: the service failed or was not
+// reached, or could not say. It says nothing about what it asked for. The send
+// was not made, and can be tried again.
+type UnansweredReadError struct{ Err error }
+
+func (e *UnansweredReadError) Error() string { return e.Err.Error() }
+
+func (e *UnansweredReadError) Unwrap() error { return e.Err }
+
+// RecipientRegistryUnavailable reports whether a send failed for that reason:
+// the service's refusal with that code, or a read before the send that nobody
+// answered. Any other 5xx answer does not say that nothing was sent.
+func RecipientRegistryUnavailable(err error) bool {
+	var unknown *SendOutcomeUnknownError
+	if errors.As(err, &unknown) {
+		return false
+	}
+	var unread *UnansweredReadError
+	if errors.As(err, &unread) {
+		return true
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode == http.StatusServiceUnavailable && RefusalCode(err) == ErrorCodeRecipientRegistryUnavailable
+	}
+	var resolution *RecipientResolutionError
+	return errors.As(err, &resolution) && RegistryUnavailable(err)
+}
+
+// RegistryUnavailable reports whether a registry read failed without an
+// answer: the registry unreachable, overloaded or failing. Every other error is
+// about what the registry answered, which the caller refuses. The registry
+// client and its resolver give a status in two types; both count.
+func RegistryUnavailable(err error) bool {
+	if errors.Is(err, errHomeUnread) {
+		return true
+	}
+	if errors.As(err, new(*earlierFailure)) || errors.Is(err, errUnreadable) || errors.Is(err, ErrResponseTooLarge) {
+		return true
+	}
+	if status, ok := HTTPStatusCode(err); ok {
+		return status >= http.StatusInternalServerError || status == http.StatusTooManyRequests
+	}
+	var authority *FederationAuthorityError
+	if errors.As(err, &authority) {
+		return federationErrorSpecs[authority.Reason].Retryable
+	}
+	var transport *url.Error
+	var network net.Error
+	return errors.As(err, &transport) || errors.As(err, &network)
 }
 
 // RefusalCode is the server's code for a refusal: the code of its coded

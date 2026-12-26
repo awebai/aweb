@@ -175,6 +175,10 @@ export function manifestContract(m) {
     }
   }
 
+  // `requiresRepository`: the capability keeps its files in the repository of the soul that has it. No kernel
+  // range goes with it: under a kernel that does not know it, the capability says itself that it has none.
+  if (m.requiresRepository !== undefined && m.requiresRepository !== true) bad("/requiresRepository", "manifest requiresRepository must be true, or left out");
+
   if (m.spawnReceipt !== undefined) {
     if (typeof m.spawnReceipt !== "boolean") bad("/spawnReceipt", "manifest spawnReceipt must be a boolean");
     else if (m.spawnReceipt && !(isObject(m.hooks) && m.hooks.spawn !== undefined)) bad("/spawnReceipt", "manifest spawnReceipt is the spawn hook's receipt, and it declares no spawn hook");

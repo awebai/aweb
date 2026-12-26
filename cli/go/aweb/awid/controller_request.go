@@ -170,32 +170,34 @@ func (c *RegistryClient) controllerWrite(ctx context.Context, method, registryUR
 		// does not replay such a write, and the registry may have applied it.
 		state := controllerWriteStates[operation]
 		if state.write == "" {
-			state = controllerWriteState{write: strings.ReplaceAll(operation, "_", " "), check: "aw id show"}
+			state = controllerWriteState{write: strings.ReplaceAll(operation, "_", " "), check: "reading this registry state is not available in aweb yet"}
 		}
 		return &OutcomeUnknownError{err: err, write: state.write, check: state.check}
 	}
 	return err
 }
 
-// controllerWriteState names a controller write to the user and a command
-// that reads the registry state it changes.
+// controllerWriteState names a controller write to the user, and says how
+// to read the registry state it changes with aweb today, or that aweb cannot
+// yet.
 type controllerWriteState struct {
 	write string
 	check string
 }
 
 var controllerWriteStates = map[string]controllerWriteState{
-	"create_team":             {"team create", "aw id team members"},
-	"set_team_visibility":     {"team visibility change", "aw id team members"},
-	"delete_team":             {"team delete", "aw id team members"},
-	"rotate_team_key":         {"team key rotation", "aw id team members"},
-	"register_certificate":    {"certificate registration", "aw id team members --include-revoked"},
-	"revoke_certificate":      {"certificate revocation", "aw id team members --include-revoked"},
-	"register_id_certificate": {"ID certificate registration", "aw id show"},
-	"revoke_id_certificate":   {"ID certificate revocation", "aw id show"},
-	"update_namespace":        {"namespace update", "aw id namespace <domain>"},
-	"delete_namespace":        {"namespace delete", "aw id namespace <domain>"},
-	"delete_address":          {"address delete", "aw id namespace addresses <domain>"},
+	"create_team":             {"team create", "reading a team's registry record is not available in aweb yet"},
+	"set_team_visibility":     {"team visibility change", "reading a team's visibility is not available in aweb yet"},
+	"delete_team":             {"team delete", "reading a team's registry record is not available in aweb yet"},
+	"rotate_team_key":         {"team key rotation", "reading a team's key is not available in aweb yet"},
+	"register_certificate":    {"certificate registration", "`aweb id team members --team-id <team:domain> --include-revoked` lists the team's certificates"},
+	"revoke_certificate":      {"certificate revocation", "`aweb id team members --team-id <team:domain> --include-revoked` lists the team's certificates"},
+	"register_id_certificate": {"ID certificate registration", "`aweb who` shows your own ID; reading another person's is not available in aweb yet"},
+	"revoke_id_certificate":   {"ID certificate revocation", "`aweb who` shows your own ID; reading another person's is not available in aweb yet"},
+	"update_namespace": {"namespace update", "`aweb org plan` compares the organization's record with aweb-org.yaml; " +
+		"reading a namespace's delivery origin is not available in aweb yet"},
+	"delete_namespace": {"namespace delete", "reading a namespace is not available in aweb yet"},
+	"delete_address":   {"address delete", "reading a namespace's addresses is not available in aweb yet"},
 }
 
 func idBundleLeafDomain(bundle map[string]any) (string, error) {

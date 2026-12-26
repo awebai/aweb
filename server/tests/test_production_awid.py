@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
+from request_signing import team_auth
 import pytest
 from nacl.signing import SigningKey
 from redis.asyncio import Redis
@@ -26,7 +27,6 @@ from test_messages_http import (
     _encode_certificate,
     _make_certificate,
     _make_keypair,
-    _signed_team_headers,
 )
 from member_rows import member_name_prefix
 
@@ -108,6 +108,7 @@ async def _member_of_a_team_on_the_production_release(
                 )
                 app = create_app()
                 app.state.db = db
+                app.state.public_origin = "http://aweb.test"
                 app.state.redis = redis
                 app.state.awid_registry_client = registry_client
                 async with httpx.AsyncClient(
@@ -117,7 +118,7 @@ async def _member_of_a_team_on_the_production_release(
                     async def list_agents() -> httpx.Response:
                         return await client.get(
                             "/v1/agents",
-                            headers=_signed_team_headers(
+                            auth=team_auth(
                                 alice_sk,
                                 alice_did,
                                 team_id,

@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -617,6 +618,55 @@ func TestCrossRegistryRecipientDistinguishesAddressAndKeyFailures(t *testing.T) 
 	}
 }
 
+// The registry says no delivery origin for a recipient whose namespace names no
+// service. The client still signs to the recipient's key, and the service that
+// takes the mail delivers it or refuses the route. An origin that is there must
+// be canonical.
+func TestCrossRegistryRecipientWithoutDeliveryOriginIsStillBound(t *testing.T) {
+	for _, tc := range []struct {
+		delivery, reason string
+		wrongKey, badLog bool
+	}{
+		{delivery: `null`},
+		{delivery: `{"origin":null,"source":"namespace"}`},
+		{delivery: `{"origin":"https://Mail.example.com/","source":"namespace"}`, reason: "sender_registry_protocol_invalid"},
+		{delivery: `{"origin":"  ","source":"namespace"}`, reason: "sender_route_missing"},
+		{delivery: `null`, wrongKey: true, reason: "sender_current_key_mismatch"},
+		{delivery: `null`, badLog: true, reason: "sender_identity_unverifiable"},
+	} {
+		fx := newCrossRegistryFixture(t, false, tc.wrongKey)
+		client, err := fx.resolver.External.HTTPFactory(fx.extOrigin, nil, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		transport := client.Transport
+		client.Transport = strictRoundTrip(func(req *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(req.URL.Path, "/addresses/alice") {
+				body := fmt.Sprintf(`{"domain":"alpha.example.com","name":"alice","did_aw":%q,"current_did_key":%q,"delivery":%s}`, fx.didAW, fx.rotatedDIDKey, tc.delivery)
+				return &http.Response{
+					StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req,
+				}, nil
+			}
+			if tc.badLog && strings.HasSuffix(req.URL.Path, "/log") {
+				return &http.Response{
+					StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`[]`)), Request: req,
+				}, nil
+			}
+			return transport.RoundTrip(req)
+		})
+		got, err := fx.resolver.ResolveRecipient(context.Background(), "alpha.example.com/alice")
+		if tc.reason != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("delivery %s: recipient = %+v, %v; want %s", tc.delivery, got, err, tc.reason)
+			}
+			continue
+		}
+		if err != nil || got.DID != fx.rotatedDIDKey || got.StableID != fx.didAW || got.DeliveryOrigin != "" {
+			t.Fatalf("delivery %s: recipient = %+v, %v; want its identity with no origin", tc.delivery, got, err)
+		}
+	}
+}
+
 func TestCrossRegistryOptionalBindingRetainsServerRouting(t *testing.T) {
 	fx := newCrossRegistryFixture(t, true, false)
 	const address = "alpha.example.com/alice"
@@ -668,10 +718,10 @@ func TestCrossRegistryRecipientUsesConfiguredPinWhenAllowed(t *testing.T) {
 		{"own domain ignores DNS", "alpha.example.com", "refused", true},
 		{"foreign domain without a record", "home.example.com", "nxdomain", true},
 		{"addressless home without a record", "", "nxdomain", true},
-		{"temporary discovery failure", "home.example.com", "servfail", true},
-		{"DNS timeout", "home.example.com", "timeout", true},
-		{"unreachable DNS resolver", "home.example.com", "unreachable", true},
-		{"connection refused by DNS transport", "home.example.com", "connection_refused", true},
+		{"temporary discovery failure", "home.example.com", "servfail", false},
+		{"DNS timeout", "home.example.com", "timeout", false},
+		{"unreachable DNS resolver", "home.example.com", "unreachable", false},
+		{"connection refused by DNS transport", "home.example.com", "connection_refused", false},
 		{"refused DNS response", "home.example.com", "refused", false},
 		{"malformed DNS response", "home.example.com", "malformed", false},
 		{"malformed record", "home.example.com", "record", false},

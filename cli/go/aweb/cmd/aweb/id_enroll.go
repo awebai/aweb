@@ -15,8 +15,11 @@ package main
 // fingerprint and approve. Bob's client imports the answer and registers it
 // with his own key (`aweb id parent import`). Only a registered ID is reported
 // as success; an unreachable issuer or a pending approval leaves the original
-// request pending, and running the command again resumes it. Enrolment
-// grants no team access.
+// request pending, and running the command again resumes it. Once the ID is
+// registered Bob asks the issuer, signing with that key, for the address the
+// invitation names (docs/id-certificates.md, "A person's address at
+// issuance"); the issuer registers it and reads it back. Enrolment grants no
+// team access.
 
 import (
 	"bytes"
@@ -25,17 +28,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/signaturewire"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	streampolicy "github.com/awebai/aw/aweb/run"
 	"github.com/spf13/cobra"
 )
 
@@ -52,7 +58,9 @@ type idEnrollInput struct {
 	ReadInvitation func(question string) (string, error)
 	// Human selects a person already prepared for the invitation's domain on
 	// this machine; empty prepares one, or reuses the one prepared there.
-	Human    string
+	Human string
+	// Name, when set, replaces the address name the invitation carries.
+	Name     string
 	Person   *personSelection
 	Registry string
 	Resolver awid.TXTResolver
@@ -76,13 +84,44 @@ type idEnrollOutput struct {
 	RequestID    string `json:"request_id"`
 	Registration string `json:"registration,omitempty"`
 	RegisteredAt string `json:"registered_at,omitempty"`
+	// Address is the person's address, as the issuer read it back from the
+	// registry.
+	Address string `json:"address,omitempty"`
+	// IssuerSigning says that the issuer answered, to the end of the wait,
+	// that it has not signed yet: it was reached, and nothing is wrong.
+	IssuerSigning bool `json:"issuer_signing,omitempty"`
+	// Team is the team the inviter asked their computer to admit them to.
+	Team *idEnrollTeam `json:"team,omitempty"`
+}
+
+type idEnrollTeam struct {
+	TeamID    string `json:"team_id"`
+	Joined    bool   `json:"joined"`
+	Connected bool   `json:"connected"`
 }
 
 func formatIDEnroll(v any) string {
 	out := v.(idEnrollOutput)
 	switch {
 	case out.Status == "registered":
-		return fmt.Sprintf("Registered your ID %s under %s with your own key (fingerprint %s). It grants no team access.\n", out.ID, out.Domain, out.Fingerprint)
+		team := " It grants no team access."
+		if t := out.Team; t != nil {
+			switch {
+			case t.Connected:
+				team = "\nYou are in " + t.TeamID + ", and connected."
+			case t.Joined:
+				team = "\nYou are in " + t.TeamID + "."
+			default:
+				team = "\nYou are not in " + t.TeamID + " yet: the computer of the person who invited you admits you while it runs. Run `aweb id enroll` again with the same invitation, or ask them."
+			}
+		}
+		return fmt.Sprintf("Registered your ID %s under %s with your own key (fingerprint %s).\nYour address is %s.%s\n", out.ID, out.Domain, out.Fingerprint, out.Address, team)
+	case out.WaitingFor == "address" && out.IssuerSigning:
+		return fmt.Sprintf("Pending: your ID %s is registered, and the issuer %s has not registered your address yet.\nRun `aweb id enroll` again with the same invitation.\n", out.ID, out.Issuer)
+	case out.IssuerSigning:
+		return fmt.Sprintf("Pending: the issuer %s has not signed request %s yet.\nRun `aweb id enroll` again with the same invitation; it resumes the same request.\n", out.Issuer, out.RequestID)
+	case out.WaitingFor == "address":
+		return fmt.Sprintf("Pending: your ID %s is registered, but the issuer %s could not be reached to register your address.\nRun `aweb id enroll` again with the same invitation.\n", out.ID, out.Issuer)
 	case out.WaitingFor == "inviter_comparison":
 		return fmt.Sprintf("Pending: your request %s waits for the person who invited you to compare your key's fingerprint and approve it.\nTell them this fingerprint by a separate channel: %s\nThen run `aweb id enroll` again with the same invitation.\n", out.RequestID, out.Fingerprint)
 	default:
@@ -91,7 +130,7 @@ func formatIDEnroll(v any) string {
 }
 
 func newIDEnrollCommand() *cobra.Command {
-	var human, registry string
+	var human, name, registry string
 	cmd := &cobra.Command{
 		Use:   "enroll",
 		Short: "Obtain the ID an invitation issues to you, with your own key",
@@ -104,17 +143,24 @@ func newIDEnrollCommand() *cobra.Command {
 			"mailbox to the verifier the issuer trusts. When it\n" +
 			"asks for comparison, the person who invited you compares your key's\n" +
 			"fingerprint with you and approves. The issuer then signs and your client\n" +
-			"registers the ID with your own key. A forwarded invitation, another mailbox or\n" +
-			"another key cannot complete it. If the issuer is unavailable or approval is\n" +
-			"pending, run this command again later. The ID grants no team access." + humanSigningHelp,
+			"registers the ID with your own key. Then the issuer registers your address, the\n" +
+			"name your inviter chose under the domain unless --name asks for another free\n" +
+			"one, and this command prints it. A forwarded invitation, another mailbox or\n" +
+			"another key cannot complete it. If the issuer is unavailable, approval is\n" +
+			"pending or the name was taken meanwhile, run this command again. The ID grants\n" +
+			"no team access.\n\n" +
+			"When the person who invited you also asked for you to join a team, this command\n" +
+			"waits for their computer to admit you, and then joins and connects you." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			person := &personSelection{Show: cmd.ErrOrStderr()}
 			personAt(person)
+			defer askPassphraseOnce(person)()
 			out, err := executeIDEnroll(cmd.Context(), idEnrollInput{
 				ReadInvitation: awid.TerminalTextPrompt(),
 				ReadCode:       awid.TerminalTextPrompt(),
 				Human:          human,
+				Name:           name,
 				Person:         person,
 				Registry:       registry,
 				Resolver:       &awid.NetTXTResolver{},
@@ -126,6 +172,7 @@ func newIDEnrollCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&human, "human", "", "Enrol as this person (did:aw), already prepared for the invitation's domain")
+	cmd.Flags().StringVar(&name, "name", "", "Ask for this address name instead of the one the invitation carries")
 	cmd.Flags().StringVar(&registry, "registry", "", "Registry to register at when the domain's _awid record names none")
 	return cmd
 }
@@ -189,8 +236,9 @@ func executeIDEnroll(ctx context.Context, in idEnrollInput) (idEnrollOutput, err
 	}
 	out := idEnrollOutput{ID: request.ID(), DIDKey: request.SubjectKey(), Fingerprint: fingerprint, Domain: inv.Domain,
 		Issuer: inv.Issuer, InvitationID: inv.InvitationID, RequestID: request.RequestID()}
+	signing := newIssuerWait(personOutput(p), inv.Issuer)
 	if outgoing != nil && outgoing.State == awconfig.IDRequestImported {
-		return registerIssued(ctx, in, p, inv, out, []byte(outgoing.Response))
+		return registerIssued(ctx, in, p, inv, out, []byte(outgoing.Response), signing)
 	}
 	var statement []byte
 	if inv.Policy == idPolicyVerifiedEmail {
@@ -203,19 +251,25 @@ func executeIDEnroll(ctx context.Context, in idEnrollInput) (idEnrollOutput, err
 			return idEnrollOutput{}, err
 		}
 	}
-	status, answer, err := submitIssuanceRequest(ctx, in.Client, inv, raw, statement)
-	if err == nil && status == http.StatusForbidden && holderCode(answer) == "mailbox_statement_expired" {
+	submit := func() (holderAnswer, error) {
+		return signing.ask(ctx, func() (holderAnswer, error) {
+			return submitIssuanceRequest(ctx, in.Client, inv, raw, statement, in.Name)
+		})
+	}
+	asked, err := submit()
+	if err == nil && asked.status == http.StatusForbidden && holderCode(asked.body) == "mailbox_statement_expired" {
 		// The kept statement aged out while the request waited: verify the
 		// same mailbox again for the same request, once.
 		if statement, err = obtainStatement(ctx, in, inv, p, requests, out.RequestID, raw); err != nil {
 			return idEnrollOutput{}, err
 		}
-		status, answer, err = submitIssuanceRequest(ctx, in.Client, inv, raw, statement)
+		asked, err = submit()
 	}
-	if err != nil || status == http.StatusServiceUnavailable || status >= 500 {
-		out.Status, out.WaitingFor = "pending", "issuer"
+	if issuerAway(asked, err) {
+		out.Status, out.WaitingFor, out.IssuerSigning = "pending", "issuer", issuerSigning(asked)
 		return out, nil
 	}
+	status, answer := asked.status, asked.body
 	switch status {
 	case http.StatusAccepted:
 		out.Status, out.WaitingFor = "pending", "inviter_comparison"
@@ -242,13 +296,13 @@ func executeIDEnroll(ctx context.Context, in idEnrollInput) (idEnrollOutput, err
 	if err != nil {
 		return idEnrollOutput{}, refuse("issuer_failed", "%s answered with a response that is not unpadded base64url", inv.Issuer)
 	}
-	return registerIssued(ctx, in, p, inv, out, response)
+	return registerIssued(ctx, in, p, inv, out, response, signing)
 }
 
 // registerIssued imports the issuer's response to Bob's request and
 // registers it with his key, or finishes a registration an earlier run
 // began; it answers registered only once the registration is recorded.
-func registerIssued(ctx context.Context, in idEnrollInput, p *personSelection, inv idInvitation, out idEnrollOutput, response []byte) (idEnrollOutput, error) {
+func registerIssued(ctx context.Context, in idEnrollInput, p *personSelection, inv idInvitation, out idEnrollOutput, response []byte, signing *issuerWait) (idEnrollOutput, error) {
 	imported, err := executeIDParentImport(ctx, standinghome.Home{}, response, idParentImportInput{Domain: inv.Domain, Registry: in.Registry, Person: p, Resolver: in.Resolver})
 	if err != nil {
 		return idEnrollOutput{}, err
@@ -262,8 +316,57 @@ func registerIssued(ctx context.Context, in idEnrollInput, p *personSelection, i
 	if err := checkEnrolledCurrent(ctx, in.Resolver, inv.Domain, out, response); err != nil {
 		return idEnrollOutput{}, err
 	}
-	out.Status, out.Registration, out.RegisteredAt = "registered", imported.Registration, imported.RegisteredAt
-	return out, nil
+	out.Registration, out.RegisteredAt = imported.Registration, imported.RegisteredAt
+	return registerAddress(ctx, in, p, inv, out, signing)
+}
+
+// registerAddress asks the issuer, as the registered person out names, for
+// the address of the invitation. The issuer registers it and reads it back,
+// and answers the same address on every later call; an issuer that cannot be
+// reached leaves the registered ID waiting for its address.
+func registerAddress(ctx context.Context, in idEnrollInput, p *personSelection, inv idInvitation, out idEnrollOutput, signing *issuerWait) (idEnrollOutput, error) {
+	body := map[string]any{}
+	if name := strings.TrimSpace(in.Name); name != "" {
+		body["name"] = name
+	}
+	raw, err := awid.CanonicalJSONValue(body)
+	if err != nil {
+		return idEnrollOutput{}, err
+	}
+	target, err := url.Parse(inv.Issuer + issuanceInvitations + "/" + inv.InvitationID + "/address")
+	if err != nil {
+		return idEnrollOutput{}, err
+	}
+	request, err := openPersonRequest(ctx, p, "ask "+inv.Issuer+" for your address under "+inv.Domain)
+	if err != nil {
+		return idEnrollOutput{}, err
+	}
+	defer request.close()
+	send, err := request.signed(ctx, http.MethodPost, target, []byte(raw))
+	if err != nil {
+		return idEnrollOutput{}, err
+	}
+	asked, err := signing.ask(ctx, send)
+	if issuerAway(asked, err) {
+		out.Status, out.WaitingFor, out.IssuerSigning = "pending", "address", issuerSigning(asked)
+		return out, nil
+	}
+	answer := asked.body
+	if asked.status != http.StatusOK {
+		return idEnrollOutput{}, holderRefusal(inv.Issuer, asked.status, answer)
+	}
+	var registered struct {
+		Address string `json:"address"`
+	}
+	if json.Unmarshal(answer, &registered) != nil || !strings.HasPrefix(registered.Address, inv.Domain+"/") {
+		return idEnrollOutput{}, refuse("issuer_failed", "%s answered with an address that is not under %s", inv.Issuer, inv.Domain)
+	}
+	out.Status, out.Address = "registered", registered.Address
+	if inv.Team == "" {
+		return out, nil
+	}
+	request.close()
+	return joinInvitedTeam(ctx, in, p, inv, out)
 }
 
 // checkEnrolledCurrent reads, outside the person's lock, the registered
@@ -316,34 +419,119 @@ func holderCode(answer []byte) string {
 }
 
 // submitIssuanceRequest posts Bob's exact request, with the verifier's
-// statement when the policy needs one, to the issuer. The request carries its
+// statement when the policy needs one and the address name he asks for
+// instead of the invitation's, to the issuer. The request carries its
 // own signature; the route needs no other authentication.
-func submitIssuanceRequest(ctx context.Context, client *http.Client, inv idInvitation, raw, statement []byte) (int, []byte, error) {
+func submitIssuanceRequest(ctx context.Context, client *http.Client, inv idInvitation, raw, statement []byte, name string) (holderAnswer, error) {
 	body := map[string]any{"request": base64.RawURLEncoding.EncodeToString(raw)}
+	if name = strings.TrimSpace(name); name != "" {
+		body["name"] = name
+	}
 	if statement != nil {
 		body["statement"] = base64.RawURLEncoding.EncodeToString(statement)
 	}
 	encoded, err := json.Marshal(body)
 	if err != nil {
-		return 0, nil, err
+		return holderAnswer{}, err
 	}
 	target, err := url.Parse(inv.Issuer + issuanceInvitations + "/" + inv.InvitationID + "/request")
 	if err != nil {
-		return 0, nil, err
+		return holderAnswer{}, err
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(encoded))
 	if err != nil {
-		return 0, nil, err
+		return holderAnswer{}, err
 	}
 	request.Header.Set("Content-Type", "application/json")
 	if client == nil {
 		client = awid.NewNoRedirectClient()
 	}
-	response, err := client.Do(request)
+	response, err := awid.DoNoRedirect(client, request)
 	if err != nil {
-		return 0, nil, err
+		return holderAnswer{}, err
 	}
-	defer response.Body.Close()
-	answer, err := awid.ReadAllBounded(response.Body, maxResponseBytes)
-	return response.StatusCode, answer, err
+	return readHolderAnswer(response)
+}
+
+// issuerSigningLimit is how long in all a command waits for an issuer whose
+// worker has not signed yet, and issuerSigningPause the least it waits
+// between two asks, whatever the issuer says.
+var (
+	issuerSigningLimit = time.Minute
+	issuerSigningPause = time.Second
+)
+
+// issuerWait is one command's wait for an issuer whose worker has not
+// signed yet: who is told, of which issuer, and until when. The time starts
+// at the first answer that it has not signed, when the person is told: what
+// came before, such as finding the code in their mail, does not use it up.
+type issuerWait struct {
+	show   io.Writer
+	issuer string
+	until  time.Time
+}
+
+func newIssuerWait(show io.Writer, issuer string) *issuerWait {
+	return &issuerWait{show: show, issuer: issuer}
+}
+
+// ask makes request, and makes it again while the issuer answers that its
+// worker has not signed yet and when to come back: 503 `issuer_pending`
+// with Retry-After (docs/id-certificates.md, "An issuer that signs after it
+// answers"). The same request is safe to repeat. It waits what the issuer
+// says each time, tells the person once, and stops when the command's
+// limit has passed or ctx ends, with the issuer's last answer, which is
+// still that one. Any other answer is returned at once: nothing says that
+// waiting would change it.
+func (w *issuerWait) ask(ctx context.Context, request func() (holderAnswer, error)) (holderAnswer, error) {
+	for {
+		answer, err := request()
+		if err != nil || !issuerSigning(answer) {
+			return answer, err
+		}
+		if !w.pause(ctx, answer.retryAfter) {
+			return answer, nil
+		}
+	}
+}
+
+// pause waits what an issuer that is still signing said, retryAfter, and
+// tells the person once. It reports false, and waits no more, when the
+// issuer named no time, the command's limit would pass, or ctx ends.
+func (w *issuerWait) pause(ctx context.Context, retryAfter string) bool {
+	wait, given := streampolicy.RetryAfterWait(retryAfter, time.Now())
+	if !given {
+		return false
+	}
+	wait = max(wait, issuerSigningPause)
+	if w.until.IsZero() {
+		w.until = time.Now().Add(issuerSigningLimit)
+		fmt.Fprintf(w.show, "Waiting for %s to sign.\n", w.issuer)
+	}
+	if time.Until(w.until) <= wait {
+		return false
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+// issuerSigning reports whether answer is the issuer saying that its worker
+// has not signed yet.
+func issuerSigning(answer holderAnswer) bool {
+	return answer.status == http.StatusServiceUnavailable && holderCode(answer.body) == "issuer_pending"
+}
+
+// issuerAway reports whether an ask that ended in answer and err leaves the
+// request waiting for the issuer: it could not be reached, or it answered a
+// server error, its still signing after the wait included. The one server
+// error that is a refusal is issuer_unavailable: the issuer says that it
+// cannot sign and that coming back will not change it.
+func issuerAway(answer holderAnswer, err error) bool {
+	return err != nil || (answer.status >= 500 && holderCode(answer.body) != "issuer_unavailable")
 }

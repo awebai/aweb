@@ -173,6 +173,8 @@ type initLine struct {
 	AWCommand string         `json:"awCommand,omitempty"`
 	Paused    bool           `json:"paused,omitempty"`
 	Bindings  []childBinding `json:"bindings"`
+	// UserAgent is what node's requests are sent as: the broker's own.
+	UserAgent string `json:"userAgent,omitempty"`
 }
 
 type childLine struct {
@@ -394,7 +396,7 @@ func (c *ChannelCoreChild) runOnce(ctx context.Context) (runErr error) {
 	childCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(childCtx, node, bundle.Path)
-	cmd.Env = childenv.WithoutFrozenSelectors(os.Environ())
+	cmd.Env = childenv.ForNode(os.Environ())
 	configureChildProcess(cmd)
 	pipes, err := openChildPipes()
 	if err != nil {
@@ -547,7 +549,7 @@ func (c *ChannelCoreChild) initLine() initLine {
 	c.mu.Lock()
 	paused := c.paused
 	c.mu.Unlock()
-	return initLine{Type: "init", Home: c.reg.Home, Node: c.cfg.Framework.Node, Launcher: c.cfg.Framework.Launcher, AWCommand: c.cfg.AWCommand, Paused: paused, Bindings: bindings}
+	return initLine{Type: "init", Home: c.reg.Home, Node: c.cfg.Framework.Node, Launcher: c.cfg.Framework.Launcher, AWCommand: c.cfg.AWCommand, Paused: paused, Bindings: bindings, UserAgent: awid.DefaultUserAgent()}
 }
 
 type childStatusOptions struct {

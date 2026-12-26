@@ -18,6 +18,8 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personmembership"
+	"github.com/awebai/aw/aweb/internal/signaturewire"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -769,7 +771,8 @@ func (s *invalidUntilRenewed) Renew() {
 // person's registry through their one signing session, once for the
 // command, and an unusable one is renewed through the same session after
 // the service's refusal. Without a statement the service refuses the
-// person's request standing_required.
+// person's request standing_required. The statement is kept with the
+// person's membership for their next commands.
 func TestPersonRequestsCarryTheirMemberStanding(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -812,6 +815,202 @@ func TestPersonRequestsCarryTheirMemberStanding(t *testing.T) {
 		err := read(t, c)
 		if status, ok := awid.HTTPStatusCode(err); !ok || status != http.StatusUnauthorized || !strings.Contains(err.Error(), "member standing statement") {
 			t.Fatalf("no statement: %v, want 401 standing_required", err)
+		}
+	})
+
+	// The statement is kept with the person's membership, as a home keeps
+	// its own. So the person's next command within the statement's life asks
+	// the registry nothing, and a kept statement that does not verify is
+	// fetched again, through that command's session, and kept.
+	next := func(t *testing.T, operation string) int {
+		t.Helper()
+		before := strings.Count(shown.String(), fetch)
+		c, err := personMessaging(ctx, w.atTerminal(&prompts, &shown), "", operation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if err := read(t, c); err != nil {
+			t.Fatalf("%s: %v", operation, err)
+		}
+		return strings.Count(shown.String(), fetch) - before
+	}
+	kept := func(t *testing.T) (*awconfig.TeamState, *awid.CachedMemberStanding) {
+		t.Helper()
+		state, err := awconfig.LoadTeamStateFromIdentityHome(w.recordDir(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		membership := state.Membership(w.op.teamID)
+		if membership == nil || membership.Standing == nil {
+			t.Fatalf("no statement is kept with the person's membership: %+v", membership)
+		}
+		return state, membership.Standing
+	}
+	t.Run("the person's next command presents the kept statement", func(t *testing.T) {
+		if fetches := next(t, "read the team again"); fetches != 0 {
+			t.Fatalf("the next command fetched %d statements; want the kept one", fetches)
+		}
+	})
+	t.Run("a kept statement that does not verify is fetched again and kept", func(t *testing.T) {
+		state, standing := kept(t)
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(standing.Statement), &fields); err != nil {
+			t.Fatal(err)
+		}
+		fields["signature"] = json.RawMessage(`"` + strings.Repeat("A", 86) + `"`)
+		tampered, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		standing.Statement = string(tampered)
+		if err := awconfig.SaveTeamStateToIdentityHome(w.recordDir(t), state); err != nil {
+			t.Fatal(err)
+		}
+		if fetches := next(t, "read the team with a statement that does not verify"); fetches != 1 {
+			t.Fatalf("a kept statement that does not verify: %d fetches, want 1", fetches)
+		}
+		if _, standing := kept(t); standing.Statement == string(tampered) {
+			t.Fatal("the fetched statement did not replace the one that does not verify")
+		}
+		if fetches := next(t, "read the team after the renewal"); fetches != 0 {
+			t.Fatalf("after the renewal the next command fetched %d statements; want the kept one", fetches)
+		}
+	})
+	t.Run("a kept statement serves until its last minute", func(t *testing.T) {
+		registry := newKey(t)
+		for _, c := range []struct {
+			name    string
+			left    time.Duration
+			fetches int
+		}{
+			{"with ten minutes left", 10 * time.Minute, 0},
+			{"in its last minute", 30 * time.Second, 1},
+			{"run out", -time.Second, 1},
+		} {
+			state, standing := kept(t)
+			var fields map[string]string
+			if err := json.Unmarshal([]byte(standing.Statement), &fields); err != nil {
+				t.Fatal(err)
+			}
+			delete(fields, "signature")
+			fields["expires_at"] = time.Now().Add(c.left).UTC().Format("2006-01-02T15:04:05Z")
+			canonical, err := awid.CanonicalJSONValue(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields["signature"] = signaturewire.SignURL(registry, []byte("aweb.member-standing/1\n"+canonical))
+			statement, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Only its time differs from one that serves: it verifies for the
+			// key that is kept with it.
+			standing.Statement, standing.RegistryKey = string(statement), didOf(registry)
+			if err := awconfig.SaveTeamStateToIdentityHome(w.recordDir(t), state); err != nil {
+				t.Fatal(err)
+			}
+			before := strings.Count(shown.String(), fetch)
+			command, err := personMessaging(ctx, w.atTerminal(&prompts, &shown), "", "read the team with a statement "+c.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			statements, err := command.standing.Statements(ctx)
+			command.Close()
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			fetches := strings.Count(shown.String(), fetch) - before
+			if presented := string(statements[0]) == string(statement); fetches != c.fetches || presented != (c.fetches == 0) {
+				t.Errorf("%s: %d fetches, want %d; the kept statement was presented: %t", c.name, fetches, c.fetches, presented)
+			}
+		}
+	})
+	t.Run("a command that finds the person's record locked keeps nothing, and works", func(t *testing.T) {
+		state, _ := kept(t)
+		state.Membership(w.op.teamID).Standing = nil
+		if err := awconfig.SaveTeamStateToIdentityHome(w.recordDir(t), state); err != nil {
+			t.Fatal(err)
+		}
+		if err := personmembership.Lock(w.recordDir(t), func() error {
+			if fetches := next(t, "read the team while another command holds the record"); fetches != 1 {
+				t.Errorf("under another's lock: %d fetches, want 1", fetches)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		state, err := awconfig.LoadTeamStateFromIdentityHome(w.recordDir(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if standing := state.Membership(w.op.teamID).Standing; standing != nil {
+			t.Fatalf("a statement was kept under another's lock: %+v", standing)
+		}
+		if fetches := next(t, "read the team after the lock"); fetches != 1 {
+			t.Fatalf("after the lock: %d fetches, want 1", fetches)
+		}
+	})
+	t.Run("a statement is not kept with another certificate of the membership", func(t *testing.T) {
+		state, standing := kept(t)
+		membership := state.Membership(w.op.teamID)
+		certificate, err := personmembership.Certificate(w.recordDir(t), membership)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path, err := awconfig.IdentityHomeStoredPath(awconfig.IdentityHome{Root: w.recordDir(t)}, membership.CertPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		save := func(certificate *awid.TeamCertificate, standing *awid.CachedMemberStanding) {
+			t.Helper()
+			membership.Standing = standing
+			if err := errors.Join(awid.SaveTeamCertificate(path, certificate), awconfig.SaveTeamStateToIdentityHome(w.recordDir(t), state)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The same membership, issued again while the statement was read.
+		again, err := awid.SignTeamCertificate(w.op.teamKey(t), awid.TeamCertificateFields{
+			Team: certificate.Team, Alias: certificate.Alias, MemberDIDAW: certificate.MemberDIDAW, MemberDIDKey: certificate.MemberDIDKey,
+			MemberAddress: certificate.MemberAddress, IdentityScope: certificate.IdentityScope,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		save(again, nil)
+		if err := personmembership.KeepStanding(w.recordDir(t), w.op.teamID, membership.RegistryURL, certificate, standing); err == nil {
+			t.Error("a statement of one certificate was kept with another")
+		}
+		written, err := awconfig.LoadTeamStateFromIdentityHome(w.recordDir(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if standing := written.Membership(w.op.teamID).Standing; standing != nil {
+			t.Errorf("the certificate issued again has the other's statement: %+v", standing)
+		}
+		save(certificate, standing)
+	})
+	t.Run("a statement is not kept with a membership of another registry", func(t *testing.T) {
+		state, standing := kept(t)
+		membership := state.Membership(w.op.teamID)
+		registry := membership.RegistryURL
+		certificate, err := personmembership.Certificate(w.recordDir(t), membership)
+		if err != nil {
+			t.Fatal(err)
+		}
+		membership.RegistryURL, membership.Standing = "https://registry.example", nil
+		if err := awconfig.SaveTeamStateToIdentityHome(w.recordDir(t), state); err != nil {
+			t.Fatal(err)
+		}
+		if err := personmembership.KeepStanding(w.recordDir(t), w.op.teamID, registry, certificate, standing); err == nil {
+			t.Error("a statement of one registry was kept with a membership of another")
+		}
+		state, err = awconfig.LoadTeamStateFromIdentityHome(w.recordDir(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if standing := state.Membership(w.op.teamID).Standing; standing != nil {
+			t.Errorf("the membership of another registry has a statement: %+v", standing)
 		}
 	})
 }

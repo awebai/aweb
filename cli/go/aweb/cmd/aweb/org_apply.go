@@ -18,7 +18,7 @@ import (
 )
 
 func newOrgApplyCommand() *cobra.Command {
-	var home, human, humanDomain, membershipEvidence string
+	var home, human, humanDomain string
 	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "apply",
@@ -26,11 +26,6 @@ func newOrgApplyCommand() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			asJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
-			if cmd.Flags().Changed("membership-evidence") {
-				// aweb 0.1.5 and 0.1.6 took handbacks here; a caller written
-				// for them still runs.
-				fmt.Fprintln(cmd.ErrOrStderr(), "--membership-evidence is no longer needed: apply signs the definition only and reads nothing from standard input. Team membership is checked when the agent starts.")
-			}
 			return runOrgApply(cmd.Context(), cmd.OutOrStdout(), &awid.NetTXTResolver{}, orgApply{
 				home: home, wait: timeout, named: personRequested(cmd),
 				person: func() (*personSelection, error) { return selectedOrNamedPerson(cmd, human, humanDomain) },
@@ -38,7 +33,6 @@ func newOrgApplyCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&home, "home", "", "Protected founder setup directory, for a domain whose key you hold (default: the one org create made)")
-	cmd.Flags().StringVar(&membershipEvidence, "membership-evidence", "", "No longer needed: apply signs the definition only")
 	addPersonFlags(cmd, &human, &humanDomain, "Apply a hosted organization's file")
 	cmd.Flags().DurationVar(&timeout, "timeout", 2*time.Minute, "How long to wait for the hosted service to apply the file")
 	return cmd

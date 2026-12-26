@@ -442,14 +442,28 @@ func registerTeamWithService(ctx context.Context, teamID, service string, resolv
 // postToService posts body to path of the service at base, for what: a
 // refusal is the service's answer, its open code kept as the error's code.
 func postToService(ctx context.Context, what, base, path string, body []byte, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(body))
+	return postToServiceWithin(ctx, awid.APITimeout(), what, base, path, body, out)
+}
+
+// postToServiceWithin is postToService for a call the service may hold open:
+// within bounds the whole call.
+func postToServiceWithin(ctx context.Context, within time.Duration, what, base, path string, body []byte, out any) error {
+	return postJSON(ctx, within, what, base+path, body, out, func(client *http.Client, req *http.Request) (*http.Response, error) {
+		return awid.DoServerRequest(client, req, base)
+	})
+}
+
+// postJSON posts body to url by send, for what, the whole call within
+// within: a refusal is the answer's, its open code kept as the error's code.
+func postJSON(ctx context.Context, within time.Duration, what, url string, body []byte, out any, send func(*http.Client, *http.Request) (*http.Response, error)) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	client := &http.Client{Timeout: awid.APITimeout(), Transport: awid.NewAPITransport()}
-	resp, err := awid.DoServerRequest(client, req, base)
+	client := &http.Client{Timeout: within, Transport: awid.NewAPITransport()}
+	resp, err := send(client, req)
 	if err != nil {
 		return err
 	}
@@ -513,6 +527,7 @@ func setTeamServer(ctx context.Context, nameFlag, namespace, url string, resolve
 		}
 		return teamServerOutput{}, fmt.Errorf("publish team server for %s: %w", team.teamID, err)
 	}
+	noteTeamServerSet()
 	verified, err := readTeamServerWith(ctx, resolver, team.pin, team.domain, team.name, team.teamID, authority.read)
 	if err != nil {
 		return teamServerOutput{}, fmt.Errorf("read back the published team server for %s: %w", team.teamID, err)
@@ -565,7 +580,9 @@ func executeTeamShowServer(ctx context.Context, home standinghome.Home, nameFlag
 // which the team namespace's _awid record must allow, and the team is read
 // at it as its member, through p's custody, so a private team's key is read
 // too. The record is the registry's, verified under the team's current key;
-// no service is asked.
+// no service is asked. A person whose key their service holds signs nothing:
+// the record and the key act that proves the team's key are public
+// (heldTeamShowServer).
 func executePersonTeamShowServer(ctx context.Context, p *personSelection, nameFlag, namespace string, resolver awid.TXTResolver) (teamServerOutput, error) {
 	name, err := teamName(nameFlag)
 	if err != nil {
@@ -579,6 +596,12 @@ func executePersonTeamShowServer(ctx context.Context, p *personSelection, nameFl
 	id, personDomain := strings.TrimSpace(p.ID), awconfig.NormalizeDomain(p.Domain)
 	if id == "" || personDomain == "" {
 		return teamServerOutput{}, usage(personSelectorsRequired)
+	}
+	if held, selection, err := heldSignIn(ctx, id, personDomain, resolver); err != nil {
+		return teamServerOutput{}, err
+	} else if held != nil {
+		held.Close()
+		return heldTeamShowServer(ctx, selection, name, domain, resolver)
 	}
 	custody, err := openPersonCustody(ctx, p)
 	if err != nil {

@@ -37,6 +37,11 @@ export function standingClient(script: StandingClientScript = {}): StandingClien
 const { appendFileSync, writeFileSync } = require("node:fs");
 const script = ${JSON.stringify(script)};
 const argv = process.argv.slice(2);
+const exit = script.exit ?? "wait";
+// Before anything that a test can see: a test sends the signal as soon as it reads a line.
+if (argv.includes("stdio") && exit === "wait") {
+  for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => { appendFileSync(${JSON.stringify(log)}, JSON.stringify(["signalled", signal]) + "\\n"); process.exit(0); });
+}
 appendFileSync(${JSON.stringify(log)}, JSON.stringify(argv) + "\\n");
 if (!argv.includes("stdio")) {
   process.exit(script.ackExit ?? 0);
@@ -45,9 +50,7 @@ writeFileSync(${JSON.stringify(chatRead)}, process.env.AWEB_CHANNEL_CHAT_READ ??
 setTimeout(() => {
 for (const line of script.lines ?? []) process.stdout.write(line + "\\n");
 if (script.stderr) process.stderr.write(script.stderr);
-const exit = script.exit ?? "wait";
 if (exit === "wait") {
-  for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => { appendFileSync(${JSON.stringify(log)}, JSON.stringify(["signalled", signal]) + "\\n"); process.exit(0); });
   setInterval(() => {}, 1000);
 } else if (typeof exit === "string") {
   process.stdout.write("", () => process.kill(process.pid, exit));

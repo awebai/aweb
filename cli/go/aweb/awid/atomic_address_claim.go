@@ -36,6 +36,7 @@ const (
 	AtomicAddressClaimCodePrimitiveNotSupported         = "primitive_not_supported"
 	AtomicAddressClaimCodeDIDLogProofRequired           = "did_log_proof_required"
 	AtomicAddressClaimCodeDIDLogProofInvalid            = "did_log_proof_invalid"
+	AtomicAddressClaimCodeAddressCustodyDiffers         = "address_custody_differs"
 )
 
 var AtomicAddressClaimConflictCodes = []string{
@@ -51,6 +52,7 @@ var AtomicAddressClaimConflictCodes = []string{
 	AtomicAddressClaimCodePrimitiveNotSupported,
 	AtomicAddressClaimCodeDIDLogProofRequired,
 	AtomicAddressClaimCodeDIDLogProofInvalid,
+	AtomicAddressClaimCodeAddressCustodyDiffers,
 }
 
 type AtomicAddressClaimConflictError struct {

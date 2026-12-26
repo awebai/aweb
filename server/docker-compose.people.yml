@@ -1,0 +1,80 @@
+# Your people's IDs, on top of docker-compose.own.yml: the key holder, which
+# holds your organization's key and signs an invited person's ID, and the
+# mailbox verifier, which mails them a code through your own mail relay.
+# docs/own-servers-install.md, "Give your people IDs", is how to run it.
+services:
+  front:
+    environment:
+      HOLDER_HOSTNAME: ${HOLDER_HOSTNAME:?HOLDER_HOSTNAME is required, the key holder's name, such as holder.acme.com}
+      VERIFIER_HOSTNAME: ${VERIFIER_HOSTNAME:?VERIFIER_HOSTNAME is required, the mail check's name, such as verify.acme.com}
+    volumes:
+      - ./Caddyfile.people:/etc/caddy/sites/people:ro
+    networks:
+      default:
+        aliases:
+          - ${HOLDER_HOSTNAME}
+          - ${VERIFIER_HOSTNAME}
+
+  # Holds your organization's key, and no team's. Nothing outside reaches it
+  # but through the front.
+  key-holder:
+    build:
+      context: ..
+      dockerfile: key-holder/source.Dockerfile
+    restart: unless-stopped
+    command:
+      - --registry-origin
+      - https://${REGISTRY_HOSTNAME}
+      - --origin
+      - https://${HOLDER_HOSTNAME}
+      - --mailbox-verifier
+      # What the mail check's public-key printed; set before the holder starts.
+      - https://${VERIFIER_HOSTNAME}=${VERIFIER_KEY:-}
+      - serve
+      - --bind
+      - 0.0.0.0
+      - --port
+      - "8081"
+    volumes:
+      - key_holder:/var/lib/aweb-key-holder
+    depends_on:
+      front:
+        condition: service_started
+      awid:
+        condition: service_healthy
+
+  # Mails an invited person a code, through your relay, and signs that they
+  # entered it. It never holds your organization's key.
+  mailbox-verifier:
+    build:
+      context: ..
+      dockerfile: mailbox-verifier/Dockerfile
+    restart: unless-stopped
+    command:
+      - serve
+      - --bind
+      - 0.0.0.0
+      - --port
+      - "8090"
+      - --base-url
+      - https://${VERIFIER_HOSTNAME}
+      - --smtp-host
+      - ${SMTP_HOST:?SMTP_HOST is required, your mail relay's name}
+      - --smtp-port
+      - ${SMTP_PORT:-587}
+      - --mail-from
+      - ${MAIL_FROM:?MAIL_FROM is required, the address the codes come from}
+      - --smtp-username-file
+      - /run/smtp/username
+      - --smtp-password-file
+      - /run/smtp/password
+    volumes:
+      - mailbox_verifier:/var/lib/aweb-mailbox-verifier
+      # Your mail account, owned by the verifier's user (1001) and read once
+      # at start.
+      - ./smtp-username:/run/smtp/username:ro
+      - ./smtp-password:/run/smtp/password:ro
+
+volumes:
+  key_holder:
+  mailbox_verifier:

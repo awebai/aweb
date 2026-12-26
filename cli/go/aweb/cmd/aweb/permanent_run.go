@@ -75,7 +75,7 @@ func (o permanentRunOwner) selected(binding permanentRunBinding) (permanentResid
 		return permanentResidentSelection{}, refuse("permanent_owner_unavailable", "The native owner context has no verified selected person.")
 	}
 	if o.actorDID != binding.OwnerDID {
-		return permanentResidentSelection{}, refuse("permanent_owner_mismatch", "The selected person differs from the run's bound owner.")
+		return permanentResidentSelection{}, refuse("permanent_owner_mismatch", "%s answers to %s, and only its owner starts it, on a machine that they added. You are %s.", binding.Address, binding.OwnerDID, o.actorDID)
 	}
 	if o.lookup == nil {
 		return permanentResidentSelection{}, refuse("permanent_resident_unavailable", "The native owner has no protected permanent resident selection.")
@@ -224,7 +224,7 @@ func (o permanentRunOwner) currentResident(ctx context.Context, selection perman
 	if parent.Kind() != awid.IDParentKindIdentity || parent.ID() != binding.OwnerDID {
 		return nil, signed, "", refuse("permanent_owner_mismatch", "The declared person is not the resident's immediate parent.")
 	}
-	person, err := resolveInvitedPerson(ctx, o.resolver, binding.OwnerDID, issuer)
+	person, err := resolveInvitedPerson(ctx, o.resolver, binding.OwnerDID, issuer, "")
 	if err != nil {
 		return nil, signed, "", err
 	}

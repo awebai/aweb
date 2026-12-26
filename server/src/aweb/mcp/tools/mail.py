@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 
 from aweb.messaging.kinds import ContentMode
 
-from aweb.messaging.kinds import MessagePriority
+from aweb.messaging.kinds import MessageKind, MessagePriority
 from aweb.mcp.tools.errors import messaging_tool
-from aweb.messaging.sender_membership import SenderMembership, sender_memberships
+from aweb.messaging.sender_reading import SenderReading, sender_readings
 from aweb.messaging.mail_attribution import incoming_mail_sql
 from aweb.messaging.thread_notices import UNREAD_MAIL_SQL
 
@@ -43,24 +42,17 @@ from aweb.mcp.tools.federation import (
     mcp_messaging_auth,
     mcp_messaging_runtime,
 )
+from aweb.mcp.tools._common import told_of_sender
 from aweb.mcp.tools.refusals import SendRefusalMode, send_refusal
 from aweb.messaging import mail_send
 from aweb.messaging.mail_ack import acknowledge_mail
+from aweb.messaging.mail_fields import mail_fields
+from aweb.messaging.mail_route import resolve_mail_route
 from aweb.messaging.sender_address import sender_address as _sender_address
-from aweb.messaging.address_auth import local_recipient_for_own_route
 from aweb.messaging.handle_addresses import normalize_hosted_handle_reference
 from aweb.messaging.messages import (
     utc_iso as _utc_iso,
 )
-from aweb.messaging.verification import (
-    message_verification_status,
-)
-from aweb.messaging.mail_routing import (
-    participant_is_remote,
-    recipient_for_conversation_participant,
-    remote_recipient_from_participant,
-)
-from aweb.messaging.mail_models import SendMessageRequest
 from aweb.service_errors import ServiceError
 
 
@@ -75,10 +67,11 @@ async def list_threads(
 ) -> str:
     from aweb.routes.conversations import list_conversations_for_auth
 
+    auth = get_auth()
     try:
         response = await list_conversations_for_auth(
             db,
-            mcp_messaging_auth(get_auth()),
+            mcp_messaging_auth(auth),
             conversation_type="mail",
             limit=limit,
             cursor=cursor or None,
@@ -87,9 +80,57 @@ async def list_threads(
         )
     except HTTPException as exc:
         return json.dumps({"error": exc.detail})
+    threads = response.conversations
+    shown = {
+        message_id
+        for thread in threads
+        for message_id in (thread.first_message_id, thread.last_message_id)
+        if message_id
+    }
+    rows = await db.get_manager("aweb").fetch_all(
+        """
+        SELECT message_id, conversation_id, team_id, from_agent_id, from_did,
+               from_address, signature, signed_payload, content_mode, encrypted_envelope
+        FROM {{tables.messages}} WHERE message_id = ANY($1::uuid[])
+        """,
+        [uuid_mod.UUID(message_id) for message_id in shown],
+    )
+    readings = await sender_readings(
+        auth.request,
+        db,
+        rows,
+        kind=MessageKind.MAIL,
+        own_did_keys=[auth.did_key],
+    )
+    by_id = {
+        str(row["message_id"]): reading
+        for row, reading in zip(rows, readings, strict=True)
+    }
     # The evidence is for a reader that verifies signatures; this one does not.
-    return response.model_dump_json(
+    answer = response.model_dump(
         exclude={"conversations": {"__all__": {"state_evidence", "thread_lines"}}}
+    )
+    answer["conversations"] = [
+        _thread_told_of_senders(
+            item, by_id[thread.first_message_id], by_id[thread.last_message_id]
+        )
+        for item, thread in zip(answer["conversations"], threads, strict=True)
+    ]
+    return json.dumps(answer)
+
+
+def _thread_told_of_senders(
+    item: dict, first: SenderReading, last: SenderReading
+) -> dict:
+    """The title is the first mail's words; the subject and preview, the last's."""
+    return told_of_sender(
+        {
+            **item,
+            "title": "" if first.withheld else item["title"],
+            "title_verification_status": first.status.value,
+            "title_sender_notice": first.notice,
+        },
+        last,
     )
 
 
@@ -99,9 +140,9 @@ VALID_PRIORITIES: set[str] = {priority.value for priority in MessagePriority}
 def mcp_mail_message_from_row(
     row: dict,
     *,
+    reading: SenderReading,
     include_bodies: bool = True,
     hosted_plaintext=None,
-    sender_membership: SenderMembership | None = None,
 ) -> dict:
     content_mode = str(row.get("content_mode") or ContentMode.PLAINTEXT)
     encrypted = content_mode == ContentMode.ENCRYPTED
@@ -135,8 +176,6 @@ def mcp_mail_message_from_row(
         "encrypted": encrypted,
         "decryptable": decryptable,
     }
-    if sender_membership is not None:
-        msg["sender_membership"] = sender_membership.model_dump()
     if encrypted and decryptable and include_bodies:
         msg.update(readable_attachments(getattr(hosted_plaintext, "attachments", None)))
         if not getattr(hosted_plaintext, "attachments_available", True):
@@ -165,70 +204,7 @@ def mcp_mail_message_from_row(
         msg["signature"] = row["signature"]
     if not encrypted and row.get("signed_payload"):
         msg["signed_payload"] = row["signed_payload"]
-    msg["verification_status"] = message_verification_status(dict(row))
-    return msg
-
-
-def _signed_recipient(recipient_ref: str, recipient_alias: str) -> str:
-    """The recipient a first mail signs: the DID, address or team~alias the
-    caller named, otherwise the alias it resolved to."""
-    if recipient_ref.startswith("did:") or "/" in recipient_ref or "~" in recipient_ref:
-        return recipient_ref
-    return recipient_alias
-
-
-def _signed_mail_fields(
-    auth,
-    *,
-    signed_from: str,
-    to: str,
-    to_did: str,
-    to_stable_id: str,
-    subject: str,
-    body: str,
-    priority: str,
-    message_id: str,
-    conversation_id: str,
-    timestamp: str,
-) -> dict:
-    """The fields a hosted identity signs, or encrypts, for one mail."""
-    signed_fields = {
-        "body": body,
-        "conversation_id": conversation_id,
-        "from": signed_from,
-        "from_did": (auth.did_key or "").strip(),
-        "message_id": message_id,
-        "subject": subject,
-        "timestamp": timestamp,
-        "to": to,
-        "to_did": to_did,
-        "type": "mail",
-    }
-    if to_stable_id:
-        signed_fields["to_stable_id"] = to_stable_id
-    if auth.did_aw:
-        signed_fields["from_stable_id"] = auth.did_aw
-    if priority != "normal":
-        signed_fields["priority"] = priority
-    return signed_fields
-
-
-async def _resolve_mail_target_for_tool(
-    db,
-    *,
-    sender,
-    selector: SendMessageRequest,
-    runtime,
-    source: str,
-) -> mail_send.MailTarget:
-    """Translate tool selection into the shared mail target owner."""
-    return await mail_send.resolve_mail_target(
-        db,
-        sender,
-        selector,
-        runtime,
-        source,
-    )
+    return told_of_sender(msg, reading)
 
 
 @messaging_tool
@@ -251,7 +227,7 @@ async def send_mail(
     """Send an async message by alias, did:aw, or address."""
     auth = get_auth()
     try:
-        sender_address = _sender_address(auth)
+        _sender_address(auth)
     except HTTPException as exc:
         return send_refusal(exc)
     if priority not in VALID_PRIORITIES:
@@ -291,92 +267,34 @@ async def send_mail(
         if "/" in recipient_ref and not recipient_ref.startswith("did:")
         else ""
     )
-    # The tool's arguments are not an HTTP request body: they select the
-    # recipient as given, without the request model's field validators.
-    if conversation_ref:
-        selector = SendMessageRequest.model_construct(conversation_id=conversation_ref)
-    elif recipient_ref.startswith("did:"):
-        selector = SendMessageRequest.model_construct(to_did=recipient_ref)
-    elif address_ref:
-        selector = SendMessageRequest.model_construct(to_address=recipient_ref)
-    else:
-        selector = SendMessageRequest.model_construct(to_alias=recipient_ref)
-
     message_id = uuid_mod.uuid4()
     # sender_attested_at is signed sender intent; store_mail returns
     # independent server receipt time for ordering, so they may disagree.
     sender_attested_at = datetime.now(timezone.utc).replace(microsecond=0)
     try:
-        target = await _resolve_mail_target_for_tool(
+        route = await resolve_mail_route(
             db_infra,
-            sender=sender,
-            selector=selector,
-            runtime=runtime,
+            sender,
+            runtime,
             source=mcp_sender_budget_key(auth),
+            to=recipient_ref,
+            conversation_id=conversation_ref,
         )
-        if target.continuation is not None:
-            recipient_participant = target.continuation.recipient_participant
-            signed_conversation_id = conversation_ref
-            sent_to = recipient_participant.get("alias") or recipient_participant["did"]
-            if participant_is_remote(recipient_participant):
-                recipient = await remote_recipient_from_participant(
-                    registry_client,
-                    recipient_participant,
-                )
-                local = await local_recipient_for_own_route(
-                    db_infra, recipient, runtime
-                )
-                if local is not None:
-                    recipient = replace(recipient, did_key=local.did_key)
-                signed_from = sender_address or ""
-                signed_to = (recipient.get("address") or "").strip()
-                signed_to_did = (recipient.get("did_key") or "").strip()
-                signed_to_stable_id = (recipient.get("did_aw") or "").strip()
-            else:
-                recipient = await recipient_for_conversation_participant(
-                    db_infra,
-                    recipient_participant,
-                )
-                signed_from = ""
-                # A reply on a stored local route signs the participant's
-                # stable identity and no current key.
-                signed_to = ""
-                signed_to_did = ""
-                signed_to_stable_id = (
-                    recipient_participant["did"]
-                    if str(recipient_participant["did"]).startswith("did:aw:")
-                    else ""
-                )
-        else:
-            selected_recipient = target.recipient
-            if selected_recipient is None:
-                raise ValueError("A named mail target requires a resolved recipient")
-            recipient = selected_recipient
-            signed_conversation_id = str(uuid_mod.uuid4())
-            sent_to = target.to_alias or recipient_ref
-            signed_from = (
-                sender_address if recipient.get("external") and sender_address else ""
-            )
-            signed_to = _signed_recipient(
-                recipient_ref, target.to_alias or recipient_ref
-            )
-            signed_to_did = (recipient.get("did_key") or "").strip()
-            signed_to_stable_id = (recipient.get("did_aw") or "").strip()
     except (HTTPException, FederationAuthorityError, ServiceError) as exc:
         return send_refusal(exc, address=address_ref)
 
-    signed_fields = _signed_mail_fields(
-        auth,
-        signed_from=signed_from
-        or (auth.alias or auth.address or auth.did_aw or auth.did_key or "").strip(),
-        to=signed_to,
-        to_did=signed_to_did,
-        to_stable_id=signed_to_stable_id,
+    signed_fields = mail_fields(
+        sender=route.sender,
+        sender_did_key=(auth.did_key or "").strip(),
+        sender_did_aw=auth.did_aw,
+        to=route.to,
+        to_did=route.to_did,
+        to_stable_id=route.to_stable_id,
         subject=subject,
         body=body,
         priority=priority,
         message_id=str(message_id),
-        conversation_id=signed_conversation_id,
+        conversation_id=route.conversation_id,
         timestamp=_utc_iso(sender_attested_at),
     )
     signature: str | None = None
@@ -389,7 +307,7 @@ async def send_mail(
                 encryptor=hosted_encryptor,
                 message_type="mail",
                 payload=signed_fields,
-                recipient=recipient,
+                recipient=route.recipient,
             )
         except HostedMessageEncryptionError as exc:
             return json.dumps({"error": str(exc)})
@@ -407,9 +325,9 @@ async def send_mail(
             signature = signed.signature
             signed_payload = signed.signed_payload
 
-    message = selector.model_copy(
+    message = route.selector.model_copy(
         update=dict(
-            conversation_id=signed_conversation_id,
+            conversation_id=route.conversation_id,
             subject="" if encrypted is not None else subject,
             body="" if encrypted is not None else body,
             content_mode=encrypted.content_mode if encrypted is not None else None,
@@ -428,7 +346,9 @@ async def send_mail(
         )
     )
     try:
-        sent = await mail_send.send_mail(db_infra, sender, target, message, runtime)
+        sent = await mail_send.send_mail(
+            db_infra, sender, route.target, message, runtime
+        )
     except (ServiceError, HTTPException, FederationAuthorityError) as exc:
         return send_refusal(
             exc,
@@ -446,7 +366,7 @@ async def send_mail(
             "conversation_id": sent.conversation_id,
             "status": sent.status,
             "delivered_at": sent.delivered_at,
-            "to": sent_to,
+            "to": route.sent_to,
         }
     )
 
@@ -489,7 +409,13 @@ async def check_mail(
         limit_value,
     )
 
-    memberships = await sender_memberships(auth.request, db_infra, rows)
+    readings = await sender_readings(
+        auth.request,
+        db_infra,
+        rows,
+        kind=MessageKind.MAIL,
+        own_did_keys=[auth.did_key],
+    )
 
     # Auto-acknowledge unread messages
     unread_message_ids = [r["message_id"] for r in rows if r["read_at"] is None]
@@ -504,7 +430,7 @@ async def check_mail(
         )
 
     messages = []
-    for r in rows:
+    for r, reading in zip(rows, readings, strict=True):
         hosted_plaintext = None
         try:
             hosted_plaintext = await decrypt_hosted_message_row(
@@ -520,14 +446,16 @@ async def check_mail(
             )
         msg = mcp_mail_message_from_row(
             dict(r),
+            reading=reading,
             include_bodies=include_bodies,
             hosted_plaintext=hosted_plaintext,
-            sender_membership=memberships[
-                (str(r.get("team_id") or ""), str(r.get("from_agent_id") or ""))
-            ],
         )
         if r["message_id"] in unread_message_ids:
             msg["read"] = True
+            if reading.withheld:
+                msg["sender_notice"] += (
+                    " To list it again, call check_mail with unread_only=false."
+                )
         messages.append(msg)
 
     return json.dumps({"messages": messages})

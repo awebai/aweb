@@ -117,7 +117,9 @@ func newTeamInviteCmd() *cobra.Command {
 		Long: "Invite a person into one team, by their email address:\n\n" +
 			"  aweb team invite bob@example.com\n\n" +
 			"They are invited into the team you are in; --team says which when you are in\n" +
-			"several. The organisation's admin team is invited into only by --team.\n\n" +
+			"several. The organisation's admin team is invited into only by --team. If they\n" +
+			"have no ID yet, your organisation gives them one when they accept, and it stays\n" +
+			"theirs. --name proposes their name in the team; they may choose another.\n\n" +
 			"You invite as the person signed in on this machine (--human and --human-domain\n" +
 			"name another), as a member of the organisation's admin team (--admission-team\n" +
 			"names another). Give the printed invitation to them privately; they accept it\n" +
@@ -147,7 +149,7 @@ func newTeamInviteCmd() *cobra.Command {
 				if err := personAtTerminal(p); err != nil {
 					return err
 				}
-				out, err := executeHostedInvite(cmd.Context(), p, hostedInviteRequest{Address: request.Recipient, Team: request.Team, Name: request.Name, Service: service, AdmissionTeam: admissionTeam}, teamServiceResolver)
+				out, err := executeHostedInvite(cmd.Context(), p, hostedInviteRequest{Address: request.Recipient, Team: request.Team, Name: request.Name, Service: service, AdmissionTeam: admissionTeam}, teamServiceResolver, cmd.ErrOrStderr())
 				if err != nil {
 					return err
 				}
@@ -188,7 +190,7 @@ func newTeamInviteCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&request.Team, "team", "", "The team, as name:domain (by email: its name is enough, and the one you are in is meant without it)")
 	cmd.Flags().StringVar(&request.HumanDomain, "human-domain", "", "The domain that issued the person's did:aw")
-	cmd.Flags().StringVar(&request.Name, "name", "", "The person's name in the team (an address's name by default)")
+	cmd.Flags().StringVar(&request.Name, "name", "", "The person's name in the team, which by email they may change when they accept (an address's name by default)")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
 	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Invite into an own-domain founding's team with the key its founder home keeps")
 	cmd.Flags().BoolVar(&hosted, "hosted", false, "Invite an email address; invite knows one without being told")
@@ -210,6 +212,9 @@ func foundedHere(domain string) bool {
 // invites. The founder must be at the terminal.
 func founderInvites(cmd *cobra.Command, request *teamInviteRequest) (string, error) {
 	home, err := resolveHome(cmd)
+	if err == nil && home.Source == standinghome.SourceAgentDirectory {
+		return "", agentSelectedHere(cmd, home)
+	}
 	if err != nil || !noHome(home) {
 		return "", err
 	}
@@ -268,17 +273,19 @@ func founderHomeSelection(cmd *cobra.Command) error {
 }
 
 func newTeamJoinCmd() *cobra.Command {
-	var human, humanDomain, address, name string
-	var hostedFlags hostedJoinFlags
+	var human, humanDomain, name string
+	var signIn hostedSignIn
+	var service string
 	var hosted bool
 	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "join",
-		Short: "Join a team you were invited to, with the ID you hold",
-		Long: "Join a team you were invited to, with the ID you hold.\n\n" +
+		Short: "Join a team you were invited to",
+		Long: "Join a team you were invited to.\n\n" +
 			"Paste the invitation when asked. You join as the person signed in on this\n" +
-			"machine; with nobody signed in, an invitation sent to your email address\n" +
-			"(--address) gets you an ID first, and you enter the code we email you.\n\n" +
+			"machine. For an invitation sent to your email address (--address), you\n" +
+			"enter the code we email you; if you have no ID yet, the organization that\n" +
+			"invited you gives you one, for a key made on this machine.\n\n" +
 			"--human and --human-domain join as another person on this machine. --name is\n" +
 			"your name in the team, when the invitation leaves it to you and the part of\n" +
 			"your address before the @ is not it. Joining connects\n" +
@@ -287,10 +294,10 @@ func newTeamJoinCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var person *personSelection
 			if personRequested(cmd) {
-				if hostedFlags.Registry != "" || hostedFlags.AuthHome != "" {
-					return usage("--registry and --auth-home choose a new ID's sign-in; give them without --human")
-				}
 				var err error
+				if signIn.Home != "" || signIn.Registry != "" {
+					return usage("--auth-home and --registry choose the sign-in of somebody with no ID yet; give them without --human")
+				}
 				if person, err = selectPerson(cmd, human, humanDomain); err != nil {
 					return err
 				}
@@ -306,13 +313,13 @@ func newTeamJoinCmd() *cobra.Command {
 			input := newHostedJoinInput(cmd.InOrStdin(), cmd.ErrOrStderr())
 			raw, err := input.line("Paste the team invitation you were sent: ")
 			if err != nil {
-				return usage("give the invitation on stdin, one line, as `aweb team invite` printed it")
+				return usage("%s", noInvitation)
 			}
 			if hosted || strings.HasPrefix(raw, hostedInvitationPrefix) {
-				return runHostedJoin(cmd, input, raw, person, address, name, hostedFlags, timeout)
+				return runHostedJoin(cmd, input, raw, person, signIn, name, service, timeout)
 			}
-			if address != "" || name != "" || hostedFlags != (hostedJoinFlags{}) {
-				return usage("--address, --name, --service, --registry and --auth-home apply only with --hosted")
+			if signIn != (hostedSignIn{}) || name != "" || service != "" {
+				return usage("--address, --name, --service, --auth-home and --registry apply only with --hosted")
 			}
 			invitation, err := readTeamInvitation(strings.NewReader(raw))
 			if err != nil {
@@ -338,12 +345,12 @@ func newTeamJoinCmd() *cobra.Command {
 	}
 	addPersonFlags(cmd, &human, &humanDomain, "Join")
 	cmd.Flags().BoolVar(&hosted, "hosted", false, "The invitation is a hosted team's; join knows one without being told")
-	cmd.Flags().StringVar(&address, "address", "", "With --hosted: the email address the invitation was sent to")
+	cmd.Flags().StringVar(&signIn.Address, "address", "", "With --hosted: the email address the invitation was sent to")
+	cmd.Flags().StringVar(&signIn.Home, "auth-home", "", "With --hosted, for somebody with no ID yet: the protected home of their sign-in")
+	cmd.Flags().StringVar(&signIn.Registry, "registry", "", "With --hosted, for somebody with no ID yet: the registry their ID is registered at")
 	cmd.Flags().StringVar(&name, "name", "", "With --hosted: your name in the team, when the invitation leaves it to you (the part of your address before the @)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "With --hosted: how long to wait for sign-in and admission")
-	cmd.Flags().StringVar(&hostedFlags.Service, "service", "", "With --hosted: the hosted service, which must be the invitation's")
-	cmd.Flags().StringVar(&hostedFlags.Registry, "registry", "", "With --hosted and no --human: the registry a new ID is enrolled at")
-	cmd.Flags().StringVar(&hostedFlags.AuthHome, "auth-home", "", "With --hosted and no --human: the protected sign-in home of the new ID")
+	cmd.Flags().StringVar(&service, "service", "", "With --hosted: the hosted service, which must be the invitation's")
 	return cmd
 }
 
@@ -411,14 +418,17 @@ func inviteToTeam(ctx context.Context, request teamInviteRequest, resolver awid.
 	alias, address := strings.TrimSpace(request.Name), ""
 	switch {
 	case strings.HasPrefix(recipient, "did:aw:"):
-		if alias == "" {
-			return teamInviteOutput{}, usage("--name is required when the person is named by their did:aw")
-		}
 		personDomain := awconfig.NormalizeDomain(request.HumanDomain)
 		if personDomain == "" {
 			return teamInviteOutput{}, usage("--human-domain is required with a did:aw: the domain that issued it")
 		}
-		person, err = resolveInvitedPerson(ctx, resolver, recipient, personDomain)
+		pin := ""
+		if personDomain == domain {
+			pin = controller.pin
+		}
+		if person, err = resolveInvitedPerson(ctx, resolver, recipient, personDomain, pin); err == nil {
+			address, alias, err = organisationAddress(ctx, controller, domain, person, alias)
+		}
 	case strings.Contains(recipient, "/"):
 		if strings.TrimSpace(request.HumanDomain) != "" {
 			return teamInviteOutput{}, usage("--human-domain is for a did:aw; an address names its domain")
@@ -457,6 +467,38 @@ func inviteToTeam(ctx context.Context, request teamInviteRequest, resolver awid.
 	}, nil
 }
 
+// organisationAddress is the address the team's organisation gave person,
+// and their name there: a person has one name in an organisation, their
+// address's, in every one of its teams, and their membership carries the
+// address (docs/id-certificates.md: the order is the ID, its address, then
+// admission with member_address). It is read at the team's registry, among
+// the addresses of the person's ID. A person the organisation issued always
+// has one, registered when their ID was; without it nothing is signed. A
+// person another domain issued is admitted with the ID they have, under the
+// name given.
+func organisationAddress(ctx context.Context, controller teamController, domain string, person invitedPerson, name string) (string, string, error) {
+	listed, err := controller.registry.ListDIDAddressesAt(ctx, controller.pin, person.id)
+	if err != nil {
+		return "", "", fmt.Errorf("read the addresses of %s at %s: %w", person.id, controller.pin, err)
+	}
+	for _, address := range listed {
+		if address.DIDAW != person.id || address.Domain != domain {
+			continue
+		}
+		if name != "" && name != address.Name {
+			return "", "", refuse("member_name_mismatch", "in %s this person is %s, in every team: leave out --name, or give that name. Nothing was signed", domain, address.Name)
+		}
+		return domain + "/" + address.Name, address.Name, nil
+	}
+	if person.domain == domain {
+		return "", "", refuse("person_address_required", "%s has no address in %s yet: their enrolment registers it, and finishes when they run `aweb id enroll` again. Nothing was signed", person.id, domain)
+	}
+	if name == "" {
+		return "", "", usage("--name is required for a person another domain issued: %s gave them no address", domain)
+	}
+	return "", name, nil
+}
+
 // checkInviteRecipient refuses an email address where a home's team key
 // invites: a person is invited by email through their team's service.
 func checkInviteRecipient(recipient string) error {
@@ -474,13 +516,15 @@ type invitedPerson struct {
 }
 
 // resolveInvitedPerson reads id at the registry domain's _awid record names,
-// and verifies its registered chain there as a current human's of domain.
-func resolveInvitedPerson(ctx context.Context, resolver awid.TXTResolver, id, domain string) (invitedPerson, error) {
-	return resolveRegisteredPerson(ctx, resolver, id, domain, false)
+// or at pin where that record names none, and verifies its registered chain
+// there as a current human's of domain. pin is the domain's registry as the
+// asker already knows it, "" for none.
+func resolveInvitedPerson(ctx context.Context, resolver awid.TXTResolver, id, domain, pin string) (invitedPerson, error) {
+	return resolveRegisteredPerson(ctx, resolver, id, domain, pin, false)
 }
 
-func resolveRegisteredPerson(ctx context.Context, resolver awid.TXTResolver, id, domain string, reportOwnerStatus bool) (invitedPerson, error) {
-	registry, err := registrysel.DomainRegistry(ctx, resolver, domain, "")
+func resolveRegisteredPerson(ctx context.Context, resolver awid.TXTResolver, id, domain, pin string, reportOwnerStatus bool) (invitedPerson, error) {
+	registry, err := registrysel.DomainRegistry(ctx, resolver, domain, pin)
 	if err != nil {
 		return invitedPerson{}, fmt.Errorf("the person's issuer %s names no usable registry: %w", domain, err)
 	}
@@ -552,7 +596,7 @@ func resolveInvitedAddress(ctx context.Context, resolver awid.TXTResolver, contr
 	if err != nil {
 		return invitedPerson{}, "", fmt.Errorf("resolve %s: %w", address, err)
 	}
-	person, err := resolveInvitedPerson(ctx, resolver, strings.TrimSpace(read.DIDAW), domain)
+	person, err := resolveInvitedPerson(ctx, resolver, strings.TrimSpace(read.DIDAW), domain, "")
 	if err != nil {
 		return invitedPerson{}, "", err
 	}
@@ -669,43 +713,51 @@ func encodeTeamInvitation(invitation teamInvitation) (string, error) {
 // every field present, a canonical team ID, registry and did:aw.
 func decodeTeamInvitation(encoded string) (teamInvitation, error) {
 	encoded = strings.TrimSpace(encoded)
+	// The first-run analysis, J26: why, in words, and what to do.
 	invalid := func(why string) error {
-		return refuse("invitation_invalid", "this is not a team invitation `aweb team invite` printed: %s", why)
+		return refuse("invitation_invalid", "That is not an aweb invitation: %s. Run the same command again and paste the whole line you were sent; if it was cut, ask the person who invited you to send it again.", why)
 	}
 	if strings.HasPrefix(encoded, "aw_inv_") {
-		return teamInvitation{}, refuse("invitation_unsupported", "this is a hosted invitation; joining a hosted team is not available in this client yet")
+		// Every hosted invitation this aweb reads is joined as one before it
+		// gets here (hostedInvitationPrefix): this one is of a newer kind
+		// (the first-run analysis, J27).
+		return teamInvitation{}, refuse("invitation_unsupported", "This invitation is of a newer kind than this aweb reads. Update aweb, then run the same command again.")
 	}
 	body, ok := strings.CutPrefix(encoded, teamInvitationPrefix)
 	if !ok {
-		return teamInvitation{}, invalid("it does not start with " + teamInvitationPrefix)
+		return teamInvitation{}, invalid("it does not start with " + hostedInvitationPrefix + " or " + teamInvitationPrefix)
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(body)
 	if err != nil {
-		return teamInvitation{}, invalid("its body is not base64url")
+		return teamInvitation{}, invalid("it was cut short or changed")
 	}
 	decoder := json.NewDecoder(strings.NewReader(string(raw)))
 	decoder.DisallowUnknownFields()
 	var invitation teamInvitation
 	if err := decoder.Decode(&invitation); err != nil || decoder.More() {
-		return teamInvitation{}, invalid("its body is not one invitation object")
+		return teamInvitation{}, invalid("it was cut short or changed")
 	}
 	if invitation.V != 1 {
-		return teamInvitation{}, invalid(fmt.Sprintf("version %d", invitation.V))
+		return teamInvitation{}, invalid(fmt.Sprintf("it is of version %d, which this aweb does not read", invitation.V))
 	}
 	domain, team, err := awid.ParseTeamID(invitation.TeamID)
 	if err != nil || awid.BuildTeamID(domain, team) != invitation.TeamID {
-		return teamInvitation{}, invalid("its team ID is not canonical")
+		return teamInvitation{}, invalid("its team is not written as aweb writes it")
 	}
 	registry, err := awid.CanonicalRegistryServerOrigin(invitation.RegistryURL)
 	if err != nil || registry != invitation.RegistryURL {
-		return teamInvitation{}, invalid("its registry is not a canonical origin")
+		return teamInvitation{}, invalid("its registry is not written as aweb writes it")
 	}
 	if !strings.HasPrefix(invitation.MemberDIDAW, "did:aw:") || strings.TrimSpace(invitation.CertificateID) == "" ||
 		awconfig.NormalizeDomain(invitation.MemberDomain) != invitation.MemberDomain || invitation.MemberDomain == "" {
-		return teamInvitation{}, invalid("its member or certificate is missing")
+		return teamInvitation{}, invalid("it names no member or no membership")
 	}
 	return invitation, nil
 }
+
+// noInvitation is what a join says when no invitation was given (the
+// first-run analysis, J25).
+const noInvitation = "No invitation was given. Run the same command again, and paste the invitation you were sent when it asks: the whole line that starts with " + hostedInvitationPrefix + " or " + teamInvitationPrefix + "."
 
 // readTeamInvitation reads one invitation line from in, bounded.
 func readTeamInvitation(in io.Reader) (string, error) {
@@ -717,7 +769,7 @@ func readTeamInvitation(in io.Reader) (string, error) {
 		return "", usage("the invitation on stdin is longer than %d bytes", teamInvitationMaxBytes)
 	}
 	if strings.TrimSpace(line) == "" {
-		return "", usage("give the invitation on stdin, one line, as `aweb team invite` printed it")
+		return "", usage("%s", noInvitation)
 	}
 	return strings.TrimSpace(line), nil
 }

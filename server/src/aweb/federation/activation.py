@@ -15,17 +15,22 @@ from awid.external_authority import (
     SystemTXTOutcomeResolver,
     TXTOutcomeResolver,
     canonical_protocol_address,
-    canonical_registry_origin,
     discover_registry_authority,
 )
 from awid.external_registry import ContactDomainEvidence, StrictExternalRegistry
 from awid.federation_errors import FederationAuthorityError
+from awid.log import canonical_server_origin
+from awid.registry import RegistryDiscovery
+
+from aweb.config import get_awid_registry_url, get_registry_discovery
 
 from .authority import AuthorityClaim, FederationAuthorityCore
 from .lookup_policy import (
     AUTHORITY_CAS_CONFLICT,
     SENDER_LOOKUP,
     CONTACT_LOOKUP,
+    RECIPIENT_ROUTE_MISSING,
+    SENDER_ROUTE_MISSING,
     AuthorityLookupPolicy,
     AuthorityResultState,
     reason_for_lookup,
@@ -40,6 +45,8 @@ from .transport import (
 
 
 logger = logging.getLogger(__name__)
+
+FAILURE_SECONDS = 5
 
 
 @dataclass(frozen=True)
@@ -65,7 +72,7 @@ class FederationAuthorityActivation:
     work: AuthorityWorkRepository
     resolver: StrictExternalRegistry
     txt_resolver: TXTOutcomeResolver
-    test_default_registry_authority: RegistryAuthority | None = None
+    discovery: RegistryDiscovery = RegistryDiscovery.DNS
     private_delivery_origins: frozenset[str] = frozenset()
 
     @cached_property
@@ -81,8 +88,15 @@ class FederationAuthorityActivation:
         )
 
     async def _discover_registry_authority(self, domain: str) -> RegistryAuthority:
-        if self.test_default_registry_authority is not None:
-            return self.test_default_registry_authority
+        if self.discovery is RegistryDiscovery.OWN:
+            return RegistryAuthority(
+                selection="public_default",
+                authority_name="",
+                controller_did=None,
+                inherited=False,
+                registry_explicit=False,
+                registry_origin=self.resolver.origin_context.own_registry,
+            )
         return await discover_registry_authority(
             domain,
             self.txt_resolver,
@@ -125,7 +139,7 @@ class FederationAuthorityActivation:
                     lease,
                     status=AuthorityResultState.FAILED,
                     evidence=evidence,
-                    ttl_seconds=5,
+                    ttl_seconds=FAILURE_SECONDS,
                 )
                 await self.work.release_lease(lease)
             except Exception as exc:
@@ -153,7 +167,7 @@ class FederationAuthorityActivation:
         current_did_key = str(evidence.get("current_did_key") or "").strip()
         controller_did = str(evidence.get("controller_did") or "").strip()
         delivery_origin = str(evidence.get("delivery_origin") or "").strip()
-        if not all((did_aw, current_did_key, controller_did, delivery_origin)):
+        if not all((did_aw, current_did_key, controller_did)):
             return None
         claim = AuthorityClaim(
             canonical_address=canonical_address,
@@ -200,6 +214,10 @@ class FederationAuthorityActivation:
             source_ip=source_ip,
             lookup=SENDER_LOOKUP,
         )
+        if not resolved.delivery_origin:
+            raise FederationAuthorityError(
+                SENDER_ROUTE_MISSING.reason, did_aw=resolved.did_aw
+            )
         if resolved.did_aw != claim.did_aw:
             raise FederationAuthorityError(
                 "sender_address_did_mismatch", did_aw=claim.did_aw
@@ -290,9 +308,42 @@ class FederationAuthorityActivation:
             refill_per_minute=30,
         )
 
+    async def charge_reader(self, reader: str) -> None:
+        """One outside domain on a page that ``reader`` lists. The budget is apart
+        from the one of their sends, and holds the domains of a whole page."""
+        await self.work.consume_token(
+            bucket_kind="source_ip",
+            bucket_key=f"reader:{reader}",
+            burst=50,
+            refill_per_minute=60,
+        )
+
     async def resolve_contact(
         self, address: str, *, source_ip: str
     ) -> ResolvedContactIdentity:
+        """Resolve an address that needs a route: one with none is refused."""
+        resolved = await self.resolve_recipient(address, source_ip=source_ip)
+        if not resolved.delivery_origin:
+            await self.forget_missing_route(address)
+            raise FederationAuthorityError(
+                RECIPIENT_ROUTE_MISSING.reason, did_aw=resolved.did_aw
+            )
+        return resolved
+
+    async def forget_missing_route(self, address: str) -> None:
+        """Keep the answer that refused a recipient for its missing route no longer
+        than a failure: who then sets one can soon be written to. A resident needs
+        no route, and its answer is kept whole."""
+        await self.work.shorten_result(
+            "discovery:" + canonical_protocol_address(address),
+            ttl_seconds=FAILURE_SECONDS,
+        )
+
+    async def resolve_recipient(
+        self, address: str, *, source_ip: str
+    ) -> ResolvedContactIdentity:
+        """Resolve a send's recipient, whose delivery origin may be empty: the
+        caller asks first whether the identity is resident."""
         return await self._resolve_address(
             address,
             source_ip=source_ip,
@@ -306,6 +357,9 @@ class FederationAuthorityActivation:
         source_ip: str,
         lookup: AuthorityLookupPolicy,
     ) -> ResolvedContactIdentity:
+        """The identity at an address, with the delivery origin it has or an
+        empty one. Its work and its result are shared by every lookup, so what
+        only one caller refuses, as a missing route, is refused after it."""
         canonical = canonical_protocol_address(address)
         # Strict Cross-Registry Sender Authority
         # (docs/identity-messaging-contract.md:225-245): reuse only a live,
@@ -367,6 +421,14 @@ class FederationAuthorityActivation:
                 )
                 if resolved is None:
                     raise FederationAuthorityError(lookup.busy.reason)
+                # The lookups that wait for this discovery wait for the same.
+                await self.work.publish_result(
+                    discovery,
+                    status=AuthorityResultState.VERIFIED,
+                    evidence=result.evidence,
+                    ttl_seconds=60,
+                )
+                result_published = True
                 return resolved
             authority_generation = evidence_lease.fence
             committed = await self.core.resolve_evidence_and_commit(
@@ -458,6 +520,19 @@ class FederationAuthorityActivation:
         await self.resolver.aclose()
 
 
+def federation_origin_context(public_origin: str) -> OriginContext:
+    """What every reader of a domain's registry in this server goes by."""
+    return OriginContext(
+        app_env=os.getenv("APP_ENV", "production"),
+        federation_test_enabled=os.getenv("AWEB_FEDERATION_TEST", "false")
+        .strip()
+        .lower()
+        in {"1", "true", "yes", "on"},
+        listener_origin=public_origin,
+        own_registry=canonical_server_origin(get_awid_registry_url()),
+    )
+
+
 def build_federation_authority_activation(
     db, *, public_origin: str
 ) -> FederationAuthorityActivation:
@@ -466,45 +541,11 @@ def build_federation_authority_activation(
     repository = AuthorityRepository(manager)
     work = AuthorityWorkRepository(manager)
     txt_resolver = SystemTXTOutcomeResolver()
-    app_env = os.getenv("APP_ENV", "production")
-    test_enabled = os.getenv("AWEB_FEDERATION_TEST", "false").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
-    origin_context = OriginContext(
-        app_env=app_env,
-        federation_test_enabled=test_enabled,
-        listener_origin=public_origin,
-    )
+    origin_context = federation_origin_context(public_origin)
     resolver = StrictExternalRegistry(
         txt_resolver=txt_resolver,
         origin_context=origin_context,
     )
-    test_default_enabled = os.getenv(
-        "AWEB_FEDERATION_TEST_DEFAULT_REGISTRY", "false"
-    ).strip().lower() in {"1", "true", "yes", "on"}
-    test_default_registry_authority = None
-    if test_default_enabled:
-        if app_env.strip().lower() != "development" or not test_enabled:
-            raise ValueError(
-                "test default registry requires APP_ENV=development and "
-                "AWEB_FEDERATION_TEST=1"
-            )
-        registry_origin = (os.getenv("AWID_REGISTRY_URL") or "").strip()
-        if not registry_origin:
-            raise ValueError("test default registry requires AWID_REGISTRY_URL")
-        test_default_registry_authority = RegistryAuthority(
-            selection="public_default",
-            authority_name="",
-            controller_did=None,
-            inherited=False,
-            registry_explicit=False,
-            registry_origin=canonical_registry_origin(
-                registry_origin, context=origin_context
-            ),
-        )
     private_origins = private_delivery_origins(
         os.getenv(PRIVATE_DELIVERY_ORIGINS_SETTING, ""),
         origin_context=origin_context,
@@ -515,6 +556,6 @@ def build_federation_authority_activation(
         work=work,
         resolver=resolver,
         txt_resolver=txt_resolver,
-        test_default_registry_authority=test_default_registry_authority,
+        discovery=get_registry_discovery(),
         private_delivery_origins=private_origins,
     )

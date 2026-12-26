@@ -18,8 +18,12 @@ import (
 // The source never discovers a replacement service, registry or credential.
 //
 // For a person (sign set), the certificate's member key signs the fetch
-// through the person's command-scoped signing session, and the evidence is
-// kept for that command only: a person has no home to keep it in.
+// through the person's command-scoped signing session. The evidence is kept
+// with the person's membership (keep), so that the person's next command
+// within the statement's life asks the registry nothing: three requests less
+// in every command of a person. Keeping it is best effort: a statement that
+// could not be kept is still this process's, and a process that opens a
+// client for each act (mail sync) shares it between them (shared).
 type teamStandingSource struct {
 	mu       sync.Mutex
 	home     standinghome.Home
@@ -28,6 +32,16 @@ type teamStandingSource struct {
 	identity awid.IDStatementSource
 	registry *awid.RegistryClient
 	sign     awid.InteractiveSigner
+	keep     func(*awid.CachedMemberStanding) error
+	shared   *sharedStanding
+}
+
+// sharedStanding is the one team statement of the clients of a process. Those
+// that need it at the same time fetch it once: one fetches, and the others
+// wait and take what it verified.
+type sharedStanding struct {
+	mu     sync.Mutex
+	cached *awid.CachedMemberStanding
 }
 
 func (s *teamStandingSource) Statements(ctx context.Context) ([]json.RawMessage, error) {
@@ -43,6 +57,16 @@ func (s *teamStandingSource) Statements(ctx context.Context) ([]json.RawMessage,
 		}
 		expiry, err := awid.VerifyMemberStanding([]byte(cached.Statement), s.signed.Registry, cached.RegistryKey, fingerprint, s.signed.Certificate.MemberDIDKey, time.Now())
 		return err == nil && time.Now().Add(time.Minute).Before(expiry)
+	}
+	fetched := func() {}
+	if s.shared != nil {
+		s.shared.mu.Lock()
+		fetched = sync.OnceFunc(s.shared.mu.Unlock)
+		defer fetched()
+		// Before this source's own, which can be an older one from disk.
+		if usable(s.shared.cached) {
+			s.cached = s.shared.cached
+		}
 	}
 	if !usable(s.cached) {
 		registry := s.registry
@@ -89,9 +113,15 @@ func (s *teamStandingSource) Statements(ctx context.Context) ([]json.RawMessage,
 			if err := standinghome.StoreMemberStanding(s.home, s.signed, evidence); err != nil && !errors.Is(err, awconfig.ErrLockUnavailable) {
 				return nil, err
 			}
+		} else if s.keep != nil {
+			_ = s.keep(evidence)
 		}
 		s.cached = evidence
+		if s.shared != nil {
+			s.shared.cached = evidence
+		}
 	}
+	fetched()
 	statements := []json.RawMessage{json.RawMessage(s.cached.Statement)}
 	if s.identity != nil {
 		raw, required, err := s.identity.Statement(ctx, s.signed.Registry)
@@ -111,6 +141,15 @@ func (s *teamStandingSource) Statements(ctx context.Context) ([]json.RawMessage,
 func (s *teamStandingSource) Renew() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.shared != nil {
+		s.shared.mu.Lock()
+		// The refused one, which this source may have from disk; not a new one
+		// that another client fetched since.
+		if s.cached != nil && s.shared.cached != nil && s.shared.cached.Statement == s.cached.Statement {
+			s.shared.cached = nil
+		}
+		s.shared.mu.Unlock()
+	}
 	s.cached = nil
 	if s.identity != nil {
 		s.identity.Renew()

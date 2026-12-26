@@ -4,10 +4,12 @@ import asyncio
 from types import SimpleNamespace
 from uuid import UUID
 
+from request_signing import signed_request_headers, team_auth
 import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 
+from awid.registry import CachedRegistryClient
 from aweb.application_state import application_registry_client
 from aweb.lifecycle import (
     LifecycleActor,
@@ -26,7 +28,6 @@ from test_current_member_selector_surfaces import (
 from test_dashboard_privacy import TEAM, _next_event
 from test_dashboard_privacy import privacy_app as privacy_app
 from test_member_team_key import _change_key
-from test_messages_http import _signed_identity_headers, _signed_team_headers
 from test_service_registration_team_key import SERVICE, _register
 from test_team_key_pinning import pinning as pinning
 
@@ -43,8 +44,13 @@ def _request(env, actor):
             "app": env.app,
             "headers": [
                 (key.lower().encode(), value.encode())
-                for key, value in _signed_team_headers(
-                    actor.sk, actor.did, TEAM, actor.certificate
+                for key, value in signed_request_headers(
+                    actor.sk,
+                    actor.did,
+                    audience=env.app.state.public_origin,
+                    path="/v1/agents",
+                    team_id=TEAM,
+                    certificate=actor.certificate,
                 ).items()
             ],
         }
@@ -127,11 +133,37 @@ async def test_sender_membership_configuration_absence_is_unknown(pinning):
         env.app.state.awid_registry_client = registry
 
 
+def _revocation_reads(env, monkeypatch, *, after=None):
+    """The requests for a team's revocations that reach the registry, in order.
+    ``after(count)`` runs when one has been answered, before the answer goes back."""
+    transport = env.registry.transport
+    forward = transport.handle_async_request
+    reads = []
+
+    async def observe(request):
+        answer = await forward(request)
+        if request.method == "GET" and request.url.path.endswith("/revocations"):
+            reads.append(request)
+            if after is not None:
+                await after(len(reads))
+        return answer
+
+    monkeypatch.setattr(transport, "handle_async_request", observe)
+    return reads
+
+
+# The request's own check, the name's (a name reaches a current member), then
+# sender and recipient together under the commit's lock.
+_LOCKED_READ = 3
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("standing", ["active", "revoked", "unavailable"])
+@pytest.mark.parametrize("under_the_lock", ["active", "removed", "unavailable"])
 async def test_local_mail_reads_both_certificates_once_under_the_commit_lock(
-    pinning, monkeypatch, standing
+    pinning, monkeypatch, under_the_lock
 ):
+    """The client keeps nothing, so each question is a request. The recipient is
+    a member when the name is read; the last read decides."""
     import httpx
     from awid.team_certificate import decode_team_certificate
 
@@ -139,47 +171,82 @@ async def test_local_mail_reads_both_certificates_once_under_the_commit_lock(
     env = pinning
     sender = await _admit(env, "batched-sender")
     recipient = await _admit(env, "batched-recipient")
-    if standing == "revoked":
-        name, domain = TEAM.split(":", 1)
-        await application_registry_client(env.app.state).revoke_team_certificate(
-            domain,
-            name,
-            team_controller_signing_key=env.team_sk,
-            certificate_id=decode_team_certificate(recipient.certificate)[
-                "certificate_id"
-            ],
-        )
 
-    reads = []
+    async def between(count):
+        if under_the_lock == "removed" and count == _LOCKED_READ - 1:
+            name, domain = TEAM.split(":", 1)
+            certificate = decode_team_certificate(recipient.certificate)
+            await application_registry_client(env.app.state).revoke_team_certificate(
+                domain,
+                name,
+                team_controller_signing_key=env.team_sk,
+                certificate_id=certificate["certificate_id"],
+            )
+        if under_the_lock == "unavailable" and count == _LOCKED_READ:
+            raise httpx.ConnectError("locked revocation read unavailable")
 
-    def observe_revocations(request, response):
-        if request.url.path.endswith("/revocations"):
-            reads.append(request.url.path)
-            if standing == "unavailable" and len(reads) == 2:
-                raise httpx.ConnectError(
-                    "locked revocation read unavailable", request=request
-                )
-        return None
-
-    monkeypatch.setattr(env.registry.transport, "fault", observe_revocations)
+    reads = _revocation_reads(env, monkeypatch, after=between)
     before = await env.db.fetch_value("SELECT count(*) FROM {{tables.messages}}")
     response = await _http(
         env,
         sender,
         "POST",
         "/v1/messages",
-        {
-            "to_alias": recipient.alias,
-            "body": "locked certificate standings",
-        },
+        {"to_alias": recipient.alias, "body": "locked certificate standings"},
     )
+    assert len(reads) == _LOCKED_READ, response.text
     assert (
         response.status_code
-        == {"active": 200, "revoked": 404, "unavailable": 503}[standing]
+        == {"active": 200, "removed": 404, "unavailable": 503}[under_the_lock]
     ), response.text
-    assert len(reads) == 2  # Ingress, then sender and recipient together after locking.
+    if under_the_lock == "removed":
+        # The policy's refusal, not the name's.
+        assert response.json()["reason"] == "local_recipient_route_missing"
     after = await env.db.fetch_value("SELECT count(*) FROM {{tables.messages}}")
-    assert after == before + int(standing == "active")
+    assert after == before + int(under_the_lock == "active")
+
+
+@pytest.mark.asyncio
+async def test_a_mail_asks_the_registry_no_more_than_its_cache_lacks(
+    pinning, monkeypatch
+):
+    """A service keeps the team's list: the three questions of one mail are one
+    request with nothing kept, and none after that."""
+    env = pinning
+    sender = await _admit(env, "cached-sender")
+    recipient = await _admit(env, "cached-recipient")
+    plain = env.app.state.awid_registry_client
+    cached = CachedRegistryClient(
+        registry_url="http://registry.test",
+        redis_client=env.redis,
+        transport=env.registry.transport,
+        service_token=plain.service_token,
+        domain_verifier=env.registry.namespace_authority,
+    )
+    key = cached._team_revocations_cache_key(
+        "example.test", TEAM.split(":", 1)[0], registry_url="http://registry.test"
+    )
+    await env.redis.delete(key)
+    env.app.state.awid_registry_client = cached
+    reads = _revocation_reads(env, monkeypatch)
+    try:
+        asked = []
+        for body in ("nothing kept", "kept", "kept still"):
+            reads.clear()
+            response = await _http(
+                env,
+                sender,
+                "POST",
+                "/v1/messages",
+                {"to_alias": recipient.alias, "body": body},
+            )
+            assert response.status_code == 200, response.text
+            asked.append(len(reads))
+        assert asked == [1, 0, 0]
+    finally:
+        env.app.state.awid_registry_client = plain
+        await cached.aclose()
+        await env.redis.delete(key)
 
 
 @pytest.mark.asyncio
@@ -441,7 +508,13 @@ async def test_address_discovery_programming_error_is_not_stored_binding_authori
 
     env = pinning
     actor = await _admit(env, "discoveryerror", global_identity=True)
-    headers = _signed_identity_headers(actor.sk, actor.did, actor.stable)
+    headers = signed_request_headers(
+        actor.sk,
+        actor.did,
+        audience=env.app.state.public_origin,
+        path="/v1/agents",
+        did_aw=actor.stable,
+    )
     request = Request(
         {
             **_request(env, actor).scope,
@@ -535,7 +608,7 @@ async def test_an_open_certificate_event_stream_reuses_admission_and_rechecks(
 
     env = pinning
     actor = await _admit(env, "eventstreamoriginal")
-    headers = _signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate)
+    auth = team_auth(actor.sk, actor.did, TEAM, actor.certificate)
     member_reads, standing_checks = [], []
     read_member = grant_streams.read_member_projection
     current_membership = grant_streams.current_membership
@@ -561,7 +634,7 @@ async def test_an_open_certificate_event_stream_reuses_admission_and_rechecks(
     async with env.client.stream(
         "GET",
         "/v1/events/stream",
-        headers=headers,
+        auth=auth,
         params={"deadline": deadline.isoformat()},
     ) as response:
         assert response.status_code == 200

@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -50,6 +51,8 @@ const (
 	keyHolderUnseen = 3 * keyHolderAsks
 	keyHolderReads  = 5 * time.Minute
 	keyHolderRests  = time.Minute
+
+	teamServerSetNote = "team-server-set"
 
 	codeKeyHolderWaiting = "key_holder_waiting"
 	codeKeyHolderUnseen  = "key_holder_unseen"
@@ -90,6 +93,12 @@ type teamKeyHolder struct {
 	services map[string]heldService
 	said     map[string]string
 	faults   map[string]holderPause
+	// serverSet is when this computer last set a team's server, as it was at
+	// the last round (noteTeamServerSet).
+	serverSet time.Time
+	// invited is when to read each waiting invitation again, by its ID, and
+	// each issuer that did not answer, by its URL (carryOutInvitations).
+	invited map[string]holderPause
 }
 
 // holderPause is how long a holder leaves a team alone after its service or
@@ -99,6 +108,12 @@ type holderPause struct {
 	until  time.Time
 }
 
+// longer is the pause after p: twice as long, up to keyHolderRests.
+func (p holderPause) longer() holderPause {
+	length := min(max(2*p.length, 2*keyHolderAsks), keyHolderRests)
+	return holderPause{length: length, until: time.Now().Add(length)}
+}
+
 // heldService is the service a team's record named when it was read.
 type heldService struct {
 	base, origin string
@@ -106,7 +121,7 @@ type heldService struct {
 }
 
 func newTeamKeyHolder(resolver awid.TXTResolver, logf func(string, ...any)) *teamKeyHolder {
-	return &teamKeyHolder{resolver: resolver, logf: logf, services: map[string]heldService{}, said: map[string]string{}, faults: map[string]holderPause{}}
+	return &teamKeyHolder{resolver: resolver, logf: logf, services: map[string]heldService{}, said: map[string]string{}, faults: map[string]holderPause{}, invited: map[string]holderPause{}}
 }
 
 // run answers requests until ctx ends. Between them it holds no lock and no
@@ -171,21 +186,62 @@ func (h *teamKeyHolder) announce() {
 func (h *teamKeyHolder) answerAll(ctx context.Context) {
 	teams, err := orgcreate.HeldTeams(chosenFounding())
 	h.say("", err)
+	if set := teamServerSetAt(); !set.Equal(h.serverSet) {
+		h.serverSet = set
+		clear(h.faults)
+	}
 	for _, team := range teams {
 		pause, paused := h.faults[team.TeamID]
 		if paused && time.Now().Before(pause.until) {
 			continue
 		}
 		undecided, err := h.answerTeam(ctx, team)
+		var unserved *teamServerRecordMissing
+		if errors.As(err, &unserved) {
+			// Nobody can ask for this team yet. Its server is set where its key
+			// is, which the note tells; else it is found within keyHolderRests.
+			h.say(team.TeamID, nil)
+			h.faults[team.TeamID] = pause.longer()
+			continue
+		}
 		h.say(team.TeamID, errors.Join(undecided, err))
 		if err == nil {
 			delete(h.faults, team.TeamID)
 			continue
 		}
-		pause.length = min(max(2*pause.length, 2*keyHolderAsks), keyHolderRests)
-		pause.until = time.Now().Add(pause.length)
-		h.faults[team.TeamID] = pause
+		h.faults[team.TeamID] = pause.longer()
 	}
+	homes := map[string]bool{}
+	for _, team := range teams {
+		if !homes[team.Home] {
+			homes[team.Home] = true
+			h.say(team.Home, h.carryOutInvitations(ctx, team.Home))
+		}
+	}
+}
+
+// noteTeamServerSet notes on this computer that a team's server was set here,
+// so that a holder which left the team alone asks for it at once. Without the
+// note it finds the server a little later.
+func noteTeamServerSet() {
+	path, err := awconfig.PathInUserState(teamServerSetNote)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(path, []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"), 0o600)
+}
+
+// teamServerSetAt is when noteTeamServerSet last ran, zero for never.
+func teamServerSetAt() time.Time {
+	path, err := awconfig.PathInUserState(teamServerSetNote)
+	if err != nil {
+		return time.Time{}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}
+	}
+	return info.ModTime()
 }
 
 // say logs err, once for as long as it lasts.
@@ -215,10 +271,6 @@ func (h *teamKeyHolder) answerTeam(ctx context.Context, team orgcreate.HeldTeam)
 	}
 	defer clear(key)
 	service, err := h.service(ctx, team, domain, name, key)
-	var unserved *teamServerRecordMissing
-	if errors.As(err, &unserved) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, err
 	}

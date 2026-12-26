@@ -91,6 +91,8 @@ services:
       APP_ENV: development
       AWEB_LOG_JSON: "false"
       AWID_REGISTRY_URL: http://awid:8010
+      # The lane's zone is not the server's.
+      AWEB_REGISTRY_DISCOVERY: own
       AWID_SERVICE_TOKEN: library-e2e-service-token-with-at-least-32-bytes
       AWID_PUBLIC_REGISTRY_URL: http://awid:8010
     volumes:

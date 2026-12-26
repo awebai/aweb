@@ -31,6 +31,8 @@ const (
 type ConversationEncryptionReading struct {
 	State  ConversationEncryption
 	Reason string
+	// Unanswered is why nobody answered the read, nil when somebody did.
+	Unanswered error
 }
 
 // The widest page of a conversation's latest rows that every released server
@@ -51,9 +53,12 @@ type storedEncryptionRow struct {
 
 // storedEncryptionPage is a history answer. Messages is nil when the answer
 // carries no message list, which both routes always return on success.
+// Encrypted is the mail conversation route's answer for the whole
+// conversation, nil from a server that predates it.
 type storedEncryptionPage struct {
-	Messages *[]storedEncryptionRow `json:"messages"`
-	HasMore  bool                   `json:"has_more"`
+	Messages  *[]storedEncryptionRow `json:"messages"`
+	HasMore   bool                   `json:"has_more"`
+	Encrypted *bool                  `json:"encrypted"`
 }
 
 // StoredRowEncrypted reports whether a stored chat or mail row is end-to-end
@@ -70,23 +75,37 @@ func (c *Client) ChatSessionEncryption(ctx context.Context, sessionID string) (C
 	return c.readConversationEncryption(ctx, path, chatEncryptionPage, false)
 }
 
-// MailConversationEncryption reads a mail conversation's latest stored rows
-// (order=desc; a server that predates the order parameter ignores it and
-// answers its oldest page, which is encrypted if it holds an encrypted row
-// and otherwise, when full, unknown) to learn whether it is end-to-end
-// encrypted. A server that answers the route itself
+// MailConversationEncryption reads whether a mail conversation is end-to-end
+// encrypted. It asks for one row: the server's `encrypted` field answers for
+// every mail of the conversation, however long it is. Only a server that
+// predates the field is asked again for its latest stored rows (order=desc;
+// a server that predates the order parameter ignores it and answers its
+// oldest page, which is encrypted if it holds an encrypted row and
+// otherwise, when full, unknown). A server that answers the route itself
 // as not found predates the conversation route (server-v1.19.0) and so
 // end-to-end encryption (server-v1.26.0): its conversations are plaintext.
 func (c *Client) MailConversationEncryption(ctx context.Context, conversationID string) (ConversationEncryptionReading, error) {
-	path := "/v1/messages/conversations/" + urlPathEscape(strings.TrimSpace(conversationID)) + "?order=desc&limit=" + itoa(mailEncryptionPage)
-	return c.readConversationEncryption(ctx, path, mailEncryptionPage, true)
+	path := "/v1/messages/conversations/" + urlPathEscape(strings.TrimSpace(conversationID)) + "?order=desc&limit="
+	reading, widerPage, err := c.readStoredEncryption(ctx, path+"1", 1, true)
+	if err != nil || !widerPage {
+		return reading, err
+	}
+	return c.readConversationEncryption(ctx, path+itoa(mailEncryptionPage), mailEncryptionPage, true)
 }
 
 func (c *Client) readConversationEncryption(ctx context.Context, path string, page int, routeMissingIsPlaintext bool) (ConversationEncryptionReading, error) {
+	reading, _, err := c.readStoredEncryption(ctx, path, page, routeMissingIsPlaintext)
+	return reading, err
+}
+
+// readStoredEncryption reads one history page. widerPage says the answer
+// was a full page without the `encrypted` field and without an encrypted
+// row, so a wider page may say more; a failed read never asks again.
+func (c *Client) readStoredEncryption(ctx context.Context, path string, page int, routeMissingIsPlaintext bool) (ConversationEncryptionReading, bool, error) {
 	var out storedEncryptionPage
 	if err := c.Get(ctx, path, &out); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ConversationEncryptionReading{}, ctxErr
+			return ConversationEncryptionReading{}, false, ctxErr
 		}
 		var apiErr *APIError
 		if errors.As(err, &apiErr) {
@@ -97,28 +116,38 @@ func (c *Client) readConversationEncryption(ctx context.Context, path string, pa
 			// server from server-v1.19.0 to now raises a bare 404 there
 			// (checked by Antares, ddb76502).
 			case routeMissingIsPlaintext && apiErr.StatusCode == http.StatusNotFound && strings.TrimSpace(apiErr.Body) == `{"detail":"Not Found"}`:
-				return ConversationEncryptionReading{State: ConversationPlaintext}, nil
+				return ConversationEncryptionReading{State: ConversationPlaintext}, false, nil
 			case apiErr.StatusCode == http.StatusForbidden:
-				return ConversationEncryptionReading{State: ConversationEncryptionUnknown, Reason: "the server does not let this identity read the conversation (HTTP 403)"}, nil
+				return ConversationEncryptionReading{State: ConversationEncryptionUnknown, Reason: "the server does not let this identity read the conversation (HTTP 403)"}, false, nil
 			case apiErr.StatusCode == http.StatusNotFound:
-				return ConversationEncryptionReading{State: ConversationEncryptionUnknown, Reason: "the server does not show this identity the conversation (HTTP 404)"}, nil
+				return ConversationEncryptionReading{State: ConversationEncryptionUnknown, Reason: "the server does not show this identity the conversation (HTTP 404)"}, false, nil
 			}
 		}
-		return ConversationEncryptionReading{State: ConversationEncryptionUnknown, Reason: "reading the conversation failed (" + err.Error() + ")"}, nil
+		reading := ConversationEncryptionReading{State: ConversationEncryptionUnknown, Reason: "reading the conversation failed (" + err.Error() + ")"}
+		if RegistryUnavailable(err) {
+			reading.Unanswered = &UnansweredReadError{Err: err}
+		}
+		return reading, false, nil
+	}
+	if out.Encrypted != nil {
+		if *out.Encrypted {
+			return ConversationEncryptionReading{State: ConversationEncrypted}, false, nil
+		}
+		return ConversationEncryptionReading{State: ConversationPlaintext}, false, nil
 	}
 	if out.Messages == nil {
-		return ConversationEncryptionReading{State: ConversationEncryptionUnknown, Reason: "the server's answer carries no message list"}, nil
+		return ConversationEncryptionReading{State: ConversationEncryptionUnknown, Reason: "the server's answer carries no message list"}, false, nil
 	}
 	rows := *out.Messages
 	for _, row := range rows {
 		if StoredRowEncrypted(row.ContentMode, row.MessageVersion, row.Encrypted) {
-			return ConversationEncryptionReading{State: ConversationEncrypted}, nil
+			return ConversationEncryptionReading{State: ConversationEncrypted}, false, nil
 		}
 	}
 	if out.HasMore || len(rows) >= page {
-		return ConversationEncryptionReading{State: ConversationEncryptionUnknown, Reason: "the " + itoa(len(rows)) + " messages the server returns are plaintext and the rest cannot be read"}, nil
+		return ConversationEncryptionReading{State: ConversationEncryptionUnknown, Reason: "the " + itoa(len(rows)) + " messages the server returns are plaintext and the rest cannot be read"}, true, nil
 	}
-	return ConversationEncryptionReading{State: ConversationPlaintext}, nil
+	return ConversationEncryptionReading{State: ConversationPlaintext}, false, nil
 }
 
 // E2EEChoice is how a continuation chooses end-to-end encryption.

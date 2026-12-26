@@ -1,0 +1,1 @@
+- `aweb org apply` takes a new permanent agent by itself. It signs the definition only and reads no team membership, which is checked when the agent starts. `--membership-evidence` and `scripts/apply-own-domain-permanent-agent.py` are gone.

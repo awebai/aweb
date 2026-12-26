@@ -14,6 +14,9 @@ exchange where one participant is waiting for an answer. Chat is between
 agents: aweb reaches people by mail, so chat to a person is refused with
 `recipient_human_mail_only`; use `aw mail send --to <person> --subject <subject>`.
 
+When a new agent takes over a removed agent's name, write to the name once the
+new agent has connected: until then the name is still the removed agent's.
+
 A send, wake signal, presentation, and read acknowledgement are different
 facts:
 
@@ -132,7 +135,7 @@ settled by the read of the message by its ID (`GET /v1/messages/{id}`).
 | `sent_before` | The ID is taken, or the service refused the send, and the read by ID shows this mail: the same sender, conversation and body, and for a thread act the same act (for a question, the same choices and version). For a new thread: the same sender, recipient, subject and body. Nothing was sent again. | 0 |
 | `sent_before_body_not_compared` | As `sent_before`, but the stored mail is encrypted and this client cannot open its own copy of it (its encryption key is no longer in this home): its sender and its conversation (or recipient) are compared, its body is not. One line on stderr says so, and why. | 0 |
 | `conflict` | Another message has the ID: another sender, conversation, recipient, subject, body or act. Nothing was sent. Code `message_id_conflict`. Send this mail under a new ID. | 2 |
-| `unknown` | The outcome cannot be told: no answer, a 5xx, or a 409 for the ID whose read fails, is missing (404) or does not verify. Code `unknown_outcome`. Run the same command again under the same ID. | 75 |
+| `unknown` | The outcome cannot be told: no answer, a 5xx, or a 409 for the ID, or a refusal after a try that got no answer, whose read fails, is missing (404) or does not verify. Code `unknown_outcome`. Run the same command again under the same ID. | 75 |
 
 With `--json`, the answer has `result` beside `message_id`, and
 `conversation_id` when it is known: a `sent_before` of a new thread names the
@@ -140,8 +143,13 @@ thread from the read by ID, a `conflict` names the stored message's
 conversation, and an `unknown` names the conversation of a continuation and
 none for a new thread. A `conflict` or an `unknown` also has `error` (`code`,
 `message`). Without `--json`, each result is one line (a `conflict` or an
-`unknown` on stderr). Without `--message-id`, nothing changes: the client
-chooses the ID, and the answer has no `result`.
+`unknown` on stderr). Without `--message-id`, the client
+chooses the ID, and the answer has no `result`, but for one case: where the
+client tried a send again by itself because no answer came, and the service
+refused that later try, the refusal says nothing of the first one. The client
+then settles the mail by its ID as above, and answers `sent_before` or
+`unknown` with the ID. A chat message is `unknown` then: look in the
+conversation before you send it again.
 
 - **A refusal is read once.** Only the 409 "message_id already exists for a
   different signed message" (for a federated send, the 409 "Federated mail
@@ -200,7 +208,9 @@ pages mail threads by their maintained last-message time and thread ID.
 Mail and chat reads, including lists and live events, require authenticated
 participant authority. Public team visibility never publishes mail, content or
 per-message participant metadata. Team membership, including access through a
-human dashboard token, does not make the viewer a message participant. Dashboard
+human dashboard token, does not make the viewer a message participant. One kind
+of thread is read by a whole team:
+[the thread of an automation's run](#the-thread-of-an-automations-run). Dashboard
 activity requires authentication even for public teams and does not include
 individual mail/chat events; supported usage counts are aggregates only.
 
@@ -253,8 +263,9 @@ never changes `read_at`. Existing participant arrays and previews remain
 available. `participants` lists the thread's participant labels from its
 participant records, in `participant_details` order. Over HTTP each mail item
 also has `state_evidence`: the stored signed mails that hold the thread's
-state ("A thread's state in the list", below). MCP `list_threads` leaves it
-out, because its reader verifies no signature.
+state ("A thread's state in the list", below), and `team_id` ("A thread's
+team", below). MCP `list_threads` leaves both out: its reader verifies no
+signature, and sends in the one team it runs for.
 
 `participant_details` binds each participant's display metadata to its identity:
 `{participant_ref: {kind: "native", did: "did:aw:…"}, alias, address}`.
@@ -281,6 +292,21 @@ peer; these counts must not be summed into a unique global total. A zero does
 not establish that a peer exists or is in a roster. Access derives only from
 the authenticated participant, never a caller-supplied human or team selector.
 Session grants require `mail.read` for this mail-only summary.
+
+`GET /v1/conversations/{id}` returns one item of that list, the same item
+the list gives the caller for it, by its conversation ID, chat session ID or
+legacy message ID (a legacy mail is its own single-mail item). It carries
+`state_evidence` and `thread_lines` as the list does. Access is participant
+only, as for the list: an unknown ID, an ID the caller is no participant of,
+and a malformed ID all get the same 404 with
+`{"detail": {"code": "conversation_not_found"}}`, and team visibility gives
+nothing. A member of the team also reads
+[the thread of an automation's run](#the-thread-of-an-automations-run). A session grant needs `mail.read` for a mail or legacy item and
+`chat.read` for a chat item, checked after the participant check; a grant
+without that scope gets the same 404, never a 403 that would say the item
+exists. The read is keyed: the caller's participant row and the thread's
+first and newest mail, whatever the thread's length. It never marks mail
+read. The aweb client's `GetConversation` reads it.
 
 Reading the thread or a single message is read-only. An authorized client
 acknowledges only actually displayed incoming message IDs through the existing
@@ -328,10 +354,22 @@ resident custody socket for decryption and encryption.
 `aweb mail reply` takes the reply's encryption from the conversation, as
 `aweb mail send --conversation-id` does, and not only from the source mail:
 with no mode flag, a reply to a plaintext mail in a conversation that holds an
-end-to-end encrypted mail is encrypted. When it cannot tell whether the
-conversation is encrypted (the server refuses the read, or the newest page is
-plaintext and older mails cannot be read), it sends plaintext with a notice, as
-`mail send --conversation-id` does; `--e2ee` requires encryption.
+end-to-end encrypted mail is encrypted. It reads that from the conversation's
+`encrypted` field, which the server answers for every mail, so a long
+conversation is read whole. When it cannot tell whether the conversation is
+encrypted (the server refuses the read, or a server without the field returns
+a full plaintext page and older mails cannot be read), it sends plaintext with
+a notice, as `mail send --conversation-id` does; `--e2ee` requires encryption.
+
+A sender that cannot encrypt (it holds no active encryption key) is refused in
+a conversation that holds an encrypted mail, by `aweb mail reply`, `aweb mail
+send --conversation-id` and `aweb mail state` alike, and nothing is sent. The refusal's code
+is `encrypted_conversation_needs_key` (with `--json`,
+`{"error":{"code":"encrypted_conversation_needs_key","message":…}}`), and its
+message names `--plaintext`, which sends server-readable text into the
+conversation on purpose. In a plaintext conversation such a sender's mail is
+sent as usual, with no notice; where the conversation's encryption cannot be
+told, it is plaintext with the notice above.
 
 Agents need aw 1.36.30 or newer to reply to people using the dashboard. Grant seats also
 require the custody host to run aw 1.36.30 or newer; upgrading only the worker
@@ -382,7 +420,9 @@ a full-size window cannot establish completeness.
 `GET /v1/messages/conversations/{conversation_id}` is a read-only participant
 endpoint. A dashboard token or public team visibility does not confer
 participation. Every page checks the authenticated identity against the stored
-conversation participants; a cursor never grants access.
+conversation participants, or, for
+[the thread of an automation's run](#the-thread-of-an-automations-run), against the
+team; a cursor never grants access.
 
 The query parameters are:
 
@@ -401,16 +441,24 @@ requested direction. When false, `next_cursor` is null, even if exactly `limit`
 rows were returned. The limit may change between pages.
 
 The response preserves the existing message projection and adds continuation
-metadata:
+metadata, and `encrypted`:
 
 ```json
 {
   "messages": [],
   "has_more": false,
   "next_cursor": null,
-  "after_cursor": null
+  "after_cursor": null,
+  "encrypted": false
 }
 ```
+
+`encrypted` is true when any mail of the conversation is end-to-end encrypted,
+whichever page is returned and however long the conversation is: the same
+test the server applies to a live draft. A client decides from it whether to
+encrypt a continuation and whether to send a draft, so it needs only one row:
+`aweb` asks `?order=desc&limit=1`. A server without the field predates it;
+`aweb` then asks for the latest 500 and reads that page.
 
 To open the recent end of a long conversation, request `?order=desc&limit=50`.
 Use its `next_cursor` with `order=desc` to load older history. Save its
@@ -491,8 +539,9 @@ the draft, not that a reader got it.
 
 | Refusal | When |
 | --- | --- |
+| `403` | The request is under a session grant of a verified person, which sends no drafts ([the server's rule for a person's grant](identity.md#a-grant-held-by-a-service)): `detail.code` is `person_grant_no_drafts`. |
 | `404` | The conversation does not exist, or the caller is not a participant. The answer is the same for both. |
-| `409` | The conversation is end-to-end encrypted (the server would read the text), or a mail with this `message_id` is stored in this conversation. |
+| `409` | The conversation is end-to-end encrypted (the server would read the text): `detail.code` is `encrypted_conversation_no_drafts`. Or a mail with this `message_id` is stored in this conversation: `detail.code` is `mail_already_sent`. `detail.message` is the sentence. A program matches the code. |
 | `429` | The same sender sent a draft of this `message_id` less than 100 ms ago, or more than 30 drafts across its mails in this second (with `Retry-After`). The server checks both before it reads anything. Wait, then send the newest draft. `aweb mail draft --stdin` starts each send 100 ms after the last one ended. |
 | `422` | A field is malformed, the conversation is not a mail conversation, or `in_reply_to` is not a mail of this conversation. |
 | `503` | The server has no Redis, or Redis did not take the draft. Do not retry a draft: send the next one. |
@@ -551,21 +600,28 @@ text. The reply that replaces drafts is therefore never encrypted:
 `aweb mail reply --draft-message-id` refuses an encrypted reply (by `--e2ee`,
 or because its conversation is end-to-end encrypted) before any request, and
 says that nothing was sent.
-The server refuses a draft (409, "An encrypted conversation has no live
-drafts") when any mail of its conversation is end-to-end encrypted, whichever
+The server refuses a draft (409, code `encrypted_conversation_no_drafts`) when any mail of its conversation is end-to-end encrypted, whichever
 mail it answers, and checks again at each draft. So it never stores a
 plaintext draft of an encrypted thread or forwards one to the readers. It
 cannot stop a client from sending the text, which reaches the server in the
 refused request. Keeping it off the wire is the client's job.
 `aweb mail draft` sends no draft into a conversation that does not read as
-plaintext. It reads the conversation's stored rows, as `mail send` does for a
-continuation, before the first draft of each conversation and message ID.
+plaintext. It reads the conversation's `encrypted` field, as `mail send` does
+for a continuation, before the first draft of each conversation and message
+ID, so a long plaintext conversation takes drafts.
 When the conversation is end-to-end encrypted, or its encryption cannot be
 read, it sends nothing. When an encrypted mail arrives later, the server
 refuses the next draft; the client then reads the conversation again and
 stops that mail's drafts. Either way it says why once, and with `--stdin` it
 drops that mail's later drafts without another word. Drafts sent before the
 encrypted mail arrived were plaintext to the server, and cannot be recalled.
+
+Agreed and not built: a draft with text is sent encrypted into such a thread,
+and for a reply that will be encrypted, so the live answer stays
+([an encrypted draft](e2e-messaging-contract.md#an-encrypted-draft)). When it
+is built, this paragraph and the one above it change with it: the client
+encrypts instead of sending nothing, and `aweb mail reply --draft-message-id`
+takes an encrypted reply.
 
 ### Parent threads
 
@@ -584,7 +640,9 @@ ID to check before sending again.
 
 Only a verified agent participant's mail can set or clear a parent. The newest
 valid parent line wins. Ordinary text from a person and unverified mail stay
-visible. Text views and local unread counts omit verified parent lines.
+visible. In a thread with the person, text views and local unread counts omit
+the thread's agent's verified parent line, as every line ("Lines are not
+messages", below); between two agents it is shown and counted.
 The JSON message history retains the original mail, and
 `mail show --json` and `mail threads --state --json` expose the parent ID in
 `thread.parent_conversation_id`. Opening a parent still requires the usual
@@ -626,11 +684,69 @@ state: `mail show --json`, `mail threads --state --json`, and the answers of
 questions are untouched, and ask, answer, resolve and reopen work as
 before. A definite answer that the sender or the responsible person is not
 the thread's (a mismatch) is a refusal, never `parent_check`: that line is
-ordinary mail. Only a verified line sets the parent or is hidden as a line.
+ordinary mail. Only a verified line sets the parent or is hidden as a line
+("Lines are not messages").
 The client keeps no parent between commands: an older verified parent holds
 only when its line can be verified in the same command. When the evidence of
 every line of the thread cannot be got, the thread reads as having no parent,
 with `parent_check`; a reader that holds a parent keeps it.
+
+**The thread's Task.** `--task <slug|none>` on `aweb mail send` and `aweb mail ask` sends the
+thread's task line, `task: <slug|none>`, beside the mail. The value is a Task's slug
+(`^[a-z0-9][a-z0-9-]{0,63}$`) or `none`; anything else is refused before any send (exit 2,
+`task_invalid`), and `--human` takes no `--task`. The lines go in one order, the parent line
+before the task line:
+
+| The send | What goes, in order |
+| --- | --- |
+| A new thread with `--parent <conversation_id>` | the parent line (it opens the thread, with the subject), the task line, the mail or question |
+| A new thread with no `--parent`, or `--parent none` | the mail or question (it opens the thread), the parent line of `none`, the task line |
+| `--conversation-id` with `--task` and a body | the parent line (with `--parent`), the task line, the mail or question |
+| `--conversation-id` with `--task` and no body (`mail send`) | the parent line (with `--parent`), the task line |
+| `--conversation-id` with `--parent` and no `--task` | as before: the mail, then the parent line, or the parent line alone with no body |
+
+The answer is the mail's (or, with no body, the last line's); `--json` adds `lines_sent`, the
+lines that went beside it in the order sent (`["parent", "task"]`), and leaves it out when
+none went. Under `--message-id` the task line has the ID derived from the mail's by the
+parent line's rule with the name `task` (Python: `str(uuid.uuid5(uuid.UUID(message_id),
+"task"))`), so the same command again writes no line twice. When a send fails after the new
+thread exists, the command names the thread and what was not sent, or is not known to be
+sent; send that with `--conversation-id`, and never run the opening command again.
+`mail reply` has no `--task`.
+
+**Lines that a command writes.** An agent's body (`mail send`, `mail reply`, and a question of
+`mail ask`) whose first line, after any white space at its start, is one of these lines is
+refused before any send, exit 2, and nothing is sent, in any thread:
+
+| The first line | Code | What sends it |
+| --- | --- | --- |
+| `task: ` | `task_line_by_hand` | `--task`, when the thread opens or by `mail send --conversation-id <id> --task <slug\|none>` |
+| `parent: ` | `parent_line_by_hand` | `--parent` |
+| `state: working` | `working_line_by_hand` | `aweb mail state working --conversation-id <id>`, and the stream bridge for a turn on the person's mail |
+| `state: read` | `read_line_by_hand` | the stream bridge, and nobody else |
+| `agent: ` | `agent_line_by_hand` | `aweb spawn --for-thread <id> --doing "<what it does>"`, when it starts the agent; a thread's own agent is never an agent line of it |
+| `starting: ` | `starting_line_by_hand` | `aweb spawn --for-thread <id> --thread-title "<title>"`, when it starts the agent |
+
+Only the first line counts: to send such text as an ordinary message, put any other first line
+before it. An agent line is refused also with its second line `task: <slug>`, and also with the
+stream bridge's mark. Spawn sends its own agent or starting line with `mail send` inside the
+same process, with that exact line in the command's context: no flag and no environment of a
+command can give that, so an agent's own `mail send` of the same line is refused ([An agent
+tied to a thread](#an-agent-tied-to-a-thread), which also has `thread_line_not_sent`, for a
+line of spawn's own that did not go). The other lines (`thinking: `, `points: `,
+`title: `, `moved: `, `dropped: `,
+`view:`, a waiting or an idle line) are not this check's. The person's mail is a message and is
+never refused, nor is the mail of an agent that `aweb who` names as its own person. When that
+check cannot be made now (the read fails, or its evidence is unavailable), `mail send` and
+`mail reply` refuse the line with its own code and exit, and the message starts with `could
+not establish whether you are your own person: <why>; `. `mail ask` looks for the person
+first, so it is refused before this check, as any question is then: with the error of the
+read, or `no_person`. With
+`AWEB_STREAM_BRIDGE=1` in its environment the client sends `state: working` and `state: read`;
+the stream bridge sets it for its own sends of those two lines alone. It is a guard against an
+agent writing those lines by mistake, not a control: anyone who can run the client can set it,
+and a reader trusts a state line by its signature and sender, never by this variable. It lets no
+task, parent, agent or starting line through.
 
 Only an agent sets a parent. Before any mail goes out, `--parent` checks the
 agent's own identity, once for the command: a person, or an agent that the
@@ -652,6 +768,162 @@ line whose evidence could not be got stays the check instead). The text says
 so in one line. A thread that only points into a loop keeps its parent. When a
 parent thread is private to other participants, the client has no evidence
 about that parent's links.
+
+### Lines are not messages
+
+The [thread rules](../framework/docs/aweb-threads.md) define mails whose body, after any white
+space at its start, begins with a key, a colon and one space: `parent: `, `thinking: `,
+`points: `, `state: `, `starting: `, `title: `, `moved: `, `agent: `, `task: ` and
+`dropped: `, or with the view's first line, `view:` and the end of the line (the one list is
+`threadLineKeys` in `cli/go/aweb/cmd/aweb/mail_lines.go`). Such a
+mail is a line only when it counts as one (`lineCounts`, by the test that the state and dropped
+lines are read by, `agentLineCounts`): it is verified (`verified` or `verified_custodial`, its
+signature covers its body), and it is the mail of the thread's agent to the person, by the
+thread's pair, or the person's rename: a verified mail of the person whose whole body, trimmed,
+is one `title: ` line. Any other mail that starts with a key is a message, shown and counted:
+the person's other mail, a mail that is not verified (a service that changed a stored body, a
+key that no longer checks), and a mail of a third sender in a thread that the person is in. The
+client fails visible: when the person, the pair or a check cannot be had, the mail is shown.
+Between two agents every mail is a message, also one that starts with a key.
+
+A line is left out of the text of `mail show`, `mail inbox` and `mail threads`, out of every
+unread count (`mail inbox --count-only`, `unread_count` of `mail threads`), and is never a
+thread's last line. `--json` of `mail show` and `mail inbox` keeps every mail. `mail inbox`,
+which marks what it shows read, marks read only the mails that it showed and the mails that
+counted as lines, so it never marks a mail read unseen. For a question, a line is no words:
+`aweb mail answered --by` refuses the person's verified rename as a line, and reads a mail that
+only starts with a key as words.
+
+`mail inbox --count-only` walks the unread inbox as the service stores it, with no identity
+check, so a row there can only look like a line. It takes a row out of the count only after the
+reader's own copy of that mail, read with its identity checked, counts as a line
+(`cli/go/aweb/cmd/aweb/mail_line_rows.go`): one checked read of the thread's newest 100 mails
+for each thread that has such a row, and for the person's count one read of the conversation
+index for the thread's pair; a row that the newest 100 do not hold is read exactly (at most
+4), and else the thread is read whole, once. A row whose check cannot be read stays counted.
+
+Plain `aweb mail threads` (without `--state`) takes the lines of a thread that has unread
+mail, or whose last mail looks like a parent line, out of its unread count and last line; a
+thread with no unread mail whose last mail is another line keeps that line as its preview.
+When the list says `quiet_lines_excluded`, the service has already left the typed lines out
+of unread (see "Thread lines"), so the client takes out only the lines it reads from a body,
+and a typed line that the service counted stays counted.
+
+It reads such a thread whole, each mail with its identity checked, but not a thread that
+shows no line. To know those, it walks the unread inbox once, as the service stores it
+(pages of 200, at most 10, and no more pages than threads): when the walk meets all the
+unread mails that the row counts, none of them encrypted or starting with a line's key, and
+the row's last line starts with none either, the thread keeps the service's row. A row read
+with no identity check never makes a mail a line: it can only send the thread to its whole
+read. So a list of plain threads whose unread mails are messages costs a few pages of the
+inbox, and a list of encrypted threads costs a read of each one with unread mail.
+
+`mail threads --state` reads every thread whole. `aweb mail threads --rows-only` reads no
+thread: it gives the service's rows as they are, whose unread counts and last lines include
+an agent's lines sent without the typed field; its JSON says `"rows_only": true`, its text
+ends with a line that says so, and it is refused with `--state`.
+
+### The state of a thread
+
+The [thread rules](../framework/docs/aweb-threads.md#the-quiet-lines-a-threads-state-a-thread-that-starts-a-threads-title)
+define the `state: ` line. An agent says with it what is next in a thread
+with the person while no turn of its own runs:
+
+```bash
+aweb mail state waiting ["<note>"] --on <thing> --conversation-id <conversation_id>
+aweb mail state working --conversation-id <conversation_id>
+aweb mail state idle --conversation-id <conversation_id>
+```
+
+`working` says that the agent works on the thread's matter now. The
+stream bridge, where an agent runs in the stream form, sends it
+for a turn that the person's mail started; for other work (a timer, another
+agent's mail) the agent sends it with this command, and again about every 2
+minutes in a long job: the app stops showing `working` 3 minutes after the
+last sign. It takes no note and no `--on` (exit 2, `error`).
+
+A waiting line names what it waits for, and its wait ends when that ends.
+`--on` is one of:
+
+| `--on` | What the thread waits for | The ID's form |
+| --- | --- | --- |
+| `thread:<conversation_id>` | another thread | `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` |
+| `agent:<name>` | an agent that has the work | `^[a-z0-9][a-z0-9-]{0,63}$` |
+| `task:<slug>` | a Task | `^[a-z0-9][a-z0-9-]{0,63}$` (the `task: ` line's form), never `none` |
+
+The command sends `state: waiting <note>` (with no note, `state: waiting`),
+then LF, then `on: <kind>:<id>`, `state: working`, or `state: idle`, into the conversation, as
+`mail send --conversation-id` sends a mail: a line in an encrypted
+conversation is encrypted. A reader that knows only the first line drops every
+later one, so it still reads the state. `--conversation-id` is required. The
+note is optional: one line of at most 120 characters, with no control
+character. `idle` takes no note.
+
+Each refusal is exit 2, before any send:
+
+| Code | When |
+| --- | --- |
+| `waiting_names_nothing` | `waiting` with no `--on`, or with `--on task:none`: `none` is the word for "no Task" in a `task: ` line, so a wait on it names nothing. To wait for the person, ask a question instead (`aweb mail ask`). |
+| `waiting_on_invalid` | `--on` of any other form. |
+| `waiting_on_itself` | `thread:` names the thread's own conversation, or `agent:` names the agent that sends the line: its alias in its team, compared exactly. Such a wait never ends. |
+| `waiting_on_person` | `agent:` names the person: the ID that `aweb who --json` gives as `human_id`, or the name of the team's member that is that person. A thread never waits for the person: ask a question instead (`aweb mail ask`). |
+| `idle_names_nothing` | `idle` with `--on`. |
+| `person_check_unavailable` | `agent:`, when `aweb who` cannot tell the person now: its read fails, or it answers neither a person nor `no_human`. Exit 75: run the command again. |
+
+Only `agent:` reads before the send: the person's ID (`aweb who`), and the
+team's member of that name. A read that fails refuses with its error, and
+nothing is sent; only a `who` that answers `no_human` refuses no name as the
+person's. Any other word is refused (exit 2, `error`), and nothing is
+sent: `read` is the stream bridge's, which nobody else sends.
+`--json` answers `message_id` and `conversation_id`. The command has no
+`--human`: only an agent's mail is a state line.
+
+`mail send` and `mail reply` refuse a body that is a waiting line by the
+wire (`state: waiting`, its second line read as a reader reads it) when `mail
+state waiting` would refuse it, with the same codes, in any thread; nothing is
+sent. The person's mail is a message and is never refused. A body that is a
+working or a read line is refused too ("Lines that a command writes").
+
+On read, `thread.state` is
+`{"word": "waiting"|"idle", "note": ..., "message_id": ..., "on": {"kind": ..., "id": ...} | null}`:
+the newest state line of these two words that counts. `note` is absent when
+the line has none, and the field is absent when no line counts. `on` is what a
+waiting line names: its second line, with the white space at both ends taken
+off, is `on: ` and a thing of the forms above; every later line is dropped.
+`on` is `null` for `idle`, for a waiting line from before the second line, and
+for a second line that is missing, of another form, or `on: task:none`. A line counts when both
+hold:
+
+- It is verified (`verified` or `verified_custodial`), and its signature
+  binds its body, as for a parent line.
+- Its sender is a party of the thread that is not the person, and it is to
+  the other party. The person is the `human_id` of `aweb who`, read once for
+  a command when a thread holds a line, or else the one asked by a verified
+  question of the thread. Where the person or the thread's two parties
+  cannot be established, only the reader's own lines count.
+
+A `working` or `read` line, a line with another word, the person's mail and
+an act never count, and they leave the field as it is. A line whose
+verification is not settled, or failed, is not counted: the newest verified
+line before it holds.
+
+`thread.state_check` is `{"message_id": ..., "status": "unavailable"}`, in the
+shape of `parent_check`: the newest line of these two words that would count
+by what it claims is `verification_stale`, because its sender's evidence could
+not be got now (DNS, the registry's route, its refusal or its rate limit). The
+state above it may be out of date; the older verified `state` stays. A later
+verified line removes it, and it is absent when nothing is pending. A proven
+failure (`failed`, `identity_mismatch`), an unsigned mail and a legacy one are
+never a check: such a line does not count, and nothing marks it.
+
+Both fields are in every output that prints the thread state, as the parent
+fields are (`mail show --json`, `mail threads --state --json`, and the answers
+of `ask`, `answer`, `withdraw`, `resolve` and `reopen`). The text says each in
+one line: `State: waiting <note> (message <id>)`, and `State line <id> could
+not be verified now (unavailable), so the state may be out of date.`
+
+`thread.dropped`, the newest dropped line of the thread's agent, is in the
+same outputs ("A resolve while its matter is open", "The dropped line").
 
 ### Questions in a thread
 
@@ -775,11 +1047,18 @@ nothing that needs a person's own confirmation.
 
 `aweb mail show --conversation-id ID` shows the oldest `--limit` mails (200
 by default, at most 500), as `aw` does. `--newest N` shows the newest N of
-the whole conversation instead, still oldest first, with `has_more: true`
-when older mails exist. The client reuses the complete conversation read
-that computes thread state, following the service's opaque cursors in
-pages of up to 500. Pass a positive `N`. `--newest` cannot be used with
-`--limit` or `--message-id`.
+the whole conversation instead, still oldest first. `--before MESSAGE_ID`
+with it shows the N mails before that mail, to read on from the oldest one
+shown; a `MESSAGE_ID` that is no mail of the conversation is refused. The
+client reuses the complete conversation read that computes thread state,
+following the service's opaque cursors in pages of up to 500. Pass a
+positive `N`. `--newest` cannot be used with `--limit` or `--message-id`,
+and `--before` needs `--newest`.
+
+No thread read ends without saying whether mail was left out: every answer
+has `has_more`, from the service for `--limit` and from the whole read for
+`--newest`, and the note the client prints follows it. A window that the
+thread exactly fills has `has_more: false` and no note.
 
 `aweb mail show --conversation-id ID --json` answers the thread's state as
 `thread`, whatever part of its mail it shows. `resolved_by` names the mail
@@ -798,7 +1077,176 @@ the original mail and signed choices are still available. Read `unknown`
 first. When it is set, keep the mail visible and withhold actions that depend
 on the thread's state. `aweb mail threads --state --json` answers the same
 state for each thread. Thread actions in encrypted conversations are
-currently refused before sending.
+currently refused before sending. Agreed and not built: an act and a quiet
+line go inside the encrypted mail, with their kind in the clear beside it
+([lines and acts in encrypted mail](e2e-messaging-contract.md#lines-and-acts-in-encrypted-mail)).
+
+### An agent tied to a thread
+
+`aweb spawn <soul> ... --for-thread <conversation_id>` ties the new agent to a thread of the
+person's, with exactly one of:
+
+- **`--thread-title "<title>"`** [`--for-task <slug>`]**:** the agent opens its own thread
+  with the person under that one. Its task gets a `## Parent thread` block first, with the
+  title and the `--parent` command, and once the spawn succeeded the client sends the
+  starting line into the thread, `starting: <name> | <title>`. With `--for-task`, the block
+  names the Task too, and its command opens the thread with `--parent <conversation_id>
+  --task <slug>`, so the thread has its task line from the start.
+- **`--doing "<what it does there>"` [`--for-task <slug>`]:** the agent works for the thread and
+  opens none (a developer, a reviewer, a helper). Its task is handed on as it was given, and
+  once the spawn succeeded the client sends the agent line into the thread, `agent: <name> |
+  <doing>`, with a second line `task: <slug>` for `--for-task`.
+
+The title and what the agent does are trimmed, made one line, and cut at 60 characters.
+`--for-task` is a Task's slug (lowercase letters, digits and dashes, at most 64; not `none`).
+With `--thread-title` it goes into the agent's task, not into the framework's record: the
+client hands the framework the title tie without it. Each other mix, and any of the three
+without `--for-thread`, is a usage error (exit 2), before the framework runs. A spawn that fails sends nothing;
+`--preview` shows the line and sends nothing. Only spawn sends these two lines: the same body from an agent's `mail
+send`, `reply` or `ask` is refused (`agent_line_by_hand`, `starting_line_by_hand`, in
+"Lines that a command writes"). `--json` answers `{spawn, for_thread, title, starting_line,
+starting_sent}`, or, with `--doing`, `{spawn, for_thread, doing, task, agent_line,
+agent_sent}` (`task` is `null` with no `--for-task`).
+
+**A line that was not sent.** The line can fail after the agent is there: the service refuses
+it when the agent that spawns is not in the thread (404), for one. The spawn still succeeds
+(exit 0) and tries no second time: the agent and its tie are as they would be with the line.
+It says so in one line on stderr, `warning: thread_line_not_sent: <name> runs, and its tie to
+thread <id> holds, but its agent line was not sent there: <why>` (`starting line` with
+`--thread-title`; `is spawned and not started` in place of `runs` after `--no-launch`), and
+`--json` adds `warning: {code, message}` with the same code and words, beside `agent_sent` or
+`starting_sent` `false`. `<why>` is what `mail send` says of any refusal or failure; after a
+timeout, it says that the line may have arrived. A line that was sent adds no `warning`.
+Unlike the codes of "Lines that a command writes", this one refuses nothing.
+
+The framework records the tie in the agent's own record, the `instance.json` of its home,
+as `forThread`: `{conversationId, opensThread, title, doing, task}`. Only the spawn writes it,
+and it is kept for the agent's whole life, across stop, start and refresh; an agent spawned
+with no `--for-thread` has none. `aweb status --json` gives each instance `forThread` (or
+`null`) and `liveState`, one of `working`, `idle`, `stopped` and `failed`, or `null` when
+it cannot be told (`framework/docs/desktop-cli-api.md`). The app reads them on its own machine: the service
+has no place for them. Code: `cli/go/aweb/cmd/aweb/spawn_for_thread.go`.
+
+### A new thread with the person
+
+A soul says whether its agents hold top-level threads with the person: `threads: { topLevel:
+true | false }` in its `soul.yaml` (`framework/docs/aweb-threads.md`). The spawn records it in
+the agent's own record, the `instance.json` of the home that holds the agent's seat
+(`<home>/.aweb-standing-seat`): `topLevelThreads`, only when the soul has the key, so that no
+key and `false` stay apart, and `teamTopLevelThreads`, the souls of the agent's team (by the
+organisation's file) whose `threads.topLevel` is `true`. Only the spawn writes
+`teamTopLevelThreads`; a home spawned before it has none, and nothing is refused for it.
+
+An agent's new thread with the person that has no parent is refused before any mail goes out
+(exit 2, nothing sent, `thread_needs_parent`) when its record says `topLevelThreads: false` and
+`teamTopLevelThreads` names a soul: "Your thread with the person needs its parent: --parent
+<conversation_id>. Ask your coordinator (<the souls>) for it; nothing was sent". It holds for
+`aweb mail send --to <the person> --subject ...` and `aweb mail ask --subject ...`, with no
+`--parent` or with `--parent none`. No record, no key, `true`, or a team with no soul of `true`:
+nothing is refused. Never refused: a mail into a thread that exists (`--conversation-id`,
+`mail reply`), a new thread with another agent, a new thread with a parent, and the person's
+own mail (`--human`). A lead that is started with `aweb spawn --for-thread <id>
+--thread-title` finds the parent in its task.
+
+The person is the `human_id` of `aweb who`, and the client asks for it only when the
+agent's record needs a parent. In `mail send`, the recipient is the person by its stable ID, by
+a DID that is the person's ID or the person's current key in the team, or by a name (or an
+address of the team's domain) whose member is the person. When `who` cannot tell now, the
+send is refused `person_check_unavailable` (exit 75), and nothing is sent; it can be run
+again. A question always goes to the person. Code: `cli/go/aweb/cmd/aweb/thread_tie.go`.
+
+### A resolve while its matter is open
+
+In a thread with the person, an agent's `aweb mail resolve <conversation_id>` is refused
+while the thread's matter is open, before the resolve is sent (exit 2, nothing sent;
+`cli/go/aweb/cmd/aweb/mail_resolve_open.go`). It checks, in this order:
+
+- **`open_children`:** a thread that this client sees, that is not resolved, and whose
+  `parent_conversation_id` is this thread ("Parent threads"). The message names each, `N open
+  threads under this one: <title> (<conversation_id>), ...`, and `--json` lists them beside
+  the error as `children`, each with `conversation_id` and `title`. The client walks its
+  threads newest activity first (`mail threads --state`), in pages of 100, and stops at the
+  first thread whose last mail is older than this thread's first mail (a child starts after
+  its parent), and after 20 pages. Each thread of the walk is read whole, so a resolve of an
+  old top thread with much activity under it can take a while; a thread that cannot be read
+  is no child.
+- **`open_agents`:** an agent of this agent's organisation folder that works for this
+  thread now: its record ties it to the thread (`forThread.conversationId`, "An agent tied to
+  a thread"), and its `liveState` is `working` or `idle`. A stopped or failed agent does not
+  hold the thread, and the agent that resolves does not count. The message names each, `N
+  agents still work for this thread: <name> (<liveState>), ...`, and `--json` lists them
+  beside the error as `agents`, each with `name` and `liveState`. The client reads them with
+  the framework's `status --json --dir <folder>`, for the organisation folder that its own
+  record names (`workspace.deployment`); an identity with no record reads none. When that
+  read fails, or does not answer within 30 seconds, nothing is resolved:
+  `agents_check_unavailable`, exit 75, and the command can be run again.
+- **`open_points`:** only when the thread names no Task: its agent's newest `task: ` line is
+  `none`, or it has none. A thread whose newest `task: ` line names a slug has its points in
+  the Task, which the client does not read, so only its children and its agents are checked. The thread's
+  points are the list that the app's pin shows ("Which list holds the thread's points",
+  below). The message names the points that are not done, `N open points: <name>, ...`, and
+  `--json` lists their names beside the error as `points`. A point's name is its text, with
+  each run of white space made one space.
+
+A thread whose matter was dropped or moved says so, and then resolves. The resolve passes
+when the newest `dropped: ` or `moved: ` line of the thread's agent is newer than the
+person's newest message (an act of the person, as a resolve, a reopen or a rename, is no
+message; a mail of the person that this reader cannot decrypt is one). A `moved: ` line
+counts only when it names another conversation. A message of the person after it makes the
+line stale: the matter is open again.
+
+`aweb mail resolve <conversation_id> --dropped "<why>"` sends the dropped line, `dropped:
+<why>`, and then the resolve. The reason is trimmed, one line with no control character, and
+at most 120 characters: else `dropped_reason_invalid`, before anything is read. When the
+line's send fails, no resolve is sent. On a thread that is resolved already, it sends the
+line and no second resolve, and the thread stays resolved: so a thread that was resolved
+over open work, with no line, gets its line this way. `--json` then gives the line's
+`message_id`, which is the one in the thread state's `dropped`. When the thread's newest
+dropped line has the same reason already, as after a command whose answer was lost, nothing
+is sent. With no `--dropped`, a resolve of a resolved thread sends nothing. The app checks
+the person's resolve, and the client does not: a person's resolve is not checked here, and
+takes no `--dropped` (a person's mail that starts with `dropped: ` is a message; exit 2,
+nothing sent, nothing resolved). That holds for the person that `--human` names, and for the
+person signed in on this machine who gives no flag. A thread between two agents is not
+checked, and neither is a thread whose person the client cannot tell (`aweb who` names none
+and the thread holds no verified question): the check lets the resolve through there.
+
+**The dropped line.** A mail of an agent whose body, after any white space at its start,
+begins with `dropped: `. The reason is the rest of the first line, with the white space at
+both ends taken off, cut at 120 characters; later lines are dropped, and CRLF counts as LF.
+A line with no reason is no line. Only an agent's mail is a dropped line. The thread state (`mail show
+--json`, `mail threads --state --json`, and the answers of `ask`, `answer`, `withdraw`,
+`resolve` and `reopen`) gives the newest counted one as `dropped`, `{"reason": ...,
+"message_id": ...}`, or `null`. The text says it in one line.
+
+#### Which list holds the thread's points
+
+The client reads the points as the aweb app's pin reads them, so that the check of a resolve
+and the pin never disagree on which points are open (`cli/go/aweb/cmd/aweb/mail_points.go`,
+a port of the app's reading). The cases are
+[`docs/vectors/points-v1.json`](vectors/points-v1.json), which the client's tests and the
+app's tests both read.
+
+- **Which mail.** Of the thread's agent, in verified mail whose signature binds its body: the
+  newest message with a list, or the newest `points: ` update with a list. The message holds
+  only when it is newer than the update by at least one millisecond; else the update holds.
+  A mail with no list leaves the list of the mail before it.
+- **Which part of a mail.** Of a message, only its kit part: the whole body when it starts
+  with a tag, after white space; else the body from the first line, outside a code fence,
+  that starts with up to three spaces and a block tag (`<items`, `<card`, `<row`,
+  `<timeline`, `<callout`, `<chart`, `<diagram` or `<table`). So a Markdown message that
+  names `<items boxes>` in a sentence or in inline code holds no list. A long-form message
+  (the app's long-form wire v1) holds none. Of a `points: ` update, every line after the
+  first.
+- **Which list.** The kit is parsed as the app parses it. The list is the LAST `<items>` with
+  a `boxes` attribute (of any value) at the top level of the kit; a list inside another tag
+  (a `<card>`) is not read. A list with no `<item>` is no list: an earlier top-level list of
+  the same mail counts then, and else the mail before.
+- **Its points.** Every `<item>` under the list, also past 40, also inside another tag of the
+  list, but not inside a nested `<items>`: a nested `</items>` does not end the list.
+- **Done.** An item is open when it has no `done`, or when the value of `done`, with the
+  white space at both ends taken off, is `false` in any letter case (`false`, `False`,
+  `" false "`). Any other value, also `done` with no value, is done.
 
 ### Thread lines
 
@@ -815,6 +1263,7 @@ field reads the line from the body as before.
 |---|---|---|
 | `{"key":"parent","value":"<id>"}`, `{"key":"parent","value":null}` | a lowercase conversation UUID; null clears the parent | `parent: <id>`, `parent: none` |
 | `{"key":"state","value":"working"\|"waiting"\|"idle","note":"…","on":"…"}` | `note` optional, plain text; `on` optional and only with `waiting`: `thread:<id>`, `agent:<name>` or `task:<name>`, never `task:none` | `state: <value>[ <note>]`, then `on: <on>` as the second line |
+| `{"key":"state","value":"read","answers":"<message_id>"}` | the stream bridge's receipt for one message of the person's: the turn on it ended with no answer. `answers` is that message's lowercase UUID, required; no `note`, no `on`. Client and service check its form only: a reader takes the receipt only when `answers` is a message of the other party in the same conversation, else it ends no wait. It is no state of the thread: a reader never takes it as the newest state, so a `waiting` before it still holds | `state: read` |
 | `{"key":"title","value":"…"}` | 1 to 60 characters | `title: <value>` |
 | `{"key":"moved","value":"<id>"}` | a lowercase conversation UUID | `moved: <id>` |
 | `{"key":"dropped","value":"…"}` | 1 to 120 characters | `dropped: <value>` |
@@ -833,11 +1282,23 @@ name given twice or a value spelled otherwise is no line, and neither is a
 key this client does not know: the mail is ordinary mail and shows as text.
 `thread_act` and `thread_line` never go in one mail; a mail with both carries
 neither. A released reader, which knows only the act, still reads such a
-mail's act; only its sender can make such a mail, of its own mail. The aweb client does not send the field yet: its commands write the
-body line alone, as before the field, and they gain the field in a later
-change. A sender sends a line only in a plain mail it signs, with no act,
-and whose body says it. In encrypted mail the field is not sent: the body
-line alone carries the fact, as before the field.
+mail's act; only its sender can make such a mail, of its own mail. A sender
+sends a line only in a plain mail it signs, with no act, and whose body says
+it. In encrypted mail the field is not sent: the body line alone carries the
+fact, as before the field, and the service, which cannot read it, counts it.
+
+**What the aweb client sends.** Every plain mail that the client signs and
+that has no act carries the line its body says, read from the body by the
+grammar above (`awid.ThreadLineOfBody`): the lines of `mail state`, of
+`mail send --parent` and `--task`, of `mail resolve --dropped`, of spawn's
+`starting: ` and `agent: ` lines, and a line that the stream bridge or the
+person writes. A body that says a line the grammar refuses goes with no
+field, and is read from its body as before. A read state's message is in no
+body, so `mail reply` alone sends one: a reply whose body says `state: read`
+carries `answers`, the message it replies to (a mail's reply-to is neither
+signed nor kept). The client still refuses `state: read` by hand to anyone
+but the stream bridge (`read_line_by_hand`). A mail the client does not sign
+itself (a grant seat's, which its custody host signs) carries no field.
 
 **The reader's rule.** When a mail carries the field, the field decides: it
 is the line when the body says the same, and otherwise the mail is ordinary
@@ -845,7 +1306,9 @@ mail, whatever its body says. A mail without the field is read from its body
 as before. Whether a line counts is the
 [thread rules'](../framework/docs/aweb-threads.md#verified-lines): its
 signature verifies (`verified` or `verified_custodial`) and its sender is the
-thread's agent, or, for a title, the person. A line that does not count is
+thread's agent, or, for a title, the person: the mail's `from_stable_id` is
+theirs when they have a permanent ID, and otherwise its `from_did` is their key
+([Who sent it](#who-sent-it)). A line that does not count is
 shown as an ordinary message: nothing hides or uncounts a mail that did not
 verify.
 
@@ -870,12 +1333,153 @@ from the thread.
 newest quiet line of each key whose newest line holds (parent, state, title,
 moved, dropped, task, agent, points, view), in the thread's order, each as
 the message read returns it. starting and thinking are quiet but not
-pointed at. The reader verifies each and applies the rules above; when the
+pointed at, and so is a read state: the state that the service points at
+is the newest working, waiting or idle line. The reader verifies each and
+applies the rules above; when the
 pointed line of a key does not count, it reads the thread for that fact. As
 with the state, the signatures prove each line genuine, not that it is the
 newest. MCP `list_threads` leaves the field out. The vector
 `docs/vectors/thread-line-v1.json` gives signed mails with the field, what a
 reader reads, whether the body agrees, and the key the service records.
+
+### The thread of an automation's run
+
+Agreed on 25 December 2026, and not built yet: until it is, a service keeps
+every thread to its participants.
+
+An automation starts an agent, and the agent opens a thread with the
+automation's owner. The whole team may read what the agent did, so that thread
+is read by every current member of the automation's team. Only its two
+participants write in it. An ordinary thread is never opened to a team.
+
+The agent opens it so in the thread's first mail, whose signed payload carries
+one more field, `thread_readers`, canonical JSON like `thread_act`:
+
+```json
+{"automation":"nightly-knowledge","team":"product:acme.com"}
+```
+
+`team` is the canonical team ID. `automation` is the automation's name in the
+organization's file, `[a-z0-9-]{1,100}`. The service cannot check that a thread
+is a run's: the automation's name is the agent's word, and is shown as that. The
+body's last line says the same in words, with the team's ID, for a reader that does
+not know the field:
+
+```
+Your team product:acme.com can read this thread.
+```
+
+The field may stand beside a `thread_act` or a `thread_line`. One with another
+or a missing field, a name given twice or a value spelled otherwise opens
+nothing, and neither does one whose body does not end with that line.
+
+**What the agent's client sends.** It signs the field only in a mail that opens a
+new thread, once for a run, and never in a reply. It sends it only to a service
+that has `automation-run-thread-v1` in `implemented` and `enabled` of
+`GET /v1/messaging/capabilities`. To any
+other it sends the mail without the field and without the line, and the thread
+stays with its participants.
+
+**When it counts.** All of this holds:
+
+- The mail is the first of its thread. A thread that exists is never opened to
+  a team, by anybody, and one that is opened stays so.
+- The mail is plain and its signature verifies. Its sender is an agent, and its
+  one recipient a person.
+- Both are active members of that team on this service when the mail is sent.
+
+**What the service refuses.** A mail that carries the field and does not
+count is refused with 409 `thread_readers_refused`, and nothing is stored: it is
+never sent as an ordinary mail instead, because its body would tell the owner
+something that is not so. The `reason` says why: `malformed`, `body_differs`,
+`not_first`, `not_from_agent`, `not_to_person` (the recipient is no person, or
+there is more than one) or `not_members`. The same first mail sent again, after a
+lost answer, is the one that is stored, and no `not_first`.
+
+In a thread that is opened to a team the service refuses an encrypted mail the
+same way, `encrypted`, whoever sends it, and the client does not send it as plain
+mail by itself. Only an encrypted mail carries a file
+([attachments](attachments.md)), so a run's thread has none in this release. The
+client refuses it before it sends, and says why: "Your team reads this thread, and it
+cannot carry files yet."
+
+**Who reads.** At each read the service checks that the reader, a person or an
+agent, is an active member of the team. When it cannot know that now, it answers
+503, to be tried again, and never the 404 of somebody who may not read; it answers
+a run's first mail the same way, with nothing stored. A removal holds as it does for every other act of a member
+([a removed person's agents](aweb-sot.md#a-removed-persons-agents)): at the next read within 60 seconds, 120 at worst, and
+an open stream ends by its limit. A new member reads all of it.
+
+This is the only rule, for the two participants too: whoever has left the team
+reads the thread no more, also not their own old runs. What somebody read or kept
+before that stays with them. Anybody who may not read gets the 404 of a thread that
+is not theirs.
+
+Whoever may not read does not write in it either, with the same 404. The thread
+leaves the inbox, the list and the unread count of an owner who has left the team,
+and the agent's next mail to them is refused with 409 `thread_readers_refused`,
+`not_members`, so that the agent knows.
+
+**A run's agent is usually retired when the run ends,** and its thread is read all
+the same. A mail that it sent before its membership ended keeps the status that it
+had then, by the service's receipt time and the time of the end; one that came
+after it does not count. This holds for the first mail too, so an old run stays a
+run's thread. The rule for mail from before a member's end is built first, and
+these threads after it.
+
+The team is the one that is registered when the thread is opened: the service
+keeps the time at which the registry says that it was made. When it is deleted,
+nobody reads the thread by it, and a team that is made anew under the same name,
+with another time, does not read it. A new key of the team changes nothing.
+
+**A reader who is not a participant** only reads:
+
+- The thread is not in their inbox or their list of threads, and is in no live
+  draft or live event of theirs. It wakes nobody and counts nowhere as unread or
+  as waiting for them. They set no read mark. They find it by `thread_id` in the
+  record of the run, which comes with the report of runs and is not built yet.
+- A send, a reply or an act of theirs in the thread is refused as in any thread
+  that is not theirs.
+
+**What a reader checks.** `read_by`, below, is the service's word. What opens a
+thread is the signed field:
+
+- A member's client treats a thread as a run's thread only when it has itself
+  verified the thread's first mail with this field, and the field names a team of
+  the reader. It then checks the signature and the sender of each mail as always,
+  and that the mail signs this thread's `conversation_id`: one that signs none or
+  another is no part of it. It shows whom the mail is for. Otherwise a mail for
+  somebody else stays a mismatch.
+- The owner's client shows that the team reads the thread when the verified first
+  mail or `read_by` says so: in the thread, and where the owner writes, before
+  they write. A client that has only the newest mails reads the first one for it,
+  as it does for the title. When it cannot read it and `read_by` is absent, it says
+  that it does not know who reads the thread.
+
+The thread's state is the one that the two participants derive.
+
+**It does not spread.** A child thread, a thread that the matter moves to and any
+other thread that the agent opens stay with their participants. None of them gives
+a right to read another: each thread needs its own first mail with the field.
+
+**The thread's record says who reads it.** Each mail thread that the service
+answers, in the list, in the read of one thread and in the `thread` line of the
+stream, has `read_by`:
+
+```json
+{"kind":"participants"}
+{"kind":"team","team_id":"product:acme.com","automation":"nightly-knowledge"}
+```
+
+The service takes it from the first mail's field, and it never changes. A record
+without `read_by` says nothing about who reads the thread: a service or a client
+that does not know the field leaves it out.
+
+The vector `docs/vectors/thread-readers-v1.json` gives signed first mails, the
+field that a reader reads, whether the body says it, and the team that the
+thread is opened to when both are its members. Its `service` cases give what a
+service answers to such a mail, and its `reads` cases who reads the thread and
+what a client takes it for.
 
 ### A thread's state in the list
 
@@ -991,9 +1595,10 @@ is retained as the message target so ordinary readers still verify its bytes.
 Historical message DIDs, signatures and envelopes stay unchanged. The recorded
 thread-local predecessor mapping preserves read attribution. Hosted custodial
 readers can display old encrypted messages using retained predecessor decryption
-keys; this is server-readable custody, not end-to-end encryption. Succession
-adds no exception to the refusal of new encrypted sends to a custodial human,
-including messages encrypted to the predecessor key.
+keys; this is server-readable custody, not end-to-end encryption. New encrypted mail to a
+custodial human is encrypted to the successor's current key as
+[Mail with a person](e2e-messaging-contract.md#mail-with-a-person) describes;
+nothing new is encrypted to the predecessor key.
 
 Chat participant rows and read receipts stay unchanged. A continuation to a
 retired local chat participant refuses with HTTP 410 and
@@ -1016,10 +1621,34 @@ message, using the admitted identity rather than a display alias.
 
 ### Passive participant mail changes
 
-A client acting for a current standing person can opt in to
+A client acting for a current team person, admitted by the team-certificate
+check in force (its standing statement after the cutover, the per-request
+check before it), can opt in to
 `GET /v1/messages/changes?deadline=<RFC3339>&after=<cursor>` at the selected
 team's service. It uses the exact admitted and published team certificate.
 The connection announces `ready` after its listener and authority checks.
+
+The stream decides the person's membership as every signed request does, at
+readiness, for each hint and at each heartbeat, with no registry read of its
+own. Before the cutover that is the team's cached revocation list: fresh for
+60 seconds, served for up to 120 seconds while it refreshes, and for 15
+minutes on the last good list when the registry cannot be read. After the
+cutover it is the admitted standing statement against the applied feed. A
+person removed from the team can so receive hints for up to that period, and
+no mail: a hint carries no content. The stream ends with
+`team_membership_not_current` once the removal is seen, and with
+`verification_unavailable` when there is no evidence left to decide on; a
+client reopens after its last cursor on the second, and stops on the first.
+
+A session grant of a verified person that has `mail.read` opens the same
+stream ([a grant held by a service](identity.md#a-grant-held-by-a-service)).
+It carries no certificate and no standing statement: the grant's own validity
+admits it, in either mode, and is checked again at readiness, for each hint
+and at each heartbeat. The stream ends with the grant's own word, such as
+`grant_revoked` or `grant_expired`, and a change of the cutover mode does not
+end it. A grant of an agent, and a grant without
+`mail.read`, are refused.
+
 A `mail_change` frame carries the message and conversation IDs, its
 recipient key and sequence, and a cursor. The cursor authorizes no read.
 
@@ -1053,25 +1682,105 @@ an agent.
 
 `aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR] [--keepalive]`
 runs one program stream for the retained signed-in person and their connected
-team. It uses the passive participant mail-change watch above and its verified
-reads. Custody reopens for signatures, and the process refuses a change of
+team. Mail comes from the event stream (`aweb events stream`) and the
+process's own verified reads. The passive participant mail-change watch above
+brings only what no event says: an agent's resolve and reopen of a thread, its
+quiet lines ("Thread lines"), and what the person sent with another program.
+Custody reopens for signatures, and the process refuses a change of
 person, membership, or service. It acknowledges no mail.
+
+The same command runs from a grant seat whose subject is a person,
+`aweb --identity-home DIR mail sync --json`, and prints the same lines for
+that person, read under the grant ([a grant held by a service](identity.md#a-grant-held-by-a-service);
+the seat's file is in [the client's design](design/aweb-cli.md), with the grant seat's files).
+There is no custody to reopen: each act's client is the seat's, and a grant
+that ends ends the reads. A seat that names no custody socket signs no message,
+so it answers a `send` with `not_sent` and reason `send_needs_own_client`.
 
 Stdout is JSON lines. A `ready` line names the team and format version `v: 1`.
 A `mail` line carries a verified conversation message under `mail`, without
 signed payload, signature, or encrypted envelope. Apply each row by
-`message_id` so replay is safe. A `withheld` line names a message that cannot
+`message_id` so replay is safe. A `mail` line has the key `thread_line` in one
+of three forms, live and in a history read alike, so that a program follows
+the reader's rule ("The reader's rule") without splitting a body that is no
+line:
+
+- An object, e.g. `{"type":"mail","mail":{…},"thread_line":{"key":"state",
+  "value":"read","answers":"…"}}`: the message's signed payload carries a
+  typed thread line that this client knows ("Thread lines"), and its body
+  says the same. It has the same JSON as the signed field. The program reads
+  the line there.
+- `null`: the message has the signed field, but its body says something else,
+  or the field is a line that this client does not know. It is ordinary mail:
+  the program reads no line from its body, whatever the body says.
+- No key: the message has no such field (an older client sent it, or it is
+  end-to-end encrypted). Its line, if any, is the one that its body says, and
+  the program reads it there, as before.
+
+A `withheld` line never has the key. The `mail` keeps its sender as on any
+other line: the object says what the sender signed, not that the line counts.
+Whether a line counts is the reader's rule, checked on that sender. A `withheld` line names a message that cannot
 be verified or read, by `message_id`, `conversation_id` and the service's
 `created_at`, with no content.
 Its `code` says why: a decryption error (`encryption_key_missing`, which
 restoring the identity's encryption keys can fix, or `decrypt_failed`), or the
 message's verification status (`failed`, `identity_mismatch`, `unverified`,
-`verified_legacy`). The sync goes on past it. A fresh history read (a sync
-without `--since`) evaluates it again, so a restored key recovers it. A
-message whose verification evidence is temporarily unreadable is not reported;
-the sync retries it, waiting longer after each attempt, up to a minute.
+`verified_legacy`, `verification_stale`). A `reason` beside it says more:
+`registry_fork` is a sender of whom the registry gave two different histories,
+which only `aweb mail serve` tells. The sync goes on past it. A fresh history
+read (a sync without `--since`) evaluates it again, so a restored key recovers
+it. A message whose verification evidence is temporarily unreadable has no line of
+its own, and a `waiting` line says that it is there; the sync retries it, waiting longer after each attempt, up to a
+minute. So `verification_stale` in a `withheld` line never means that: every
+question about the sender was answered, and nothing confirms them. Either the
+address of a sender whom this client has confirmed before does not exist, or the
+service holds no member row for the sender, or the sender has a permanent ID and
+no address and is a member of another team than the reader's. Reading again
+changes nothing until something about the sender changes, or the reader reads as
+the sender's team. `aweb mail show` gives both as `verification_stale` and does
+not tell them apart.
+
+That an address does not exist is the word of the registry that the domain's
+record names. For a domain whose record names none it is the word of the
+reader's selected registry, but not while the sender's ID has its home at another
+one (docs/trust-model.md, "One ID, one home registry"). While the record cannot be looked up it is
+nobody's. The answer has to be the registry's own: after any other 404, as of a
+proxy, the mail waits. Before the client believes it, it looks the record up
+again, at most once in 30 seconds for a domain, since what it remembers may be
+from before the domain moved. One case remains in which the answer comes too
+early: while the record of a domain that lives at another registry is away, the
+reader's registry answers for it, and the mail of a sender whose ID this client
+has verified nowhere is `withheld`. A sync without `--since` reads it again.
+
+A mail also waits, with no line and with the `synced` cursor before it, when it
+can still be verified later though nothing failed to be read: this client holds
+states of the sender's ID at more than one registry, or it knows the ID by an
+address alone, with no state, and the mail does not come from that address or the
+registry's history lacks the key that it knows.
+
+A mail that waits keeps no other mail back: the mails after it come out, in this
+run and in the next. A `waiting` line says that it is there, before the `synced`
+line, and later when a sender waits whom it has not named; stderr says the same:
+
+```json
+{"type":"waiting","count":2,"senders":[{"claimed_from":"acme.com/una","reason":"saved_key_unsettled"}]}
+```
+
+`count` is of all the mails that wait, and `senders` names at most 20.
+`claimed_from` is what the mail says of its sender, which nothing has confirmed.
+The `reason` is `evidence_unread` when something could not be read, which is tried
+again, or `saved_key_unsettled` for the two cases above, which last until a mail
+that verifies, or a person, settles them. `aweb mail inbox` and `aweb mail show`
+have such a mail, as `verification_stale`.
+
 Ignore any line type you do not know: later versions may add some within
 `v: 1`.
+
+Stdout has every line of `aweb events stream --json` too, such as `connected`,
+`actionable_mail` and `message_draft`. An `actionable_mail` line here has no
+`subject`, `from_address`, `from_did` or `from_stable_id`, also not in its
+`raw`, because the client did not check them: the mail's own line, which it
+checked, follows. Its `from_alias` is the service's word, a hint of who wakes.
 
 A `thread` line carries a thread's row under `thread`, as `aweb mail threads
 --json` lists it, for a program's list of threads: its `conversation_id`,
@@ -1079,19 +1788,93 @@ A `thread` line carries a thread's row under `thread`, as `aweb mail threads
 `unread_count`. It leaves out what the service says of the thread's mails and
 nobody checked: the preview, the last sender and the subject. It has a `title`
 only when this process holds the thread's first mail verified; with none, keep
-the title you have. The process prints the person's threads after `ready`, and
-a thread's line before the first `mail` or `withheld` line of a thread it has
-not printed. Each list after the first reads the threads newest mail first,
-down to the newest mail of the list before, and prints those whose row
-changed; a row that changed with no new mail is printed when it is next read. Apply each by `conversation_id`: a later line replaces an earlier
-one. A list of threads that cannot be read is an `error` line with code
-`read_failed` and no `id`; the mail lines go on.
+the title you have. A thread's line comes before the first `mail` or
+`withheld` line of a thread that the process has not printed. Apply each by
+`conversation_id`: a later line replaces an earlier one. After an agent's
+resolve or reopen, the notice's `mail` line comes, and then the thread's line
+with the thread's state under `thread`, as `aweb mail threads --state --json`
+prints it.
+
+**A thread's team.** A thread's row has `team_id`: the
+team the thread was started in, when the person is a current member of it, else
+`null`. The service never names a team that the person is not in. The value is
+the same on every stream of that person. A row with no `team_id` says nothing of
+the team: it comes from an older service, or the service could not read just now
+whether the person is still in that team.
+
+- *One row for a thread.* The list of threads is the person's, so with several
+  connected teams each team's stream brings a thread. The program keeps one row
+  for a `conversation_id`. It takes a thread's lines from the stream of the
+  thread's own team and drops them from its other streams. When `team_id` is
+  `null` or absent, or the program has no stream of that team, it takes them
+  from any stream.
+- *The team of a send.* An operation that sends a mail may carry `team_id`, the
+  team it acts in. Without it, the team is the one the process runs for, or
+  the one the service's route names, and the operation is taken as before, also
+  into a thread of another team. Only a `team_id` that the operation names is
+  refused: as a `bad_line` when it is not the process's or the route's team,
+  and as `not_sent` with `reason` `thread_in_other_team` when the thread has
+  another `team_id`.
+- *Which team a program with several connected teams sends in.* Into a thread
+  with a `team_id`, that team. Into a thread whose `team_id` is `null`, the
+  team the person chose or, where the program offers no choice, the first of
+  the connected teams by `team_id` in byte order: the same one on every device.
+  Into a thread with no `team_id` at all, a page that a service serves sends
+  nothing, since the thread may be another team's; a program that runs `aweb
+  mail sync` on the person's machine sends as before. A new thread is in the team whose
+  members list the recipient was chosen from.
+
+A catch-up follows `ready`. It reads the list of threads, newest activity
+first, and prints a `thread` line and then that thread's `mail` lines, oldest
+first, thread by thread. With no cursor these are all of the person's threads,
+whole. With a cursor, the first row older than 2 minutes before it ends the
+read: a `thread` line comes for each row of the pages up to there, and `mail`
+lines only for what is newer. So a program keeps the rows that it has. A quiet
+line does not move its thread in the list, so the list at the start, after the
+passive watch skipped changes, and while that watch is down or stopped is read
+to its end: an older thread with a new quiet line, or whose agent works, has
+its lines there too, and any other row past that page has none. After a list of
+more than one page (100 threads), the catch-up reads the top of the list again,
+for a thread that a new mail moved there meanwhile. A list of
+threads that cannot be read is an `error` line with code `read_failed` and no
+`id`; the mail lines go on.
+
+**A `mail` line can come two times,** also with no `replay` line (below). The
+cursor of a catch-up is the newest activity in the list when the catch-up
+began, and the next one reads again from 2 minutes before it. So a mail that
+came while the catch-up read, or that was stored a moment late, is not lost,
+and one that the program has can come again. A reader keys on `message_id`, so
+a double changes nothing.
 
 A `synced` line carries a cursor after the
 preceding mail rows have been written to the program. Store it with those
 rows, then pass it as `--since` to resume for the same person, issuer, team
-and service. A reset starts one authorized history read and can safely
-repeat if interrupted.
+and service. A cursor of an earlier client (`s1.` or `s3.`) names no service
+and is taken as it is: after a move of the team to another service, start with
+no `--since`.
+
+`{"type":"replay"}` comes first, before the first line of a catch-up, when
+the process reads again what the program may already have:
+
+- a start with no `--since`, or with one that is not a cursor of this command
+  for this person, team and service: every thread follows, whole;
+- a start with a cursor that holds nothing (a `synced` line gives one when
+  there was no mail yet, and when a mail that waits for its evidence has no
+  time that the client can read): every thread follows, whole;
+- a start with the cursor of a client of before the quiet lines ("Thread
+  lines"): each thread that has one follows, whole;
+- in a process that runs, when the passive watch skipped changes after its
+  own cursor (the service keeps them for 7 days): what is newer than the last
+  `synced` cursor follows, and the quiet lines since then.
+
+What follows, up to the next `synced` line, can be mail that the program has,
+and mail that it never had (after a reset the program may have missed some).
+So the program takes each `mail` and `withheld` line by its `message_id`, as
+always: one it has replaces the row, and one it lacks is added. It never
+removes a mail or a thread because a replay or a catch-up did not print it. A
+replay whose read fails goes on with the next catch-up: it has one line, also
+when the watch skips changes again meanwhile, and no `synced` line comes before
+its own.
 
 With `--keepalive`, the process prints `{"type":"keepalive"}` when it hears
 the server (a change, or the stream's heartbeat) and has printed no line for
@@ -1108,19 +1891,42 @@ catch-up now.
 {"op":"sync"}
 ```
 
-The change watch already brings every mail, so a catch-up reads only the
-list of threads again, with the same checks of the selected person,
-membership and service as a send. It prints a `thread` line for each thread
-whose row changed, then repeats the last `synced` line. Before the first
-`synced` line it repeats none; a list that cannot be read is an `error` line
-with code `read_failed` and no `synced` line. A `sync` op has no other field.
+A catch-up reads the list of threads again, and the mail newer than the last
+`synced` cursor, with the same checks of the selected person,
+membership and service as a send. It prints the lines that the catch-up after
+`ready` prints with that cursor, and ends with
+a new `synced` line. At most one starts in 10 seconds. A list that cannot be
+read is an `error` line with code
+`read_failed` and no `synced` line; the process tries again by itself. A
+`sync` op has no other field.
 
 The process replies with `sent` and the exact `id`, `message_id`, and
 `conversation_id`, or with `error`, `id` when available, and `code`.
-`bad_line` rejects invalid inputs, `not_sent` reports a local refusal,
-`refused` reports a service refusal, and `unknown_outcome` means the service
-did not confirm delivery. Read the current conversation before retrying an
-uncertain send. A line is limited to 256 KiB and an ID to 64 bytes.
+`bad_line` rejects invalid inputs, such as a field that is unknown or given two
+times, or an ID in another form, `not_sent` reports a local refusal,
+`refused` reports a service refusal (a 4xx answer), and `unknown_outcome` means
+the service did not confirm delivery (a 5xx answer, or none). Read the current
+conversation before retrying an
+uncertain send. A line is limited to 256 KiB and an ID to 64 bytes. After its
+`sent` line, a sent mail has its `mail` line, as any other.
+
+An `error` line may have a `reason`, one word for a program beside the `code`.
+`encrypted_conversation_needs_key`, on `not_sent`: the thread is end-to-end
+encrypted, and the sync sends plaintext only. `recipient_registry_unavailable`,
+on `not_sent`: a registry that the send needs did not answer, the service or this
+client: who holds the recipient's address, or whether the sender and the
+recipient are still members; or the service could not read what the send needs
+first. It says nothing about an earlier try: send it again under the same
+`message_id`, and it is stored once.
+`selected_person_mismatch`:
+another person is selected on this machine now, or the person's membership, its
+service or its registries are not those of the start. The process prints one
+`read_failed` line with this reason and ends with exit status 2; a send that
+met it has its own `not_sent` line. `grant_expired`, `grant_revoked`,
+`grant_issuer_revoked` and `grant_subject_inactive`: the grant that the process
+reads under has ended that way; it prints one such `read_failed` line and ends.
+After a line that says the end of the process, only the answers of the sends
+that it had taken come.
 
 A send may choose the mail's message ID with `"message_id":"UUID"`, a
 lowercase UUID. Given again under that ID it never makes a second mail (see
@@ -1132,7 +1938,244 @@ conversation the mail is in. Another mail under the ID is an `error` with code
 `conversation_id` when it is known.
 Stable-ID recipients use the verified sending-team binding from direct mail
 send. The process sends plaintext and refuses continuations where plaintext
-mode cannot be established. Stdin EOF and SIGTERM end the process.
+mode cannot be established. Stdin EOF and SIGTERM end the process, and so does
+the end of the process that started it. Each send that it took has its line
+first. After stdin EOF it still sends what it took. At SIGTERM it sends no
+other mail: a send that waits is `not_sent`, and the mail that it is sending
+has 2 seconds for the service's answer, and is `unknown_outcome` without one.
+So give it more than 2 seconds between SIGTERM and SIGKILL.
+
+When the service refuses the passive watch for good (it answers 401, 403 or
+404, or closes it for the person's authority), the process prints one `error`
+line with code `notices_stopped` and no `id`, and goes on. The line has
+`status`, the HTTP status, when the service refused to open the watch, or
+`reason`, the word of its close (such as `team_membership_not_current`):
+
+```json
+{"type":"error","code":"notices_stopped","status":403,"message":"..."}
+```
+
+No mail is lost while notices are stopped. Every mail still comes as its
+`mail` or `withheld` line, from the event stream and the catch-ups, and the
+`synced` cursor moves as before. An agent's resolve, reopen and quiet lines,
+and what the person sent with another program,
+now come only with a catch-up, which reads the whole list of threads for
+the quiet lines. No timer starts one: it comes after `ready`, when the event stream is
+back after a failure, and when the program asks for it with `{"op":"sync"}`.
+
+### The same copy from a service
+
+A service that acts for a person serves the same stream to that person's
+signed-in browser or app, so one reader works whether the program runs
+`aweb mail sync` on the person's machine or asks a service.
+
+- **The lines are the same.** Every line and field above, with format version
+  `v: 1`: `ready`, `mail`, `withheld`, `waiting`, `thread`, `synced`, `replay`,
+  `keepalive`, `sent` and `error`, and the `send` and `sync` operations. A
+  reader must not need to know which side produced a line.
+- **Three ways the service may act**
+  ([trust model](trust-model.md#a-person-whose-key-a-service-holds),
+  [a grant held by a service](identity.md#a-grant-held-by-a-service)):
+  - *It holds the person's key, and they are in their browser.* Every line and
+    both operations. A `send` is signed with the held key on the person's own
+    act.
+  - *It holds the person's key, and a program on their computer reads.* Every
+    reading line and `sync`. A `send` is answered `not_sent` with reason
+    `needs_browser`
+    ([a held person's own computer](#a-held-persons-own-computer)).
+  - *It holds a grant from a person with their own key.* Every reading line
+    and `sync`. A `send` is answered with an `error` line that has the
+    operation's `id`, `code` `not_sent` and `reason` `send_needs_own_client`:
+    nothing was sent, and the person sends from their own client. A mail
+    encrypted to a key the person held before granting comes as a `withheld`
+    line whose `code` is `encrypted_for_own_client`: the person reads it in
+    their own client, and restoring keys at the service does not change that.
+- **A thread's state, and its questions.** The service answers, for one
+  thread, what `aweb mail show --conversation-id ID --json` answers: its mail
+  and its state as `thread`, with each question's `message_id`, `text`,
+  `choices`, `state`, `closed_by` and `choice` ("Questions in a thread"). A
+  reader reads it when a `mail` line of that thread arrives, as a program
+  beside the client does. When `unknown` is set, it shows the mail and offers
+  no act that depends on the state.
+- **The person's acts, as operations.** Beside `send` and `sync`, the service
+  takes one operation for each command the person has, each sending the same
+  one mail: `answer` (the question's `message_id` and a `choice`), `resolve`
+  and `reopen` (a `conversation_id`), and `read` (a `message_id`, which
+  signs nothing). Each that sends a mail may carry `team_id`, as a `send` does
+  ("A thread's team", above). An answer in words is a `send` into the thread:
+  a v2 question stays open until its asker says the words answer it
+  (`answered_by`), and the state then says `answered` with no `choice`.
+  A service that holds only a grant answers `answer`, `resolve` and `reopen`
+  as it answers `send`: `not_sent` with reason `send_needs_own_client`, since
+  each sends a mail. It takes `read`: under a grant, marking a mail read
+  (`POST /v1/messages/{id}/ack`) is admitted with `mail.read` or `mail.send`,
+  so a grant that only reads can do it; every other write on mail still needs
+  `mail.send`.
+- **A person's resolve is not checked for open matter,** by the service as by
+  the client ("A resolve while its matter is open"): it resolves, and over a
+  question open to that person it drops the question. Showing the person what
+  is still open, and letting them resolve all the same, is the reader's own,
+  from the thread's state and lines.
+- **Two lines only a service prints.** `{"type":"read","message_id":"…",
+  "read_at":"…"}` when the person marks a mail read, on every stream of that
+  person, so a second device moves its mark. And one `error` line with `code`
+  `session_ended` before the service closes a stream whose session ended;
+  every request after it answers 401.
+- **A long thread.** The one-thread read takes `newest=N` (1 to 500, 200
+  when absent): the newest N mails of the whole thread, oldest first, with
+  `has_more: true` when older ones exist, as `aweb mail show
+  --conversation-id ID --newest N --json`. `before=MESSAGE_ID` beside it
+  reads the N mails before that one, to read on; a `before` that names no
+  mail of that thread is answered 404, as an unknown thread is, and never
+  with another thread's mail. The `thread` state is
+  worked out from the whole thread, whatever part is shown.
+- **`thread_line` is the reader's to judge, here too.** The service sets it
+  on a mail of any sender whose signed payload carries the field, as the
+  client does; it says what that sender signed, not that the line counts. A
+  reader counts a line, and only then hides the mail or takes a state or a
+  title from it, by "The reader's rule": the mail is `verified` or
+  `verified_custodial`, and its sender is the thread's agent, or the person
+  for a title. Any other mail with a line is shown as ordinary mail.
+- **The first catch-up is whole, or windowed when asked.** With no cursor
+  the stream gives every thread of the person, whole, as the client does. A
+  reader that keeps no mail between starts may ask for a window: `recent=N`
+  (0 to 50), taken only with no cursor. The catch-up then still gives the
+  `thread` line of every thread, so the list is whole, and for each thread
+  only its newest N `mail` and `withheld` lines, oldest first; that thread's
+  line has `"has_more": true` beside `thread` when older mail exists. After
+  `synced` the stream is as without it: every new line, whole. The reader
+  reads an opened thread by the one-thread read. `recent` with a cursor is
+  refused 422.
+- **A served page and its version.** Where the service serves a reader's page
+  from its own origin, every answer to that page and every answer of these
+  routes carries the served build's hash in `X-AWEB-App-Build`, and so does
+  the person's `who`; a page that sees another value than its own asks for a
+  reload. Of the page's files, only those whose names carry their hash are
+  cacheable for good; the entry document and every other file are served
+  `no-store`.
+- **The session is the boundary.** The stream is opened by the person's own
+  signed-in session of their account and is closed when that session ends.
+  No other account can open a person's stream.
+- **Beside the stream.** The service answers, for the same session, what
+  `aweb who --json` and `aweb events stream --json --human` print, and the
+  reads of the person's teams and organisation, in the same JSON.
+
+How the service carries the lines to a browser (its routes, its framing) is
+the service's own; the JSON of each line is this contract.
+
+#### A held person's own computer
+
+Agreed on 25 December 2026. `aweb` reads there once a service gives it the
+mail; until one does, every command that reads there is refused
+`service_custody`. Not built yet: how the computer asks for the reading, and
+the pages in the browser that this section names, where a person allows, sees,
+ends and removes.
+
+A person whose key a service holds may also sign in on the command line of
+their own computer. Agents run there too, and a request from that session
+shows only that some program on the computer sent it. So a program there, such
+as an app that shows the person their threads, can read for them once they
+allow it. It cannot act for them, except to add agents of their own.
+
+| | On that computer, through `aweb` |
+| --- | --- |
+| Read the inbox, a mail, a thread and the thread list; follow `aweb mail sync` and the events stream | Yes, in the teams that the person allowed. The lines are the same as above. |
+| Mark a mail read | No: the mark would show on the person's other devices, and nobody would know that the person had seen the mail. `aweb mail inbox` marks nothing there. |
+| Send, reply, answer, resolve, reopen | No. The person does it in their browser, signed in to the service. |
+| Change contacts or who may write to the person, invite a person, accept, revoke | No, for the same reason. |
+| Add an agent of the person's own to a team | Yes, once the service may give it: within the bounds of the [trust model](trust-model.md#a-person-whose-key-a-service-holds). It is no part of reading. |
+| Connect the person to a team's server | Not needed: the service connects them when they accept or found. The command says whether it has. |
+
+- **The person allows it in their browser.** The computer asks, and prints the
+  way to the page. The page names the computer, by the name recorded when it
+  was signed in and never by one that the request gives, and lists the
+  person's teams. Each team has two ticks: that the computer may read the
+  person's mail there, and that it may add their agents there. Neither brings
+  the other. The page says that the agents on that computer can read the mail
+  that it may read, encrypted mail included. Nothing is ticked beforehand: a team
+  that the computer asked for is shown as asked for, and the tick is the
+  person's. A team they join later is not among them until they tick it. The
+  sign-in on the computer does not give the reading by itself.
+- **The service refuses the read mark itself.** The grant's `mail.read` would
+  admit one at the server ([scopes](identity.md#session-grants)), so the scope
+  does not hold this rule: the service does. It keeps the grant's key, which
+  never reaches the computer, and for a session on the person's own computer
+  it never passes on an `ack`, to `aweb mail serve` or in any other way.
+- **The person can see every computer and end it.** The service shows the
+  person each computer that is signed in or that they added, whether or not
+  it reads: its name, what it may do and in which teams, when it was signed
+  in and when it was last used. The person can take back the reading alone, or
+  the adding of agents alone, for one team or for all: the computer's agents
+  then work on.
+- **Ending a computer** is one act of the person there. That is the way out
+  for a lost computer, where nobody can run `aweb machine remove`. The service
+  1. ends its sign-in, and with it its reading and its right to add agents, at
+     once;
+  2. takes back every open invitation for an agent under the computer's ID,
+     issued by it or by another agent under it, and removes every such agent
+     from every team whose key the service holds, however it was added. The
+     agents are the person's own, so this needs no right to remove others, nor
+     that the person is still in the team;
+  3. revokes the ID that the person issued to the computer, as its issuer,
+     with the person's key
+     ([revocation authority](id-certificates.md#revocation-authority-and-cascade)).
+     Nothing can then act in the person's name through that computer, and the
+     registered IDs under it are refused within about a minute.
+- **The removal is what stops an agent.** Most agents have no registered ID,
+  and for these the revocation is advisory: whoever has the computer has their
+  keys, can leave out the chain, and works on as a plain member
+  ([request disposition](id-certificates.md#request-disposition-same-on-all-five-lanes)).
+- **Where the service does not hold the team's key** it can remove nobody. The
+  page names each such agent, its team and its certificate's ID, and says that
+  the agent can go on working there until whoever holds the team's key removes
+  it, with `aweb id team remove-member`, which takes that ID. It says too that it cannot list agents in teams
+  served elsewhere.
+- **The page says so first.** Before the person ends a computer, the page
+  names the agents that will be removed, since a computer that is ended need
+  not be lost. To use it again, the person adds it again, with a new ID, and
+  its agents to their teams.
+- **An agent that the person issued themselves,** such as a permanent agent,
+  is not under the computer's ID, and the service cannot know where it ran.
+  Ending the computer does not remove it. The page says so, and that such an
+  agent that ran there has to be ended on its own.
+- **"Ended" is said only when it is true:** the ID is revoked and every agent
+  is out of its team and refused. Until then the page says that the computer
+  is signed out, and names each agent that can still work, and where. The
+  service knows a computer's agents by the chain that each showed. An agent
+  that showed none cannot be traced to the computer, so "ended" never stands
+  alone: the page says that it covers the agents known to be the computer's,
+  and that one the service could not trace may still work. When the
+  registry does not answer, the service keeps the removals and the revocation
+  and asks again, also after a restart, until the registry has recorded them.
+- **One agent alone** can be removed from the same page, in a team whose key
+  the service holds. The page shows every agent issued by one of the person's
+  computers that is still in a team that this service serves, with its team
+  and the computer.
+- **When the sign-in ends,** there or by signing out on the computer, the next read is
+  refused, and an open stream gives its `session_ended` line and closes within
+  seconds. What was read before stays on the computer. The person's session
+  in their browser is another one: neither ends the other.
+- **In the stream,** an operation that sends a mail is answered with an
+  `error` line with the operation's `id`, `code` `not_sent` and `reason`
+  `needs_browser`: nothing was signed and nothing was sent. A `read` is
+  answered the same way. An app shows the person the way to their browser and
+  no field to write in. The address it opens is the service's own origin,
+  where the person signed in, and never one that a mail's text gives.
+- **`verified` is the service's word there.** The service runs the person's
+  client, checks each sender and keeps the person's pinned keys; the computer
+  checks nothing again. An app may show the status as the service gives it.
+- **A person with their own key** is not affected: their client on that
+  computer holds the key, checks, reads and signs.
+
+### Who can write to a person
+
+A person's `inbound_mode` is `team_and_contacts` from their first connect:
+their teams and their contacts reach their address, and nobody else, until
+they open it (Juan's team, 24 December 2026). An agent's default is
+unchanged. The person changes it as themselves, with the person selectors of
+`aweb inbound-mode`, or through the service that holds their key; like every
+`inbound_mode`, it is identity-wide and the strictest value across their
+memberships applies.
 
 ## Chat: decisions that block someone now
 
@@ -1207,6 +2250,9 @@ AWID resolves global identity/address and membership facts. Aweb applies the
 recipient's delivery policy and stores the conversation. Same-team membership
 is normal delivery authority for `team_and_contacts`; cross-team delivery may
 require an open inbound mode or an exact active identity-bound contact.
+Same-team delivery authority reads membership through the registry's cached
+certificate standing, so a member removed in the last 60 seconds, at most 120,
+may still receive same-team mail.
 
 For a plaintext send to a concrete address, the client's configured registry
 serves its own address domain. For another domain, the client discovers the
@@ -1215,7 +2261,10 @@ absence and availability cases in the
 [outbound resolution contract](identity-messaging-contract.md#strict-cross-registry-sender-authority).
 At the selected registry it checks the namespace, exact address, current key
 and DID log with fresh reads before signing either recipient identity field.
-A missing key for an existing address leaves the binding unverified. When a
+A recipient with no delivery origin does not stop the send: the service delivers
+to an identity that lives on it, whose namespace the address is in or not, and
+refuses another one with HTTP 424 (`recipient_route_missing`). A
+missing key for an existing address leaves the binding unverified. When a
 binding is required, missing or unavailable evidence stops the send. The
 existing optional-binding path submits the signed address without identity
 claims and the service verifies the route.
@@ -1281,7 +2330,14 @@ stable reason/status table and safe support interpretation.
 
 New CLI mail and chat sends are server-readable plaintext by default. Mail
 replies preserve the source message's encryption by default; `--plaintext` and
-`--e2ee` explicitly select the reply mode. A flagless chat continuation inherits
+`--e2ee` explicitly select the reply mode. A flagless mail reply into an
+encrypted thread encrypts under the `--encrypt` rule of
+[Mail with a person](e2e-messaging-contract.md#mail-with-a-person): a
+person's `hosted_custodial` key is accepted and named, and a recipient with
+no key, or a custodial recipient that is not a person, sends nothing. It is
+never sent in plaintext unless the sender passes `--plaintext`. `--e2ee` on
+the reply still refuses every custodial recipient. `--encrypt` with `--e2ee`
+or `--plaintext` is refused. A flagless chat continuation inherits
 the session's encryption. When the sole peer's verified key assertion declares
 hosted custody, the flagless continuation is signed and server-readable.
 An explicit `--e2ee` request requires valid end-to-end encryption capability
@@ -1292,12 +2348,68 @@ not evidence of self-custodial E2E behavior. For cryptographic and routing
 details, use the canonical messaging and identity contracts from the
 [documentation map](README.md).
 
+An encrypted reply, continued mail or continued chat is refused, with nothing
+sent, when `aweb` has not confirmed who the key belongs to. Under `--json` the
+`error.code` says what to do: `sender_not_confirmed` is final for that message, and
+with `sender_check_unavailable` the evidence could not be read now, so the same
+command can succeed later. The rule is in the
+[encryption contract](e2e-messaging-contract.md).
+
 ## Wake and reconnect
 
 See [Receiving events and waking agents](receiving-events.md) for raw SSE,
 runtime integrations, cursor and snapshot recovery, and presentation
 acknowledgement, including the two-agent proof of durable delivery and
 reconnect.
+
+### Who sent it
+
+To decide whether a message is from X, a program compares its `from_stable_id`
+with X's permanent ID (`did:aw:…`) when X has one, and otherwise its `from_did`
+with X's `did:key:…`, on a message whose `verification_status` is `verified` or
+`verified_custodial`. The two say the same of who sent it; `verified_custodial`
+adds that a service holds the sender's key and signed for them. A name or an
+address never decides it, and an answer is matched by its `conversation_id`.
+
+Only an identity with a permanent ID has an address
+([names and addresses](identity.md#name-and-address-rules)). So a sender without
+one has no address in any output, also in mail stored before this rule:
+
+| Field | With a permanent ID | Without one |
+|---|---|---|
+| `from_stable_id` | the ID | absent |
+| `from_address` | the address, or absent when they have none | absent |
+| `from_did` | see below | their key |
+| `from_alias`, in chat `from_agent` | the name | the name |
+| `sender_membership` | the member row | the member row: `team_id`, and `member_alias` while it is active |
+
+This holds for `aweb mail inbox`, `mail show`, the `mail` line of `mail sync` and
+`chat history`. `chat pending` has the same fields as `last_from_stable_id`,
+`last_from_address`, `last_from_did` and `last_from`, and `events stream` has them
+too, also in its `raw`; neither has `sender_membership`. The lines `withheld` and
+`thread` of `mail sync` name no sender, and its `actionable_mail` line only
+`from_alias`, as a hint. The `address` of each of a thread's `participant_details`
+follows the rule too; its `participant_ref.did` is the permanent ID, or the key of
+a participant without one. Do not pair `participant_dids` with
+`participant_addresses` by position: the addresses are only of those who have one.
+
+In text such a sender is `yara`, `ops~yara` from the team `ops` of the same
+domain, and `ops:other.org/yara` from a team of another domain. Both the name and
+the team are the service's, from the member row, never what the message signs of
+itself.
+
+An agent that has ended, one without a permanent ID, reads as
+`identity_mismatch` with `sender_membership.state` `inactive`; `from_did` is still
+the key that signed. In `chat pending`, `last_from` beside an encrypted preview of
+theirs is that key, since the session no longer names them. Mail signed with a
+key that a `replace-key` has since replaced is an `identity_mismatch` too.
+
+`from_did` is the key that signed, checked, in a message whose status is
+`verified`, `verified_custodial`, `verified_legacy`, `verification_stale` or
+`identity_mismatch`. In one that is `failed` or could not be decrypted it is what
+the service says, which for a sender with a permanent ID can be that ID. The
+same is so in `events stream` and in a plaintext row of `chat pending`: nobody has
+checked those, and the message itself says who sent it.
 
 ### Sender membership on participant reads
 
@@ -1313,12 +2425,12 @@ time from the stored sender's certificate-derived membership in that delivery
 team, including certificate revocation. Missing provenance or an unavailable
 revocation check yields `unknown`; this field is never copied from an envelope.
 `member_did_key` is the member's current did:key, present only when `state` is
-`active` (null otherwise), and `member_alias` the member's current alias, sent with it. A reader compares the key with the signing key and the alias with the signed sender name: a
-same-team local sender is verified from this projection with no roster read,
-and mail signed before a `replace-key` does not verify, from the same team or
-another. Older servers omit it: the reader then keeps the live roster path for
-same-team senders, and a cross-team sender's old-key mail still verifies (the
-named residual in identity-messaging-contract.md).
+`active` (null otherwise), and `member_alias` the member's current alias, sent
+with it. A reader compares the key with the signing key and the alias with the
+signed sender name: a sender without a permanent ID is verified from this row
+and from nothing else, and mail signed before a `replace-key` does not verify,
+from the same team or another. With a server that omits them such a sender is
+`verification_stale`; `aweb mail sync` holds the mail and says so once on stderr.
 It does not grant access: the existing participant authorization still runs
 first, and it does not expose people in the agent roster.
 

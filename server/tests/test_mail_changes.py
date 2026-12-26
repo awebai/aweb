@@ -11,7 +11,6 @@ from aweb.agent_wake import did_wake_key
 from aweb.live_authority import elapsed
 from aweb.resource_startup import start_agent_wakes, stop_agent_wakes
 from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
-from aweb.messaging.mail_changes import MailChangeReadBudget
 from aweb.messaging.mail_storage import (
     MailAttestation,
     MailRecipient,
@@ -138,91 +137,6 @@ async def test_passive_redis_publication_failure_preserves_committed_mail(
         assert received.json()["body"] == "Still here."
     finally:
         await stop_agent_wakes(env.app)
-
-
-@pytest.mark.asyncio
-async def test_status_sharing_is_limited_to_the_waiting_batch():
-    budget = MailChangeReadBudget()
-    key = ("https://issuer.test", "team:test", "team-key", "certificate", "fingerprint")
-    started = asyncio.Event()
-    finish = asyncio.Event()
-    reads = 0
-
-    async def read():
-        nonlocal reads
-        reads += 1
-        observation = reads
-        started.set()
-        await finish.wait()
-        return observation
-
-    try:
-        first = asyncio.create_task(budget.observe(key, read))
-        second = asyncio.create_task(budget.observe(key, read))
-        await asyncio.wait_for(started.wait(), 2)
-        assert reads == 1
-        # After acquisition starts, the old observation is no longer joinable.
-        await asyncio.sleep(0.05)
-        later = asyncio.create_task(budget.observe(key, read))
-        await asyncio.sleep(0)
-        finish.set()
-        first_result, second_result, later_result = await asyncio.wait_for(
-            asyncio.gather(first, second, later), 3
-        )
-        assert first_result == second_result
-        assert first_result[1] == 1
-        assert later_result[1] == 2
-        assert later_result[0] > first_result[0]
-    finally:
-        await budget.close()
-
-
-@pytest.mark.asyncio
-async def test_a_read_queued_behind_one_same_team_read_is_served():
-    # Two people's streams on one team ask at the same moment: the team pace
-    # holds the second read for a second, which must not refuse it.
-    budget = MailChangeReadBudget()
-    issuer, team = "https://issuer.test", "team:test"
-
-    async def read():
-        return "active"
-
-    try:
-        for _ in range(5):
-            first = asyncio.create_task(
-                budget.observe((issuer, team, "key", "alice", "fp-a"), read)
-            )
-            second = asyncio.create_task(
-                budget.observe((issuer, team, "key", "bob", "fp-b"), read)
-            )
-            (a_began, _), (b_began, _) = await asyncio.wait_for(
-                asyncio.gather(first, second), 5
-            )
-            assert b_began - a_began >= 1
-            await asyncio.sleep(1)
-    finally:
-        await budget.close()
-
-
-@pytest.mark.asyncio
-async def test_a_read_queued_behind_two_same_team_reads_is_refused():
-    budget = MailChangeReadBudget()
-    issuer, team = "https://issuer.test", "team:test"
-
-    async def read():
-        return "active"
-
-    try:
-        reads = [
-            asyncio.create_task(budget.observe((issuer, team, "key", who, who), read))
-            for who in ("alice", "bob", "carol")
-        ]
-        results = await asyncio.wait_for(
-            asyncio.gather(*reads, return_exceptions=True), 5
-        )
-        assert [isinstance(r, TimeoutError) for r in results] == [False, False, True]
-    finally:
-        await budget.close()
 
 
 @pytest.mark.asyncio

@@ -32,6 +32,7 @@ import { readLockIfPresent, SOUL_ALIAS_SYMLINK, verifyLockedPackage } from "./pa
 import { parseRepoRef } from "./remote.mjs";
 import { cloneRemotes, conventionCloneDir, discoverOrStandalone, err, resolveMemberClone, sameRepoKey } from "./member-clone.mjs";
 import { sameRepo } from "./repo-moves.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 export { canonicalCloneKey, conventionCloneDir, deploymentLock, discoverOrStandalone, memberCloneOf, resolveMemberClone, verifyMemberClone } from "./member-clone.mjs";
 
 
@@ -85,7 +86,7 @@ export function unreadMembersCause(discovery) {
   if (discovery?.standalone === true) return null;
   const unread = (discovery?.members || []).filter((m) => m.confirmed === false && m.reason === "cannot-read");
   if (!unread.length) return null;
-  return `E_REMOTE_UNREADABLE: ${unread.map((m) => m.detail).join("; ")}. A member that was not read can hold this home's soul, or another of its name, so the deployment's configuration for the home cannot be told. Any oats command that reads the workspace (oats status) brings it to this host's cache; if this host cannot read that repository at all, name the member the home's soul is in as the deployment's own source (standalone: <member repository> in oats-local.yaml), which reads no workspace host`;
+  return `E_REMOTE_UNREADABLE: ${unread.map((m) => m.detail).join("; ")}. A member that was not read can hold this home's soul, or another of its name, so the deployment's configuration for the home cannot be told. Any oats command that reads the workspace (${clientCommand()} status) brings it to this host's cache; if this host cannot read that repository at all, name the member the home's soul is in as the deployment's own source (standalone: <member repository> in oats-local.yaml), which reads no workspace host`;
 }
 /** The soul a home under the agent directory `agentDir` is of, among the workspace's souls
  *  (`entries`) → `{ entry }`, or `{ unavailable: "<why>" }`. Nothing outside the home says which

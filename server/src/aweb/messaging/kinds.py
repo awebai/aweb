@@ -16,6 +16,16 @@ class ContentMode(StrEnum):
     ENCRYPTED = "encrypted_v2"
 
 
+# Whether the mail conversation aliased `c` holds an end-to-end encrypted
+# mail: any stored mail of it that is not plaintext, however long it is. The
+# draft route and the conversation read both ask this, so they never disagree.
+CONVERSATION_HOLDS_ENCRYPTED_MAIL_SQL = (
+    "EXISTS (SELECT 1 FROM {{tables.messages}} em"
+    " WHERE em.conversation_id = c.conversation_id"
+    f" AND em.content_mode <> '{ContentMode.PLAINTEXT.value}')"
+)
+
+
 class MessagePriority(StrEnum):
     """Mail priority values retained by the public send contract."""
 

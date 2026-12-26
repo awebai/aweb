@@ -26,6 +26,8 @@ content. Where this matrix and one of those disagree, that authority wins.
   inbox, conversation lists, streams, MCP tools and dashboard APIs. Public team
   visibility never publishes mail, content or per-message participant metadata.
   A dashboard token's team membership does not make its human a participant.
+  One kind of thread is read by the active members of a team:
+  [the thread of an automation's run](mail-and-chat.md#the-thread-of-an-automations-run).
   Dashboard message/activity reads require a verified token even for public
   teams; only explicitly supported aggregates may cross that boundary.
 - Self-custodial clients own private keys and local plaintext presentation.
@@ -117,7 +119,9 @@ Cover these cases for mail and chat wherever the operation exists:
    200 rows, and a maximum of 500 per page. HTTP clients may opt into `order=desc`
    and continue with `next_cursor` / `has_more`; `(created_at, message_id)` gives
    a stable exclusive boundary. `after_cursor` supports oldest-first incremental
-   polling via `after`, retaining its boundary on empty polls. Cursors never
+   polling via `after`, retaining its boundary on empty polls. Each page says
+   `encrypted`: whether any mail of the whole conversation is end-to-end
+   encrypted, the test the draft route applies. Cursors never
    authorize participation. Released CLI `show` has no paging flag and preserves
    its oldest-first window; see [the paging contract](mail-and-chat.md#participant-mail-conversation-pagination).
 4. Inbox is newest-first. The CLI defaults to 50 while the server accepts at most
@@ -174,6 +178,7 @@ Cover these cases for mail and chat wherever the operation exists:
 | `/v1/usage` | Dashboard JWT required; existing aggregate counts only. |
 | `/v1/messages/inbox`, `/v1/messages/{id}` | Authenticated recipient inbox; exact reads match sender or recipient DID. Unrelated exact IDs return the same 404 as absent IDs. |
 | `/v1/conversations` | Mail sender/recipient or stored participant match; chat participant join precedes content/metadata aggregation. |
+| `/v1/conversations/{id}` | The caller's own participant row (mail, chat) or sender/recipient match (legacy) before any content; unknown, not a participant and missing grant scope answer the same 404. |
 | `/v1/chat/pending`, `/v1/chat/sessions` | Authenticated participant DID scopes session selection. |
 | `/v1/chat/sessions/{id}/messages`, `/stream` | Session participant authority checked before history or stream content. |
 | `/v1/events/stream` | Authenticated agent identity; mail snapshot by recipient DID and chat snapshot by participant. |

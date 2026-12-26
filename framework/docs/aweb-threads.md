@@ -175,8 +175,19 @@ one soul with `true`: its coordinator.
   `topLevelThreads` is `null` and `unread` names what was not read for a team
   that is not known, or `{"teams": null, "error": {"code", "message"}}` when
   the souls could not be read at all.
-- **Nothing enforces it.** The field only says the fact: an app uses it to
-  decide where a thread goes, and no client refuses a thread by it.
+- **What the client refuses.** A spawn in an organisation's directory also
+  records in the agent's home the souls of its team that say
+  `threads.topLevel: true` (`teamTopLevelThreads`, sorted, `[]` for none)
+  ([A spawn tied to a thread](desktop-cli-api.md#a-spawn-tied-to-a-thread));
+  only the spawn writes it. The aweb client reads both records from the
+  agent's own home, and refuses a new thread with the person that names no
+  parent (`aweb mail send --to <the person> --subject` or `aweb mail ask
+  --subject`, with no `--parent`) with `thread_needs_parent` for an agent
+  whose soul says `false` while its team has a soul that says `true`: that
+  agent asks its coordinator for the parent. It refuses nothing for an agent
+  whose soul says `true` or has no key, or whose team has no soul with
+  `true`, nor where either record is missing. The kernel enforces nothing by
+  it.
 - **The thread an agent works for.** `oats spawn --for-thread
   <conversation_id>` with `--thread-title <title>` (the agent opens its own
   thread under that one) or `--doing <what it does there>` (it opens none,
@@ -206,14 +217,23 @@ the first is dropped, but for the one second line that `state: ` and
 `agent: ` name below: a reader that knows only the first line still reads
 the line. It is never a message of the thread, never its last
 line, and it never marks the thread unread. The newest line of its key
-holds. It folds no thinking lines and ends no wait. A line break is LF; CRLF
+holds. It folds no thinking lines and ends no wait, but for `state: read`
+below. A line break is LF; CRLF
 counts as LF. An app that does not draw one shows it as a message, so an
 agent sends one only where its app draws it. The person's one-line
 `title: ` rename does not close an open question.
 
 **`state: `** After the verification and participant checks, read one
-word after the key, `working`, `waiting` or `idle`. Drop a line with a
-different state. The rest of the line, trimmed, is the note: plain text, cut at
+word after the key, `working`, `waiting`, `idle` or `read`. Drop a line with
+a different state. `read` is the stream bridge's receipt for one message of
+the person's, sent as a reply to it when the turn on that message ends with
+no answer; its typed field names that message (`answers`, [mail and chat,
+"Thread lines"](../../docs/mail-and-chat.md#thread-lines)), as a mail's
+reply-to is not signed. An app takes it only when that message is the person's, in the same
+thread. It ends the wait for that one message: an app shows
+no waiting line under it, and folds the turn's thinking lines into one row.
+It is no state of the thread: it is never the newest state, and a `waiting`
+before it still holds. Only the bridge sends it. The rest of the line, trimmed, is the note: plain text, cut at
 120 characters. For each thread an app shows "needs you" while a question is
 open (that needs no line, and it wins); else working, waiting with the note,
 or nothing. A thinking line and a live draft are signs of `working` too.

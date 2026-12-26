@@ -1,1 +1,0 @@
-- aweb mail sync: a stdin send may choose its mail's `message_id`; given again under it, it never makes a second mail, and its `sent` or `error` line carries the `result` (aweb-aegn.6; from the fork's c60000f2d4).

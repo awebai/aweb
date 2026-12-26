@@ -1,0 +1,1021 @@
+{
+  "description": "Which points of a thread are open, as the aweb app's pin reads them and as the client's check of `mail resolve` reads them. Each case is the mail of the thread's agent, in order: every mail is verified and from the agent to the person. A mail of kind `points` is a points update (its body starts with `points: `); every other mail is a message. `expect` is the thread's list: null when the thread has none; else its points in order, with `total` and `done`. A point's `name` is its text with each run of white space made one space; the app does not show it. See docs/mail-and-chat.md, \"Which list holds the thread's points\".",
+  "rules": {
+    "newest-mail": "The newest message of the agent with a list, or the newest points update with a list. The message holds only when it is newer than the update by at least one millisecond; else the update holds.",
+    "last-top-level": "In a body, the last `<items>` with `boxes` at the top level of the kit.",
+    "nested-ignored": "A list inside another tag is not read. A nested `<items>` inside the list does not end it, and its items are not points.",
+    "empty-falls-back": "A list with no `<item>` is no list: an earlier top-level list of the same body counts then, and else the mail before.",
+    "done-forms": "An item is open when it has no `done`, or when its value, trimmed at both ends, is `false` in any letter case; every other value is done.",
+    "more-than-40": "Every item counts, also past 40.",
+    "kit-part": "Only a message's kit part holds a list: the whole body when it starts with a tag, else from the first line outside a code fence that starts with a block tag.",
+    "long-form": "A long-form message (the app's long-form wire v1) holds no list.",
+    "whole-body": "The whole body is read: a list that starts past 20,000 characters counts."
+  },
+  "cases": [
+    {
+      "name": "a points update with a list",
+      "rule": "newest-mail",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        }
+      ],
+      "expect": {
+        "total": 3,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": false
+          },
+          {
+            "name": "Two",
+            "done": true
+          },
+          {
+            "name": "Three",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "a newer message with a list replaces the update",
+      "rule": "newest-mail",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        },
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "<p>Now:</p>\n<items boxes>\n  <item done>One</item>\n  <item>Four</item>\n</items>"
+        }
+      ],
+      "expect": {
+        "total": 2,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": true
+          },
+          {
+            "name": "Four",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "a newer update with a list replaces the message",
+      "rule": "newest-mail",
+      "mails": [
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "<items boxes><item>Old</item></items>"
+        },
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "points: done\n<items boxes><item done>One</item></items>"
+        }
+      ],
+      "expect": {
+        "total": 1,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "a message in the same millisecond as an update: the update holds",
+      "rule": "newest-mail",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000100Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        },
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:01.000900Z",
+          "body": "<items boxes><item>Same millisecond</item></items>"
+        }
+      ],
+      "expect": {
+        "total": 3,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": false
+          },
+          {
+            "name": "Two",
+            "done": true
+          },
+          {
+            "name": "Three",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "a newer note with no list leaves the list",
+      "rule": "newest-mail",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        },
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "points: The pin is on the link"
+        }
+      ],
+      "expect": {
+        "total": 3,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": false
+          },
+          {
+            "name": "Two",
+            "done": true
+          },
+          {
+            "name": "Three",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "a newer message with no list leaves the list",
+      "rule": "newest-mail",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        },
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "The fix is in review."
+        }
+      ],
+      "expect": {
+        "total": 3,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": false
+          },
+          {
+            "name": "Two",
+            "done": true
+          },
+          {
+            "name": "Three",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "a newer message whose list has no boxes leaves the list",
+      "rule": "newest-mail",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        },
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "<items><item>Plain</item></items>"
+        }
+      ],
+      "expect": {
+        "total": 3,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": false
+          },
+          {
+            "name": "Two",
+            "done": true
+          },
+          {
+            "name": "Three",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "a newer update whose lines hold no kit leaves the list",
+      "rule": "newest-mail",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        },
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "points: x\nSee <items boxes> later"
+        }
+      ],
+      "expect": {
+        "total": 3,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": false
+          },
+          {
+            "name": "Two",
+            "done": true
+          },
+          {
+            "name": "Three",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "no mail with a list",
+      "rule": "newest-mail",
+      "mails": [
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "Hello."
+        },
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "points: a note"
+        }
+      ],
+      "expect": null
+    },
+    {
+      "name": "two top-level lists in one body: the last holds",
+      "rule": "last-top-level",
+      "mails": [
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "<items boxes><item>First</item></items>\n<p>And now:</p>\n<items boxes><item done>Second</item></items>"
+        }
+      ],
+      "expect": {
+        "total": 1,
+        "done": 1,
+        "points": [
+          {
+            "name": "Second",
+            "done": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "a list nested in a card is not read",
+      "rule": "nested-ignored",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        },
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "<card title=\"Plan\"><items boxes><item>Nested</item></items></card>"
+        }
+      ],
+      "expect": {
+        "total": 3,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": false
+          },
+          {
+            "name": "Two",
+            "done": true
+          },
+          {
+            "name": "Three",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "a nested list after a top-level list: the top-level list holds",
+      "rule": "nested-ignored",
+      "mails": [
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "<items boxes><item>Top</item></items>\n<card><items boxes><item>Nested</item></items></card>"
+        }
+      ],
+      "expect": {
+        "total": 1,
+        "done": 0,
+        "points": [
+          {
+            "name": "Top",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "an items nested in the list does not end it, and its items are not points",
+      "rule": "nested-ignored",
+      "mails": [
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "<items boxes>\n<item>One</item>\n<items><item>Inner</item></items>\n<item done>Two</item>\n</items>"
+        }
+      ],
+      "expect": {
+        "total": 2,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": false
+          },
+          {
+            "name": "Two",
+            "done": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "a newer list with no item: the mail before holds",
+      "rule": "empty-falls-back",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        },
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "<items boxes></items>"
+        }
+      ],
+      "expect": {
+        "total": 3,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": false
+          },
+          {
+            "name": "Two",
+            "done": true
+          },
+          {
+            "name": "Three",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "a newer update with an empty list: the mail before holds",
+      "rule": "empty-falls-back",
+      "mails": [
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "<items boxes><item>Kept</item></items>"
+        },
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "points: x\n<items boxes>\n</items>"
+        }
+      ],
+      "expect": {
+        "total": 1,
+        "done": 0,
+        "points": [
+          {
+            "name": "Kept",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "a self-closing list is no list",
+      "rule": "empty-falls-back",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        },
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "<items boxes/>"
+        }
+      ],
+      "expect": {
+        "total": 3,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": false
+          },
+          {
+            "name": "Two",
+            "done": true
+          },
+          {
+            "name": "Three",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "an empty last list in a body: the earlier list of the same body holds",
+      "rule": "empty-falls-back",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        },
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "<items boxes><item>Earlier</item></items>\n<items boxes></items>"
+        }
+      ],
+      "expect": {
+        "total": 1,
+        "done": 0,
+        "points": [
+          {
+            "name": "Earlier",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "the forms of done",
+      "rule": "done-forms",
+      "mails": [
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "<items boxes>\n<item>No done</item>\n<item done>Bare</item>\n<item done=\"\">Empty</item>\n<item done=\"true\">True</item>\n<item done=\"no\">No</item>\n<item done=\"0\">Zero</item>\n<item DONE>Capital name</item>\n<item done=\"false\">false</item>\n<item done=\"False\">False</item>\n<item done=\"FALSE\">FALSE</item>\n<item done=\" false \">Spaces</item>\n<item done='false'>Single quotes</item>\n<item done=false>Unquoted</item>\n<item done=\"&#102;alse\">Reference</item>\n<item done=\"falsey\">Falsey</item>\n</items>"
+        }
+      ],
+      "expect": {
+        "total": 15,
+        "done": 7,
+        "points": [
+          {
+            "name": "No done",
+            "done": false
+          },
+          {
+            "name": "Bare",
+            "done": true
+          },
+          {
+            "name": "Empty",
+            "done": true
+          },
+          {
+            "name": "True",
+            "done": true
+          },
+          {
+            "name": "No",
+            "done": true
+          },
+          {
+            "name": "Zero",
+            "done": true
+          },
+          {
+            "name": "Capital name",
+            "done": true
+          },
+          {
+            "name": "false",
+            "done": false
+          },
+          {
+            "name": "False",
+            "done": false
+          },
+          {
+            "name": "FALSE",
+            "done": false
+          },
+          {
+            "name": "Spaces",
+            "done": false
+          },
+          {
+            "name": "Single quotes",
+            "done": false
+          },
+          {
+            "name": "Unquoted",
+            "done": false
+          },
+          {
+            "name": "Reference",
+            "done": false
+          },
+          {
+            "name": "Falsey",
+            "done": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "boxes of any value",
+      "rule": "done-forms",
+      "mails": [
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "<items boxes=\"no\"><item>One</item></items>"
+        }
+      ],
+      "expect": {
+        "total": 1,
+        "done": 0,
+        "points": [
+          {
+            "name": "One",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "45 items, every one counts",
+      "rule": "more-than-40",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Many\n<items boxes>\n  <item>Point 1</item>\n  <item>Point 2</item>\n  <item done tone=\"ok\">Point 3</item>\n  <item>Point 4</item>\n  <item>Point 5</item>\n  <item done tone=\"ok\">Point 6</item>\n  <item>Point 7</item>\n  <item>Point 8</item>\n  <item done tone=\"ok\">Point 9</item>\n  <item>Point 10</item>\n  <item>Point 11</item>\n  <item done tone=\"ok\">Point 12</item>\n  <item>Point 13</item>\n  <item>Point 14</item>\n  <item done tone=\"ok\">Point 15</item>\n  <item>Point 16</item>\n  <item>Point 17</item>\n  <item done tone=\"ok\">Point 18</item>\n  <item>Point 19</item>\n  <item>Point 20</item>\n  <item done tone=\"ok\">Point 21</item>\n  <item>Point 22</item>\n  <item>Point 23</item>\n  <item done tone=\"ok\">Point 24</item>\n  <item>Point 25</item>\n  <item>Point 26</item>\n  <item done tone=\"ok\">Point 27</item>\n  <item>Point 28</item>\n  <item>Point 29</item>\n  <item done tone=\"ok\">Point 30</item>\n  <item>Point 31</item>\n  <item>Point 32</item>\n  <item done tone=\"ok\">Point 33</item>\n  <item>Point 34</item>\n  <item>Point 35</item>\n  <item done tone=\"ok\">Point 36</item>\n  <item>Point 37</item>\n  <item>Point 38</item>\n  <item done tone=\"ok\">Point 39</item>\n  <item>Point 40</item>\n  <item>Point 41</item>\n  <item done tone=\"ok\">Point 42</item>\n  <item>Point 43</item>\n  <item>Point 44</item>\n  <item done tone=\"ok\">Point 45</item>\n</items>"
+        }
+      ],
+      "expect": {
+        "total": 45,
+        "done": 15,
+        "points": [
+          {
+            "name": "Point 1",
+            "done": false
+          },
+          {
+            "name": "Point 2",
+            "done": false
+          },
+          {
+            "name": "Point 3",
+            "done": true
+          },
+          {
+            "name": "Point 4",
+            "done": false
+          },
+          {
+            "name": "Point 5",
+            "done": false
+          },
+          {
+            "name": "Point 6",
+            "done": true
+          },
+          {
+            "name": "Point 7",
+            "done": false
+          },
+          {
+            "name": "Point 8",
+            "done": false
+          },
+          {
+            "name": "Point 9",
+            "done": true
+          },
+          {
+            "name": "Point 10",
+            "done": false
+          },
+          {
+            "name": "Point 11",
+            "done": false
+          },
+          {
+            "name": "Point 12",
+            "done": true
+          },
+          {
+            "name": "Point 13",
+            "done": false
+          },
+          {
+            "name": "Point 14",
+            "done": false
+          },
+          {
+            "name": "Point 15",
+            "done": true
+          },
+          {
+            "name": "Point 16",
+            "done": false
+          },
+          {
+            "name": "Point 17",
+            "done": false
+          },
+          {
+            "name": "Point 18",
+            "done": true
+          },
+          {
+            "name": "Point 19",
+            "done": false
+          },
+          {
+            "name": "Point 20",
+            "done": false
+          },
+          {
+            "name": "Point 21",
+            "done": true
+          },
+          {
+            "name": "Point 22",
+            "done": false
+          },
+          {
+            "name": "Point 23",
+            "done": false
+          },
+          {
+            "name": "Point 24",
+            "done": true
+          },
+          {
+            "name": "Point 25",
+            "done": false
+          },
+          {
+            "name": "Point 26",
+            "done": false
+          },
+          {
+            "name": "Point 27",
+            "done": true
+          },
+          {
+            "name": "Point 28",
+            "done": false
+          },
+          {
+            "name": "Point 29",
+            "done": false
+          },
+          {
+            "name": "Point 30",
+            "done": true
+          },
+          {
+            "name": "Point 31",
+            "done": false
+          },
+          {
+            "name": "Point 32",
+            "done": false
+          },
+          {
+            "name": "Point 33",
+            "done": true
+          },
+          {
+            "name": "Point 34",
+            "done": false
+          },
+          {
+            "name": "Point 35",
+            "done": false
+          },
+          {
+            "name": "Point 36",
+            "done": true
+          },
+          {
+            "name": "Point 37",
+            "done": false
+          },
+          {
+            "name": "Point 38",
+            "done": false
+          },
+          {
+            "name": "Point 39",
+            "done": true
+          },
+          {
+            "name": "Point 40",
+            "done": false
+          },
+          {
+            "name": "Point 41",
+            "done": false
+          },
+          {
+            "name": "Point 42",
+            "done": true
+          },
+          {
+            "name": "Point 43",
+            "done": false
+          },
+          {
+            "name": "Point 44",
+            "done": false
+          },
+          {
+            "name": "Point 45",
+            "done": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "a Markdown message that names the list in prose holds no list",
+      "rule": "kit-part",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        },
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "Send it as `<items boxes>` with one `<item>` each."
+        }
+      ],
+      "expect": {
+        "total": 3,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": false
+          },
+          {
+            "name": "Two",
+            "done": true
+          },
+          {
+            "name": "Three",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "a list in a fenced code block is no list",
+      "rule": "kit-part",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        },
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "Like this:\n\n```html\n<items boxes>\n<item>Example</item>\n</items>\n```"
+        }
+      ],
+      "expect": {
+        "total": 3,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": false
+          },
+          {
+            "name": "Two",
+            "done": true
+          },
+          {
+            "name": "Three",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "a list on its own line after words is read",
+      "rule": "kit-part",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        },
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "Two are open:\n\n<items boxes>\n<item>One</item>\n<item done>Two</item>\n</items>"
+        }
+      ],
+      "expect": {
+        "total": 2,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": false
+          },
+          {
+            "name": "Two",
+            "done": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "a list after a closed fence is read",
+      "rule": "kit-part",
+      "mails": [
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "Before:\n~~~\n<items boxes><item>In the fence</item></items>\n~~~\n<items boxes><item>After</item></items>"
+        }
+      ],
+      "expect": {
+        "total": 1,
+        "done": 0,
+        "points": [
+          {
+            "name": "After",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "a list behind four spaces is no list",
+      "rule": "kit-part",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        },
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "Code:\n\n    <items boxes><item>Indented</item></items>"
+        }
+      ],
+      "expect": {
+        "total": 3,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": false
+          },
+          {
+            "name": "Two",
+            "done": true
+          },
+          {
+            "name": "Three",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "a long-form message holds no list",
+      "rule": "long-form",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        },
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "The report, in short.\n\n--- aweb long-form v1: the HTML version of this message follows; open it in an aweb app ---\n{\"html_bytes\":68,\"title\":\"Report\",\"type\":\"aweb.long-form\",\"v\":1}\n<h3>Report</h3>\n<items boxes>\n<item>In the long form</item>\n</items>"
+        }
+      ],
+      "expect": {
+        "total": 3,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": false
+          },
+          {
+            "name": "Two",
+            "done": true
+          },
+          {
+            "name": "Three",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "a list that starts past 20,000 characters is read",
+      "rule": "whole-body",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        },
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "Notes:\nword word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word \n\n<items boxes>\n<item>Late</item>\n<item done>Later</item>\n</items>"
+        }
+      ],
+      "expect": {
+        "total": 2,
+        "done": 1,
+        "points": [
+          {
+            "name": "Late",
+            "done": false
+          },
+          {
+            "name": "Later",
+            "done": true
+          }
+        ]
+      }
+    }
+  ]
+}

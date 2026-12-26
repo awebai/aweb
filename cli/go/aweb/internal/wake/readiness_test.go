@@ -5,13 +5,18 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
 func readinessEvidence(t *testing.T) ReadinessInput {
 	t.Helper()
-	home := t.TempDir()
+	return readinessEvidenceAt(t, t.TempDir())
+}
+
+func readinessEvidenceAt(t *testing.T, home string) ReadinessInput {
+	t.Helper()
 	identityHome := filepath.Join(home, ".aw")
 	if err := os.Mkdir(identityHome, 0o700); err != nil {
 		t.Fatal(err)
@@ -27,6 +32,31 @@ func readinessEvidence(t *testing.T) ReadinessInput {
 		row.ReceiveIdentities = append(row.ReceiveIdentities, ReceiveIdentityStatus{IdentityHome: binding.IdentityHome, TeamID: binding.TeamID, Label: binding.Label, Controls: binding.Controls, DeliveryOwner: binding.DeliveryOwner, EventClasses: binding.EventClasses, StreamAdmitted: true, StreamPhase: string(StreamLive)})
 	}
 	return ReadinessInput{Home: registration.Home, Registration: &registration, Status: Status{UpdatedAt: now, DaemonRunning: true, DaemonVersion: "1.36.59", Instances: []InstanceStatus{row}}, MinimumDaemonVersion: "1.36.13", Now: now}
+}
+
+// The home in a register or resume hint is shown apart from the command, so
+// a path with spaces is copied as one argument and never split by a shell.
+func TestReadinessHintsShowTheHomeAsOneArgument(t *testing.T) {
+	for _, test := range []struct {
+		name, command string
+		change        func(*ReadinessInput)
+	}{
+		{"missing registration", "`aweb wake register --home HOME`", func(in *ReadinessInput) { in.Registration = nil }},
+		{"paused receiver", "`aweb wake resume --home HOME`", func(in *ReadinessInput) { in.Status.Instances[0].Paused = true }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), "seat with spaces")
+			if err := os.Mkdir(home, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			input := readinessEvidenceAt(t, home)
+			test.change(&input)
+			reason := EvaluateReadiness(input).Reason
+			if !strings.Contains(reason, test.command) || !strings.HasSuffix(reason, "given as one argument: "+input.Home) || strings.Contains(reason, "--home "+input.Home) {
+				t.Fatalf("reason %q: want %s, and the home %q apart from it", reason, test.command, input.Home)
+			}
+		})
+	}
 }
 
 func TestReadinessRequiresIndependentDaemonRegistrationStreamAndWorkerEvidence(t *testing.T) {

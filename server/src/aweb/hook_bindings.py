@@ -23,6 +23,7 @@ from uuid import UUID
 
 from aweb_naapp.hooks.owner_act import CORE_ACTS, hook_binding_subject
 from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from aweb_naapp.hooks.strictjson import Refused
 from awid.external_authority import TXTOutcomeResolver
 from awid.registry import RegistryClient
@@ -99,12 +100,16 @@ class HookBinding:
     activated_at: datetime | None
     active_from: datetime | None
     revoked_at: datetime | None
+    # SHA-256 of the signed owner act that activated or revoked the binding.
+    activation_act_sha256: str | None = None
+    revocation_act_sha256: str | None = None
 
 
 BINDING_COLUMNS = """
     binding_id, kind, team_id, installation_id, generation, app_id, origin, digest,
     catalog_id, catalog_version, hook, tool, method, path, scopes, reads, state,
-    ended_by, activated_at, active_from, revoked_at
+    ended_by, activated_at, active_from, revoked_at,
+    activation_act_sha256, revocation_act_sha256
 """
 
 
@@ -125,7 +130,9 @@ def _canonical_names(values: tuple[str, ...], field: str) -> list[str]:
     return sorted(values)
 
 
-def _validated(declaration: HookBindingDeclaration) -> HookBindingDeclaration:
+def validated_declaration(
+    declaration: HookBindingDeclaration,
+) -> HookBindingDeclaration:
     if declaration.kind not in (REGISTRATION, PRODUCTION):
         raise ValidationError("hook binding kind must be registration or production")
     target = (declaration.tool, declaration.method, declaration.path)
@@ -181,7 +188,7 @@ async def write_pending_bindings(
     digest = normalize_digest(digest)
     if (installation_id is None) != (generation is None):
         raise ValidationError("installation_id and generation are given together")
-    validated = [_validated(declaration) for declaration in declarations]
+    validated = [validated_declaration(declaration) for declaration in declarations]
 
     install = await tx.fetch_one(
         """
@@ -353,6 +360,9 @@ def core_owner_act_verifier(
             audience=audience,
             acts=CORE_ACTS,
             team_key_for=team_key_for,
+            # This server keeps no restore ledger.
+            reductions=NO_RESTORE_LEDGER,
+            nonces=None,
         )
     except Refused as refused:
         raise _service_error(refused) from refused
@@ -373,18 +383,34 @@ def _service_error(refused: Refused) -> ServiceError:
     return ForbiddenError(detail)
 
 
-def _require_live(binding: HookBinding, *, act: str) -> None:
+def liveness_refusal(binding: HookBinding, *, act: str) -> tuple[str, str] | None:
+    """Why ``binding`` cannot take ``act``, as the client's code for the refusal
+    and its words, or None when it can. A pending binding takes either act, an
+    active one only a revocation, and its install must have its identity."""
     if binding.state == "superseded":
-        raise ConflictError("the binding was superseded by a newer install generation")
+        return (
+            "binding_not_live",
+            "the binding was superseded by a newer install generation",
+        )
     if binding.state == "revoked":
-        raise ConflictError("the binding has already ended")
+        return "binding_not_live", "the binding has already ended"
     if act == ACTIVATE and binding.state != "pending":
-        raise ConflictError("the binding is not pending")
+        return "binding_not_live", "the binding is not pending"
     if binding.installation_id is None or binding.generation is None:
-        raise ConflictError("the binding's install has no installation identity yet")
+        return (
+            "installation_identity_required",
+            "the binding's install has no installation identity yet",
+        )
+    return None
 
 
-def _subject(binding: HookBinding) -> dict[str, Any]:
+def _require_live(binding: HookBinding, *, act: str) -> None:
+    refusal = liveness_refusal(binding, act=act)
+    if refusal is not None:
+        raise ConflictError(refusal[1])
+
+
+def binding_subject(binding: HookBinding) -> dict[str, Any]:
     registration = binding.kind == REGISTRATION
     return hook_binding_subject(
         binding_id=str(binding.binding_id),
@@ -405,7 +431,7 @@ def _subject(binding: HookBinding) -> dict[str, Any]:
     )
 
 
-async def _binding(
+async def team_binding(
     db, *, team_id: str, binding_id: UUID | str, lock: bool
 ) -> HookBinding:
     try:
@@ -421,6 +447,22 @@ async def _binding(
     if row is None:
         raise NotFoundError()
     return binding_from_row(row)
+
+
+async def binding_team(db, binding_id: UUID | str) -> str:
+    """The team that owns a binding, read from its row: the scope an owner act
+    delivered in process applies to. An unknown binding is not found."""
+    try:
+        binding_uuid = UUID(str(binding_id))
+    except ValueError as exc:
+        raise NotFoundError() from exc
+    team_id = await db.fetch_value(
+        "SELECT team_id FROM {{tables.app_hook_bindings}} WHERE binding_id = $1",
+        binding_uuid,
+    )
+    if team_id is None:
+        raise NotFoundError()
+    return team_id
 
 
 async def _require_production_keys(tx, binding: HookBinding) -> None:
@@ -472,7 +514,8 @@ async def _apply_owner_act(
     team_id = validate_team_id(team_id)
     # Refusals that need no signature come first; the transaction checks them again.
     _require_live(
-        await _binding(db, team_id=team_id, binding_id=binding_id, lock=False), act=act
+        await team_binding(db, team_id=team_id, binding_id=binding_id, lock=False),
+        act=act,
     )
     try:
         prepared = await verifier.prepare(signing, signature, team_id=team_id)
@@ -484,19 +527,25 @@ async def _apply_owner_act(
         )
     act_sha256 = hashlib.sha256(signing).hexdigest()
     async with db.transaction() as tx:
-        binding = await _binding(tx, team_id=team_id, binding_id=binding_id, lock=False)
+        binding = await team_binding(
+            tx, team_id=team_id, binding_id=binding_id, lock=False
+        )
         # Lock the install row before the binding, in the order installs write them.
         await tx.fetch_one(
             "SELECT 1 FROM {{tables.team_app_installs}} WHERE team_id = $1 AND app_id = $2 FOR UPDATE",
             team_id,
             binding.app_id,
         )
-        binding = await _binding(tx, team_id=team_id, binding_id=binding_id, lock=True)
+        binding = await team_binding(
+            tx, team_id=team_id, binding_id=binding_id, lock=True
+        )
         _require_live(binding, act=act)
         if act == ACTIVATE and binding.kind == PRODUCTION:
             await _require_production_keys(tx, binding)
         try:
-            await verifier.consume_in(tx, prepared, expected_subject=_subject(binding))
+            await verifier.consume_in(
+                tx, prepared, expected_subject=binding_subject(binding)
+            )
         except Refused as refused:
             raise _service_error(refused) from refused
         if act == ACTIVATE:

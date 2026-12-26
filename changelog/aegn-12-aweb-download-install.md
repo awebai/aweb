@@ -1,1 +1,0 @@
-- `aweb` installs from a public download on macOS (Apple silicon) and Linux (x86-64), as the install page says: its installer downloads the release for your machine from the `aweb-v` GitHub Release, checks every file against the release's `checksums.txt`, and installs nothing when the checksums are missing or a file does not match; `AWEB_VERSION` picks a release.

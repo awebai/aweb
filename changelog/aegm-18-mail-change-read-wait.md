@@ -1,1 +1,0 @@
-- The passive mail-change stream no longer refuses a person's hint with `verification_unavailable` when another person on the same team asked for a fresh status read at the same moment: a read may now wait one and a half seconds for the team's one-read-per-second pace (aweb-aegm.18).

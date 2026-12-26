@@ -4,7 +4,7 @@ Status: **current contract**, implemented in AWID, `aw` and channel-core.
 [`vectors/id-certificates-v1.json`](vectors/id-certificates-v1.json) freezes the
 bytes and decisions below. This is the source of truth for the identity tree;
 it supersedes the earlier email-based member attribution proposal, not existing team
-certificates, `member_person`, `member_custody`, owner acts or membership auth.
+certificates, owner acts or membership auth.
 The identity-path change was approved on 2026-10-26: a namespace admits human
 and agent identities, humans can issue humans, and local agents need no registry
 registration.
@@ -90,9 +90,10 @@ and a missing controlling terminal refuse this path.
 Ordinary human mail carries its ID chain and no saved enrollment or creation
 evidence. `aw id proof` exports that evidence separately.
 
-This initial path supports plaintext mail, not human encryption-key custody.
-Encrypted sends or replies refuse when that custody is unavailable; there is
-no silent plaintext fallback. Chat, arbitrary `id sign`
+A person holds an encryption key in either custody, and mail with a person
+can be encrypted ([Mail with a person](e2e-messaging-contract.md#mail-with-a-person)).
+A person's own client keeps that key beside the signing key, under the same
+unlock, and it follows the signing key to a second machine. Chat, arbitrary `id sign`
 and executable plugins do not accept this participation selector. Existing
 human issuance commands keep their separate, explicit authority checks. No
 unlocked session, background signer or delegated credential is created.
@@ -411,8 +412,9 @@ contract but writes NO epoch; ID-tree authority is unavailable. The reserved
 `local` namespace has no DNS or parent authority, so this path refuses it with
 403 `local_rotation_requires_previous_key`: a new key alone never replaces its
 controller.
-Existing legacy envelopes and other namespace contracts remain accepted.
-No existing request is silently reinterpreted as old-key proof.
+Every request here is in the covering form
+([AWID controller requests](awid-controller-requests.md)); the older form is
+refused. No existing request is silently reinterpreted as old-key proof.
 
 Delegation provenance is stored only after the existing parent proof verifies.
 Existing rows without it require explicit parent-signed registration to reaffirm
@@ -669,6 +671,30 @@ revoking their team membership ends that team's authority, not every identity
 use or descendant in other teams. To end that subtree's portable authority,
 revoke its nearest registered ancestor or explicitly register/enroll it. Do not
 claim that a local member revocation is a global ID revocation.
+
+The other direction holds at the ID's own registry. A team certificate that
+names no did:aw still names a key, and revoking an ID is how a lost or stolen
+key is ended. So a revocation also ends the standing of every live key-only
+team certificate at that registry whose key is, or was, the key of an ID the
+revocation affects: any key in that ID's did:aw log. The same walk and the same
+cutoff decide which IDs are affected, and the certificates end in the same
+transaction as the IDs' own (aweb-adyx.51). A key-only certificate of a key no
+affected ID ever held keeps its standing.
+
+An ended certificate is not revoked, so its status still reads active and a
+team-key rotation may name it among the members it keeps. Its replacement
+under the new key carries the ending: the registry signs no standing for it,
+whether it names a did:aw or only a key. A rotation never brings back a
+standing a revocation ended.
+
+A revocation ends the standing that exists. The registry does not refuse a team
+certificate registered afterwards for a revoked did:aw or for a key in its log:
+admitting the member again is the team controller's own act, and it shows as a
+new handle, live, that the feed does not list. So for a member with a did:aw, a
+verifier MUST check the member ID's status (its chain at its registry, or that
+registry's feed) and MUST NOT rely on the team certificate's own status or
+standing. That check is what refuses the readmitted certificate. The aweb
+server, the hosted service and the naapp SDK make it.
 
 Org/team membership removal is a separate act: it ends that org's owner/role
 authority immediately under the host's transaction and never revokes a human
@@ -1022,7 +1048,7 @@ Servers derive verified human/agent kind from this result, never self-declared
 agent_type. Without proof that field may be shown only as unverified legacy
 information; human_name stays display-only. Routing changes must preserve the
 released legacy-human journeys without treating their labels as chain-backed
-authority. This does not convert existing member_person booleans into IDs.
+authority.
 
 ## 6. Invitations, adoption and migration
 
@@ -1096,6 +1122,128 @@ Bob verifies the exact invited address through an email verifier the issuer trus
 
 There is no second approval by Alice on the verified-email path. Keep the independent fingerprint comparison where issuer policy requires it, and for the existing manual invitation whose recipient field is only a note. Policy is chosen by the issuer and bound to the invitation; the recipient cannot weaken it. An unavailable verifier leaves the request pending or refused with an actionable result. Reuse the original on retry and preserve existing expiry, conflicting-key and replay protections. Issuer signing custody and Bob’s private-key custody remain distinct. The customer's authorised signer signs for a customer domain even when aweb hosts the infrastructure.
 
+#### An issuer that signs after it answers
+
+An issuer may sign in a worker, after its route has answered. While the
+worker has not signed, the request submission
+(`POST /v1/issuance-invitations/{id}/request`) and the address step
+(`POST /v1/issuance-invitations/{id}/address`) answer 503 with
+`{"error": {"code": "issuer_pending"}}` and `Retry-After` in whole seconds.
+Sending the same request again is safe: it writes nothing twice, and it
+answers the issuance, or the address, once the worker has signed.
+
+A client waits the time the issuer gave and asks again, for about a minute
+from the first such answer. It sends the same request each time, signed
+once, and tells the person once that it is waiting. An issuer still signing
+after that leaves the request pending, and the next run resumes it. An
+issuer that cannot sign answers 503 `issuer_unavailable` with no
+`Retry-After`. A client does not wait on that, or on any answer other than
+`issuer_pending` with `Retry-After`: nothing says that waiting would change
+it.
+
+### A person's address at issuance
+
+A person an organisation issues gets one address in that organisation's
+namespace, `<domain>/<name>`, as part of issuance. The address is the
+namespace controller's act (see [Addresses](awid-sot.md#addresses)); the ID
+certificate's parent does not grant or own it.
+
+- **The name.** The invitation fixes the name the inviter proposes. The
+  recipient may send another: an optional `name` on the request submission and
+  on the address step below, accepted until the address is registered. After
+  that it changes only by the controller registering a new address. Every name an
+  organisation issues, for a person or an agent, matches
+  `[a-z0-9][a-z0-9_-]{0,63}`: lower case, so two names never differ only by
+  case, and within the alias grammar that apps write into hook events. An
+  issuer refuses any other name at the name check. People and permanent agents share
+  one set of names per organisation: a name held by either refuses the other.
+  The same name is the `alias` of every team certificate the organisation
+  signs for that person, so apps and audit records that show a member by alias
+  show the one name.
+- **The domain.** The organisation's own: the one its organisation record is
+  published under. An organisation has no second domain for its people, so a
+  person's ID, its address and the organisation's agents' names are all under
+  the one namespace, and its controller signs the certificate and the address.
+  Where that controller's key is on a server, so that an invited person can be
+  issued while nobody is at a keyboard, it is the same key, held by the hosted
+  service or by the organisation's [key holder](human-approval-architecture.md#the-key-holder).
+  An organisation that keeps the key on its founder's computer issues by hand,
+  by the root's own exchange below.
+- **Custody.** The address records who holds the person's key
+  (`identity_custody`, [Addresses](awid-sot.md#addresses)). Mail signed with a
+  key a service holds is shown as custodial from that record, so a person
+  whose key is held has an address before any message is signed for them.
+- **The order.** ID, then address, then admission.
+  1. The issuer checks that the name is free, with the controller's read of
+     the name's holders, when the invitation is made and again before it signs
+     the certificate. A name that is held refuses the invitation or the
+     signing; nothing has been registered.
+  2. The issuer signs the certificate and the subject's client registers the
+     ID with the subject's own key, as above. Where a service holds the
+     subject's key, the service registers it.
+  3. The subject then sends the issuer a request, signed with the identity
+     key, naming the invitation. The issuer checks that the caller is the ID
+     and key the invitation is bound to, signs `address_register`, writes it
+     and reads it back.
+  4. Only then is any team admission signed. A team certificate for a person
+     the organisation holds an address for carries that address as
+     `member_address`.
+
+  If the name was taken between step 1 and step 3, the registry refuses the
+  write. The person then has an ID with no address and no membership until
+  they send a free name and step 3 succeeds. No admission is ever signed
+  without the address read back.
+- **Admission on the inviter's instruction.** An inviter whose computer holds a
+  team's key may say, when making the invitation, that the person it issues is
+  to be admitted to that team. The invitation itself still conveys no
+  membership, and the issuer is told nothing: the instruction stays on the
+  inviter's computer, and the inviter may withdraw it there. The code the
+  recipient is given then names the team, so that their client knows where to
+  look; that admits nobody. Once the invitation is issued and the address
+  registered, that computer admits that one ID, by the checks of an invitation
+  to a team. It first reads again that the inviter is current and may still
+  issue people, and that the organisation's record gives the team no operation
+  and does not make it the admin team. It keeps which ID it is before it signs,
+  and admits that ID or nobody, once, and not after the invitation expires. It
+  uses the inviter's own key, with nobody there, for one thing: to read their
+  invitation from the issuer. Where that key needs its person, the instruction
+  is refused when the invitation is made. A team with powers takes the separate
+  invitation.
+- **A person the organisation did not issue.** When an organisation first
+  admits a person whose ID another issuer signed, and that ID is registered at
+  the organisation's registry, its controller registers an address for it in
+  the organisation's namespace before the admission, by steps 3 and 4. The ID,
+  its key and its parent do not change. One ID may hold addresses in several
+  namespaces. A person whose ID is registered at another registry cannot be
+  given an address here (the registry refuses an ID it does not hold) and is
+  admitted without one.
+- **Leaving.** When a person's last membership in the organisation ends, the
+  controller deletes that address. The ID is not revoked by leaving;
+  revocation is the separate act in
+  [Revocation authority and cascade](#revocation-authority-and-cascade).
+- **Who may invite.** Issuing a person is the organisation operation
+  `people.issue`. The team that holds it is named in the organisation record's
+  `operations`; absent there, it belongs to the admin team
+  ([organisation record](awid-sot.md#public-organisation-record)). The inviter
+  presents their certificate of that team with the invitation, and again with
+  an approval. The issuer verifies it against the team's key and revocations
+  at the registry, and rereads the stored certificate's status when it signs,
+  since on the verified-email path the inviter is absent then. A namespace
+  with no published organisation record has no holding team, and the
+  invitation is refused.
+- **Who vouched.** The issuer records, privately, which person authorised each
+  issuance. In this version a person's parent is the namespace root. A later
+  version may issue a person under a person, or move a person, by the
+  registered re-parent in
+  [Atomic registration and re-parenting](#atomic-registration-and-re-parenting).
+  So no verifier, issuer or reader may assume that a person's chain is exactly
+  root then person: read the parent and the chain's length from the
+  certificates, and read revocation authority from the registry's rule.
+
+A team certificate for a person without an address is still accepted. An
+issuer of this version produces one only for a person whose ID is registered
+at another registry.
+
 For human ID issuance, fix its intended recipient, domain, parent and kind
 privately at issue, separately from team membership; after the child key exists
 the authorised issuer signs the exact certificate. No portable signed
@@ -1106,6 +1254,19 @@ signing additionally requires
 the accepting authenticated account's VERIFIED email to equal the fixed
 recipient. Token possession alone may complete ordinary membership, but leaves
 id_registration=pending and emits NO parent signature or registration request.
+A host-managed invitation to a team, sent to a mailbox address, may also be the
+invitation for the ID of a recipient who has none, instead of a separate one.
+The inviter is told so before they confirm it, and their signed request says
+that they were, with `issue_id: true`
+([the mint](design/aweb-cli.md#inviting-an-address-that-may-get-an-id)); no
+other invitation to a team gives an ID. The parent is then the
+namespace root of the team's domain and the kind is human. When it signs, the
+host checks that the inviter's own signed request named that address, that the
+inviter holds `people.issue` at that moment, that the accepting account has no
+ID, and that the invitation is still open and has issued no other ID. An
+inviter who may admit members but not issue people gives no ID this way. The
+ID and the membership stay separate: ending the membership does not revoke the
+ID.
 Do not switch recipient/parent or mint a new key on retry. Record the invitation's
 mode privately at issue: `host_managed` or `self_custodial`. An acceptor cannot
 switch modes. A manual self-custodial invitation uses the independent fingerprint comparison below. For own-domain issuance the issuer may instead authorise verified-email completion when the invitation is created, subject to the rules below. Immediate init/spawn signs directly.
@@ -1574,6 +1735,9 @@ null. The command uses the target's current head for `expected_head`, including
 on repeats, and preserves §3's idempotence and root-only earlier-cutoff rules.
 A human signature retains the existing keychain and terminal-passphrase rules.
 This revokes ID-tree authority, not team membership, addresses or DID key history.
+A revoked ID's team certificates stay until their team revokes them, but they no
+longer hold its address: the namespace controller may delete it, and give it to a
+successor, without the team's key.
 
 Adoption is explicit and prospective. Retain existing global ID, key, address,
 mailbox and ordinary member certificates when their bindings do not change.
@@ -1600,8 +1764,8 @@ Released clients, team certificate bytes, membership/revocation, messages,
 custody and scoped grants continue. Old verifiers cannot enforce ID cascades
 and are not advertised as doing so. New human-required policies refuse unknown;
 ordinary legacy callers remain accepted until a separately measured removal.
-Keep existing member_person/member_custody and dashboard compatibility actors
-until their owning contracts are deliberately replaced. B3 passkey holders,
+Keep existing dashboard compatibility actors until their owning contracts are
+deliberately replaced. B3 passkey holders,
 secrets approvers and logs readers need no human ID/member DID; contacts
 outside the domain keep working. BYOT `aweb.owner-act/1` remains controller-key
 signed; no team-owner binding or human-signed owner act is added here.

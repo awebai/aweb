@@ -2,16 +2,15 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
-import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 
+from request_signing import identity_auth
 import pytest
 
 from awid.external_authority import OriginContext
 from awid.external_registry import StrictExternalRegistry
 from awid.federation_errors import FederationAuthorityError
-from awid.signing import canonical_json_bytes, sign_message
 from aweb.federation.lookup_policy import SENDER_LOOKUP
 from aweb.federation.activation import (
     FederationAuthorityActivation,
@@ -20,7 +19,6 @@ from aweb.federation.activation import (
 from aweb.federation.authority import FederationAuthorityCore
 from aweb.federation.authority_state import AuthorityRepository
 from aweb.federation.authority_work import AuthorityWorkRepository, AuthorityWorkResult
-from aweb.identity_auth_deps import IDENTITY_DID_AW_HEADER
 from identity_binding_support import register_global_identity
 from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import privacy_app as privacy_app
@@ -55,30 +53,12 @@ class _ContactRegistry(_TLSRegistry):
         await writer.wait_closed()
 
 
-def _signed_identity_headers(agent_sk, agent_did_key, did_aw: str, body_bytes=b""):
-    timestamp = datetime.now(timezone.utc).isoformat()
-    payload = canonical_json_bytes(
-        {
-            "body_sha256": hashlib.sha256(body_bytes).hexdigest(),
-            "did_aw": did_aw,
-            "timestamp": timestamp,
-        }
-    )
-    sig = sign_message(agent_sk, payload)
-    return {
-        "Authorization": f"DIDKey {agent_did_key} {sig}",
-        IDENTITY_DID_AW_HEADER: did_aw,
-        "X-AWEB-Timestamp": timestamp,
-    }
-
-
 @asynccontextmanager
 async def _contact_authority(env, monkeypatch):
     """Resolve through the actual disposable AWID service and shared database."""
     async with registry_listener(env) as (registry, origin):
         monkeypatch.setenv("APP_ENV", "development")
         monkeypatch.setenv("AWEB_FEDERATION_TEST", "1")
-        monkeypatch.setenv("AWEB_FEDERATION_TEST_DEFAULT_REGISTRY", "1")
         monkeypatch.setenv("AWID_REGISTRY_URL", origin)
         authority = build_federation_authority_activation(
             env.infra, public_origin=str(env.client.base_url).rstrip("/")
@@ -138,13 +118,13 @@ async def test_contact_add_unregistered_cross_namespace_target(privacy_app, miss
         body = json.dumps(
             {"contact_address": target, "label": "ho6-secrets-root"}
         ).encode()
-        headers = {
-            **_signed_identity_headers(owner.sk, owner.did, owner_stable, body),
-            "Content-Type": "application/json",
-        }
+        auth = identity_auth(owner.sk, owner.did, owner_stable)
         try:
             response = await env.client.post(
-                "/v1/contacts", content=body, headers=headers
+                "/v1/contacts",
+                content=body,
+                auth=auth,
+                headers={"Content-Type": "application/json"},
             )
         finally:
             await resolver.aclose()
@@ -186,13 +166,13 @@ async def test_contacts_routes_accept_equivalent_identity_owner_did(privacy_app)
         VALUES ($1, 'acme.com/alice', 'Alice') RETURNING contact_id""",
         bob.did,
     )
-    headers = _signed_identity_headers(bob.sk, bob.did, stable)
-    listed = await env.client.get("/v1/contacts", headers=headers)
+    auth = identity_auth(bob.sk, bob.did, stable)
+    listed = await env.client.get("/v1/contacts", auth=auth)
     assert listed.status_code == 200, listed.text
     assert [c["contact_address"] for c in listed.json()["contacts"]] == [
         "acme.com/alice"
     ]
-    deleted = await env.client.delete(f"/v1/contacts/{contact_id}", headers=headers)
+    deleted = await env.client.delete(f"/v1/contacts/{contact_id}", auth=auth)
     assert deleted.status_code == 200, deleted.text
     assert (
         await env.db.fetch_val(
@@ -215,12 +195,14 @@ async def test_contacts_route_normalizes_hosted_handle_address(
         "jane.aweb.ai", bytes(controller), "https://aweb.jane.example"
     )
     body = json.dumps({"contact_address": "@jane/c3po", "label": "C-3PO"}).encode()
-    headers = {
-        **_signed_identity_headers(alice.sk, alice.did, stable, body),
-        "Content-Type": "application/json",
-    }
+    auth = identity_auth(alice.sk, alice.did, stable)
     async with _contact_authority(env, monkeypatch):
-        response = await env.client.post("/v1/contacts", content=body, headers=headers)
+        response = await env.client.post(
+            "/v1/contacts",
+            content=body,
+            auth=auth,
+            headers={"Content-Type": "application/json"},
+        )
     assert response.status_code == 200, response.text
     assert response.json()["contact_address"] == "jane.aweb.ai/c3po"
     assert response.json()["contact_did_aw"] == target_stable

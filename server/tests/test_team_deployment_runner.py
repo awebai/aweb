@@ -111,7 +111,7 @@ def test_connect_hands_the_journey_the_origins_and_how_to_reach_and_remove_the_d
         "project": "teamrun",
         "envFile": str(tmp_path / "run" / ".env"),
         "team": "devteam:example.com",
-        "registry": "https://api.awid.ai",
+        "registry": "https://api.awdid.org",
         "origins": {
             "aweb": "https://aweb.example.com",
             "secrets": {

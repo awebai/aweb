@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -21,6 +22,23 @@ const hostedAcceptRecordLimit = 1024 * 1024
 // The new private writer emits every member, including empty result fields.
 // Check these exact names before encoding/json's folded struct-field matching.
 const hostedAcceptRecordMembers = "version binding_id attempt_key intent_sha256 team_id team_did_key registry_url api_base member_did_key alias creator_id subject_issuer_domain invitation_file invite_id admission_id certificate_id certificate certificate_sha256 state request request_sha256 token_sha256 preparation_request_sha256 preparation_response_sha256"
+
+// hostedAcceptRequestMembers are the members of the request kept in the
+// record, and hostedAcceptStatementMembers what a machine seat's request
+// carries besides: its machine's statement and that statement's signature
+// (agentinvitation.BuildMachineSeatAccept).
+//
+// The record and the request in it stay as they are. The clients already
+// installed refuse a member they do not know, and an agent keeps the client
+// it started with, so an older one works on the seats this one made. What
+// they do not know is kept in files of its own beside the record, under names
+// they skip there: the request as it was sent, when it carried a statement
+// (hostedAcceptStatedFile), and the code of a refusal with only a code
+// (hostedAcceptRefusalFile).
+const (
+	hostedAcceptRequestMembers   = "token subject_id subject_did_key subject_id_chain identity_scope alias"
+	hostedAcceptStatementMembers = "machine_statement machine_signature"
+)
 
 // A hosted record is H's original request and observed result, never a team
 // signing authority. Controller records in admissions/*.json keep their owner.
@@ -51,10 +69,24 @@ type hostedAcceptMeta struct {
 	Certificate       string `json:"certificate"`
 	CertificateSHA256 string `json:"certificate_sha256"`
 	State             string `json:"state"`
+	// RefusalCode is the service's code, when a refusal with only a code
+	// answered the first send of this request: State is then refused, with
+	// no admission the service named. On disk the record stays prepared, as
+	// it was when the request was sent, and the code is beside it.
+	RefusalCode string `json:"-"`
 }
 
+// hostedAcceptRefusalCode is the shape of a refusal's code as this machine
+// keeps it, beside the accept's record and beside a handed act: the codes of a
+// service's closed admission answers, which hold no digit. It is narrower
+// than serviceCodePattern.
+var hostedAcceptRefusalCode = regexp.MustCompile(`^[a-z][a-z_]{0,63}$`)
+
 type hostedAcceptPrivate struct {
-	Request                   []byte `json:"request"`
+	Request []byte `json:"request"`
+	// Stated is the request as it is sent, when it carries its machine's
+	// statement: Request with the statement's members.
+	Stated                    []byte `json:"-"`
 	RequestSHA256             string `json:"request_sha256"`
 	TokenSHA256               string `json:"token_sha256"`
 	PreparationRequestSHA256  string `json:"preparation_request_sha256"`
@@ -66,23 +98,56 @@ type hostedAcceptDisk struct {
 	hostedAcceptPrivate
 }
 
+// body is the request as it is sent, and sent again.
+func (p hostedAcceptPrivate) body() []byte {
+	if p.Stated != nil {
+		return p.Stated
+	}
+	return p.Request
+}
+
+// withoutStatement is a stated request's own request: the same members and
+// values, without the statement's.
+func withoutStatement(stated []byte) ([]byte, error) {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(stated, &members); err != nil {
+		return nil, err
+	}
+	for _, member := range strings.Fields(hostedAcceptStatementMembers) {
+		delete(members, member)
+	}
+	return json.Marshal(members)
+}
+
 func hostedAcceptDigest(raw []byte) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
 
 func newHostedAcceptRecord(meta hostedAcceptMeta, private hostedAcceptPrivate) *hostedAcceptRecord {
-	request := bytes.Clone(private.Request)
-	private.Request = nil
+	request, stated := bytes.Clone(private.Request), bytes.Clone(private.Stated)
+	private.Request, private.Stated = nil, nil
 	return &hostedAcceptRecord{meta: meta, private: func() hostedAcceptPrivate {
 		copy := private
-		copy.Request = bytes.Clone(request)
+		copy.Request, copy.Stated = bytes.Clone(request), bytes.Clone(stated)
 		return copy
 	}}
 }
 
 func hostedAcceptFile(root, bindingID string) awconfig.RecoveryFile {
-	return awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: root}, Name: filepath.Join(standinghome.AdmissionsDir, "hosted", bindingID+".json")}
+	return hostedAcceptFileNamed(root, bindingID+".json")
+}
+
+func hostedAcceptStatedFile(root, bindingID string) awconfig.RecoveryFile {
+	return hostedAcceptFileNamed(root, bindingID+".request")
+}
+
+func hostedAcceptRefusalFile(root, bindingID string) awconfig.RecoveryFile {
+	return hostedAcceptFileNamed(root, bindingID+".refused")
+}
+
+func hostedAcceptFileNamed(root, name string) awconfig.RecoveryFile {
+	return awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: root}, Name: filepath.Join(standinghome.AdmissionsDir, "hosted", name)}
 }
 
 func (r *hostedAcceptRecord) check(bindingID string) error {
@@ -103,8 +168,11 @@ func (r *hostedAcceptRecord) check(bindingID string) error {
 	if !seatBindingUUIDPattern.MatchString(m.InviteID) || (m.AdmissionID != "" && !seatBindingUUIDPattern.MatchString(m.AdmissionID)) || (m.CertificateID != "" && !seatBindingUUIDPattern.MatchString(m.CertificateID)) || (m.CertificateID != "" && m.AdmissionID == "") {
 		return errors.New("original result coordinates")
 	}
-	if m.State == "refused" && m.AdmissionID == "" {
+	if m.State == "refused" && m.AdmissionID == "" && m.RefusalCode == "" {
 		return errors.New("refused original slot")
+	}
+	if m.RefusalCode != "" && (m.State != "refused" || m.AdmissionID != "" || !hostedAcceptRefusalCode.MatchString(m.RefusalCode)) {
+		return errors.New("refused original request")
 	}
 	if (m.Certificate == "") != (m.CertificateSHA256 == "") || (m.Certificate != "" && (m.AdmissionID == "" || m.CertificateID == "")) {
 		return errors.New("original result artifact")
@@ -129,8 +197,13 @@ func (r *hostedAcceptRecord) check(bindingID string) error {
 	if err != nil {
 		return errors.New("original request shape")
 	}
-	if err := closedMembers(body, "retained hosted request", "token", "subject_id", "subject_did_key", "subject_id_chain", "identity_scope", "alias"); err != nil {
+	if err := closedMembers(body, "retained hosted request", strings.Fields(hostedAcceptRequestMembers)...); err != nil {
 		return errors.New("original request shape")
+	}
+	if p.Stated != nil {
+		if err := checkHostedAcceptStated(p); err != nil {
+			return err
+		}
 	}
 	if body["subject_id"] != m.MemberDIDKey || body["subject_did_key"] != m.MemberDIDKey || body["identity_scope"] != awid.IdentityModeLocal || body["alias"] != m.Alias {
 		return errors.New("original subject")
@@ -158,6 +231,26 @@ func (r *hostedAcceptRecord) check(bindingID string) error {
 		if err != nil || cert.Team != m.TeamID || cert.TeamDIDKey != m.TeamDIDKey || cert.MemberDIDKey != m.MemberDIDKey || cert.CertificateID != m.CertificateID || cert.Alias != m.Alias || cert.IdentityScope != awid.IdentityModeLocal || cert.MemberDIDAW != "" || cert.MemberAddress != "" {
 			return errors.New("original certificate")
 		}
+	}
+	return nil
+}
+
+// checkHostedAcceptStated holds when p's stated request is its request with a
+// machine's statement, and nothing else.
+func checkHostedAcceptStated(p hostedAcceptPrivate) error {
+	stated, err := parseSeatBindingObject(p.Stated, "retained stated request")
+	if err != nil {
+		return errors.New("original stated request shape")
+	}
+	if err := closedMembers(stated, "retained stated request", strings.Fields(hostedAcceptRequestMembers+" "+hostedAcceptStatementMembers)...); err != nil {
+		return errors.New("original stated request shape")
+	}
+	statement, _ := stated["machine_statement"].(string)
+	if signature, _ := stated["machine_signature"].(string); statement == "" || len(signature) != 86 {
+		return errors.New("original machine statement")
+	}
+	if request, err := withoutStatement(p.Stated); err != nil || !bytes.Equal(request, p.Request) {
+		return errors.New("original stated request")
 	}
 	return nil
 }
@@ -247,17 +340,71 @@ func readHostedAcceptRecordFile(root, bindingID string) (*hostedAcceptRecord, er
 	if err := closedMembers(object, "the hosted admission record", strings.Fields(hostedAcceptRecordMembers)...); err != nil {
 		return nil, seatBindingMismatch("the hosted admission record has noncanonical members; keep its original bytes and check the retained attempt")
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
 	var disk hostedAcceptDisk
-	if dec.Decode(&disk) != nil || dec.Decode(new(any)) != io.EOF {
+	if decodeOne(raw, &disk) != nil {
 		return nil, seatBindingMismatch("the hosted admission record is malformed; it is kept unchanged")
+	}
+	if err := readBesideHostedAccept(root, bindingID, &disk); err != nil {
+		return nil, seatBindingUnavailable("what is kept beside the hosted admission record cannot be read; keep its original attempt")
 	}
 	r := newHostedAcceptRecord(disk.hostedAcceptMeta, disk.hostedAcceptPrivate)
 	if r.check(bindingID) != nil {
 		return nil, seatBindingMismatch("the hosted admission record does not hold together; it is kept unchanged")
 	}
 	return r, nil
+}
+
+func decodeOne(raw []byte, into any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(into); err != nil {
+		return err
+	}
+	if dec.Decode(new(any)) != io.EOF {
+		return errors.New("more than one JSON document")
+	}
+	return nil
+}
+
+// readBesideHostedAccept adds to the record in disk what is kept beside it.
+// The refusal's code is of a record that has no answer: an older client may
+// have sent the request again since and kept what it was told, and that is
+// what the service last said.
+func readBesideHostedAccept(root, bindingID string, disk *hostedAcceptDisk) error {
+	path, err := hostedAcceptStatedFile(root, bindingID).Path()
+	if err != nil {
+		return err
+	}
+	if disk.Stated, err = readSeatBindingPrivateFileBytes(path, hostedAcceptRecordLimit); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if disk.State != "prepared" || disk.AdmissionID != "" {
+		return nil
+	}
+	if path, err = hostedAcceptRefusalFile(root, bindingID).Path(); err != nil {
+		return err
+	}
+	code, err := readRefusalCode(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	disk.State, disk.RefusalCode = "refused", code
+	return err
+}
+
+// readRefusalCode is the code in a refusal's file: exactly one code and a
+// newline, read as this user's own private file, never through a link and
+// never from anything but a regular file.
+func readRefusalCode(path string) (string, error) {
+	data, err := readSeatBindingPrivateFileBytes(path, 128)
+	if err != nil {
+		return "", err
+	}
+	code, ended := strings.CutSuffix(string(data), "\n")
+	if !ended || !hostedAcceptRefusalCode.MatchString(code) {
+		return "", errors.New("it does not hold one refusal code")
+	}
+	return code, nil
 }
 
 func writeHostedAcceptRecord(root string, r *hostedAcceptRecord) error {
@@ -278,12 +425,29 @@ func writeHostedAcceptRecord(root string, r *hostedAcceptRecord) error {
 			return seatBindingMismatch("the original hosted request cannot be replaced; continue its binding and attempt")
 		}
 	}
-	raw, err := json.Marshal(hostedAcceptDisk{r.meta, r.private()})
+	meta, private := r.meta, r.private()
+	// What is beside the record is written before it: the record is what
+	// says there is an attempt.
+	unretained := func() error {
+		return seatBindingUnavailable("the original hosted admission cannot be retained; do not send another request")
+	}
+	if private.Stated != nil {
+		if err := hostedAcceptStatedFile(root, meta.BindingID).Write(private.Stated); err != nil {
+			return unretained()
+		}
+	}
+	if meta.RefusalCode != "" {
+		if err := hostedAcceptRefusalFile(root, meta.BindingID).Write([]byte(meta.RefusalCode + "\n")); err != nil {
+			return unretained()
+		}
+		meta.State = "prepared"
+	}
+	raw, err := json.Marshal(hostedAcceptDisk{meta, private})
 	if err != nil {
 		return seatBindingUnavailable("the original hosted admission cannot be encoded")
 	}
 	if err := hostedAcceptFile(root, r.meta.BindingID).Write(append(raw, '\n')); err != nil {
-		return seatBindingUnavailable("the original hosted admission cannot be retained; do not send another request")
+		return unretained()
 	}
 	return nil
 }

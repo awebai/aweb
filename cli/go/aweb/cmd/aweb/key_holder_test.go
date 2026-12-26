@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,16 +129,35 @@ func newKeyHolder(t *testing.T, domain string) *keyHolder {
 	return h
 }
 
-// registerNamespace registers the holder's domain at registry with the
-// holder's controller key, through its operator registry command.
-func (h *keyHolder) registerNamespace(t *testing.T, registry string) {
+// provision runs key-holder/tests/organisation_fixture.py on the holder's
+// state, for what the holder has no operation for: a person issued before.
+// It returns what the fixture printed.
+func (h *keyHolder) provision(t *testing.T, instruction map[string]any) string {
 	t.Helper()
-	h.Registry = registry
-	request, err := json.Marshal(map[string]any{"operation": "namespace_register", "domain": h.Domain, "controller_did": h.DIDKey})
+	script, err := filepath.Abs("../../../../../key-holder/tests/organisation_fixture.py")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.run(t, request, h.runtime("registry")...); err != nil {
+	in, err := json.Marshal(instruction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := keyHolderPython(t, script, h.State, h.Registry)
+	command.Env = os.Environ()
+	command.Stdin = bytes.NewReader(in)
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("provision %s: %v: %s", in, err, stderr.String())
+	}
+	return strings.TrimSpace(stdout.String())
+}
+
+// nameFounder is the operator's found: person, with identityKey, is the one
+// who founds this holder's organisation.
+func (h *keyHolder) nameFounder(t *testing.T, person, identityKey string) {
+	t.Helper()
+	if _, err := h.run(t, nil, h.runtime("found", "--person", person, "--identity-key", identityKey)...); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -146,14 +168,12 @@ func (h *keyHolder) trustVerifier(origin, didKey string) {
 	h.verifiers = append(h.verifiers, origin+"="+didKey)
 }
 
-// issuePerson is the operator's issue-person: the holder-issued file.
+// issuePerson is the file of an issued person, which they register: the
+// certificate the holder signs for a person, signed here by the fixture, in
+// a namespace the fixture registers if it is not.
 func (h *keyHolder) issuePerson(t *testing.T, person, identityKey string) []byte {
 	t.Helper()
-	out, err := h.run(t, nil, h.runtime("issue-person", "--person", person, "--identity-key", identityKey)...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out
+	return []byte(h.provision(t, map[string]any{"issue": map[string]string{"person": person, "key": identityKey}}))
 }
 
 // serve starts the holder's routes at its origin and waits until the holder
@@ -214,7 +234,11 @@ func (h *keyHolder) stop(t *testing.T) {
 	}
 }
 
-// holderWorld is one holder-signed domain on the real AWID stack.
+// holderWorld is one holder's domain on the real AWID stack, its `_awid`
+// record naming the holder's key and nothing registered yet: the founding
+// has the holder register the namespace. The record names no registry (the
+// stack's is a literal address, which a record may not name), so what reads
+// a person's registry from DNS alone is not run in this world.
 type holderWorld struct {
 	Stack  realStack
 	Holder *keyHolder
@@ -226,8 +250,79 @@ func newHolderWorld(t *testing.T, ctx context.Context) *holderWorld {
 	t.Setenv("HOME", canonicalDir(t))
 	domain := freshDomain(t)
 	holder := newKeyHolder(t, domain)
-	stack := startRealStack(t, ctx, domain, holder.DIDKey, "")
-	holder.DNSPort = stack.DNSPort
-	holder.registerNamespace(t, stack.RegistryURL)
+	// The server is named localhost: a team's server record may name that
+	// in development, and no literal address.
+	stack := startRealStack(t, ctx, domain, holder.DIDKey, "", "AW_COMMAND_SERVER_HOST=localhost")
+	holder.DNSPort, holder.Registry = stack.DNSPort, stack.RegistryURL
 	return &holderWorld{Stack: stack, Holder: holder, Domain: domain}
+}
+
+// signingFront stands before the key holder as a hosted issuer whose worker
+// signs after the route answers: it answers a post to an issuance route 503
+// `issuer_pending` with Retry-After while that route's count in Pending
+// lasts, and passes every other request to the holder. Unavailable has it
+// answer those posts 503 `issuer_unavailable`, with no Retry-After. Asked
+// counts the posts to each route.
+type signingFront struct {
+	mu          sync.Mutex
+	Pending     map[string]int
+	Unavailable bool
+	Asked       map[string]int
+}
+
+// set replaces what the front answers, and forgets what it was asked.
+func (f *signingFront) set(pending map[string]int, unavailable bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Pending, f.Unavailable, f.Asked = pending, unavailable, map[string]int{}
+}
+
+func (f *signingFront) asked(route string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.Asked[route]
+}
+
+// behindSigningFront puts a signingFront before the holder, whose origin
+// becomes the front's. It is called before the holder serves.
+func (h *keyHolder) behindSigningFront(t *testing.T) *signingFront {
+	t.Helper()
+	backend, err := url.Parse("http://" + h.port.Address())
+	if err != nil {
+		t.Fatal(err)
+	}
+	front := &signingFront{Asked: map[string]int{}}
+	holder := httputil.NewSingleHostReverseProxy(backend)
+	// A holder that is not serving answers nothing, as with no front.
+	holder.ErrorHandler = func(http.ResponseWriter, *http.Request, error) { panic(http.ErrAbortHandler) }
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		route := r.URL.Path[strings.LastIndex(r.URL.Path, "/"):]
+		if r.Method != http.MethodPost || (route != "/request" && route != "/address") {
+			holder.ServeHTTP(w, r)
+			return
+		}
+		front.mu.Lock()
+		front.Asked[route]++
+		unavailable, pending := front.Unavailable, front.Pending[route] > 0
+		if pending && !unavailable {
+			front.Pending[route]--
+		}
+		front.mu.Unlock()
+		switch {
+		case unavailable:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":"issuer_unavailable"}}`))
+		case pending:
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":"issuer_pending"}}`))
+		default:
+			holder.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	h.Origin = server.URL
+	return front
 }

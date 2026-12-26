@@ -111,8 +111,6 @@ async def operate(args, parser):
             )
             await uvicorn.Server(config).serve()
             return None
-        if args.command == "issue-person":
-            return await holder.issue_person(args.person, args.identity_key)
         if args.command == "bootstrap":
             holder.require_approval()
             return await holder.bootstrap(args.person, args.identity_key)
@@ -257,9 +255,12 @@ def main():
     audit.add_argument("--limit", type=int, default=100)
     retire = commands.add_parser("retire-person")
     retire.add_argument("--person", required=True)
-    issue = commands.add_parser("issue-person")
-    issue.add_argument("--person", required=True)
-    issue.add_argument("--identity-key", required=True)
+    found = commands.add_parser(
+        "found",
+        help="Name the person who founds this organisation; their own client then founds it",
+    )
+    found.add_argument("--person", required=True)
+    found.add_argument("--identity-key", required=True)
     admission = commands.add_parser("admission")
     admission.add_argument("--team", required=True)
     admission.add_argument("--service", required=True)
@@ -323,6 +324,11 @@ def main():
             )
             store.migrate(policy=policy)
             result = {"state": "migrated"}
+        elif args.command == "found":
+            from .founding import name_founder
+
+            store = KeyStore.open(args.state)
+            result = name_founder(store, args.person, args.identity_key)
         elif args.command in {"descriptor", "create-team-key", "backup"}:
             store = KeyStore.open(args.state)
             if args.command == "descriptor":

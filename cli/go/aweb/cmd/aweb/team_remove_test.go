@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // A person is removed by the name they have in the team, or their address,
@@ -175,5 +177,34 @@ func TestTheInviteHelpNamesTheIssuerAwebWhoPrints(t *testing.T) {
 	if exit := runCLI([]string{"team", "invite", "--help"}, &out, &out); exit != 0 ||
 		!strings.Contains(out.String(), "--human-domain pilot.aweb.ai --name bob") || strings.Contains(out.String(), "--human-domain aweb.ai ") {
 		t.Fatalf("team invite --help: exit %d\n%s", exit, out.String())
+	}
+}
+
+// With --founder-home and no --team, team remove acts on that founding's main
+// team, as its help says (aweb-aejl): run outside the organization's
+// directory, it reads the main team's roster and says who is there, where
+// it used to stop at "--team is required".
+func TestFounderHomeRemovesFromItsMainTeamByDefault(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	previous := teamServiceResolver
+	teamServiceResolver = w.stack.TXTResolver()
+	t.Cleanup(func() { teamServiceResolver = previous })
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	t.Chdir(canonicalDir(t))
+
+	var stdout, stderr bytes.Buffer
+	exit := runCLI([]string{"team", "remove", "nobody", "--founder-home", w.home}, &stdout, &stderr)
+	said := stdout.String() + stderr.String()
+	if exit != 2 || !strings.Contains(said, "no member named nobody is in the team; its members are founder") {
+		t.Fatalf("team remove --founder-home with no --team: exit %d\n%s", exit, said)
+	}
+
+	stdout.Reset()
+	if exit := runCLI([]string{"team", "remove", "--help"}, &stdout, &stdout); exit != 0 ||
+		!strings.Contains(stdout.String(), "--founder-home, from its founding's main team") {
+		t.Fatalf("the help: exit %d\n%s", exit, stdout.String())
 	}
 }

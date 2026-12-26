@@ -19,7 +19,7 @@ services:
       AWEB_PUBLIC_ORIGIN: ${AWEB_PUBLIC_ORIGIN:?AWEB_PUBLIC_ORIGIN is required, the https origin agents reach this server at}
       APP_ENV: ${APP_ENV:-production}
       AWEB_LOG_JSON: ${AWEB_LOG_JSON:-true}
-      AWID_REGISTRY_URL: ${AWID_REGISTRY_URL:-https://api.awid.ai}
+      AWID_REGISTRY_URL: ${AWID_REGISTRY_URL:-https://api.awdid.org}
       AWID_MEMBER_KEYS_FILE: /run/secrets/aweb/member-keys.json
       # Passed only when the env file has it: a team deployment's does.
       AWEB_REQUIRE_REGISTERED_CERTIFICATES:

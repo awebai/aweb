@@ -1,0 +1,511 @@
+{
+  "description": "What a hosted identity signs for a mail, from the fields of its record. fields are the builder's arguments (body absent: the builder writes the words of the act or the line); signed_payload is the canonical payload the key signs, the same bytes that the aweb client signs; refused fields are no mail to sign. See docs/trust-model.md, \"A person whose key a service holds\", and docs/mail-and-chat.md.",
+  "person": {
+    "seed_hex": "0808080808080808080808080808080808080808080808080808080808080808",
+    "did": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+    "stable_id": "did:aw:person"
+  },
+  "mails": [
+    {
+      "name": "a first mail to a teammate",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "helper",
+        "to_did": "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000001",
+        "body": "Hello, <world> & é .\n"
+      },
+      "signed_payload": "{\"body\":\"Hello, <world> & é .\\n\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"juan\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"9c3d4e5f-6071-4b82-9ca3-000000000001\",\"subject\":\"Colour\",\"timestamp\":\"2026-12-24T12:00:00Z\",\"to\":\"helper\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "csQ9xFsWFGWN5VHzT2c9CtL03yjBXf8jIdkrvPKe1jTDRPKU9ksQrKLQnHx5z4CxLHqFbhu+rihrlIUS+WGcCA"
+    },
+    {
+      "name": "a first mail to another organisation, urgent",
+      "fields": {
+        "sender": "acme.com/juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "other.test/helper",
+        "to_did": "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000002",
+        "body": "Hello.",
+        "priority": "urgent"
+      },
+      "signed_payload": "{\"body\":\"Hello.\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"acme.com/juan\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"9c3d4e5f-6071-4b82-9ca3-000000000002\",\"priority\":\"urgent\",\"subject\":\"Colour\",\"timestamp\":\"2026-12-24T12:00:00Z\",\"to\":\"other.test/helper\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "ogrUmGJtaVC/+gHCorhItjHqjQIYjhaljcOjxjTvlllPbinuvjdd8N9n1juNKRdC9lBCnMEo6t0nGOkSErEMBw"
+    },
+    {
+      "name": "a reply",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000003",
+        "body": "Yes."
+      },
+      "signed_payload": "{\"body\":\"Yes.\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"juan\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"9c3d4e5f-6071-4b82-9ca3-000000000003\",\"subject\":\"Colour\",\"timestamp\":\"2026-12-24T12:00:00Z\",\"to\":\"\",\"to_did\":\"\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "xZRVHHX+ieKC9Xd4+g6cCNmZzOYgkgePrbPAKaaQu/EBaiMWmACtnL1wHku1IhtnTfsh4gbE7qV7sC8PZCpNBA"
+    },
+    {
+      "name": "an answer",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000004",
+        "thread_act": {
+          "act": "answer",
+          "question": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "choice": 2,
+          "text": "Blue <é>"
+        }
+      },
+      "signed_payload": "{\"body\":\"2. Blue <é>\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"juan\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"9c3d4e5f-6071-4b82-9ca3-000000000004\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"choice\":2,\"question\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01\",\"text\":\"Blue <é>\"},\"timestamp\":\"2026-12-24T12:00:00Z\",\"to\":\"\",\"to_did\":\"\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "+3JuRLwiowCt2T7bdsKPllCUReR/SnIE92E25bGLPMZvTzXiBXIhmkd9aVdi0WhpthQcyaQTRqxm2e2cCNFHBQ"
+    },
+    {
+      "name": "a resolve",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000005",
+        "thread_act": {
+          "act": "resolve"
+        }
+      },
+      "signed_payload": "{\"body\":\"Resolved.\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"juan\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"9c3d4e5f-6071-4b82-9ca3-000000000005\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"resolve\"},\"timestamp\":\"2026-12-24T12:00:00Z\",\"to\":\"\",\"to_did\":\"\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "3Y2xiSpbN7EOAz6wjmnaFRQ/06KTMNysDsOI6f7RbA0wtvvcAvMIzFWEnFMonJU9LiMArtj3Wu/9XJRhNfXSAA"
+    },
+    {
+      "name": "a reopen",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000006",
+        "thread_act": {
+          "act": "reopen"
+        }
+      },
+      "signed_payload": "{\"body\":\"Reopened.\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"juan\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"9c3d4e5f-6071-4b82-9ca3-000000000006\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"reopen\"},\"timestamp\":\"2026-12-24T12:00:00Z\",\"to\":\"\",\"to_did\":\"\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "8CiV1ptnzFcvYEytPLCGlwXH2NFjQoSMTcPoWrC0SAaXhIrvscxsISKa7tEnSDsaoXVMM9BU/BkVzQyB6L99DQ"
+    },
+    {
+      "name": "an answer whose body is given",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000007",
+        "thread_act": {
+          "act": "answer",
+          "question": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "choice": 2,
+          "text": "Blue <é>"
+        },
+        "body": "2. Blue <é>"
+      },
+      "signed_payload": "{\"body\":\"2. Blue <é>\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"juan\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"9c3d4e5f-6071-4b82-9ca3-000000000007\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"choice\":2,\"question\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01\",\"text\":\"Blue <é>\"},\"timestamp\":\"2026-12-24T12:00:00Z\",\"to\":\"\",\"to_did\":\"\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "GTM6NRQ5YeZINV2mzMzkQrRpkIc38OuF0X4VJ6stSSP/mHoNp0fr8bGyG1SIOz+sOxgHr+9EqnGhET7P5nZvCA"
+    },
+    {
+      "name": "a question",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000008",
+        "thread_act": {
+          "act": "ask",
+          "choices": [
+            "Red",
+            "Blue"
+          ],
+          "v": 2
+        },
+        "body": "Which colour?\n\n1. Red\n2. Blue\n"
+      },
+      "signed_payload": "{\"body\":\"Which colour?\\n\\n1. Red\\n2. Blue\\n\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"juan\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"9c3d4e5f-6071-4b82-9ca3-000000000008\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"choices\":[\"Red\",\"Blue\"],\"v\":2},\"timestamp\":\"2026-12-24T12:00:00Z\",\"to\":\"\",\"to_did\":\"\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "SiP/k9LpxJdsFFJz9I5+bXc56wBgIJCdevO2WnAHk0qtLFo9xEEyQoIvpmLgOYbrAELvmZF0ARbdWe09LlViCQ"
+    },
+    {
+      "name": "the person's rename",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000009",
+        "thread_line": {
+          "key": "title",
+          "value": "Login page | v2"
+        }
+      },
+      "signed_payload": "{\"body\":\"title: Login page | v2\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"juan\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"9c3d4e5f-6071-4b82-9ca3-000000000009\",\"subject\":\"Colour\",\"thread_line\":{\"key\":\"title\",\"value\":\"Login page | v2\"},\"timestamp\":\"2026-12-24T12:00:00Z\",\"to\":\"\",\"to_did\":\"\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "Ax0MVT5vJ6oxPdE4sjNBHohJwoF6XJ5nA0JEI3h7E3JaqlwsY7sHFW+0uU7EopRr0dFjYfY9Dik+bheKVRZQAA"
+    },
+    {
+      "name": "a parent cleared",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000010",
+        "thread_line": {
+          "key": "parent",
+          "value": null
+        }
+      },
+      "signed_payload": "{\"body\":\"parent: none\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"juan\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"9c3d4e5f-6071-4b82-9ca3-000000000010\",\"subject\":\"Colour\",\"thread_line\":{\"key\":\"parent\",\"value\":null},\"timestamp\":\"2026-12-24T12:00:00Z\",\"to\":\"\",\"to_did\":\"\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "fnjgEoHjru5i0F75kEEabhwPOr4f2ptKXQwtIxmkBYAXSUl0A9hxgJSEDyuaBZvkJp8a+oIN9YAjC2aRLUvSBA"
+    },
+    {
+      "name": "waiting on a task",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000011",
+        "thread_line": {
+          "key": "state",
+          "value": "waiting",
+          "note": "for a review",
+          "on": "task:login"
+        }
+      },
+      "signed_payload": "{\"body\":\"state: waiting for a review\\non: task:login\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"juan\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"9c3d4e5f-6071-4b82-9ca3-000000000011\",\"subject\":\"Colour\",\"thread_line\":{\"key\":\"state\",\"note\":\"for a review\",\"on\":\"task:login\",\"value\":\"waiting\"},\"timestamp\":\"2026-12-24T12:00:00Z\",\"to\":\"\",\"to_did\":\"\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "ZzbOf48ZnPqxi2t87pVBUGrp/wFYSoHWGrn6zPIxt0Ow5IzVesPJv4CjZicovXP63Xu6F7kKn45PIZs8KrvDDg"
+    },
+    {
+      "name": "an agent and its task",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000012",
+        "thread_line": {
+          "key": "agent",
+          "value": "Fix login",
+          "agent": "dev-2",
+          "task": "login"
+        }
+      },
+      "signed_payload": "{\"body\":\"agent: dev-2 | Fix login\\ntask: login\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"juan\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"9c3d4e5f-6071-4b82-9ca3-000000000012\",\"subject\":\"Colour\",\"thread_line\":{\"agent\":\"dev-2\",\"key\":\"agent\",\"task\":\"login\",\"value\":\"Fix login\"},\"timestamp\":\"2026-12-24T12:00:00Z\",\"to\":\"\",\"to_did\":\"\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "gea8c29ofOrWMIcl3rzG0gup5SqS4ro28zcJHCP0Zhwk5UpLgbh9XeANDR/wE2uj5cXt7kPCwRyxrE3wrGgbCg"
+    },
+    {
+      "name": "points and their body",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000013",
+        "thread_line": {
+          "key": "points"
+        },
+        "body": "points: today\n- one"
+      },
+      "signed_payload": "{\"body\":\"points: today\\n- one\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"juan\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"9c3d4e5f-6071-4b82-9ca3-000000000013\",\"subject\":\"Colour\",\"thread_line\":{\"key\":\"points\"},\"timestamp\":\"2026-12-24T12:00:00Z\",\"to\":\"\",\"to_did\":\"\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "mSuLu4qMKh9VfJ8C/MGu/vUPm0LxVIttcUkXfHt4vt1gY5ZSrlbUOUu5/iVVfaFCOH0uZjqgSJLNZEHvO/LjDg"
+    },
+    {
+      "name": "a title with more below",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000014",
+        "thread_line": {
+          "key": "title",
+          "value": "Login"
+        },
+        "body": "title: Login\nmore"
+      },
+      "signed_payload": "{\"body\":\"title: Login\\nmore\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"juan\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"9c3d4e5f-6071-4b82-9ca3-000000000014\",\"subject\":\"Colour\",\"thread_line\":{\"key\":\"title\",\"value\":\"Login\"},\"timestamp\":\"2026-12-24T12:00:00Z\",\"to\":\"\",\"to_did\":\"\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "pk5xLF9stT4M1b4WNnhbCYQ7+XB30mEGkTjhVvN+v5Jla4Lu9mISnZSba+kchUuhEULnPdNw86HE0ThTLzuEBg"
+    }
+  ],
+  "refused": [
+    {
+      "name": "an act and a line",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000101",
+        "thread_act": {
+          "act": "resolve"
+        },
+        "thread_line": {
+          "key": "title",
+          "value": "Login"
+        }
+      }
+    },
+    {
+      "name": "an unknown act",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000102",
+        "thread_act": {
+          "act": "close"
+        }
+      }
+    },
+    {
+      "name": "an answer with no text",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000103",
+        "thread_act": {
+          "act": "answer",
+          "question": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "choice": 2
+        }
+      }
+    },
+    {
+      "name": "choice zero",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000104",
+        "thread_act": {
+          "act": "answer",
+          "question": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "choice": 0,
+          "text": "Blue <é>"
+        }
+      }
+    },
+    {
+      "name": "a resolve that says more",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000105",
+        "thread_act": {
+          "act": "resolve",
+          "why": "done"
+        }
+      }
+    },
+    {
+      "name": "an answer whose body says another choice",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000106",
+        "thread_act": {
+          "act": "answer",
+          "question": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "choice": 2,
+          "text": "Blue <é>"
+        },
+        "body": "1. Red"
+      }
+    },
+    {
+      "name": "a line of an unknown key",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000107",
+        "thread_line": {
+          "key": "colour",
+          "value": "red"
+        }
+      }
+    },
+    {
+      "name": "a title of 61 characters",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000108",
+        "thread_line": {
+          "key": "title",
+          "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      }
+    },
+    {
+      "name": "a title whose body says another",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000109",
+        "thread_line": {
+          "key": "title",
+          "value": "Login"
+        },
+        "body": "title: Logout"
+      }
+    },
+    {
+      "name": "a title that goes on in its line",
+      "fields": {
+        "sender": "juan",
+        "sender_did_key": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+        "sender_did_aw": "did:aw:person",
+        "to": "",
+        "to_did": "",
+        "to_stable_id": "did:aw:agent",
+        "subject": "Colour",
+        "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+        "timestamp": "2026-12-24T12:00:00Z",
+        "message_id": "9c3d4e5f-6071-4b82-9ca3-000000000110",
+        "thread_line": {
+          "key": "title",
+          "value": "Login"
+        },
+        "body": "title: Login page"
+      }
+    }
+  ]
+}

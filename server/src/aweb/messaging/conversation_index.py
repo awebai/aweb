@@ -54,7 +54,7 @@ def _legacy_page(direction: str) -> str:
 
 # Args: participant DIDs, peer DID/address, cursor timestamp/key, limit, type.
 # Page keys retain the released textual tie-break, including legacy mail.
-CONVERSATION_PAGE_SQL = f"""
+_PAGE_CANDIDATES = f"""
 WITH candidates AS (
     SELECT DISTINCT owned.conversation_id AS row_id, 'mail' AS kind,
            'mail:' || owned.conversation_id::text AS cursor_key,
@@ -109,11 +109,18 @@ WITH candidates AS (
     SELECT row_id, kind, cursor_key, created_at
     FROM boundary ORDER BY created_at DESC, cursor_key DESC LIMIT $6::int
 )
-SELECT p.*, (SELECT count(*) > $6::int FROM boundary) AS has_more,
+"""
+
+
+def _items(has_more: str) -> str:
+    """Each page row's item; the list and the read by id share it."""
+    return f"""
+SELECT p.*, {has_more} AS has_more,
        mail.message_id, mail.first_message_id, mail.status, mail.subject, mail.title,
        mail.from_address, mail.to_alias, mail.to_did,
        mail.state_question_message_id, mail.state_answer_message_id,
        mail.state_resolve_message_id, mail.state_opaque, mail.thread_line_ids,
+       mail.team_id,
        COALESCE(mail.from_alias, chat.from_alias) AS from_alias,
        COALESCE(mail.from_did, chat.from_did) AS from_did,
        COALESCE(mail.preview, chat.preview) AS preview,
@@ -128,6 +135,7 @@ LEFT JOIN LATERAL (
            first.message_id AS first_message_id,
            c.state_question_message_id, c.state_answer_message_id,
            c.state_resolve_message_id, c.state_opaque,
+           c.team_id,
            ARRAY(SELECT line.message_id FROM {{{{tables.conversation_thread_lines}}}} line
                  WHERE p.kind = 'mail' AND line.conversation_id = p.row_id) AS thread_line_ids,
            CASE WHEN first.content_mode = 'encrypted_v2' THEN '' ELSE first.subject END AS title,
@@ -177,5 +185,36 @@ LEFT JOIN LATERAL (
     ) labels
     WHERE p.kind = 'chat' AND own.session_id = p.row_id AND own.did = ($1::text[])[1]
 ) chat ON p.kind = 'chat'
-ORDER BY p.created_at DESC, p.cursor_key DESC
 """
+
+
+CONVERSATION_PAGE_SQL = (
+    _PAGE_CANDIDATES
+    + _items("(SELECT count(*) > $6::int FROM boundary)")
+    + "ORDER BY p.created_at DESC, p.cursor_key DESC\n"
+)
+
+# Args: participant DIDs, the conversation, chat session or legacy message ID.
+# One caller's item by key, with the list's item: keyed reads only, whatever
+# the thread's length. Nothing when the caller is no participant.
+CONVERSATION_BY_ID_SQL = """
+WITH page AS MATERIALIZED (
+    (SELECT cp.conversation_id AS row_id, 'mail' AS kind,
+            'mail:' || cp.conversation_id::text AS cursor_key,
+            cp.last_message_at AS created_at
+     FROM {{tables.conversation_participants}} cp
+     WHERE cp.conversation_id = $2::uuid AND cp.did = ($1::text[])[1]
+       AND cp.last_message_at IS NOT NULL)
+    UNION ALL
+    (SELECT m.message_id, 'legacy', 'mail:legacy:' || m.message_id::text, m.created_at
+     FROM {{tables.messages}} m
+     WHERE m.message_id = $2::uuid AND m.conversation_id IS NULL
+       AND (m.from_did = ANY($1::text[]) OR m.to_did = ANY($1::text[])))
+    UNION ALL
+    (SELECT own.session_id, 'chat', 'chat:' || own.session_id::text, own.last_message_at
+     FROM {{tables.chat_participant_state}} own
+     WHERE own.session_id = $2::uuid AND own.did = ($1::text[])[1]
+       AND own.last_message_seq IS NOT NULL)
+)
+"""
+CONVERSATION_BY_ID_SQL += _items("false")

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	aweb "github.com/awebai/aw/aweb"
@@ -66,18 +68,45 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 		defer cancel()
 	}
 
-	source, err := newEventsSource(ctx, cmd)
-	if err != nil {
-		return err
-	}
 	asJSON, _ := cmd.Flags().GetBool("json")
 	keepalive, _ := cmd.Flags().GetBool("keepalive")
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	if keepalive && !asJSON {
 		return errors.New("--keepalive is for --json: its line is a JSON object")
 	}
-
 	lines := &eventOutput{out: out, enc: json.NewEncoder(out)}
+	if held, err := heldMailOf(cmd); err != nil {
+		return err
+	} else if held != nil {
+		return held.runEvents(ctx, lines, asJSON, keepalive, out, errOut)
+	}
+	source, err := newEventsSource(ctx, cmd)
+	if err != nil {
+		return err
+	}
+
+	return followEvents(ctx, eventsFollow{source: source, lines: lines, asJSON: asJSON, keepalive: keepalive, out: out, errOut: errOut, name: "aweb events stream"})
+}
+
+// eventsFollow is one subscription: where its streams come from, and where
+// and how its events are printed.
+type eventsFollow struct {
+	source            eventsSource
+	lines             *eventOutput
+	asJSON, keepalive bool
+	out, errOut       io.Writer
+	// name is the command's, for what it says on errOut.
+	name string
+	// printed, when set, is told each event whose line was written.
+	printed func(*awid.AgentEvent)
+	// line, when set, is the event as its JSON line shows it.
+	line func(*awid.AgentEvent) *awid.AgentEvent
+}
+
+// followEvents prints f's events until ctx ends, the source says that the
+// subscription is over, or a failure that another stream cannot fix.
+func followEvents(ctx context.Context, f eventsFollow) error {
+	source, lines := f.source, f.lines
 	printed := newPrintedEvents(printedEventsLimit)
 	// A subscription is made of several streams: the server closes every
 	// stream at its duration cap (MAX_STREAM_DURATION,
@@ -108,11 +137,11 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 		}
 
 		streamStartedAt := time.Now()
-		if keepalive {
+		if f.keepalive {
 			// Every read is the server heard: an event, or its idle heartbeat.
 			stream.OnRead(lines.keepalive)
 		}
-		delivered, endErr, outputErr := drainEventStream(ctx, stream, lines, printed, source.remember, asJSON, out, errOut)
+		delivered, endErr, outputErr := drainEventStream(ctx, stream, lines, printed, f)
 		streamLasted := time.Since(streamStartedAt)
 		closeStream()
 
@@ -129,7 +158,7 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 		if retryable != nil {
 			// The server asked to be retried; say why, and back off as
 			// for a stream that was not served.
-			fmt.Fprintf(errOut, "aweb events stream: %v; reconnecting\n", retryable)
+			fmt.Fprintf(f.errOut, "%s: %v; reconnecting\n", f.name, retryable)
 			delivered = false
 			streamLasted = 0
 		}
@@ -210,37 +239,73 @@ type personEvents struct {
 	// opened is whether a stream has been, in what team from then on team
 	// says; asks is whether their key asks them for its passphrase each time.
 	opened, asks bool
-	cursor       eventBookmark
+	// adopt, when set, is given each stream's client before it opens, and may
+	// refuse it (mailSync.adopt).
+	adopt func(messaging) error
+	// noCursor: each stream starts with no retained cursor, and none is kept
+	// (`aweb mail sync`, whose catch-up is its own cursor). The
+	// retained cursor is one file for the person, the team and the service,
+	// so a second process on it would skip what the first one read.
+	noCursor bool
+	cursor   eventBookmark
+	// client, when set, gives each stream's client in place of the person's
+	// own custody: a grant seat that reads for the person (mailSync.client).
+	client func(context.Context) (messaging, error)
 }
 
 func (s *personEvents) open(ctx context.Context) (*awid.AgentEventStream, func(), error) {
 	if os.Getppid() != s.startedBy {
 		return nil, nil, errEventsOver
 	}
-	m, err := personMessaging(ctx, s.person, s.team, s.operation)
+	open := s.client
+	if open == nil {
+		open = func(ctx context.Context) (messaging, error) {
+			return personMessaging(ctx, s.person, s.team, s.operation)
+		}
+	}
+	m, err := open(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer m.Close()
-	m.person.told = s.opened
-	asks := m.person.release == nil
-	home, err := loadHumanParent(s.person.Domain, s.person.ID)
-	if err != nil {
-		return nil, nil, err
+	if s.adopt != nil {
+		if err := s.adopt(m); err != nil {
+			return nil, nil, err
+		}
 	}
-	cursor, err := eventCursorFile(home.dir, s.person.ID, s.person.Domain, m.Service.Team, m.Service.Base)
-	if err != nil {
-		return nil, nil, err
+	asks := false
+	if m.person != nil {
+		m.person.told = s.opened
+		asks = m.person.release == nil
 	}
-	s.cursor = cursor
-	stream, closeStream, err := s.cursor.open(ctx, m.Client.Client)
+	var stream *awid.AgentEventStream
+	var closeStream func()
+	if s.noCursor {
+		stream, closeStream, err = openEventStream(ctx, m.Client.Client)
+	} else {
+		home, homeErr := loadHumanParent(s.person.Domain, s.person.ID)
+		if homeErr != nil {
+			return nil, nil, homeErr
+		}
+		cursor, cursorErr := eventCursorFile(home.dir, s.person.ID, s.person.Domain, m.Service.Team, m.Service.Base)
+		if cursorErr != nil {
+			return nil, nil, cursorErr
+		}
+		s.cursor = cursor
+		stream, closeStream, err = s.cursor.open(ctx, m.Client.Client)
+	}
 	if err == nil {
 		s.opened, s.asks, s.team = true, asks, m.Service.Team
 	}
 	return stream, closeStream, err
 }
 
-func (s *personEvents) remember(cursor string) error { return s.cursor.remember(cursor) }
+func (s *personEvents) remember(cursor string) error {
+	if s.noCursor {
+		return nil
+	}
+	return s.cursor.remember(cursor)
+}
 
 type eventBookmark struct {
 	file awconfig.RecoveryFile
@@ -255,11 +320,18 @@ func eventCursorFile(home, identity, issuer, team, service string) (eventBookmar
 	// Like the channel delivery store, cursor state is scoped to the identity
 	// home but lives outside its credential layout.
 	root := filepath.Join(userHome, ".config", "aweb-standing", "event-cursors", wake.HomeKey(home))
-	scope := mailSyncCursorScope(identity, issuer, team, service)
+	scope := eventCursorScope(identity, issuer, team, service)
 	return eventBookmark{file: awconfig.RecoveryFile{
 		Home: awconfig.IdentityHome{Root: root},
 		Name: scope,
 	}}, nil
+}
+
+// eventCursorScope is what a retained event cursor belongs to: the person,
+// their team and its service.
+func eventCursorScope(person, domain, team, service string) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{person, domain, team, service}, "\x00")))
+	return fmt.Sprintf("%x", sum[:8])
 }
 
 func (bookmark *eventBookmark) open(ctx context.Context, client *awid.Client) (*awid.AgentEventStream, func(), error) {
@@ -298,7 +370,7 @@ func (s *personEvents) retry(err error) bool {
 	if errors.As(err, &service) {
 		return !isFatalStreamOpenError(err)
 	}
-	return fetchUnavailable(err)
+	return registryUnavailable(err)
 }
 
 // defaultHealthyStreamDuration is how long a stream must last to count as
@@ -386,17 +458,41 @@ func openEventStreamFrom(ctx context.Context, client *awid.Client, after *string
 const eventsKeepaliveEvery = 25 * time.Second
 
 // eventOutput writes the JSON lines of a subscription and knows when the last
-// one was written.
+// one was written. The stream's reader writes them, and for `aweb mail sync` so
+// does each act of the process: mu makes every line whole.
 type eventOutput struct {
+	mu       sync.Mutex
 	out      io.Writer
 	enc      *json.Encoder
 	last     time.Time
 	writeErr error
+	// ended says that the subscription said its end (end).
+	ended bool
+}
+
+// errOutputEnded is a line after the end, which nobody is told.
+var errOutputEnded = errors.New("the subscription said its end")
+
+// end writes v as the line that says the end: no line of the subscription is
+// written after it, by whichever act. Only an answer is (answer).
+func (l *eventOutput) end(v any) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.writeErr != nil || l.ended {
+		return l.writeErr
+	}
+	l.ended = true
+	return l.enc.Encode(v)
 }
 
 // event writes ev as one line. A live draft's line is the server's event as
 // it is: every field of the wire, and nothing of this client's.
 func (l *eventOutput) event(ev *awid.AgentEvent) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.ended {
+		return errOutputEnded
+	}
 	l.last = time.Now()
 	if ev.Type == awid.AgentEventMessageDraft {
 		var line bytes.Buffer
@@ -410,10 +506,32 @@ func (l *eventOutput) event(ev *awid.AgentEvent) error {
 	return l.enc.Encode(ev)
 }
 
+// line writes v as one line: a line of the subscription that is no event.
+func (l *eventOutput) line(v any) error { return l.write(v, false) }
+
+// answer writes v, the answer to what the subscription was asked, which is
+// owed after its end too.
+func (l *eventOutput) answer(v any) error { return l.write(v, true) }
+
+func (l *eventOutput) write(v any, afterEnd bool) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.writeErr != nil {
+		return l.writeErr
+	}
+	if l.ended && !afterEnd {
+		return errOutputEnded
+	}
+	l.last = time.Now()
+	return l.enc.Encode(v)
+}
+
 // keepalive writes a keepalive line when none was written for
 // eventsKeepaliveEvery. It runs on the goroutine that reads the stream.
 func (l *eventOutput) keepalive() {
-	if l.writeErr != nil || time.Since(l.last) < eventsKeepaliveEvery {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.writeErr != nil || l.ended || time.Since(l.last) < eventsKeepaliveEvery {
 		return
 	}
 	l.last = time.Now()
@@ -422,7 +540,11 @@ func (l *eventOutput) keepalive() {
 
 // failed is the output failure of a keepalive line, which its caller, a read
 // of the stream, cannot return.
-func (l *eventOutput) failed() error { return l.writeErr }
+func (l *eventOutput) failed() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.writeErr
+}
 
 // printedEvents remembers which messages this subscription has already printed.
 // Each new stream announces everything still actionable, so mail that stays
@@ -466,7 +588,7 @@ func (p *printedEvents) firstTime(ev *awid.AgentEvent) bool {
 // drainEventStream prints events until the stream ends. It reports whether the
 // stream did real work, why it ended, and, separately, an output failure, which
 // is fatal. The connected preamble and error frames are lifecycle, not work.
-func drainEventStream(ctx context.Context, stream *awid.AgentEventStream, lines *eventOutput, printed *printedEvents, remember func(string) error, asJSON bool, out, errOut io.Writer) (delivered bool, endErr error, outputErr error) {
+func drainEventStream(ctx context.Context, stream *awid.AgentEventStream, lines *eventOutput, printed *printedEvents, f eventsFollow) (delivered bool, endErr error, outputErr error) {
 	for {
 		ev, err := stream.Next(ctx)
 		if failed := lines.failed(); failed != nil {
@@ -479,20 +601,29 @@ func drainEventStream(ctx context.Context, stream *awid.AgentEventStream, lines 
 			if ev.Type != awid.AgentEventConnected && ev.Type != awid.AgentEventError {
 				delivered = true
 			}
-			if asJSON {
-				if err := lines.event(ev); err != nil {
+			if f.asJSON {
+				// Reconnecting cannot fix an output failure, and carrying on
+				// would drop the event without a trace.
+				shown := ev
+				if f.line != nil {
+					shown = f.line(ev)
+				}
+				if err := lines.event(shown); err != nil {
 					return delivered, nil, err
 				}
 			} else {
-				output := &eventTextWriter{Writer: out}
-				diagnostic := &eventTextWriter{Writer: errOut}
+				output := &eventTextWriter{Writer: f.out}
+				diagnostic := &eventTextWriter{Writer: f.errOut}
 				writeEventText(output, diagnostic, ev)
 				if err := errors.Join(output.err, diagnostic.err); err != nil {
 					return delivered, nil, err
 				}
 			}
+			if f.printed != nil {
+				f.printed(ev)
+			}
 		}
-		if err := remember(ev.Cursor); err != nil {
+		if err := f.source.remember(ev.Cursor); err != nil {
 			return delivered, nil, err
 		}
 	}

@@ -141,6 +141,9 @@ func newTeamCreateCmd() *cobra.Command {
 // team where no home is selected; nil where a home is or nobody is.
 func signedInCreator(cmd *cobra.Command) (*personlocal.Selection, error) {
 	home, err := resolveHome(cmd)
+	if err == nil && home.Source == standinghome.SourceAgentDirectory {
+		return nil, agentSelectedHere(cmd, home)
+	}
 	if err != nil || !noHome(home) {
 		return nil, err
 	}
@@ -170,7 +173,10 @@ type teamCreator struct {
 	controllerDID     string
 	locked            func(write func() error) error
 	admit             func(ctx context.Context, registry *awid.RegistryClient, name string, teamKey ed25519.PrivateKey) error
-	close             func()
+	// register, when set, has the organisation's key holder register the
+	// team under teamDIDKey: the controller key is then the holder's.
+	register func(ctx context.Context, name, teamDIDKey string) error
+	close    func()
 }
 
 type teamCreatorSource func(ctx context.Context, domain string) (teamCreator, error)
@@ -188,6 +194,41 @@ func homeTeamCreator(home standinghome.Home, registry string, resolver awid.TXTR
 	}
 }
 
+// createTeams is the operation an organisation's record gives the team whose
+// members may create teams; without it the admin team holds it.
+const createTeams = "teams.create"
+
+// holderAskerFor is the founder asking their organisation's key holder for
+// an act its record gives operation's team: with their certificate of that
+// team, which is the admin team's unless the record names another.
+func holderAskerFor(ctx context.Context, resolver awid.TXTResolver, founder orgcreate.FounderController, operation string) (*orgcreate.HolderAsker, error) {
+	client, err := registrysel.Client(resolver, founder.Registry)
+	if err != nil {
+		return nil, err
+	}
+	authority, err := registrysel.CheckPin(ctx, resolver, founder.Domain, founder.Registry)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := orgRecordAt(ctx, client, authority, founder.Registry, founder.Domain)
+	if err != nil {
+		return nil, err
+	}
+	teamID := awid.OrganisationTeamHolding(plan.current, operation)
+	if admin, _ := plan.current["admin_team_id"].(string); teamID == admin {
+		return founder.Holder, nil
+	}
+	selected, err := loadHumanParent(founder.Domain, founder.FounderID)
+	if err != nil {
+		return nil, err
+	}
+	membership, err := readPersonMembership(selected, teamID)
+	if err != nil {
+		return nil, err
+	}
+	return founder.Holder.Presenting(membership.cert), nil
+}
+
 // founderTeamCreator is an own-domain founding's controller and pin, which
 // the domain's _awid record must name. The founder lock is held for the
 // whole run, so nothing it read can change before a write.
@@ -201,14 +242,24 @@ func founderTeamCreator(home string, resolver awid.TXTResolver) teamCreatorSourc
 			opened.Close()
 			return teamCreator{}, err
 		}
-		return teamCreator{
+		creator := teamCreator{
 			root: home, domain: domain, pin: opened.Registry, controllerKey: opened.Key, controllerDID: opened.DID,
 			locked: func(write func() error) error { return write() },
 			admit: func(ctx context.Context, registry *awid.RegistryClient, name string, teamKey ed25519.PrivateKey) error {
 				return admitFounder(ctx, resolver, opened, registry, name, teamKey)
 			},
 			close: opened.Close,
-		}, nil
+		}
+		if opened.Holder != nil {
+			creator.register = func(ctx context.Context, name, teamDIDKey string) error {
+				asker, err := holderAskerFor(ctx, resolver, opened, createTeams)
+				if err != nil {
+					return err
+				}
+				return asker.RegisterTeam(ctx, name, name, teamDIDKey)
+			}
+		}
+		return creator, nil
 	}
 }
 
@@ -262,7 +313,12 @@ func createTeam(ctx context.Context, req idTeamCreateRequest, source teamCreator
 	// The standing registry's create_team signs the team key into the act
 	// (internal/standingregistry, 546950d831); awid's CreateTeam keeps the
 	// frozen registry's pairing.
-	if _, err := standingregistry.CreateTeam(ctx, req.Resolver, pin, domain, name, "", teamDIDKey, creator.controllerKey); err != nil {
+	if creator.register != nil {
+		err = creator.register(ctx, name, teamDIDKey)
+	} else {
+		_, err = standingregistry.CreateTeam(ctx, req.Resolver, pin, domain, name, "", teamDIDKey, creator.controllerKey)
+	}
+	if err != nil {
 		if err := teamCreateConflict(ctx, creator, registry, name, teamKey, created, err); err != nil {
 			return idTeamCreateOutput{}, err
 		}

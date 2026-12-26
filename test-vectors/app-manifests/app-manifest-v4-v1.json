@@ -1,0 +1,712 @@
+{
+  "schema": "aweb.app-manifest.v4.v1",
+  "mutation_semantics": "Start from a deep copy of base_manifests[base] and apply mutations in order. Paths are RFC 6901 JSON Pointers. op=set replaces or adds the member or array element at path; a final token '-' appends to the array. op=remove deletes the member or array element at path. Serialize the result as canonical JSON (sorted keys, UTF-8, no insignificant whitespace) and pass the bytes to the manifest reader.",
+  "expected_semantics": "expected.error is the exact refusal code, or null for acceptance. On acceptance compare the effective invocation contexts by tool name where given.",
+  "base_manifests": {
+    "v4": {
+      "manifest_version": 4,
+      "app": {
+        "id": "fixture",
+        "version": "1.0.0",
+        "origin": "https://fixture.example"
+      },
+      "tools": [
+        {
+          "name": "team-list",
+          "method": "GET",
+          "path": "/teams",
+          "scopes": [
+            "team.read"
+          ]
+        },
+        {
+          "name": "invite",
+          "method": "POST",
+          "path": "/identity/invite",
+          "auth": "identity",
+          "mutation": true
+        }
+      ]
+    },
+    "with_owner_acts": {
+      "manifest_version": 4,
+      "app": {
+        "id": "fixture",
+        "version": "1.0.0",
+        "origin": "https://fixture.example"
+      },
+      "tools": [
+        {
+          "name": "team-list",
+          "method": "GET",
+          "path": "/teams",
+          "scopes": [
+            "team.read"
+          ]
+        },
+        {
+          "name": "invite",
+          "method": "POST",
+          "path": "/identity/invite",
+          "auth": "identity",
+          "mutation": true
+        }
+      ],
+      "owner_acts": {
+        "origin": "https://console.fixture.example",
+        "roles": [
+          {
+            "acts": [
+              "human-credential.replace",
+              "human-role.designate",
+              "human-role.revoke"
+            ],
+            "label": "Fixture owner",
+            "name": "fixture.owner",
+            "notice_contact": true
+          }
+        ]
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "identity_mutation_v4",
+      "base": "v4",
+      "mutations": [],
+      "expected": {
+        "accepted": true,
+        "error": null,
+        "invocation_contexts": {
+          "invite": [
+            "agent"
+          ]
+        }
+      }
+    },
+    {
+      "name": "identity_read_v4",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/tools/1/method",
+          "value": "GET"
+        },
+        {
+          "op": "set",
+          "path": "/tools/1/mutation",
+          "value": false
+        }
+      ],
+      "expected": {
+        "accepted": true,
+        "error": null,
+        "invocation_contexts": {
+          "invite": [
+            "agent"
+          ]
+        }
+      }
+    },
+    {
+      "name": "identity_v1_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/manifest_version",
+          "value": 1
+        },
+        {
+          "op": "set",
+          "path": "/tools/1/method",
+          "value": "GET"
+        },
+        {
+          "op": "set",
+          "path": "/tools/1/mutation",
+          "value": false
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "identity_v2_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/manifest_version",
+          "value": 2
+        },
+        {
+          "op": "set",
+          "path": "/tools/1/method",
+          "value": "GET"
+        },
+        {
+          "op": "set",
+          "path": "/tools/1/mutation",
+          "value": false
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "identity_v3_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/manifest_version",
+          "value": 3
+        },
+        {
+          "op": "set",
+          "path": "/tools/1/method",
+          "value": "GET"
+        },
+        {
+          "op": "set",
+          "path": "/tools/1/mutation",
+          "value": false
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "unknown_auth_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/tools/1/auth",
+          "value": "unknown"
+        },
+        {
+          "op": "set",
+          "path": "/tools/1/method",
+          "value": "GET"
+        },
+        {
+          "op": "set",
+          "path": "/tools/1/mutation",
+          "value": false
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "public_mutation_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/tools/1/auth",
+          "value": "none"
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "identity_whitespace_trimmed",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/tools/1/auth",
+          "value": " identity "
+        }
+      ],
+      "expected": {
+        "accepted": true,
+        "error": null,
+        "invocation_contexts": {
+          "invite": [
+            "agent"
+          ]
+        }
+      }
+    },
+    {
+      "name": "identity_explicit_agent",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/tools/1/invocation_contexts",
+          "value": [
+            "agent"
+          ]
+        }
+      ],
+      "expected": {
+        "accepted": true,
+        "error": null,
+        "invocation_contexts": {
+          "invite": [
+            "agent"
+          ]
+        }
+      }
+    },
+    {
+      "name": "identity_surface_context_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/tools/1/invocation_contexts",
+          "value": [
+            "surface"
+          ]
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "identity_hook_context_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/tools/1/invocation_contexts",
+          "value": [
+            "hook"
+          ]
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "identity_mixed_context_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/tools/1/invocation_contexts",
+          "value": [
+            "agent",
+            "surface"
+          ]
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "identity_empty_context_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/tools/1/invocation_contexts",
+          "value": []
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "identity_duplicate_context_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/tools/1/invocation_contexts",
+          "value": [
+            "agent",
+            "agent"
+          ]
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "identity_nonempty_scopes_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/tools/1/scopes",
+          "value": [
+            "identity.write"
+          ]
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "identity_empty_scopes",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/tools/1/scopes",
+          "value": []
+        }
+      ],
+      "expected": {
+        "accepted": true,
+        "error": null,
+        "invocation_contexts": {
+          "invite": [
+            "agent"
+          ]
+        }
+      }
+    },
+    {
+      "name": "identity_as_surface_list_tool_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/surfaces",
+          "value": [
+            {
+              "id": "surface",
+              "label": "Fixture",
+              "format": "fixture.board",
+              "list_tool": "invite",
+              "read_tool": "team-list",
+              "inputs": {
+                "resource": "resource",
+                "invocation": "invocation"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "identity_as_surface_read_tool_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/surfaces",
+          "value": [
+            {
+              "id": "surface",
+              "label": "Fixture",
+              "format": "fixture.board",
+              "list_tool": "team-list",
+              "read_tool": "invite",
+              "inputs": {
+                "resource": "resource",
+                "invocation": "invocation"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "identity_as_surface_invoke_tool_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/surfaces",
+          "value": [
+            {
+              "id": "surface",
+              "label": "Fixture",
+              "format": "fixture.board",
+              "list_tool": "team-list",
+              "read_tool": "team-list",
+              "inputs": {
+                "resource": "resource",
+                "invocation": "invocation"
+              },
+              "invoke_tool": "invite"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "identity_as_surface_answer_tool_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/surfaces",
+          "value": [
+            {
+              "id": "surface",
+              "label": "Fixture",
+              "format": "fixture.board",
+              "list_tool": "team-list",
+              "read_tool": "team-list",
+              "inputs": {
+                "resource": "resource",
+                "invocation": "invocation"
+              },
+              "answer_tool": "invite"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "identity_as_snapshot_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/tools/1/method",
+          "value": "GET"
+        },
+        {
+          "op": "set",
+          "path": "/tools/1/mutation",
+          "value": false
+        },
+        {
+          "op": "set",
+          "path": "/usage",
+          "value": {
+            "format": "fixture.usage",
+            "snapshot_tool": "invite"
+          }
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "identity_as_lifecycle_export_tool_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/lifecycle",
+          "value": {
+            "export_tool": "invite"
+          }
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "identity_as_lifecycle_delete_tool_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/lifecycle",
+          "value": {
+            "delete_tool": "invite"
+          }
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "identity_as_lifecycle_status_tool_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/tools/1/method",
+          "value": "GET"
+        },
+        {
+          "op": "set",
+          "path": "/tools/1/mutation",
+          "value": false
+        },
+        {
+          "op": "set",
+          "path": "/lifecycle",
+          "value": {
+            "status_tool": "invite"
+          }
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "identity_as_hook_registration_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/hooks",
+          "value": {
+            "registration_version": 1,
+            "registrations": [
+              {
+                "catalog": {
+                  "id": "fixture",
+                  "version": 1
+                },
+                "hook": "invite",
+                "tool": "invite"
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    },
+    {
+      "name": "identity_as_hook_production_read_refused",
+      "base": "v4",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/tools/1/method",
+          "value": "GET"
+        },
+        {
+          "op": "set",
+          "path": "/tools/1/mutation",
+          "value": false
+        },
+        {
+          "op": "set",
+          "path": "/hooks",
+          "value": {
+            "registration_version": 1,
+            "productions": [
+              {
+                "catalog": {
+                  "id": "fixture",
+                  "version": 1
+                },
+                "hook": "invite",
+                "reads": [
+                  "invite"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "accepted": false,
+        "error": "manifest_invalid"
+      }
+    }
+  ],
+  "projection_semantics": "Fill-free fixture: compare each published variant's exact UTF-8 bytes to the corresponding string in expected, without re-serializing the expected string. Discovery uses projection base v4 and a catalog at /.well-known/aweb-app-versions.json containing the SHA-256 of each expected variant string's UTF-8 bytes. The catalog origin and app_id come from base_manifests.v4.",
+  "projection_cases": [
+    {
+      "base": "v4",
+      "expected": {
+        "/manifests/v2.json": "{\"app\":{\"id\":\"fixture\",\"origin\":\"https://fixture.example\",\"version\":\"1.0.0\"},\"manifest_version\":2,\"tools\":[{\"method\":\"GET\",\"name\":\"team-list\",\"path\":\"/teams\",\"scopes\":[\"team.read\"]}]}",
+        "/manifests/v3.json": "{\"app\":{\"id\":\"fixture\",\"origin\":\"https://fixture.example\",\"version\":\"1.0.0\"},\"manifest_version\":3,\"tools\":[{\"method\":\"GET\",\"name\":\"team-list\",\"path\":\"/teams\",\"scopes\":[\"team.read\"]}]}",
+        "/manifests/v4.json": "{\"app\":{\"id\":\"fixture\",\"origin\":\"https://fixture.example\",\"version\":\"1.0.0\"},\"manifest_version\":4,\"tools\":[{\"method\":\"GET\",\"name\":\"team-list\",\"path\":\"/teams\",\"scopes\":[\"team.read\"]},{\"auth\":\"identity\",\"method\":\"POST\",\"mutation\":true,\"name\":\"invite\",\"path\":\"/identity/invite\"}]}"
+      }
+    },
+    {
+      "base": "with_owner_acts",
+      "expected": {
+        "/manifests/v2.json": "{\"app\":{\"id\":\"fixture\",\"origin\":\"https://fixture.example\",\"version\":\"1.0.0\"},\"manifest_version\":2,\"tools\":[{\"method\":\"GET\",\"name\":\"team-list\",\"path\":\"/teams\",\"scopes\":[\"team.read\"]}]}",
+        "/manifests/v3.json": "{\"app\":{\"id\":\"fixture\",\"origin\":\"https://fixture.example\",\"version\":\"1.0.0\"},\"manifest_version\":3,\"owner_acts\":{\"origin\":\"https://console.fixture.example\",\"roles\":[{\"acts\":[\"human-credential.replace\",\"human-role.designate\",\"human-role.revoke\"],\"label\":\"Fixture owner\",\"name\":\"fixture.owner\",\"notice_contact\":true}]},\"tools\":[{\"method\":\"GET\",\"name\":\"team-list\",\"path\":\"/teams\",\"scopes\":[\"team.read\"]}]}",
+        "/manifests/v4.json": "{\"app\":{\"id\":\"fixture\",\"origin\":\"https://fixture.example\",\"version\":\"1.0.0\"},\"manifest_version\":4,\"owner_acts\":{\"origin\":\"https://console.fixture.example\",\"roles\":[{\"acts\":[\"human-credential.replace\",\"human-role.designate\",\"human-role.revoke\"],\"label\":\"Fixture owner\",\"name\":\"fixture.owner\",\"notice_contact\":true}]},\"tools\":[{\"method\":\"GET\",\"name\":\"team-list\",\"path\":\"/teams\",\"scopes\":[\"team.read\"]},{\"auth\":\"identity\",\"method\":\"POST\",\"mutation\":true,\"name\":\"invite\",\"path\":\"/identity/invite\"}]}"
+      }
+    }
+  ],
+  "discovery_cases": [
+    {
+      "supported": [
+        1,
+        2
+      ],
+      "selected": 2,
+      "tools": [
+        "team-list"
+      ]
+    },
+    {
+      "supported": [
+        1,
+        2,
+        3
+      ],
+      "selected": 3,
+      "tools": [
+        "team-list"
+      ]
+    },
+    {
+      "supported": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "selected": 4,
+      "tools": [
+        "team-list",
+        "invite"
+      ]
+    }
+  ]
+}

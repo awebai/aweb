@@ -153,6 +153,16 @@ A self-contained package has an `oats.json`:
   `/compatibility` when it has none), and an older kernel refuses the
   capability with `E_CAPABILITY_INCOMPATIBLE` instead of composing it
   unchecked.
+- `requiresRepository: true` is optional: the capability keeps its files in
+  the repository of the soul that has it, as a knowledge capability does. It
+  counts only in an organization's directory (`aweb-org.yaml`): a soul from a
+  repository has that one, and a soul from a package has the first that the
+  file lists under `repositories:`. A **default** that declares it is left out
+  of a soul that has none, and preview, spawn and `doctor --soul` say so with
+  the warning `default-without-repository`; under aweb the person who starts
+  the agent reads the sentence alone, and `aweb org check` says which defaults
+  wait for a repository. A capability the **soul** names is not left out: it
+  says itself what it lacks.
 - The hooks are `spawn`, `launch`, `retire`, `worktree` and `upgrade`
   ([The worktree event](#the-worktree-event),
   [The upgrade event](#the-upgrade-event)). A hook is a
@@ -219,7 +229,13 @@ A self-contained package has an `oats.json`:
   home is **retained**, not deleted — it holds the credentials and metadata a
   retry needs, and removing it would turn a transient cleanup failure into
   permanent external residue. It is marked `.oats-rollback-incomplete.json`, so
-  `oats status` reports it as retained state rather than a live instance, and
+  `oats status` reports it as retained state rather than a live instance
+  (`rollbackIncomplete`, the marker). A marker a spawn's own rollback wrote
+  has `spawn`: `idempotencyKey`, the `--idempotency-key` the spawn was given
+  or `null`, and `launchDispatched`, whether the spawn had sent a launch to
+  tmux or a session provider, whatever came of it. A marker written
+  otherwise (a retire that did not complete, a spawn killed while it ran)
+  has no `spawn`, and says neither. And
   `oats retire <instance>` retries the cleanup — re-running the retire hooks and
   the worktree removal, verifying both, and verifying (never deleting) the
   branch: no retire deletes a branch, with one exception, a spawn killed while

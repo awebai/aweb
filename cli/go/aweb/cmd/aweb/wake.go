@@ -50,6 +50,13 @@ type refusal struct {
 	// ID that is not a mail (mail_message_id.go): --json prints its fields
 	// beside the error.
 	outcome *sendOutcome
+	// fields, when set, are more of what a refusal says, which --json prints
+	// beside the error: the open children or points of a refused resolve
+	// (mail_resolve_open.go).
+	fields map[string]any
+	// notAdmitted, when set, is the code of why a team's service did not
+	// admit the seat whose accept is refused (id_team_accept_effect.go).
+	notAdmitted string
 }
 
 func (r *refusal) Error() string { return r.message }
@@ -76,6 +83,13 @@ func writeRefusal(w io.Writer, r *refusal) error {
 			*sendOutcome
 			Error map[string]string `json:"error"`
 		}{r.outcome, map[string]string{"code": r.code, "message": r.message}})
+	}
+	if r.fields != nil {
+		answer := map[string]any{"error": map[string]string{"code": r.code, "message": r.message}}
+		for key, value := range r.fields {
+			answer[key] = value
+		}
+		return json.NewEncoder(w).Encode(answer)
 	}
 	if r.release == nil {
 		return writeEnvelope(w, r.code, r.message)

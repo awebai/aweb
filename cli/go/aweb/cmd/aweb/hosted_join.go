@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -35,6 +34,24 @@ type hostedJoinIdentity struct {
 	ID     string `json:"id,omitempty"`
 	DIDKey string `json:"did_key,omitempty"`
 	Domain string `json:"domain,omitempty"`
+	// signIn is the sign-in the ID was obtained in, for who is in use here.
+	signIn personlocal.Selection
+}
+
+// identify records profile's person as the registered identity.
+func (out *hostedJoinOutput) identify(profile *founderauth.Profile) {
+	out.Identity = hostedJoinIdentity{Status: "registered", ID: profile.ID(), DIDKey: profile.Key(), Domain: profile.Domain(), signIn: profile.Selection()}
+}
+
+// anotherSelected is why a person whose ID the join has just obtained cannot
+// be let in yet: somebody else is in use on this machine, or err, the reason
+// nobody can be read as in use. It gives the command that switches (the
+// first-run analysis, J33).
+func (i hostedJoinIdentity) anotherSelected(err error) error {
+	if err != nil && !errors.Is(err, personlocal.ErrNoSelection) {
+		return err
+	}
+	return refuse("selected_person_conflict", "This machine is set up for another person. To join as %s, switch to them with this, then run the same join again:\n\n  %s", i.signIn.Address, i.signIn.SelectCommand())
 }
 
 type hostedJoinAdmission struct {
@@ -46,6 +63,9 @@ type hostedJoinAdmission struct {
 	Membership    string `json:"membership,omitempty"`
 	// Connected is whether the person is connected to the team's service.
 	Connected bool `json:"connected"`
+	// reason is why a refused admission was refused, in words: said once,
+	// under "You were not let in" (the first-run analysis, J31).
+	reason string
 }
 
 // hostedInvitationPrefix begins every hosted invitation.
@@ -89,17 +109,20 @@ func hostedJoinOrigin(token awid.HostedInvitationToken) (string, error) {
 	return awid.CanonicalRegistryServerOrigin(strings.TrimSuffix(base, "/api"))
 }
 
-// runHostedJoin joins the team of the hosted address invitation raw, signed
-// in as address, with the emailed code read from input. With person set it is
-// that existing person, signing through their own custody; without, it is
-// hostedJoiner's, who may be a new ID the service issues. The intent is pinned per invitation before sign-in.
-// hostedJoinFlags are the hosted service a driver names, which must be the
-// invitation's, and, for a new ID only, its registry and sign-in home.
-type hostedJoinFlags struct {
-	Service, Registry, AuthHome string
+// hostedSignIn is the email sign-in of somebody whose ID the invitation
+// gives: its address, and its home and registry, empty for the defaults.
+type hostedSignIn struct {
+	Address, Home, Registry string
 }
 
-func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, person *personSelection, address, name string, flags hostedJoinFlags, timeout time.Duration) error {
+// runHostedJoin joins the team of the hosted address invitation raw, signed
+// in as signIn's address, with the emailed code read from input. With person
+// set it is that existing person, signing through their own custody;
+// without, it is hostedJoiner's: the person signed in here, or somebody with
+// no ID yet, whom the inviting organisation gives one in the same command.
+// The intent is pinned per invitation before sign-in. service, when a driver
+// names it, must be the invitation's.
+func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, person *personSelection, signIn hostedSignIn, name, service string, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 	defer cancel()
 	token, err := awid.ParseHostedInvitationToken(raw)
@@ -111,13 +134,13 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 	if err != nil {
 		return err
 	}
-	if service := strings.TrimSuffix(strings.TrimSpace(flags.Service), "/"); service != "" {
-		named, err := awid.CanonicalRegistryServerOrigin(strings.TrimSuffix(service, "/api"))
+	if given := strings.TrimSuffix(strings.TrimSpace(service), "/"); given != "" {
+		named, err := awid.CanonicalRegistryServerOrigin(strings.TrimSuffix(given, "/api"))
 		if err != nil || named != origin {
-			return usage("--service %s is not the invitation's service %s", flags.Service, origin)
+			return usage("--service %s is not the invitation's service %s", service, origin)
 		}
 	}
-	address = strings.TrimSpace(address)
+	signIn.Address = strings.TrimSpace(signIn.Address)
 	if person == nil {
 		join, err := openHostedJoin(token.Encoded())
 		if err != nil {
@@ -125,29 +148,39 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 		}
 		pinned := join.Pinned()
 		join.Close()
-		if person, address, err = hostedJoiner(cmd, address, flags, pinned); err != nil {
+		if person, signIn, err = hostedJoiner(cmd, origin, signIn, pinned); err != nil {
 			return err
 		}
 		if person != nil {
 			defer askPassphraseOnce(person)()
 		}
 	}
-	if address == "" {
-		return usage("--address is required: the email address the invitation was sent to")
+	if signIn.Address == "" {
+		// The first-run analysis, J28. The person reruns their own command, so
+		// the flags they gave stay (aweb-expert-reviewer's return of PR 586).
+		return usage("This invitation is for an email address, and aweb needs to know which. Run the same command again with --address and the address it was sent to added, and paste the invitation again.")
 	}
 	readCode := func(ctx context.Context) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		return input.line("Enter the code from the email: ")
+		// The read ends with the command's deadline, so input that stays
+		// open does not keep the sign-in lock past it.
+		terminal := -1
+		if file, ok := input.in.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
+			terminal = int(file.Fd())
+		}
+		return founderauth.ReadUntil(ctx, terminal, func() (string, error) {
+			return input.line("Enter the code from the email: ")
+		})
 	}
 	out := hostedJoinOutput{Identity: hostedJoinIdentity{Status: "pending"}, Admission: hostedJoinAdmission{Status: "pending"}}
-	admission, err := admitHosted(ctx, cmd, person, token, origin, address, name, flags, readCode, &out)
+	admission, err := admitHosted(ctx, cmd, person, token, origin, signIn, name, readCode, &out)
 	if err != nil {
 		if out.Identity.Status == "registered" {
 			return hostedJoinRefused(cmd, out, err)
 		}
-		return err
+		return heldRefusal(err)
 	}
 	if admission.Status != "admitted" {
 		// The original acceptance stays pending; the same join resumes it.
@@ -155,7 +188,8 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 		if err := printOutput(cmd, out, formatHostedJoin); err != nil {
 			return err
 		}
-		return &retainedResult{exit: 2, message: "admission pending"}
+		// A step that ran and is not done yet (the first-run analysis, J30).
+		return &retainedResult{exit: 1, message: "admission pending"}
 	}
 
 	// The admission phase has released the invitation, the person's custody
@@ -174,19 +208,16 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 	if err != nil {
 		return hostedJoinRefused(cmd, out, err)
 	}
-	selection := person
-	if selection == nil {
-		// A new ID is not selected while another person is, and only a
-		// selected one's custody can sign for the install.
-		if signed, err := personlocal.Selected(); err == nil && signed.ID != out.Identity.ID {
-			return hostedJoinRefused(cmd, out, refuse("selected_person_conflict", "another person is signed in on this machine; run `aweb auth select %s`, then the same join again", address))
-		} else if err != nil && !errors.Is(err, personlocal.ErrNoSelection) {
-			return hostedJoinRefused(cmd, out, err)
+	if person == nil {
+		// Only the custody of the person in use here can sign for the install.
+		selection, err := personlocal.Selected()
+		if err != nil || selection.ID != out.Identity.ID {
+			return hostedJoinRefused(cmd, out, out.Identity.anotherSelected(err))
 		}
-		selection = &personSelection{ID: out.Identity.ID, Domain: out.Identity.Domain, Show: cmd.ErrOrStderr()}
-		personAt(selection)
+		person = &personSelection{ID: out.Identity.ID, Domain: out.Identity.Domain, Show: cmd.ErrOrStderr()}
+		personAt(person)
 	}
-	joined, err := hostedJoinInstall(ctx, selection, encoded, teamServiceResolver)
+	joined, err := hostedJoinInstall(ctx, person, encoded, teamServiceResolver)
 	if err != nil {
 		return hostedJoinRefused(cmd, out, err)
 	}
@@ -194,50 +225,60 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 		return hostedJoinRefused(cmd, out, refuse("admission_target_mismatch", "the installed membership is not the admitted one"))
 	}
 	out.Admission = hostedJoinAdmission{Status: joined.Status, TeamID: joined.TeamID, Alias: joined.Alias, CertificateID: joined.CertificateID, Membership: joined.Membership}
-	out.Admission.Connected = connectJoined(ctx, selection, strings.TrimSuffix(token.ServiceURL(), "/"), joined.TeamID, teamServiceResolver, cmd.ErrOrStderr())
+	out.Admission.Connected = connectJoined(ctx, person, strings.TrimSuffix(token.ServiceURL(), "/"), joined.TeamID, teamServiceResolver, cmd.ErrOrStderr())
 	if err := printOutput(cmd, out, formatHostedJoin); err != nil {
 		return err
 	}
-	startJoined(ctx, selection, joined.TeamID, teamServiceResolver, cmd.ErrOrStderr())
+	startJoined(ctx, person, joined.TeamID, teamServiceResolver, cmd.ErrOrStderr())
 	return nil
 }
 
-// hostedJoiner is who joins when no person is named, and at which address:
-// the person signed in on this machine, at the address they signed in with;
-// or nobody, for a new ID, when a join pinned as one is resumed, when flags
-// choose a new sign-in, when address is not the signed-in person's, or when
-// nobody is signed in.
-func hostedJoiner(cmd *cobra.Command, address string, flags hostedJoinFlags, pinned *hostedJoinContext) (*personSelection, string, error) {
-	if pinned != nil {
-		if address == "" {
-			address = pinned.Address
-		}
-		if pinned.Branch == "new" {
-			return nil, address, nil
-		}
+// hostedJoiner is who joins when no person is named: the person signed in on
+// this machine, at the address they signed in with unless signIn gives one;
+// or nobody yet, and then signIn is the sign-in whose key the inviting
+// organisation issues an ID for (the person model: an organisation issues an
+// ID, never a sign-in). That is so when the join was started that way, when
+// flags choose a sign-in, and when whoever is signed in has no ID.
+func hostedJoiner(cmd *cobra.Command, origin string, signIn hostedSignIn, pinned *hostedJoinContext) (*personSelection, hostedSignIn, error) {
+	if pinned != nil && signIn.Address == "" {
+		signIn.Address = pinned.Address
 	}
-	if flags.Registry != "" || flags.AuthHome != "" {
-		return nil, address, nil
+	if pinned != nil && pinned.Branch == hostedJoinNew {
+		if signIn.Home == "" {
+			signIn.Home = pinned.Subject.Custody
+		}
+		return nil, signIn, nil
 	}
-	selection, err := personlocal.Selected()
+	if signIn.Home != "" || signIn.Registry != "" {
+		return nil, signIn, nil
+	}
+	selection, err := personlocal.SignedIn()
 	if errors.Is(err, personlocal.ErrNoSelection) {
-		return nil, address, nil
+		return nil, signIn, nil
 	}
 	if err != nil {
-		return nil, "", err
+		return nil, signIn, err
 	}
-	if address == "" {
-		address = selection.Address
+	if signIn.Address == "" {
+		signIn.Address = selection.Address
 	}
-	if selection.Address != "" && !strings.EqualFold(selection.Address, address) {
-		return nil, address, nil
+	if selection.ID == "" {
+		// Their own sign-in, when the invitation is that service's and sent
+		// to that address; otherwise another one, at its usual home.
+		if awid.SameRegistryOrigin(selection.Origin, origin) && strings.EqualFold(selection.Address, signIn.Address) {
+			signIn.Home, signIn.Registry = selection.Home, selection.Registry
+		}
+		return nil, signIn, nil
 	}
 	person, err := signedInPerson(cmd, selection)
-	if err != nil {
-		return nil, "", err
-	}
-	return person, address, nil
+	return person, signIn, err
 }
+
+// joinNeedsAnID is what a join says to somebody with no ID whom the
+// invitation cannot give one: the person who made it may not issue IDs, or
+// no longer may. What is true, then who can change it, then the other way.
+const joinNeedsAnID = "You have no ID yet, and the person who invited you cannot give you one. Ask them to have an admin of their organization invite you.\n\n" +
+	"An ID also comes with an organization of your own, and you can join with that one. " + personlocal.MakeFirstOrganization
 
 // hostedJoinInstall installs an admitted certificate: the fixed-person
 // join's own path, which opens the person's custody itself.
@@ -246,10 +287,11 @@ var hostedJoinInstall = executeTeamJoin
 // admitHosted is the admission phase of a hosted join. It holds the
 // invitation's join, the person's custody and the hosted sign-in, and
 // releases all of them when it returns: signs in as the pinned person,
-// binds or obtains their ID, inspects the invitation and accepts it with the
-// retained acceptance until the service admits it or ctx ends. out records
-// the identity as soon as it is registered.
-func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelection, token awid.HostedInvitationToken, origin, address, name string, flags hostedJoinFlags, readCode func(context.Context) (string, error), out *hostedJoinOutput) (founderauth.TeamAdmission, error) {
+// binds their ID, or gives them the one the invitation issues, inspects the
+// invitation and accepts it with the retained acceptance until the service
+// admits it or ctx ends. out records the identity as soon as it is
+// registered.
+func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelection, token awid.HostedInvitationToken, origin string, signIn hostedSignIn, name string, readCode func(context.Context) (string, error), out *hostedJoinOutput) (founderauth.TeamAdmission, error) {
 	var none founderauth.TeamAdmission
 	join, err := openHostedJoin(token.Encoded())
 	if err != nil {
@@ -259,14 +301,11 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 	// The invitation pins the join's service, person and sign-in home, so a
 	// sign-in it refuses is resumed by the same join, not by aweb auth login
 	// (aweb-expert-reviewer's return of PR 564, item 2).
-	options := founderauth.Options{Origin: origin, Address: address, Resolver: teamServiceResolver, Show: cmd.ErrOrStderr(),
+	options := founderauth.Options{Origin: origin, Address: signIn.Address, Resolver: teamServiceResolver, Show: cmd.ErrOrStderr(),
 		Again: "the same " + cmd.CommandPath() + " command again, with the same invitation and flags"}
 
 	var profile *founderauth.Profile
 	if person != nil {
-		if pinned := join.Pinned(); pinned != nil && pinned.Branch != "existing" {
-			return none, refuse("join_subject_changed", "this invitation's join was started to obtain a new ID; resume it without --human")
-		}
 		custody, err := openPersonCustody(ctx, person)
 		if err != nil {
 			return none, err
@@ -278,7 +317,7 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 			return none, err
 		}
 		record := selected.record
-		if err := join.Pin(hostedJoinContext{Origin: origin, Address: address, Branch: "existing",
+		if err := join.Pin(hostedJoinContext{Origin: origin, Address: signIn.Address, Branch: hostedJoinExisting,
 			Subject: &hostedJoinSubject{ID: record.StableID, Key: record.DIDKey, Domain: domain, Custody: selected.dir}}); err != nil {
 			return none, err
 		}
@@ -301,46 +340,28 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 		if err := profile.BindSubject(ctx); err != nil {
 			return none, err
 		}
+		out.identify(profile)
 	} else {
-		options.Scopes = []string{"cli.person_bind", "cli.person_issue", "cli.team_accept"}
-		options.Registry = flags.Registry
-		pinned := join.Pinned()
-		if pinned == nil {
-			// The first command chooses the person: the sign-in's own,
-			// created or reused at its protected home.
-			options.Home = flags.AuthHome
-			profile, err = founderauth.Open(options)
-		} else if pinned.Branch != "new" {
-			return none, refuse("join_subject_changed", "this invitation's join was started with an existing ID; resume it with --human and --human-domain")
-		} else {
-			// A resume reopens the pinned person's sign-in and never makes
-			// another: missing state refuses.
-			if flags.AuthHome != "" {
-				if home, err := filepath.Abs(flags.AuthHome); err != nil || home != pinned.Subject.Custody {
-					return none, refuse("join_subject_changed", "this invitation's join was started at another sign-in home; resume it with its original --auth-home")
-				}
-			}
-			options.Home = pinned.Subject.Custody
+		options.Home, options.Registry = signIn.Home, signIn.Registry
+		if join.Pinned() != nil {
+			// A resume reopens the sign-in it was started with, and never
+			// makes another.
 			profile, err = founderauth.OpenExisting(options)
+		} else {
+			profile, err = founderauth.Open(options)
 		}
 		if err != nil {
 			return none, err
 		}
 		defer profile.Close()
-		if err := join.Pin(hostedJoinContext{Origin: origin, Address: address, Branch: "new",
+		if err := join.Pin(hostedJoinContext{Origin: origin, Address: signIn.Address, Branch: hostedJoinNew,
 			Subject: &hostedJoinSubject{ID: profile.ID(), Key: profile.Key(), Custody: profile.Home()}}); err != nil {
 			return none, err
 		}
 		if err := profile.LoginSession(ctx, readCode); err != nil {
 			return none, err
 		}
-		if _, err := profile.WaitEnrollment(ctx, func() {
-			fmt.Fprintln(cmd.ErrOrStderr(), "Waiting for the issuer to finish your new ID…")
-		}); err != nil {
-			return none, err
-		}
 	}
-	out.Identity = hostedJoinIdentity{Status: "registered", ID: profile.ID(), DIDKey: profile.Key(), Domain: profile.Domain()}
 
 	inspect, err := agentinvitation.BuildInspect(token)
 	if err != nil {
@@ -351,17 +372,18 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 		return none, err
 	}
 	out.Admission.TeamID = claim.TeamID
-	if claim.AliasHint != nil {
-		if name != "" && !strings.EqualFold(strings.TrimSpace(name), *claim.AliasHint) {
-			return none, refuse("commitment_mismatch", "the invitation fixes the name %q; --name %q differs", *claim.AliasHint, name)
+	if person == nil {
+		pending, err := takeInvitedID(ctx, cmd, profile, token, claim)
+		if err != nil || pending {
+			return none, err
 		}
-		name = *claim.AliasHint
+		out.identify(profile)
 	}
 	if strings.TrimSpace(name) == "" {
-		name = joinName(join.Pinned(), address)
+		name = joinName(join.Pinned(), claim.AliasHint, signIn.Address)
 	}
 	if name == "" {
-		return none, usage("--name is required: this invitation leaves your name in the team to you")
+		return none, usage("--name is required: neither the invitation nor your address gives a name for you in the team")
 	}
 	idChain, err := profile.Chain()
 	if err != nil {
@@ -378,14 +400,17 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 	for {
 		admission, err := profile.AcceptTeamInvitation(ctx, accept.Body(), target)
 		var refused *founderauth.Error
-		if errors.As(err, &refused) && refused.Status == http.StatusConflict && refused.Code == nameTaken {
+		if errors.As(err, &refused) && refused.Status == http.StatusConflict && (refused.Code == nameTaken || refused.Code == nameFixed) {
 			if err := join.ReleaseAcceptance(); err != nil {
 				return none, err
 			}
-			if claim.AliasHint != nil {
-				return none, refuse(nameTaken, "%s already has somebody called %s, the name this invitation gives you; ask who invited you for another", target.TeamID, target.Name)
+			if refused.Code == nameFixed {
+				return none, refuse(nameFixed, "This service lets you join only under the name in the invitation. Run the same join again without --name, and paste the same invitation.")
 			}
-			return none, refuse(nameTaken, "%s already has somebody called %s; run the same join again with another name, as `aweb team join --name NAME`", target.TeamID, target.Name)
+			// The first-run analysis, J32: the person's own join, with only the
+			// name changed, keeps every other flag they gave (aweb-expert-
+			// reviewer's return of PR 586).
+			return none, refuse(nameTaken, "%s already has a member named %s. Run the same join again with --name and another name in place of that one, and paste the same invitation.", target.TeamID, target.Name)
 		}
 		if err != nil || admission.Status == "admitted" {
 			return admission, err
@@ -399,16 +424,54 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 	}
 }
 
+// takeInvitedID gives profile's account the ID its invitation carries, and
+// makes that person the one in use here, unless somebody else is. pending is
+// an organisation that has not signed it within the wait an issuer gets
+// (issuerWait): the same join, run again, goes on from there.
+func takeInvitedID(ctx context.Context, cmd *cobra.Command, profile *founderauth.Profile, token awid.HostedInvitationToken, claim founderauth.TeamInvitationClaim) (pending bool, err error) {
+	domain, _, err := awid.ParseTeamID(claim.TeamID)
+	if err != nil {
+		return false, err
+	}
+	signing := newIssuerWait(cmd.ErrOrStderr(), domain)
+	for {
+		err := profile.TakeInvitedID(ctx, token.Encoded(), claim)
+		var refused *founderauth.Error
+		switch {
+		case err == nil:
+			_, err = personlocal.SelectForCompletion(profile.Selection())
+			return false, err
+		case !errors.As(err, &refused):
+			return false, err
+		case refused.Code == "issuing_team_required":
+			return false, refuse("join_needs_an_id", "%s", joinNeedsAnID)
+		case refused.Code != founderauth.IssuerPending:
+			return false, err
+		}
+		if !signing.pause(ctx, refused.RetryAfter) {
+			return true, nil
+		}
+	}
+}
+
 // nameTaken is the service's refusal of an acceptance under a name another
 // member of the team has. It records nothing, so the invitation stays open.
 const nameTaken = "name_taken"
 
-// joinName is the name a person joins under when neither they nor the
-// invitation says one: the one this join was started with, or the part of
+// nameFixed is the refusal, by a service up to the release of 0.1.10, of a
+// name other than the invitation's. It records nothing either: what is sent
+// for an invitation is always the one acceptance recorded here.
+const nameFixed = "commitment_mismatch"
+
+// joinName is the name a person joins under when they say none: the one this
+// join was started with, the one the invitation proposes, or the part of
 // their address before the @. It is empty where that holds no name.
-func joinName(started *hostedJoinContext, address string) string {
+func joinName(started *hostedJoinContext, proposed *string, address string) string {
 	if started != nil && started.Target != nil {
 		return started.Target.Name
+	}
+	if proposed != nil && strings.TrimSpace(*proposed) != "" {
+		return *proposed
 	}
 	local, _, _ := strings.Cut(address, "@")
 	name, _ := orgcreate.PersonName(local)
@@ -428,7 +491,7 @@ func hostedJoinRefused(cmd *cobra.Command, out hostedJoinOutput, err error) erro
 	case errors.As(err, &typed):
 		out.Admission.Code = typed.code
 	}
-	fmt.Fprintln(cmd.ErrOrStderr(), err)
+	out.Admission.reason = err.Error()
 	if perr := printOutput(cmd, out, formatHostedJoin); perr != nil {
 		return perr
 	}
@@ -442,9 +505,24 @@ func formatHostedJoin(v any) string {
 	case "joined", "already_joined":
 		fmt.Fprintf(&b, "You are in %s as %s.\n", out.Admission.TeamID, out.Admission.Alias)
 	case "pending":
-		fmt.Fprintf(&b, "You are not in %s yet. To go on, run the same join again.\n", out.Admission.TeamID)
+		if out.Identity.Status == "pending" {
+			_, domain, _ := strings.Cut(out.Admission.TeamID, ":")
+			fmt.Fprintf(&b, "%s has not signed your ID yet. In a minute, run the same command again, with the same invitation.\n", domain)
+			break
+		}
+		// The first-run analysis, J30.
+		fmt.Fprintf(&b, "Your join to %s is waiting for approval. In a minute, run the same command again, with the same invitation.\n", out.Admission.TeamID)
 	default:
-		fmt.Fprintf(&b, "You were not let in (%s).\n", out.Admission.Code)
+		// The first-run analysis, J31: said once, with why, never the code,
+		// which --json carries.
+		b.WriteString("You were not let in")
+		if out.Admission.TeamID != "" {
+			b.WriteString(" to " + out.Admission.TeamID)
+		}
+		b.WriteString(".\n")
+		if out.Admission.reason != "" {
+			b.WriteString(out.Admission.reason + "\n")
+		}
 	}
 	return b.String()
 }

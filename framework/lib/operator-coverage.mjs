@@ -5,6 +5,7 @@
 import * as remoteModule from "./remote.mjs";
 import { disabledEntry, qualifiedSoulName, soulCandidates } from "./instance-resolution.mjs";
 import { assertComposable, resolveSoul } from "./resolve.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 
 export const OPERATOR_CAPABILITY = "oats.setup";
 const SEAT = "an eligible soul is not a launched seat";
@@ -96,7 +97,7 @@ export function operatorProblems(coverage, { workspace = null, unknownRemedy = "
   if (!coverage?.known) return [{ code: "operator-coverage-unknown", message: clip(`operator coverage unknown: ${clip(coverage?.reason ?? "not computed", 700)}; this says nothing about whether an operator soul exists`, MAX_TEXT), remedy: clip(unknownRemedy, MAX_TEXT) }];
   const named = workspace ? `workspace ${workspace}` : "this workspace";
   const why = coverage.excluded.length ? ` (not usable here: ${some(coverage.excluded.map((x) => clip(`${x.soul} ${x.code}${x.slots ? ` ${x.slots.join(",")}` : ""}`)))})` : "";
-  const remedy = `give a soul the ${OPERATOR_CAPABILITY} capability in its soul.yaml (reviewed source), keeping the workspace's messaging (no \`messaging: none\`), then \`oats spawn <soul> --preview\``;
+  const remedy = `give a soul the ${OPERATOR_CAPABILITY} capability in its soul.yaml (reviewed source), keeping the workspace's messaging (no \`messaging: none\`), then \`${clientCommand()} spawn <soul> --preview\``;
   const out = [];
   if (!coverage.workspace.covered) {
     out.push({ code: "operator-soul-missing", message: clip(`no soul ${clip(named)} offers composes ${OPERATOR_CAPABILITY}, so it has no operator soul${why}; ${SEAT}`, MAX_TEXT), remedy, excluded: coverage.excluded });

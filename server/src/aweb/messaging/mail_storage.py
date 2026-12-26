@@ -29,7 +29,7 @@ from aweb.messaging.message_replay import (
 )
 from aweb.messaging.sender_address import sender_address_for_storage
 from aweb.messaging.thread_evidence import record_thread_evidence, signed_fields
-from aweb.messaging.thread_lines import quiet_line_key, record_thread_line
+from aweb.messaging.thread_lines import holds, quiet_line_key, record_thread_line
 from aweb.messaging.thread_notices import is_thread_state_notice
 from aweb.recipient_changes import (
     ChangeTarget,
@@ -196,6 +196,12 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
         raise ValidationError("Missing from_did")
     if not message.recipient.did.strip():
         raise ValidationError("Missing to_did")
+    # Every stored mail belongs to a conversation: the person's change watch
+    # hears a mail only through its conversation (below), and every caller
+    # gives one. No request reaches this without one, so it is a server bug.
+    if message.conversation_id is None or str(message.conversation_id).strip() == "":
+        raise ValueError("store_mail requires a conversation ID")
+    conversation_id = _optional_uuid(message.conversation_id, field="conversation_id")
     message_id = message.message_id or uuid4()
     created_at = datetime.now(timezone.utc)
     aweb_db = db.get_manager("aweb")
@@ -212,9 +218,7 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
                 kind=MessageKind.MAIL,
                 message_id=message_id,
                 sender_did=message.sender.did,
-                conversation_id=_optional_uuid(
-                    message.conversation_id, field="conversation_id"
-                ),
+                conversation_id=conversation_id,
                 artifact=replay_artifact(
                     content_mode=message.content.mode,
                     encrypted_envelope=message.content.envelope,
@@ -228,7 +232,6 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
             return StoredMail(
                 existing.message["message_id"], existing.message["created_at"]
             )
-    conversation_id = _optional_uuid(message.conversation_id, field="conversation_id")
     # A validated succession can route to a successor while preserving the
     # predecessor as the original signed target.
     to_did = message.recipient.signed_did or message.recipient.did
@@ -244,17 +247,18 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
         from_did=message.sender.did,
         to_did=to_did,
     )
+    line_fields = signed_fields(
+        {
+            "message_id": message_id,
+            "conversation_id": conversation_id,
+            "content_mode": message.content.mode,
+            "signature": message.attestation.signature,
+            "signed_payload": message.attestation.signed_payload,
+        }
+    )
     line_key = await quiet_line_key(
         aweb_db,
-        fields=signed_fields(
-            {
-                "message_id": message_id,
-                "conversation_id": conversation_id,
-                "content_mode": message.content.mode,
-                "signature": message.attestation.signature,
-                "signed_payload": message.attestation.signed_payload,
-            }
-        ),
+        fields=line_fields,
         conversation_id=conversation_id,
         sender_did=message.sender.did,
         recipient_did=to_did,
@@ -329,7 +333,7 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
     )
     if not row:
         raise ServiceError("Failed to create message")
-    if line_key is not None:
+    if line_key is not None and holds(line_fields):
         await record_thread_line(
             aweb_db,
             conversation_id=conversation_id,
@@ -350,7 +354,7 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
     )
 
     changes: list[ChangeTarget] = []
-    if conversation_id is not None and message.local_team_id:
+    if message.local_team_id:
         # Alias and ID routes to a person store no recipient actor. The
         # person's passive change still names their one current actor in
         # this team, so their participant stream hears an agent's mail and

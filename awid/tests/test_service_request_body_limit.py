@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from awid_service.attestation_rotation import DEFAULT_ROTATE_MAX_BODY_BYTES
+from awid_service.resigned_records import DEFAULT_ROTATE_MAX_BODY_BYTES
 from awid_service.main import DEFAULT_MAX_REQUEST_BODY_BYTES, create_app
 
 ADDRESSES = "/v1/namespaces/example.com/addresses"

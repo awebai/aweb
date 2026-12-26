@@ -1,0 +1,135 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// restartsBetweenTries lets the service store the next send and lose its
+// answer, as when it restarts, and has it cold and without its registry before
+// the client tries again. tried is how often the client did, and gives the
+// registry back.
+func restartsBetweenTries(t *testing.T, proxy *idProxy, stack realStack, away string) (tried func() int) {
+	t.Helper()
+	tries, back := 0, func() {}
+	proxy.set(func(p *idProxy) {
+		p.lose = 1
+		p.before = func(r *http.Request, path string) {
+			if r.Method == http.MethodPost && (path == "/v1/messages" || idProxyChat.MatchString(path)) {
+				if tries++; tries == 2 {
+					back = coldService(t, stack, away, "refused")
+				}
+			}
+		}
+	})
+	return func() int {
+		t.Helper()
+		proxy.set(func(p *idProxy) { p.before = nil })
+		back()
+		return tries
+	}
+}
+
+func saysThatItIsNotKnown(t *testing.T, what string, r commandRun) {
+	t.Helper()
+	var failed cliErrorEnvelope
+	said := string(r.stdout) + string(r.stderr)
+	if err := json.Unmarshal(r.stdout, &failed); err != nil || r.exit != exitUnknownOutcome || failed.Error.Code != unknownOutcomeCode ||
+		strings.Contains(strings.ToLower(said), "nothing was sent") {
+		t.Errorf("%s, whose first try is stored: exit %d; %s", what, r.exit, said)
+	}
+}
+
+// The client tries a send again by itself when no answer came. What the service
+// refuses then says nothing of the first try, which may be stored: the client
+// reads the mail by its ID, and where it cannot, says that it is not known. The
+// same send under its ID makes no second mail.
+func TestARefusedSecondTryDoesNotSayThatNothingWasSent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	away := filepath.Join(t.TempDir(), "away")
+	proxy, thread, _, asFounder, run := syncBehindIDProxy(t, ctx, "AW_COMMAND_REGISTRY_AWAY_FILE="+away)
+	stack := proxy.world.stack
+	stored := func(body string) string {
+		t.Helper()
+		return stackSQL(t, ctx, stack, "SELECT count(*) FROM aweb.messages WHERE body = :'body';", "body="+body)
+	}
+	command := func(body string, more ...string) []string {
+		return append(append([]string{"mail", "send", "--conversation-id", thread, "--body", body}, more...), asFounder...)
+	}
+	readable := func(yes bool) { proxy.set(func(p *idProxy) { p.failReads = !yes }) }
+	for body, more := range map[string][]string{"By no ID": nil, "By an ID": {"--message-id", newMessageID(t)}} {
+		for _, read := range []bool{true, false} {
+			body := fmt.Sprintf("%s, read %v", body, read)
+			if more != nil {
+				more = []string{"--message-id", newMessageID(t)}
+			}
+			readable(read)
+			tried := restartsBetweenTries(t, proxy, stack, away)
+			r := run(command(body, more...)...)
+			if tries := tried(); tries < 2 || stored(body) != "1" {
+				t.Fatalf("%s: %d tries, %s stored; %s", body, tries, stored(body), r.stderr)
+			}
+			if !read {
+				saysThatItIsNotKnown(t, body, r)
+			} else if answer := idAnswer(t, r); answer["result"] != resultSentBefore {
+				t.Errorf("%s: %v", body, answer)
+			}
+		}
+	}
+
+	sync := startMailSync(t, asFounder...)
+	sync.until("synced line", lineIs("synced"))
+	op, err := json.Marshal(syncOp{Op: "send", ID: "once", ConversationID: thread, Body: "By sync", MessageID: newMessageID(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := func() map[string]any {
+		t.Helper()
+		sync.write(string(op))
+		lines := sync.until("the answer", func(line map[string]any) bool {
+			return (line["type"] == "sent" || line["type"] == "error") && line["id"] == "once"
+		})
+		return lines[len(lines)-1]
+	}
+	tried := restartsBetweenTries(t, proxy, stack, away)
+	line := answer()
+	readable(true)
+	if tries := tried(); tries < 2 || line["type"] != "error" || line["code"] != syncUnknownOutcome {
+		t.Errorf("mail sync, %d tries: %v", tries, line)
+	}
+	// The service reads the registry's feed again before it takes a send.
+	apart := &secondApart{}
+	for line = answer(); line["code"] == syncUnknownOutcome && ctx.Err() == nil; line = answer() {
+		apart.wait()
+		apart.done()
+	}
+	if line["type"] != "sent" || line["result"] != resultSentBefore || stored("By sync") != "1" {
+		t.Errorf("mail sync, the same send again: %v", line)
+	}
+}
+
+func TestARefusedSecondTryOfAChatDoesNotSayThatNothingWasSent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	away := filepath.Join(t.TempDir(), "away")
+	proxy := &idProxy{mount: "/api"}
+	origin := eventsProxyServing(t, proxy.serve)
+	w := newTeamWorld(t, ctx, "AW_COMMAND_REGISTRY_AWAY_FILE="+away, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))
+	proxy.backend = strings.TrimSuffix(w.stack.ServerListenerURL, "/api")
+	alice, _, _ := keyedMember(t, ctx, w, "alice")
+	keyedMember(t, ctx, w, "bob")
+	tried := restartsBetweenTries(t, proxy, w.stack, away)
+	r := runCommandLine(t, w.stack.TXTResolver(), alice.Root, "--team", w.teamID, "chat", "send-and-leave", "bob", "Hello", "--start-conversation", "--json")
+	if tries, stored := tried(), stackSQL(t, ctx, w.stack, "SELECT count(*) FROM aweb.chat_messages;"); tries < 2 || stored != "1" {
+		t.Fatalf("%d tries, %s stored; %s", tries, stored, r.stderr)
+	}
+	saysThatItIsNotKnown(t, "a chat", r)
+}
