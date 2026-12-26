@@ -896,9 +896,15 @@ automation names none. At its time, or for each pull request:
   next due time, or poll.
 
 All automations of one permanent agent name the same machine. `aweb stop NAME`
-stops it until its next time. It is never retired by a run. The record of each run
-says when the session was over that it was told its work in (`stoppedAt`), and how
-(`sessionEnd`: `stopped`, `exited` or `lost`).
+stops it until its next time. It is never retired by a run. It takes none of the
+host's places for scheduled runs (`maxConcurrent`): those limit the agents that
+automations make anew. The record of each run says when the session was over that
+it was told its work in (`stoppedAt`), and how (`sessionEnd`: `stopped`, `exited`
+or `lost`).
+
+To move it to another machine, stop it on the old one first (`aweb stop NAME`),
+then name the new one in `runs:`. Nothing on the old machine stops it by itself,
+and the agent would run twice.
 
 **Always on: a permanent agent's automation with neither `schedule:` nor `on:`.**
 
@@ -915,15 +921,17 @@ again when it falls over.
 - **Stopped stays stopped.** After `aweb stop NAME` this automation does not start
   it, also not after a restart of the machine, until somebody runs `aweb start
   NAME`. A schedule or a trigger of the same agent does start it at its time, and
-  from then on it is kept on again. One
-  that was retired here is not made again until somebody does it with
-  `aweb spawn ... --permanent NAME`.
+  from then on it is kept on again. One that was retired here is not made
+  again until somebody does it with `aweb spawn ... --permanent NAME`.
 - **One that does not stay up is started less and less often.** The first start
   is at once; then the pause grows from one minute to an hour. Ten minutes up,
   and it counts as new. A start that is refused counts too, and the run's record
   says why.
-- It takes none of the machine's slots for scheduled runs.
 - To end it, take the automation out of the file, apply it, and stop the agent.
+
+**For pull requests from people outside, name a `soul:`, not a permanent agent.**
+A permanent agent's notes stay from one run to the next, so what a stranger wrote
+in a pull request can stay with it. A `soul:` starts a new agent for each one.
 
 **The timer runs the directories this machine was added in.** The host timer
 ticks only the directories in its registry. `aweb machine add`, run in an

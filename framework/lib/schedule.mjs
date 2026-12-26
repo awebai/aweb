@@ -999,17 +999,16 @@ function makePermanentHome(ws, agent, io) {
 /** One wake: `def.message` reaches the agent of `def.home`, which is started for it when it is stopped, and made
  *  first when it is a permanent agent (`def.permanentAgent`) with no home here yet; `def.home` is then that home. */
 export function performWake(ws, def, io, { startIfStopped = true, canStart = true, reserve, unreserve } = {}) {
+  // (A permanent agent takes none of the host's places for scheduled runs: they limit the agents that automations
+  // make anew. The file names each permanent one, and each has one home and one session.)
   if (def.permanentAgent && !(def.home && existsSync(def.home))) {
     if (!startIfStopped) return { kind: "wake", action: "skipped", reason: "it has no home here yet, which is made only at the next due minute; delivery pending", pending: true };
-    if (!canStart) return { kind: "wake", action: "skipped", reason: "host busy: starting this session needs a launch slot; delivery pending", pending: true };
-    if (reserve && !reserve()) return { kind: "wake", action: "skipped", reason: "the job's slot is held by another process; delivery pending", pending: true };
     try {
       const r = makePermanentHome(ws, def.permanentAgent, io);
       def.home = r.home;
       return { kind: "wake", action: "started", instance: r.instance, home: r.home, incarnation: incarnationOfHome(r.home), reason: "its home was made; the message is pending until the session is active", pending: true, startedHarness: true, ...runWarnings(r) };
     } catch (e) {
       // Whatever a failed spawn left is found by the agent's name at the next tick.
-      unreserve?.();
       return { kind: "wake", action: "skipped", reason: `${def.permanentAgent.name} could not be started (${e.code || "error"}): ${e.message}`, error: e.message, errorCode: e.code, pending: true };
     }
   }
@@ -1298,13 +1297,12 @@ export function tickWorkspace(ws, { now = new Date(), firedAt = now, io, reg, ws
     else { try { due = only ? true : dueAt(def, minute); } catch (e) { cronError = e.message; due = false; } }
     const errorCode = herdr ? { errorCode: herdr.code } : {};
     if (cronError) { if (!dryRun) js.lastRun = { ...withoutWarnings(js.lastRun), outcome: "invalid", error: `definition cannot be evaluated: ${cronError}`, ...errorCode }; record(id, "invalid", { error: cronError, ...errorCode }); continue; }
-    // An always-on agent takes none of the machine's slots: they are for runs that end.
     const off = def.alwaysOn && def.enabled && !dryRun ? staysOff(def, js, io, now) : null;
     if (def.kind === "wake" && js.pendingWake && def.enabled && !dryRun && !only) {
       const dueNow = due && js.lastAttemptedMinute !== key && !off;
       const held = !!jobLockInfo(ws, id);
       const canStart = held || liveLocks(wsAll) < bound;
-      const run = heldRun(id, def, js, def.alwaysOn ? performWake(ws, def, io, { startIfStopped: dueNow }) : performWake(ws, def, io, { startIfStopped: dueNow, canStart, reserve: () => held || acquireJobLock(ws, id, { scheduledFor: js.pendingWake.scheduledFor, wake: true, home: def.home }), unreserve: () => { if (!held) releaseJobLock(ws, id); } }), now);
+      const run = heldRun(id, def, js, performWake(ws, def, io, def.permanentAgent ? { startIfStopped: dueNow } : { startIfStopped: dueNow, canStart, reserve: () => held || acquireJobLock(ws, id, { scheduledFor: js.pendingWake.scheduledFor, wake: true, home: def.home }), unreserve: () => { if (!held) releaseJobLock(ws, id); } }), now);
       if (off && off !== IT_RUNS) run.reason = off;
       if (def.alwaysOn && !off) countStart(js, run, now);
       if (run.startedHarness) js.lastLaunchedAt = now.toISOString();
@@ -1344,7 +1342,7 @@ export function tickWorkspace(ws, { now = new Date(), firedAt = now, io, reg, ws
       // A delivery to a running session takes no slot; starting a stopped
       // one does, and the slot is held (the job lock) until that home ends.
       const holdsSlot = !!jobLockInfo(ws, id);
-      const run = heldRun(id, def, js, def.alwaysOn ? performWake(ws, def, io) : performWake(ws, def, io, { startIfStopped: true, canStart: holdsSlot || liveLocks(wsAll) < bound, reserve: () => holdsSlot || acquireJobLock(ws, id, { scheduledFor: minute.toISOString(), wake: true, home: def.home }), unreserve: () => { if (!holdsSlot) releaseJobLock(ws, id); } }), now);
+      const run = heldRun(id, def, js, performWake(ws, def, io, def.permanentAgent ? {} : { startIfStopped: true, canStart: holdsSlot || liveLocks(wsAll) < bound, reserve: () => holdsSlot || acquireJobLock(ws, id, { scheduledFor: minute.toISOString(), wake: true, home: def.home }), unreserve: () => { if (!holdsSlot) releaseJobLock(ws, id); } }), now);
       if (def.alwaysOn && !off) countStart(js, run, now);
       if (run.startedHarness) js.lastLaunchedAt = now.toISOString();
       if (!def.home || !existsSync(def.home)) releaseJobLock(ws, id);

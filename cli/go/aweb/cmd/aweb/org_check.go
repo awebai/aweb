@@ -269,18 +269,29 @@ func readOrgDefinition(ctx context.Context) (*orgDefinition, []orgProblem, error
 	if err != nil {
 		return nil, nil, refuse(codeFrameworkRefused, "%v", err)
 	}
-	return orgDefinitionOf(ctx, framework, source)
+	return readDefinitionBy(ctx, framework, source)
 }
 
-// orgDefinitionOf is readOrgDefinition for the file content source, read by
-// framework.
-func orgDefinitionOf(ctx context.Context, framework frameworkbundle.Framework, source []byte) (*orgDefinition, []orgProblem, error) {
+// standingOrgDefinition is the file content source as the organisation has it:
+// one that was applied, maybe with an earlier version, or that starts read.
+// It is not refused whole for one permanent agent that has no owner.
+func standingOrgDefinition(ctx context.Context, framework frameworkbundle.Framework, source []byte) (*orgDefinition, error) {
+	definition, problems, err := readDefinitionBy(ctx, framework, source, "--standing")
+	if err == nil && definition == nil {
+		err = fmt.Errorf("it is not valid here: %s", problems[0].Message)
+	}
+	return definition, err
+}
+
+// readDefinitionBy is the file content source as framework reads it: strictly,
+// as somebody is about to apply it, or as how says.
+func readDefinitionBy(ctx context.Context, framework frameworkbundle.Framework, source []byte, how ...string) (*orgDefinition, []orgProblem, error) {
 	proof, interpreter, err := framework.Prove()
 	if err != nil {
 		return nil, nil, refuse(codeFrameworkRefused, "%v", err)
 	}
 	var stdout, stderr bytes.Buffer
-	reader := exec.CommandContext(ctx, interpreter.Path, proof.Launcher, "org-definition")
+	reader := exec.CommandContext(ctx, interpreter.Path, append([]string{proof.Launcher, "org-definition"}, how...)...)
 	reader.Stdin = bytes.NewReader(source)
 	reader.Stdout = &stdout
 	reader.Stderr = &stderr
