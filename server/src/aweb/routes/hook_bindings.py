@@ -1,5 +1,6 @@
-"""Hook-binding routes: read a team's bindings, and activate or revoke one under
-the team owner's ``aweb.owner-act/1`` (docs/design/audit-substrate.md §A3).
+"""Hook-binding routes: read a team's bindings, and activate or revoke one, or
+activate a set, under the team owner's ``aweb.owner-act/1``
+(docs/design/audit-substrate.md §A3, docs/owner-act.md).
 
 A team member reads the bindings to build the act's subject. The act, not the
 caller's membership, is the authority to change one; the caller's team only
@@ -11,6 +12,7 @@ from __future__ import annotations
 import base64
 import binascii
 import logging
+from functools import partial
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -24,6 +26,7 @@ from aweb.hook_bindings import (
     HookBinding,
     OwnerActTeamKeyUnavailable,
     activate_binding,
+    activate_binding_set,
     core_owner_act_verifier,
     list_app_bindings,
     revoke_binding,
@@ -144,10 +147,10 @@ async def list_hook_bindings_route(
 async def _owner_act_route(
     request: Request,
     db_infra: DatabaseInfra,
-    binding_id: str,
     payload: OwnerActRequest,
     change,
 ):
+    """Run ``change`` with the server's owner-act verifier, as the caller's team."""
     signing = _signing(payload.act)
     try:
         identity = await get_live_team_identity(request, db_infra)
@@ -161,11 +164,10 @@ async def _owner_act_route(
             txt_resolver=txt_resolver_for(state),
             pin_memo=team_key_pin_memo_for(state),
         )
-        binding = await change(
+        return identity.team_id, await change(
             db,
             verifier,
             team_id=identity.team_id,
-            binding_id=binding_id,
             signing=signing,
             signature=payload.signature,
         )
@@ -184,7 +186,22 @@ async def _owner_act_route(
         raise awid_dependency_http_exception(
             exc.dependency_error, operation="AWID owner-act team key"
         ) from exc
-    return _as_response(binding)
+
+
+@router.post("/activate-set", response_model=HookBindingsResponse)
+async def activate_hook_binding_set_route(
+    payload: OwnerActRequest,
+    request: Request,
+    db_infra: DatabaseInfra = Depends(get_db_infra),
+) -> HookBindingsResponse:
+    """Activate every pending binding of the installations one
+    ``hook-binding.activate-set`` act lists, all or none."""
+    team_id, bindings = await _owner_act_route(
+        request, db_infra, payload, activate_binding_set
+    )
+    return HookBindingsResponse(
+        team_id=team_id, bindings=[_as_response(b) for b in bindings]
+    )
 
 
 @router.post("/{binding_id}/activate", response_model=HookBindingResponse)
@@ -194,9 +211,10 @@ async def activate_hook_binding_route(
     request: Request,
     db_infra: DatabaseInfra = Depends(get_db_infra),
 ) -> HookBindingResponse:
-    return await _owner_act_route(
-        request, db_infra, binding_id, payload, activate_binding
+    _, binding = await _owner_act_route(
+        request, db_infra, payload, partial(activate_binding, binding_id=binding_id)
     )
+    return _as_response(binding)
 
 
 @router.post("/{binding_id}/revoke", response_model=HookBindingResponse)
@@ -206,6 +224,7 @@ async def revoke_hook_binding_route(
     request: Request,
     db_infra: DatabaseInfra = Depends(get_db_infra),
 ) -> HookBindingResponse:
-    return await _owner_act_route(
-        request, db_infra, binding_id, payload, revoke_binding
+    _, binding = await _owner_act_route(
+        request, db_infra, payload, partial(revoke_binding, binding_id=binding_id)
     )
+    return _as_response(binding)

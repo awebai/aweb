@@ -38,6 +38,7 @@ from aweb.hook_bindings import (
     # Raised by the owner-act calls below; hosts catch them from here.
     OwnerActTeamKeyUnavailable as OwnerActTeamKeyUnavailable,
     activate_binding,
+    activate_binding_set,
     binding_team,
     core_owner_act_verifier,
     list_app_bindings,
@@ -368,6 +369,37 @@ async def activate_hook_binding(
         act=act,
         signature=signature,
         pin_memo=pin_memo,
+    )
+
+
+async def activate_hook_binding_set(
+    *,
+    db: AsyncDatabaseManager,
+    registry_client: RegistryClient,
+    txt_resolver: TXTOutcomeResolver,
+    public_origin: str,
+    team_id: str,
+    act: bytes,
+    signature: str,
+    pin_memo: TeamKeyMemo | None = None,
+) -> list[HookBinding]:
+    """Deliver a ``hook-binding.activate-set`` owner act in process: every
+    pending binding of the installations it lists, all or none. The same rules
+    as ``activate_hook_binding``, for ``POST /v1/apps/hook-bindings/activate-set``.
+    The host names the team its own session is for, and the act must be that
+    team's."""
+    return await activate_binding_set(
+        db,
+        core_owner_act_verifier(
+            audience=public_origin,
+            db=db,
+            registry_client=registry_client,
+            txt_resolver=txt_resolver,
+            pin_memo=pin_memo,
+        ),
+        team_id=team_id,
+        signing=act,
+        signature=signature,
     )
 
 

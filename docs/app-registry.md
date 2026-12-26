@@ -153,6 +153,29 @@ through two more calls of `aweb.embedding`:
   - `503`: AWID cannot be reached for the team's key. Nothing is changed, and
     the same act can be retried.
 
+```http
+POST /v1/apps/hook-bindings/activate-set
+```
+
+The same body and authentication. The act's `act` is
+`hook-binding.activate-set` ([owner act](owner-act.md#acts-and-subjects)):
+one act activates every `pending` binding of the installations its subject
+lists, all or none.
+
+- The server builds the expected subject from its own rows: every `pending`
+  binding of the listed installations, each as a `hook-binding.activate` names
+  it, in ascending `binding_id` order. A binding changed, added or gone since
+  the owner saw the set is `subject_mismatch`, so a set is never a subset.
+- Every binding is activated in one transaction with the act's single use,
+  and each keeps the act's SHA-256. A production in the set needs its
+  `hook-event` key, as for one binding; without it nothing is activated and
+  the same act can be sent again.
+- The answer is `{"team_id": ..., "bindings": [...]}`, the activated bindings
+  in ascending `binding_id` order. Refusals are those of one binding, with:
+  - `404`: a listed installation is not the caller's team's, or the server
+    does not hold it.
+  - `409`: also when the listed installations have no `pending` binding.
+
 ## An app reads its own grant
 
 ```http
