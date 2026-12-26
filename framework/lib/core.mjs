@@ -47,7 +47,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { accessSync, constants as fsConstants } from "node:fs";
-import { pairHook } from "./pair-hook.mjs";
+import { isPermanentRun, pairHook } from "./pair-hook.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { initializeNativeHistory, prepareNativeStart } from "../packages/record/lib/native-history.mjs";
 import { sameDirectory, unconfirmedRemount } from "../packages/record/lib/directory-identity.mjs";
@@ -8824,9 +8824,37 @@ function startSession(home, o) {
     appendEvent(realHome, { kind: "launch-warning", data: { message: replaced } });
   };
   lookAgain(retained ? () => paneEnvironment(target.socket, target.session, o.io, realHome) : () => expectedPaneEnvironment(tmuxSessionPlan, planSession, o.io, realHome));
+  let stopReceipt = null;
+  const stopRunning = () => {
+    if (!state.present || state.state === "shell") return;
+    // Restart: every preflight above passed, so ask the running harness to
+    // end and wait, bounded. A harness still there afterwards is reported
+    // as running; nothing is escalated and nothing is launched.
+    // The stop is recorded first, for the start instance.json still names (recordStop, as a
+    // retire does), so a relaunch that fails, or a process that dies before it, leaves a home
+    // that reads `stopped`, never `lost`: no resume brings back what was being restarted. The
+    // relaunch records a new start, which the record does not name. A stop refused here leaves
+    // the record with the harness running: should that harness die later, the home reads
+    // `stopped`. A record that cannot be written (a full disk) does not block the restart.
+    try { recordStop(realHome, null); } catch { /* see above */ }
+    stopReceipt = stopHarness(target, { graceMs: o.stopGraceMs ?? 20000, io: o.io, kill: o.io?.kill, sleep: o.io?.sleep });
+    writeJsonAtomic(join(realHome, ".oats-restart.json"), { instance: meta.instance, at: new Date().toISOString(), stop: stopReceipt, next: { harness: launchPlan?.harness || harness, launchConfig: launchPlan?.recipe.launchConfig ?? null, model: model ?? null } }, 0o600);
+    appendEvent(realHome, { kind: stopReceipt.exited ? "restarted" : "stop-refused", data: { phase: "restart-stop", signal: stopReceipt.signal, waitedMs: stopReceipt.waitedMs, stillRunning: stopReceipt.stillRunning ?? [] } });
+    if (!stopReceipt.exited) throw oatsError("E_SESSION_STOP_FAILED", `${meta.instance} was asked to stop (${stopReceipt.signal} to ${stopReceipt.requested.map((r) => `${r.comm} pid ${r.pid}`).join(", ")} at ${stopReceipt.sentAt}) and was still running after ${stopReceipt.waitedMs} ms (${stopReceipt.state}); nothing was escalated and nothing was started; stop it yourself, or retry with a longer --stop-grace. Receipt: ${join(realHome, ".oats-restart.json")}`);
+    try { state = inspectSessionTarget(target, o.io); }
+    catch (e) {
+      const lost = lostServer(e);
+      if (lost.stopped) state = { present: false, state: "stopped" };
+      else throw oatsError("E_SESSION_UNKNOWN", `after the stop, cannot establish the state of ${meta.instance}, so nothing was started: ${lost.why ?? (String(e.stderr ?? e.message ?? "").trim() || e.message)}`);
+    }
+    if (state.present && state.state !== "shell") throw oatsError("E_SESSION_UNKNOWN", `${meta.instance} read as stopped and then as ${state.state} again; nothing was started`);
+  };
+  // A permanent agent's launch hook ends the grant that its session speaks by. So its restart stops that
+  // session first: none is left running without its grant, whatever then fails.
+  if (isPermanentRun(meta.capabilityMeta)) stopRunning();
   // Every preflight has passed: the preview-aware launch hooks run for real
   // (they may register the home with their provider), before a restart's
-  // stop, and must contribute exactly what they contributed as a preview,
+  // stop (but a permanent agent's, above), and must contribute exactly what they contributed as a preview,
   // which is what the command was rendered and preflighted from, except the
   // values of the env their preview declared volatile: those come from this
   // run, and the command is rendered again with them.
@@ -8871,30 +8899,7 @@ function startSession(home, o) {
   const launchHarness = launchPlan?.harness || harness;
   const channel = launchDevelopmentChannel(launchHarness, command);
   const engaged = promptEngaged(launchHarness, channel);
-  let stopReceipt = null;
-  if (state.present && state.state !== "shell") {
-    // Restart: every preflight above passed, so ask the running harness to
-    // end and wait, bounded. A harness still there afterwards is reported
-    // as running; nothing is escalated and nothing is launched.
-    // The stop is recorded first, for the start instance.json still names (recordStop, as a
-    // retire does), so a relaunch that fails, or a process that dies before it, leaves a home
-    // that reads `stopped`, never `lost`: no resume brings back what was being restarted. The
-    // relaunch records a new start, which the record does not name. A stop refused here leaves
-    // the record with the harness running: should that harness die later, the home reads
-    // `stopped`. A record that cannot be written (a full disk) does not block the restart.
-    try { recordStop(realHome, null); } catch { /* see above */ }
-    stopReceipt = stopHarness(target, { graceMs: o.stopGraceMs ?? 20000, io: o.io, kill: o.io?.kill, sleep: o.io?.sleep });
-    writeJsonAtomic(join(realHome, ".oats-restart.json"), { instance: meta.instance, at: new Date().toISOString(), stop: stopReceipt, next: { harness: launchPlan?.harness || harness, launchConfig: launchPlan?.recipe.launchConfig ?? null, model: model ?? null } }, 0o600);
-    appendEvent(realHome, { kind: stopReceipt.exited ? "restarted" : "stop-refused", data: { phase: "restart-stop", signal: stopReceipt.signal, waitedMs: stopReceipt.waitedMs, stillRunning: stopReceipt.stillRunning ?? [] } });
-    if (!stopReceipt.exited) throw oatsError("E_SESSION_STOP_FAILED", `${meta.instance} was asked to stop (${stopReceipt.signal} to ${stopReceipt.requested.map((r) => `${r.comm} pid ${r.pid}`).join(", ")} at ${stopReceipt.sentAt}) and was still running after ${stopReceipt.waitedMs} ms (${stopReceipt.state}); nothing was escalated and nothing was started; stop it yourself, or retry with a longer --stop-grace. Receipt: ${join(realHome, ".oats-restart.json")}`);
-    try { state = inspectSessionTarget(target, o.io); }
-    catch (e) {
-      const lost = lostServer(e);
-      if (lost.stopped) state = { present: false, state: "stopped" };
-      else throw oatsError("E_SESSION_UNKNOWN", `after the stop, cannot establish the state of ${meta.instance}, so nothing was started: ${lost.why ?? (String(e.stderr ?? e.message ?? "").trim() || e.message)}`);
-    }
-    if (state.present && state.state !== "shell") throw oatsError("E_SESSION_UNKNOWN", `${meta.instance} read as stopped and then as ${state.state} again; nothing was started`);
-  }
+  stopRunning();
   // The kernel that launches the harness is the one the agent's plain `oats` runs.
   checkRoots();
   writeKernelShim(realHome);
@@ -9194,6 +9199,15 @@ function startProviderSession(realHome, o, { receipt, meta, checkRoots, drift, c
   let recipe = plan.recipe, hookMeta = plan.hookMeta, hookDialogClaims = plan.hookDialogClaims;
   let warnings = [...plan.warnings];
   for (const message of plan.warnings) appendEvent(realHome, { kind: "launch-warning", data: { message } });
+  let stop = null;
+  const stopReplaced = () => {
+    const { unconfirmed, waitedMs } = stopProviderSessionRecorded(realHome, meta, session, { graceMs: o.stopGraceMs, io: o.io });
+    appendEvent(realHome, { kind: unconfirmed ? "stop-refused" : "restarted", data: { phase: "restart-stop", signal: null, waitedMs, stillRunning: [] } });
+    if (unconfirmed) throw oatsError("E_SESSION_STOP_FAILED", `${name} is recorded as stopped by OATS, but session backend ${backend} did not confirm that its session stopped (${unconfirmed}); nothing was started. Start it once its session is gone: oats session start --home ${realHome}`);
+    stop = { stopped: true, waitedMs };
+  };
+  // A permanent agent's session is stopped before its launch hook ends the grant that it speaks by, as on tmux.
+  if (replaced && !receipt.unsettled && isPermanentRun(meta.capabilityMeta)) stopReplaced();
   // The preview-aware launch hooks run for real now, over the planned contributions, and must
   // contribute what they contributed as a preview (apart from the values of their volatile env).
   if (plan.previewedHooks.length) {
@@ -9230,12 +9244,8 @@ function startProviderSession(realHome, o, { receipt, meta, checkRoots, drift, c
   const unsettled = settleSentLaunch(realHome, meta, receipt.unsettled, o.stopGraceMs, o.io);
   if (unsettled) throw oatsError("E_SESSION_STOP_FAILED", `a launch of ${name} was sent to session backend ${backend} before and never recorded, and the backend did not confirm that the session recorded before it, and what that launch started, are stopped (${unsettled}); nothing was started`);
   // 3. The session at the recorded endpoint. A restart's stop: recorded first, then the provider's.
-  let stop = null;
   if (replaced) {
-    const { unconfirmed, waitedMs } = stopProviderSessionRecorded(realHome, meta, session, { graceMs: o.stopGraceMs, io: o.io });
-    appendEvent(realHome, { kind: unconfirmed ? "stop-refused" : "restarted", data: { phase: "restart-stop", signal: null, waitedMs, stillRunning: [] } });
-    if (unconfirmed) throw oatsError("E_SESSION_STOP_FAILED", `${name} is recorded as stopped by OATS, but session backend ${backend} did not confirm that its session stopped (${unconfirmed}); nothing was started. Start it once its session is gone: oats session start --home ${realHome}`);
-    stop = { stopped: true, waitedMs };
+    if (!stop) stopReplaced();
   } else if (session && session.stoppedAt !== null && !receipt.unsettled) {
     // A home OATS stopped: its last stop may not have been confirmed (E_SESSION_STOP_FAILED leaves
     // it recorded as stopped). The launch replaces the endpoint, after which OATS could no longer

@@ -36,18 +36,19 @@ function pairClient() {
 }
 
 /** One run of the client that `client` pins → what it answered, or `{ refused }`: why it did not. */
-function runPinned(client, args, options, run) {
+function runPinned(client, args, options, run, said = () => {}) {
   try {
     const verified = permanentClient(client.path);
     if (verified.path !== client.path || verified.sha256 !== client.sha256) return { refused: `${client.path} is not the client that this agent was started with; it was not run` };
     const result = run([client.path, ...args, "--json"], { timeoutMs, ...options });
+    said(result.stderr ?? "");
     return result.status === 0 ? result.json ?? {} : { refused: result.json?.error?.message ?? `the aweb client gave no answer (exit ${result.status})` };
   } catch (e) {
     return { refused: `the aweb client could not be run (${e.code ?? e.message})` };
   }
 }
 /** One request to the native owner. */
-const call = (client, verb, request, run) => runPinned(client, ["id", "permanent-run", verb, "--request-json", "-"], { input: JSON.stringify(request) + "\n" }, run);
+const call = (client, verb, request, run, said) => runPinned(client, ["id", "permanent-run", verb, "--request-json", "-"], { input: JSON.stringify(request) + "\n" }, run, said);
 
 export function hasPermanentReceipt(receipt) {
   return receipt?.kind === RUN_KIND;
@@ -75,7 +76,9 @@ const START_KEYS = ["status", "run_id", "grant_id", "grant_home", "scopes", "bin
 /** Take the grant of a start for the agent whose working home `intent` names. → `{ ok, receipt, warning }`. */
 function start(intent, run) {
   const { binding, run_id, runtime_home, grant_home, client } = intent;
-  const ack = call(client, "start", { binding, run_id, runtime_home, grant_home }, run);
+  // The team's apps that the run does without, one a line.
+  let without = [];
+  const ack = call(client, "start", { binding, run_id, runtime_home, grant_home }, run, (stderr) => { without = stderr.split("\n").filter((line) => line.startsWith("This run ")); });
   if (ack.refused) return unavailable(ack.refused);
   const kept = ack.status === "kept";
   if (!closed(ack, kept ? [...START_KEYS, "reason"] : START_KEYS) || !(kept || ack.status === "ready" && ack.run_id === run_id) ||
@@ -84,8 +87,8 @@ function start(intent, run) {
       !(kept || ack.scopes.length === WORKER_SCOPES.length && WORKER_SCOPES.every((scope) => ack.scopes.includes(scope)))) {
     return unavailable("the native owner did not confirm the exact scoped grant; the next start asks again");
   }
-  return { ok: true, receipt: { ...intent, binding: ack.binding, run_id: ack.run_id, grant_id: ack.grant_id },
-    ...(kept ? { warning: `aweb.messaging: the agent goes on under the grant of its last run, because its service does not answer: ${ack.reason}` } : {}) };
+  const warning = [...(kept ? [`aweb.messaging: the agent goes on under the grant of its last run, because its service does not answer: ${ack.reason}`] : []), ...without].join(" ");
+  return { ok: true, receipt: { ...intent, binding: ack.binding, run_id: ack.run_id, grant_id: ack.grant_id }, ...(warning ? { warning } : {}) };
 }
 
 /** Have the agent's mail reach it as any other agent's does (delivery.mjs): the hook's answer. Each start makes a
@@ -117,8 +120,9 @@ export function startPermanentRun({ env, settings, origins, publish, run = runNa
   const started = start(intent, run);
   if (!started.ok) return started;
   publish(started.receipt);
-  return deliverTo(env, client, runtime_home, grant_home, run);
+  return delivered(deliverTo(env, client, runtime_home, grant_home, run), started);
 }
+const delivered = (answer, { warning }) => answer.ok && warning ? { ...answer, warning } : answer;
 
 /** Every later start of the home. A preview says what the start will contribute, and does nothing. */
 export function relaunchPermanentRun(env, receipt, run = runNative) {
@@ -131,8 +135,8 @@ export function relaunchPermanentRun(env, receipt, run = runNative) {
   const { grant_id: _ended, ...last } = receipt;
   const started = start({ ...last, client, run_id: randomUUID() }, run);
   if (!started.ok) return started;
-  const answer = deliverTo(env, client, runtime_home, receipt.grant_home, run);
-  return answer.ok ? { ...answer, meta: started.receipt, ...(started.warning ? { warning: started.warning } : {}) } : answer;
+  const answer = delivered(deliverTo(env, client, runtime_home, receipt.grant_home, run), started);
+  return answer.ok ? { ...answer, meta: started.receipt } : answer;
 }
 
 export function retirePermanentRun(env, receipt, run = runNative) {

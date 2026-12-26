@@ -922,7 +922,9 @@ a real start. It runs twice per start:
    Desktop's start dialog uses) runs only this pass.
 2. **For real, without the flag.** This pass runs only once preflight has
    passed, including the check that the home is not already running
-   (`E_SESSION_RUNNING`), and before a restart stops the running harness.
+   (`E_SESSION_RUNNING`), and before a restart stops the running harness. A
+   permanent agent's restart stops it first: that hook ends the grant which
+   the running session speaks by.
 
 The real run's `meta` and warnings are what the start records. If its
 contribution differs from its preview contribution, the start is refused

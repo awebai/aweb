@@ -17,6 +17,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/crashtest"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -168,6 +169,15 @@ func (i *permanentRunIntent) closeUnanswered() error {
 	}
 	*i = next
 	return nil
+}
+
+// saveEnded closes a run whose grant has ended, and takes away what the
+// agent's home kept for that grant: the team's apps as the run had them.
+func (i *permanentRunIntent) saveEnded(home standinghome.Home, grantID string) error {
+	if err := i.save(runRevoked, grantID); err != nil {
+		return err
+	}
+	return grantapps.Remove(home.Root, grantID)
 }
 
 func (i *permanentRunIntent) closed() bool {

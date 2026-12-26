@@ -1016,21 +1016,33 @@ func permanentTestResident(t *testing.T, w *teamWorld, agent idHolder, name stri
 
 func newPermanentTestTeam(t *testing.T, behind ...*leavingService) *teamWorld {
 	t.Helper()
-	ctx := t.Context()
-	domain, namespaceKey, teamKey := freshDomain(t), newKey(t), newKey(t)
-	path := filepath.Join(canonicalDir(t), "awid-record.txt")
 	var env []string
 	for _, service := range behind {
 		env = append(env, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+service.serve(t))
 	}
+	return newPermanentTestTeamOn(t, t.Context(), func(stack realStack) {
+		for _, service := range behind {
+			service.backend = stack.ServerListenerURL
+		}
+	}, env...)
+}
+
+func newPermanentTestTeamWith(t *testing.T, ctx context.Context, env ...string) *teamWorld {
+	t.Helper()
+	return newPermanentTestTeamOn(t, ctx, func(realStack) {}, env...)
+}
+
+// newPermanentTestTeamOn tells started the stack before anything asks its service.
+func newPermanentTestTeamOn(t *testing.T, ctx context.Context, started func(realStack), env ...string) *teamWorld {
+	t.Helper()
+	domain, namespaceKey, teamKey := freshDomain(t), newKey(t), newKey(t)
+	path := filepath.Join(canonicalDir(t), "awid-record.txt")
 	stack := startRealStack(t, ctx, domain, didOf(namespaceKey), "", append(env,
 		"AW_COMMAND_DNS_RECORD_FILE="+path, "AW_COMMAND_STANDING=true",
 		"AW_COMMAND_SERVER_HOST=localhost", "AW_COMMAND_SERVER_MOUNT=/api",
 		"AW_COMMAND_SERVER_REGISTRY=team", "AW_COMMAND_TEAM_REGISTRY_DOMAIN="+freshDomain(t),
 		"AW_COMMAND_TEAM_REGISTRY_CONTROLLER="+didOf(newKey(t)))...)
-	for _, service := range behind {
-		service.backend = stack.ServerListenerURL
-	}
+	started(stack)
 	stack.RegistryURL = stack.TeamRegistryURL
 	trustStackRegistry(t, stack)
 	published := publishedRecordStack{realStack: stack, domain: domain, file: path}

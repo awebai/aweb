@@ -93,6 +93,10 @@ test("a later start takes a new run and grant, under the file as it is applied n
   assert.deepEqual(native.wakes.map((w) => w[1]), ["deregister", "register"]);
   assert.deepEqual(meta, { ...last, binding: applied, run_id: native.asked[0].input.run_id, grant_id: grants[1] });
 
+  // An app of the team's that the run does without is said, at every start.
+  const without = owner((input) => ({ ...ready(grants[1], applied)(input), stderr: "a log line\nThis run goes on without calendar.\n" }));
+  assert.equal(relaunchPermanentRun(env, last, without.run).warning, "This run goes on without calendar.");
+
   // The service does not answer: the grant and the run before, and the person is told.
   const kept = relaunchPermanentRun(env, meta, owner((input) => ({ status: 0, json: { status: "kept", run_id: meta.run_id, grant_id: meta.grant_id,
     grant_home: input.grant_home, scopes, binding: applied, reason: "503" } })).run);

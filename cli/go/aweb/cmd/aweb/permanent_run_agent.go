@@ -220,7 +220,7 @@ func (o permanentRunOwner) endRun(ctx context.Context, selection permanentReside
 		grant, err = client.IdentityGrantStatus(ctx, intent.GrantID)
 		if status, _ := awid.HTTPStatusCode(err); status == http.StatusNotFound {
 			// The service has no such grant of this agent's.
-			return intent.save(runRevoked, intent.GrantID)
+			return intent.saveEnded(selection.Home, intent.GrantID)
 		}
 		if err != nil {
 			return serviceAnswer(err)
@@ -245,7 +245,7 @@ func (o permanentRunOwner) endRun(ctx context.Context, selection permanentReside
 		}
 		crashtest.Checkpoint("permanent-run-revoke-confirmed", intent.path)
 	}
-	return intent.save(runRevoked, grant.GrantID)
+	return intent.saveEnded(selection.Home, grant.GrantID)
 }
 
 // awaitPermanentRun is lockPermanentRun of a run already recorded. The

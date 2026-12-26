@@ -6,6 +6,9 @@ import { isFrameworkPair } from "./framework-pair.mjs";
 import { MESSAGING } from "./organisation.mjs";
 import { PKG_ROOT } from "./version.mjs";
 
+/** Whether a home, given what its capabilities recorded, is a permanent agent's. */
+export const isPermanentRun = (capabilityMeta) => capabilityMeta?.[MESSAGING]?.kind === "permanent-run";
+
 /** The program that runs `event`'s hook of `capability` in place of the home's own, given what is recorded of
  *  that capability there (`prior`) → `{ file, args }`, or null for every other hook. */
 export function pairHook(event, capability, prior) {
