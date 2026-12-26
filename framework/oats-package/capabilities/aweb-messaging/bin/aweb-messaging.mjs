@@ -10,6 +10,7 @@ import { readFileSync, readSync, writeSync } from "node:fs";
 import { hasPermanentGrant, hasPermanentReceipt, relaunchPermanentRun, retirePermanentRun, startPermanentRun } from "../lib/permanent-run.mjs";
 import { runNative } from "../lib/native.mjs";
 import { checkReadiness } from "../lib/readiness.mjs";
+import { recordedLaunch } from "../lib/recorded-launch.mjs";
 import { receiptPublisher } from "../lib/receipt.mjs";
 import { retireSeat } from "../lib/seat-retire.mjs";
 import { startSeat } from "../lib/seat-start.mjs";
@@ -46,9 +47,9 @@ if (event === "spawn") {
 } else if (event === "launch") {
   let receipt;
   try { receipt = JSON.parse(process.env.OATS_META || "{}"); } catch { receipt = null; }
-  if (!hasPermanentReceipt(receipt)) console.log(JSON.stringify({ unchanged: true }));
+  if (!hasPermanentReceipt(receipt) && process.env.OATS_LAUNCH_UNCHANGED === "1") console.log(JSON.stringify({ unchanged: true }));
   else {
-    const { ok, code, message, ...answer } = relaunchPermanentRun(process.env, receipt);
+    const { ok, code, message, ...answer } = hasPermanentReceipt(receipt) ? relaunchPermanentRun(process.env, receipt) : recordedLaunch(process.env);
     if (!ok) {
       const reason = `aweb.messaging: ${code}: ${message}`;
       process.stderr.write(`${reason}\n`);

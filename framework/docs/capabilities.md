@@ -905,7 +905,10 @@ start (a renewed session grant, for example) leaves the CURRENT one on record. A
 launch hook that answers without `meta` keeps its previous entry; a start whose
 preparation fails changes nothing. A hook that has nothing to change for this
 home answers `{"unchanged": true}`, with no `launch` and no `env`: what its
-provider contributed before stands.
+provider contributed before stands. It may do so only where the kernel gave it
+`OATS_LAUNCH_UNCHANGED=1`: an older kernel takes that answer for an empty one,
+which removes the provider's contribution. Without the word, answer the whole
+contribution again.
 
 A launch hook's `brief` is not used. A home's `TASK.md` (which carries the
 spawn hooks' briefs) and `AGENTS.md` are composed once, at spawn, and no start
