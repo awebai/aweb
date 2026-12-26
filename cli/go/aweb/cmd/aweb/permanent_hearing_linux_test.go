@@ -68,7 +68,7 @@ func TestInstalledPairAgentsHearTheirMessages(t *testing.T) {
 	}
 	git("init", "-q")
 	git("remote", "add", "origin", "https://github.com/acme/org.git")
-	applied("organization: " + p.w.domain + "\nteams:\n  admin: {}\n  main:\n    machines: {build-1: {}}\n")
+	applied("organization: " + p.w.domain + "\nteams:\n  admin: {}\n  main:\n    souls: [aweb-agent]\n    machines: {build-1: {}}\n")
 	writeFileMode(t, filepath.Join(p.w.directory, "aweb-local.yaml"), "organization: github.com/acme/org\nmachine: main/build-1\n", 0o644)
 
 	team := awid.BuildTeamID(p.w.domain, "main")
