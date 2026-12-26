@@ -305,6 +305,7 @@ func TestOrgPermanentAgentAppliesTheDefinitionOnly(t *testing.T) {
 	assertUnchanged(t, readback.current)
 
 	org.define(t, "  admin: {}\n  main: {}\n  crew: {souls: [s], machines: {build: {}}, operations: [teams.rotate]}\n")
+	git("commit", "-qm", "take the permanent agent out", "--", "aweb-org.yaml")
 	_, err = apply(func(question string) (bool, error) {
 		if !strings.Contains(question, "remove permanent agent "+agent.id+" from team crew") {
 			t.Errorf("confirmation omitted the exact removal: %s", question)
