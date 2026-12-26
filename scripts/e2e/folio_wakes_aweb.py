@@ -1073,7 +1073,8 @@ def dispatch_cases(resident, as_resident, seat_home):
     # With an app manifest cached under the name mail, `aweb mail --help`
     # still lists built-in subcommands without looking up a team app.
     mail_lookup = "GET /v1/apps/mail/installation?"
-    access_log = compose("logs", "--no-color", "aweb")
+    logs = COMPOSE + ["logs", "--no-color", "aweb"]
+    access_log = run(logs, timeout=10)
     assert f"GET /v1/apps/{TASKS_APP_ID}/installation?" in access_log, (
         "The server access log did not record the earlier Tasks installation reads"
     )
@@ -1088,14 +1089,33 @@ def dispatch_cases(resident, as_resident, seat_home):
         os.chown(shadow, MEMBER_UID, MEMBER_UID)
         os.chown(shadow / "manifest.json", MEMBER_UID, MEMBER_UID)
         result = aweb(
-            "--identity-home", resident["home"], "--team", resident["team_id"], "mail", "--help"
+            "--identity-home",
+            resident["home"],
+            "--team",
+            resident["team_id"],
+            "mail",
+            "--help",
         )
         assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
         subcommands = set(
             re.findall(r"^  ([a-z][a-z-]*)[ \t]", result.stdout, re.MULTILINE)
         )
         assert {"inbox", "reply", "send", "threads"} <= subcommands, result.stdout
-        after = compose("logs", "--no-color", "aweb").count(mail_lookup)
+        # Wait for the collector to reach a request made after mail exited.
+        marker = f"/ready?mail_shadow={secrets.token_hex(8)}"
+        with urllib.request.urlopen(SERVER + marker, timeout=10) as response:
+            assert response.status == 200, response.status
+        deadline = time.monotonic() + 10
+        while (remaining := deadline - time.monotonic()) > 0:
+            access_log = run(logs, timeout=remaining)
+            if f"GET {marker} " in access_log:
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError(
+                "The post-mail readiness request did not reach the server access log"
+            )
+        after = access_log.count(mail_lookup)
         assert after == before, (
             f"Built-in mail queried its team app installation {after - before} times"
         )
