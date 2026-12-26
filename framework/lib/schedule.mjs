@@ -996,6 +996,9 @@ function makePermanentHome(ws, agent, io) {
     return envelope.result;
   } finally { rmSync(taskFile, { force: true }); }
 }
+/** The refusals of a home's last conversation that come before anything is started: there is none, its home records
+ *  no launch to repeat, or a value of its environment is another by now. */
+const NO_CONVERSATION = new Set(["E_CONTINUE_UNAVAILABLE", "E_LAUNCH_LEGACY", "E_LAUNCH_ENV_CHANGED"]);
 /** Start a home in its last conversation, `how` being "resume" for a session that was lost and "continue" for a
  *  program that ended; with none to go on in, a plain start. A harness whose conversation cannot be brought back
  *  (resumeConversation) starts a new one, and so does one that asks a person at its terminal first, as Claude does
@@ -1003,7 +1006,7 @@ function makePermanentHome(ws, agent, io) {
 function startCarriedOn(home, how) {
   let r;
   try { r = startInstanceSession(home, { [how]: true }); }
-  catch (e) { if (e?.code !== "E_CONTINUE_UNAVAILABLE") throw e; }
+  catch (e) { if (!NO_CONVERSATION.has(e?.code)) throw e; }
   if (r?.resume?.waiting) return restartInstanceSession(home);
   return r ?? startInstanceSession(home);
 }

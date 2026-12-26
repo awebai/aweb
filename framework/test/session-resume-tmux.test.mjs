@@ -858,40 +858,40 @@ test("an always-on agent goes on in its last conversation, and has a new one whe
     return { home, after, runs, conversation, falls: async () => { killWindow(home); await waitUntil(() => statusRows(A)[name].running === false, `${name} to be gone`); } };
   };
 
-  const k1 = await keptOn("k1", "claude-a"), id = k1.conversation();
-  assert.equal((await k1.after(0)).reason, "it runs");
-  await k1.falls();
+  const on1 = await keptOn("on1", "claude-a"), id = on1.conversation();
+  assert.equal((await on1.after(0)).reason, "it runs");
+  await on1.falls();
   // The conversation it had, with the kernel's word that it was started again, and no message beside it.
-  assert.deepEqual([(await k1.after(1)).pending, await k1.runs(2)], [false, ["--resume", id, "--from-a", "--", RESUME_NOTICE]]);
+  assert.deepEqual([(await on1.after(1)).pending, await on1.runs(2)], [false, ["--resume", id, "--from-a", "--", RESUME_NOTICE]]);
   assert.equal(readState(A.dep).jobs[KEY].lastRun.carriedOn, true);
   // It does not stay up: a new conversation, and the message.
-  await k1.falls();
-  const again = await k1.after(1);
-  assert.deepEqual([again.action, again.pending, (await k1.runs(3)).includes("--resume")], ["started", true, false]);
-  await A.inEnv(() => stopInstanceSession(k1.home, { graceMs: 5000 }));
+  await on1.falls();
+  const again = await on1.after(1);
+  assert.deepEqual([again.action, again.pending, (await on1.runs(3)).includes("--resume")], ["started", true, false]);
+  await A.inEnv(() => stopInstanceSession(on1.home, { graceMs: 5000 }));
 
   // Pi goes on too; Codex has no way back yet, and starts a new one at once.
-  const k2 = await keptOn("k2", "pi-a"), other = k2.conversation();
-  await k2.falls();
-  assert.deepEqual([(await k2.after(1)).pending, (await k2.runs(2)).slice(-3, -1)], [false, ["--session", other]]);
-  const k3 = await keptOn("k3", "codex-a");
-  await k3.falls();
-  assert.deepEqual([(await k3.after(1)).pending, (await k3.runs(2)).includes("--resume")], [true, false]);
+  const on2 = await keptOn("on2", "pi-a"), other = on2.conversation();
+  await on2.falls();
+  assert.deepEqual([(await on2.after(1)).pending, (await on2.runs(2)).slice(-3, -1)], [false, ["--session", other]]);
+  const on3 = await keptOn("on3", "codex-a");
+  await on3.falls();
+  assert.deepEqual([(await on3.after(1)).pending, (await on3.runs(2)).includes("--resume")], [true, false]);
 
   // Its program ended by itself: it goes on as well.
-  const k4 = await keptOn("k4", "claude-a", ["exit-now"]);
-  await waitUntil(() => readStartExited(k4.home) !== null, "k4's exit marker");
-  rmSync(join(k4.home, "exit-now"));
-  const last = k4.conversation();
-  assert.equal((await k4.after(1)).pending, false);
-  const args = await k4.runs(2);
+  const on4 = await keptOn("on4", "claude-a", ["exit-now"]);
+  await waitUntil(() => readStartExited(on4.home) !== null, "on4's exit marker");
+  rmSync(join(on4.home, "exit-now"));
+  const last = on4.conversation();
+  assert.equal((await on4.after(1)).pending, false);
+  const args = await on4.runs(2);
   assert.deepEqual([args.slice(0, 2), /^OATS continued this session/.test(args.at(-1))], [["--resume", last], true]);
 
   // Claude asks at the terminal how to go on with a long conversation. Nobody is there: a new one.
-  const k5 = await keptOn("k5", "claude-a", ["show-dialog"]);
-  await k5.falls();
-  assert.equal((await k5.after(1)).pending, true, "it waits to be told that it was started");
-  assert.equal((await k5.runs(3)).includes("--resume"), false);
-  assert.equal(launches("k5")[1].args.includes("--resume"), true, "it was tried first");
-  for (const { home } of [k2, k3, k4, k5]) await A.inEnv(() => stopInstanceSession(home, { graceMs: 5000 }));
+  const on5 = await keptOn("on5", "claude-a", ["show-dialog"]);
+  await on5.falls();
+  assert.equal((await on5.after(1)).pending, true, "it waits to be told that it was started");
+  assert.equal((await on5.runs(3)).includes("--resume"), false);
+  assert.equal(launches("on5")[1].args.includes("--resume"), true, "it was tried first");
+  for (const { home } of [on2, on3, on4, on5]) await A.inEnv(() => stopInstanceSession(home, { graceMs: 5000 }));
 });
