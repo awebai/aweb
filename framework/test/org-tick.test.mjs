@@ -7,7 +7,7 @@ import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -180,10 +180,17 @@ test("an update's timer runs the new version, with the PATH and the node it had,
 
 test("a node that can't run the new version is replaced", () => {
   const m = managerOf([]);
-  writeUnit({ node: "/gone/node/bin/node", oatsBin: EARLIER, path: "/usr/bin:/bin", oatsHomeDir: process.env.OATS_HOME_DIR });
-  assert.equal(T.renewTick({ exec: m.exec }).renewed, true);
-  assert.doesNotMatch(command(), /\/gone\/node/);
-  assert.match(command(), /\/usr\/bin:\/bin["<]/);
+  writeUnit({ node: "/gone/node/bin/node", oatsBin: EARLIER, path: "/ada/tools:/usr/bin:/bin", oatsHomeDir: process.env.OATS_HOME_DIR });
+  const node = join(base, "new-node", "bin", "node"), PATH = process.env.PATH;
+  mkdirSync(join(node, ".."), { recursive: true });
+  symlinkSync(process.execPath, node);
+  process.env.PATH = `${join(node, "..")}:${PATH}`;
+  try { assert.equal(T.renewTick({ exec: m.exec }).renewed, true); } finally { process.env.PATH = PATH; }
+  assert.doesNotMatch(command(), /\/gone\/node\/bin\/node/);
+  // What the timer starts finds the new node by name; the entries that were there stay.
+  const [, path] = /PATH(?:=|<\/key><string>)([^"<]*)/.exec(command()), entries = path.split(":");
+  assert.ok(existsSync(join(entries[0], "node")), path);
+  for (const entry of ["/ada/tools", "/usr/bin", "/bin"]) assert.ok(entries.includes(entry), path);
 });
 
 test("an update makes no timer, and leaves one alone that isn't aweb's or runs no directory", () => {

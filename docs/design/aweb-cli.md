@@ -1170,7 +1170,8 @@ and removed.
   `tick-renew`, while a directory is registered. The unit names the launcher of
   the version that wrote it, and that version may not take what the
   organisation has applied since. The unit keeps its `PATH`, and its node
-  unless that node cannot run this version. The command makes no timer, changes
+  unless that node cannot run this version: then the new node's directory
+  comes first on that `PATH`. The command makes no timer, changes
   none that is not the pair's, and loads nothing again when the unit is the
   same. A timer that cannot be renewed leaves the service installed: a warning
   says why, and to run `aweb machine add` in the organisation's directory.

@@ -231,7 +231,7 @@ func TestAnUpdateHasTheTimerRunThisVersion(t *testing.T) {
 	failed := func(context.Context) (machineTickRenewal, error) {
 		return machineTickRenewal{Failed: "launchctl bootstrap failed", Organisations: []string{org}}, nil
 	}
-	if out := install(failed); !strings.HasSuffix(out, "they still run with the version of aweb you had before: launchctl bootstrap failed. Run this in "+org+":\n\n  aweb machine add\n\n") {
+	if out := install(failed); !strings.HasSuffix(out, "was not moved to this version of aweb: launchctl bootstrap failed. Run this in "+org+":\n\n  aweb machine add\n\n") {
 		t.Fatalf("a timer that is not renewed: %q", out)
 	}
 	unrunnable := func(context.Context) (machineTickRenewal, error) {

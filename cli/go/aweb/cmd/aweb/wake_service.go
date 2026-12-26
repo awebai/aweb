@@ -121,14 +121,14 @@ func runWakeServiceInstall(cmd *cobra.Command, service func() (wakeservice.Servi
 	})
 }
 
-// tickNotRenewed says that the timer still runs an earlier version, and the
-// one command that mends it, in the directory it is run in.
+// tickNotRenewed says that the timer does not run this version, and the one
+// command that mends it, in the directory it is run in.
 func tickNotRenewed(renewal machineTickRenewal) string {
 	where := "your organization's directory"
 	if len(renewal.Organisations) > 0 {
 		where = renewal.Organisations[0]
 	}
-	return fmt.Sprintf("If this machine runs your organization's automations, they still run with the version of aweb you had before: %s. Run this in %s:\n\n  aweb machine add\n", renewal.Failed, where)
+	return fmt.Sprintf("The timer of your organization's automations on this machine was not moved to this version of aweb: %s. Run this in %s:\n\n  aweb machine add\n", renewal.Failed, where)
 }
 
 // renewHostMachineTick has this user's timer of organisation automations run

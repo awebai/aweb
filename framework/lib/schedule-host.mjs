@@ -246,7 +246,8 @@ const PAIR_LAUNCHER = "aweb-framework";
 
 /** After an update of aweb: the timer that an earlier version of the native pair installed runs this
  *  one. Its PATH stays as it is, since the update may run where the operator's tools are not on PATH,
- *  and so does its node, unless that cannot run this version. No timer, or one that is not aweb's
+ *  and so does its node, unless that cannot run this version: then the new one's directory comes first
+ *  on that PATH, where an agent that the timer starts finds `node`. No timer, or one that is not aweb's
  *  (`oats schedule host install` writes the same unit), is left as it is.
  *  → `{ renewed, warnings }`; it throws when the timer cannot be renewed. */
 export function renewHostUnit({ exec, os = platform(), unitDir } = {}) {
@@ -260,7 +261,7 @@ export function renewHostUnit({ exec, os = platform(), unitDir } = {}) {
   if (unit.oatsHomeDir !== (process.env.OATS_HOME_DIR || "")) throw scheduleError("E_SCHEDULE_HOST", `the timer runs with OATS_HOME_DIR=${unit.oatsHomeDir}, and this terminal has OATS_HOME_DIR=${process.env.OATS_HOME_DIR || ""}`);
   const kept = run(exec, [unit.node, unitBin(), "--version"]).ok;
   const { node, warning } = kept ? unit : stableNode();
-  const { warnings } = installHostUnit({ exec, os, unitDir, plan: { node, path: unit.path, warnings: warning ? [warning] : [] } });
+  const { warnings } = installHostUnit({ exec, os, unitDir, plan: { node, path: kept ? unit.path : hostPath({ node, envPath: unit.path }), warnings: warning ? [warning] : [] } });
   return { renewed: read() !== before, warnings };
 }
 
