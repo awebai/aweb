@@ -179,37 +179,37 @@ func TestAPersonWhoseKeyTheServiceHoldsListsTheAppsOfTheirTeam(t *testing.T) {
 			t.Fatalf("the apps of %s: %v", teamID, got)
 		}
 	}
-	// They cannot install or remove one yet, and an agent of theirs is not
-	// given a command that would fail. A request to the service that it does
-	// not know fails the test.
-	for _, session := range []string{"", "1"} {
-		t.Setenv("CLAUDECODE", session)
-		for _, asked := range [][]string{{"install", "https://app.invalid"}, {"uninstall", "tasks"}} {
-			var stdout, stderr bytes.Buffer
-			exit := runCLI([]string{"plugin", asked[0], asked[1], "--team", team, "--human", selection.ID, "--human-domain", selection.Domain}, &stdout, &stderr)
-			if exit == 0 || !strings.Contains(stderr.String(), "You can't add or remove apps in this organization yet. Nothing was changed.") {
-				t.Fatalf("%v: exit %d %s %s", asked, exit, stdout.String(), stderr.String())
-			}
+	// They cannot install or remove one yet. A request to the service that it
+	// does not know fails the test.
+	change := func(asked ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if exit := runCLI(append([]string{"plugin"}, append(asked, "--team", team, "--human", selection.ID, "--human-domain", selection.Domain)...), &stdout, &stderr); exit == 0 {
+			t.Fatalf("%v: %s", asked, stdout.String())
+		}
+		return stderr.String()
+	}
+	changes := [][]string{{"install", "https://app.invalid"}, {"uninstall", "tasks"}}
+	for _, asked := range changes {
+		if said := change(asked...); !strings.Contains(said, "You can't add or remove apps in this organization yet. Nothing was changed.") {
+			t.Fatalf("%v: %s", asked, said)
 		}
 	}
-	t.Setenv("CLAUDECODE", "")
 	for teamID, code := range map[string]string{unread: "apps_answer_invalid", "elsewhere:" + w.domain: "team_membership_missing"} {
 		if out, refused := read(teamID); out.exit == 0 || refused.Code != code {
 			t.Fatalf("read the apps of %s: exit %d %+v, want %s", teamID, out.exit, refused, code)
 		}
 	}
-	// A sign-in that cannot be opened hides no command from the person of an
-	// agent.
+	// An agent gets the command for its person before their sign-in is opened:
+	// here it cannot be.
 	login := filepath.Join(selection.Home, "login.json")
 	if err := os.Rename(login, login+".away"); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("CLAUDECODE", "1")
-	for _, asked := range [][]string{{"install", "https://app.invalid"}, {"uninstall", "tasks"}} {
-		var stdout, stderr bytes.Buffer
-		exit := runCLI([]string{"plugin", asked[0], asked[1], "--team", team, "--human", selection.ID, "--human-domain", selection.Domain}, &stdout, &stderr)
-		if exit == 0 || !strings.Contains(stderr.String(), "\n  "+shellCommand("aweb", "plugin", asked[0], asked[1], "--team", team)) {
-			t.Fatalf("%v with a sign-in that cannot be opened: exit %d %s", asked, exit, stderr.String())
+	for _, asked := range changes {
+		if said := change(asked...); !strings.Contains(said, "\n  "+shellCommand("aweb", "plugin", asked[0], asked[1], "--team", team)) {
+			t.Fatalf("%v with a sign-in that cannot be opened: %s", asked, said)
 		}
 	}
 }
