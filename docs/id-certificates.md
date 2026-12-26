@@ -834,6 +834,14 @@ age from the successful fetch. Freshness is checked once when the evidence is
 obtained. Do not mix fragments from different observations to manufacture a
 valid chain or introduce an uncached network dependency on every request.
 
+The production client of a machine's own processes may keep that cache in a
+private directory of the machine's identity home, so that the processes of
+one start share one read. Only that client writes it, from its own fetch;
+only processes running as the OS user that holds the machine's signing key
+read it, and only at call sites that opt in; a decision that creates
+authority never reads it; the freshness rule is unchanged. The file is that
+client's cache, not a registry witness.
+
 The one exception is a decision that creates authority: connect, grant mint,
 app installation and approval
 ([team-auth-envelope-v2.md](team-auth-envelope-v2.md), "Ordinary member

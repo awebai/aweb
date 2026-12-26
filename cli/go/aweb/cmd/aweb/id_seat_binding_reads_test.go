@@ -14,7 +14,7 @@ func machineFactsNow(ctx context.Context, issuer seatBindingIssuer, person strin
 	if err != nil {
 		return seatBindingMachineFacts{}, err
 	}
-	status, err := readSeatStatus(ctx, issuer, machine.self.chain, machine.subject(), resolver)
+	status, err := readSeatStatus(ctx, issuer, machine.self.chain, machine.subject(), resolver, seatStatusLive)
 	if err != nil {
 		return seatBindingMachineFacts{}, err
 	}
@@ -22,7 +22,7 @@ func machineFactsNow(ctx context.Context, issuer seatBindingIssuer, person strin
 }
 
 func personFactsNow(ctx context.Context, issuer seatBindingIssuer, person, didKey string, resolver awid.TXTResolver) (seatBindingPersonFacts, error) {
-	status, err := readSeatStatus(ctx, issuer, nil, awid.IDChainSubject{ID: person, DIDKey: didKey}, resolver)
+	status, err := readSeatStatus(ctx, issuer, nil, awid.IDChainSubject{ID: person, DIDKey: didKey}, resolver, seatStatusLive)
 	if err != nil {
 		return seatBindingPersonFacts{}, err
 	}
@@ -38,7 +38,7 @@ func membershipFactsNow(ctx context.Context, ref seatBindingRef, b seatBinding, 
 	if err != nil {
 		return seatBindingMembershipFacts{}, seatBindingPersonFacts{}, err
 	}
-	read, err := readSeatEvidence(ctx, b, machine.self.chain, machine.subject(), member, resolver)
+	read, err := readSeatEvidence(ctx, b, machine.self.chain, machine.subject(), member, resolver, seatStatusLive)
 	if err != nil {
 		return seatBindingMembershipFacts{}, seatBindingPersonFacts{}, err
 	}

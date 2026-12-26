@@ -939,3 +939,49 @@ func TestAStartThatFailedAfterItsSeatWasAdmitted(t *testing.T) {
 	}
 	f.is("a stop of "+name, f.stopAgent(name), awid.MachineActStopped, "")
 }
+
+// TestHostedStartsShareTheirReadsOfIdentityStatus: a hosted start, through
+// the repository's own framework, runs the client in six processes that
+// each need the status of the machine and its person. The two that create
+// authority, the machine's approval of the seat's ID and the seat's accept,
+// read it at the registry themselves; every other read is served by what a
+// process of the machine read in the last 60 seconds (aweb-aein.37). Before
+// that each start read it eight times, and the registry allows one address
+// 60 a minute. The team's server reads it once more for each seat that
+// connects, from its own address. The starts are the framework's spawn up
+// to its session, which needs no tmux.
+func TestHostedStartsShareTheirReadsOfIdentityStatus(t *testing.T) {
+	asked := registryRequests{receipts: filepath.Join(canonicalDir(t), "requests.jsonl")}
+	t.Setenv("AW_COMMAND_HTTP_RECEIPTS", asked.receipts)
+	f := newFrameworkActs(t)
+	asked.receiving(t)
+	// The machine's approval and the seat's accept; the server's, at connect.
+	const live, server = 2, 1
+	began, before, starts := time.Now(), len(asked.since(t, 0)), 0
+	for _, name := range []string{"rev-1", "rev-2", "rev-3"} {
+		if out, exit, left := f.spawnOn(name); exit != 0 || left != "" {
+			t.Fatalf("start %s: exit %d, left %q: %s", name, exit, left, out)
+		}
+		starts++
+		reads := 0
+		for _, request := range asked.since(t, before) {
+			if request == statusRead {
+				reads++
+			}
+		}
+		// An ordinary read is served for 60 seconds by the one before it:
+		// one registry read for each minute begun since the first start.
+		ordinary := 1 + int(time.Since(began)/time.Minute)
+		t.Logf("%d starts in %s read identity status %d times", starts, time.Since(began).Round(time.Second), reads)
+		if reads > starts*(live+server)+ordinary {
+			t.Fatalf("%d starts in %s read identity status %d times, want at most %d that create authority, %d of the team's server and %d others:\n%s",
+				starts, time.Since(began).Round(time.Second), reads, starts*live, starts*server, ordinary, counted(asked.since(t, before)))
+		}
+		// Never fewer: each start's two decisions and its seat's connect
+		// read for themselves, and the first read of all had no entry.
+		if reads < starts*(live+server)+1 {
+			t.Fatalf("%d starts read identity status %d times, want at least %d: a decision that creates authority did not read it for itself:\n%s",
+				starts, reads, starts*(live+server)+1, counted(asked.since(t, before)))
+		}
+	}
+}

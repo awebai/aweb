@@ -311,6 +311,36 @@ took. A home is kept, and the above applies, when the last ask did not
 answer that the seat has left (it answered pending again, was refused, or
 did not answer), or when the seat's request has no final answer.
 
+#### What a start reads at the registry
+
+A start runs the client in several processes: the machine's service, then
+the commands the framework runs for the seat. Each needs the identity status
+of the machine and its owner, and the registry allows one address 60 such
+reads a minute.
+
+Three of them create authority, and read that status at the registry
+themselves, whatever was read a moment ago: the machine, before it runs the
+start; the machine's approval of the seat's ID; and the seat's accept of its
+invitation. That is a start in a team whose key a service holds. Where the
+team's key is on this computer the seat accepts no invitation: the team's
+key admits it (`aweb id team add-member`), and that admission is the third
+read. Every other read is served by what a process of the machine
+read in the last 60 seconds: the proof of the act in each process that is
+handed it, the owner's membership for the start, `aweb who` and the
+seat-binding preflight. The machine's processes keep that one answer in
+`id-status/` in the machine's home, a private directory holding one file an
+answer ([id-certificates.md](id-certificates.md) §4). A file there is used
+only when it and the directory belong to the OS user running the client and
+are closed to every other, and it is exactly what this client would have
+written: otherwise the client reads the registry, as it does when there is
+no file. `aweb who` and the preflight, which write nothing, read the
+directory and leave nothing in it. Removing the directory loses nothing.
+
+So a machine reads that status three times a start and at most once more a
+minute: 19 starts a minute from one address (3 × 19 + 1 = 58 of the 60). The
+team's server reads it once for each seat that connects, from its own
+address.
+
 ### `agent.stop`
 
 The agent of that name that this machine started in that team is stopped

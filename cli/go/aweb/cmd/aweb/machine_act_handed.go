@@ -177,7 +177,9 @@ func (m *machineActs) exportHandedMembership(ctx context.Context, path, domain, 
 	if act.String("team_id") != teamID {
 		return teamExportCertOutput{}, refuse(awid.MachineActTeamNotAllowed, "the act in %s starts an agent in %s, not in %s", path, act.String("team_id"), teamID)
 	}
-	artifact, check := m.ownerMembership(ctx, act, file.Membership)
+	// Naming the act's owner as the start's person decides no authority: the
+	// machine's signing of the seat's certificate and the admission read live.
+	artifact, check := m.ownerMembership(ctx, act, file.Membership, seatStatusOrdinary)
 	if check != "" {
 		return teamExportCertOutput{}, refuse(check, "%s is not proved a member of %s (%s)", act.Owner, teamID, check)
 	}

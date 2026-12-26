@@ -34,6 +34,11 @@ const (
 	// AdmissionsDir holds a team-key home's retained guarded admissions,
 	// one per seat binding.
 	AdmissionsDir = "admissions"
+	// IDStatusDir holds the identity status answers this home's processes
+	// read at the registry, one file an answer, for the 60 seconds an answer
+	// may serve an ordinary read (docs/id-certificates.md §4;
+	// awid.IDStatusShare). It is a cache: removing it loses nothing.
+	IDStatusDir = "id-status"
 	// GrantFile is aw's grant.yaml (awconfig.GrantHomeStatePath): its
 	// presence makes a marked home a grant seat.
 	GrantFile = "grant.yaml"
@@ -63,6 +68,7 @@ var entries = map[string]bool{
 	MachineStatementFile:        true,
 	ActServiceFile:              true,
 	AdmissionsDir:               true,
+	IDStatusDir:                 true,
 	"signing.key":               true,
 	"identity.yaml":             true,
 	"workspace.yaml":            true,

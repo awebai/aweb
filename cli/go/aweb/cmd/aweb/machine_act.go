@@ -279,7 +279,8 @@ func (m *machineActs) ownerKey(ctx context.Context, self *standingIdentity, doma
 	if err != nil {
 		return "", err
 	}
-	status, err := readSeatStatus(ctx, issuer, machine.self.chain, machine.subject(), m.resolver)
+	// The proof of a signed request, on the per-request authority path.
+	status, err := readSeatStatus(ctx, issuer, machine.self.chain, machine.subject(), m.resolver, seatStatusOrdinary)
 	if err != nil {
 		return "", err
 	}
@@ -588,7 +589,7 @@ var machineActStartRefusals = map[string]string{
 // takes over a home another machine, team, soul or harness holds.
 func (m *machineActs) startAgent(ctx context.Context, act *awid.MachineAct, given signedMachineAct) awid.MachineActAnswer {
 	// Who: the act's owner, a member of the act's team now.
-	if _, check := m.ownerMembership(ctx, act, given.Membership); check != "" {
+	if _, check := m.ownerMembership(ctx, act, given.Membership, seatStatusLiveKept); check != "" {
 		return awid.MachineActAnswer{Outcome: awid.MachineActRefused, Code: awid.MachineActTeamNotAllowed, Check: check}
 	}
 	// Where: the organisation's directory, which a machine nobody has sat at
@@ -1021,8 +1022,11 @@ const (
 // owner whose ID is revoked fails though the certificate still reads active;
 // the certificate is registered, unrevoked and under the team's current key,
 // by its public status, read now at the team's registry; and the machine
-// still answers to that owner. check names the first that fails.
-func (m *machineActs) ownerMembership(ctx context.Context, act *awid.MachineAct, membership string) (artifact []byte, check string) {
+// still answers to that owner. check names the first that fails. use is how
+// the identity status is read: the machine's own decision to run a start
+// reads it live, and leaves it for the steps of that start; the client a
+// start then asks for the person reads it as an ordinary request does.
+func (m *machineActs) ownerMembership(ctx context.Context, act *awid.MachineAct, membership string, use seatStatusUse) (artifact []byte, check string) {
 	teamID := act.String("team_id")
 	failed := func(check string, err error) ([]byte, string) {
 		m.logf("machine act %s: %s is not proved a member of %s (%s): %v", act.RequestID, act.Owner, teamID, check, err)
@@ -1072,7 +1076,7 @@ func (m *machineActs) ownerMembership(ctx context.Context, act *awid.MachineAct,
 	if err != nil {
 		return failed(machineActMachineNotCurrent, err)
 	}
-	read, err := readSeatEvidence(ctx, b, machine.self.chain, machine.subject(), boundMembership{handback: handback, cert: cert}, m.resolver)
+	read, err := readSeatEvidence(ctx, b, machine.self.chain, machine.subject(), boundMembership{handback: handback, cert: cert}, m.resolver, use)
 	if err != nil {
 		return failed(string(awid.CurrentCertificateUnavailable), err)
 	}

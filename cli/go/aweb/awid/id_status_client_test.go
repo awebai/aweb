@@ -790,3 +790,100 @@ func TestStatusClientTheRawStatusFetchErrorsOnARateLimitedAnswer(t *testing.T) {
 		t.Fatal("empty error")
 	}
 }
+
+// shared is a new client of env that shares its cache as share says.
+func (env *statusEnv) shared(share IDStatusShare) *IDStatusClient {
+	c := env.makeClient(5 * time.Second)
+	c.Share = &share
+	return c
+}
+
+// TestStatusClientsOfOneProcessShareOneRead: clients that name the same
+// registry origin and the same checked namespace authority share one cache,
+// so the second client's read of the same request is no DNS or HTTP work.
+// Another origin, another authority and another request are read for
+// themselves, and a client that shares nothing never sees a shared entry.
+func TestStatusClientsOfOneProcessShareOneRead(t *testing.T) {
+	env := newStatusEnv(t)
+	t.Cleanup(forgetSharedIDStatus)
+	forgetSharedIDStatus()
+	here := IDStatusShare{Origin: statusTestRegistry, Authority: DomainAuthority{ControllerDID: env.ctrl["example.com"], DNSName: "_awid.example.com"}}
+	first := env.evidence(env.shared(here))
+	env.clock.Add(60)
+	second := env.evidence(env.shared(here))
+	if r, d := env.counts(); r != 1 || d != 1 || ageOf(first) != 0.0 || ageOf(second) != 60.0 {
+		t.Fatalf("a second client of the same share: requests=%d dns=%d ages %v %v", r, d, ageOf(first), ageOf(second))
+	}
+	// Past 60 seconds the shared entry is no evidence, as a client's own.
+	env.clock.Add(1)
+	if e := env.evidence(env.shared(here)); ageOf(e) != 0.0 {
+		t.Fatalf("a shared entry 61 seconds old was presented: age %v", ageOf(e))
+	}
+	if r, _ := env.counts(); r != 2 {
+		t.Fatalf("requests=%d, want a refresh", r)
+	}
+	want := 2
+	for what, other := range map[string]IDStatusShare{
+		"another origin":         {Origin: "https://other.registry.test", Authority: here.Authority},
+		"another controller":     {Origin: here.Origin, Authority: DomainAuthority{ControllerDID: "did:key:z6MkOther", DNSName: here.Authority.DNSName}},
+		"another record":         {Origin: here.Origin, Authority: DomainAuthority{ControllerDID: here.Authority.ControllerDID, DNSName: "_awid.com"}},
+		"an inherited authority": {Origin: here.Origin, Authority: DomainAuthority{ControllerDID: here.Authority.ControllerDID, DNSName: here.Authority.DNSName, Inherited: true}},
+	} {
+		env.evidence(env.shared(other))
+		if want++; len(env.requests) != want {
+			t.Fatalf("a client sharing under %s made %d requests in all, want %d", what, len(env.requests), want)
+		}
+	}
+	// Another request under the same share.
+	env.shared(here).NamespaceEvidence(context.Background(), "example.com")
+	if want++; len(env.requests) != want {
+		t.Fatalf("another request: %d requests, want %d", len(env.requests), want)
+	}
+	// A client that shares nothing reads for itself, and leaves nothing for
+	// those that share.
+	env.evidence(env.makeClient(5 * time.Second))
+	if want++; len(env.requests) != want {
+		t.Fatalf("a client that shares nothing: %d requests, want %d", len(env.requests), want)
+	}
+}
+
+// TestStatusClientALiveReadReusesNothingAndIsKeptForOthers: a decision that
+// creates authority reads live (docs/id-certificates.md §4): it reuses no
+// stored entry, its own or a shared one. What it read is kept for the
+// ordinary reads that share its cache.
+func TestStatusClientALiveReadReusesNothingAndIsKeptForOthers(t *testing.T) {
+	env := newStatusEnv(t)
+	t.Cleanup(forgetSharedIDStatus)
+	forgetSharedIDStatus()
+	here := IDStatusShare{Origin: statusTestRegistry, Authority: DomainAuthority{ControllerDID: env.ctrl["example.com"], DNSName: "_awid.example.com"}}
+	live := here
+	live.Live = true
+	env.evidence(env.shared(here))
+	env.clock.Add(5)
+	env.set(func() { env.status["example.com"] = env.v.Statuses["alice-revoked-now"] })
+	decided := env.shared(live)
+	if e := env.evidence(decided); ageOf(e) != 0.0 || !reflect.DeepEqual(e.Status, env.v.Statuses["alice-revoked-now"]) {
+		t.Fatalf("a live read with a fresh shared entry present: age %v", ageOf(e))
+	}
+	// The same live client again, a second later: live again.
+	env.clock.Add(1)
+	if e := env.evidence(decided); ageOf(e) != 0.0 {
+		t.Fatalf("a live client reused its own entry: age %v", ageOf(e))
+	}
+	if r, _ := env.counts(); r != 3 {
+		t.Fatalf("requests=%d, want one for the ordinary read and one for each live read", r)
+	}
+	// An ordinary read after it is served what the live read saw.
+	env.clock.Add(10)
+	if e := env.evidence(env.shared(here)); ageOf(e) != 10.0 || !reflect.DeepEqual(e.Status, env.v.Statuses["alice-revoked-now"]) {
+		t.Fatalf("an ordinary read after a live one: age %v", ageOf(e))
+	}
+	if r, _ := env.counts(); r != 3 {
+		t.Fatalf("requests=%d: the ordinary read was not served by the live read's answer", r)
+	}
+	// A live read that fails has no evidence: there is no cached fallback.
+	env.set(func() { env.httpStatus = http.StatusServiceUnavailable })
+	if e := env.evidence(env.shared(live)); e.AgeSeconds != nil {
+		t.Fatalf("a failed live read presented evidence aged %v", ageOf(e))
+	}
+}

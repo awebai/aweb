@@ -386,3 +386,29 @@ func TestASeatsAcceptLeavesWhyItWasNotAdmitted(t *testing.T) {
 		t.Fatalf("an act the machine no longer hands had %q left", got)
 	}
 }
+
+// TestAHandedActsExportReadsIdentityStatusOnce: the export a start asks for
+// proves the act (its signer is the owner's current key) and reads the
+// owner's membership evidence. Both need the same identity status, of the
+// machine and its person, and the process asks the registry for it once.
+func TestAHandedActsExportReadsIdentityStatusOnce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	asked := registryRequests{receipts: filepath.Join(canonicalDir(t), "requests.jsonl")}
+	t.Setenv("AW_COMMAND_HTTP_RECEIPTS", asked.receipts)
+	w := newHandedWorld(t, ctx, nil)
+	asked.receiving(t)
+	before := len(asked.since(t, 0))
+	if _, _, err := w.export(ctx, w.path, "crew"); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	for _, request := range asked.since(t, before) {
+		if request == statusRead {
+			reads++
+		}
+	}
+	if reads != 1 {
+		t.Fatalf("the export read identity status %d times, want once:\n%s", reads, counted(asked.since(t, before)))
+	}
+}

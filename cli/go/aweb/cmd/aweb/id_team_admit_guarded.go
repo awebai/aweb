@@ -337,7 +337,8 @@ func readSeatAdmissible(ctx context.Context, effect seatBindingEffect, resolver 
 	if err != nil {
 		return seatBindingMembershipFacts{}, time.Time{}, err
 	}
-	read, err := readSeatEvidence(ctx, b, issued.bundle, effect.seat.subject(), member, resolver)
+	// An admission creates authority: live.
+	read, err := readSeatEvidence(ctx, b, issued.bundle, effect.seat.subject(), member, resolver, seatStatusLive)
 	if err != nil {
 		return seatBindingMembershipFacts{}, time.Time{}, err
 	}
@@ -366,7 +367,8 @@ func handedOffAdmissible(ctx context.Context, effect seatBindingEffect, resolver
 	if err != nil {
 		return seatBindingMembershipFacts{}, time.Time{}, err
 	}
-	read, err := readSeatEvidence(ctx, b, chain.bundle, effect.seat.subject(), member, resolver)
+	// An admission creates authority: live.
+	read, err := readSeatEvidence(ctx, b, chain.bundle, effect.seat.subject(), member, resolver, seatStatusLive)
 	if err != nil {
 		return seatBindingMembershipFacts{}, time.Time{}, err
 	}

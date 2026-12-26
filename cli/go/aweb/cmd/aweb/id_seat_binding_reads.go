@@ -51,7 +51,7 @@ func requireLiveEvidence(readAt time.Time) error {
 // readSeatEvidence reads b's evidence: the identity status of chain and its
 // subject, at the issuer's registry, and the status of the person's
 // membership, at the team's.
-func readSeatEvidence(ctx context.Context, b seatBinding, chain map[string]any, subject awid.IDChainSubject, membership boundMembership, resolver awid.TXTResolver) (seatEvidence, error) {
+func readSeatEvidence(ctx context.Context, b seatBinding, chain map[string]any, subject awid.IDChainSubject, membership boundMembership, resolver awid.TXTResolver, use seatStatusUse) (seatEvidence, error) {
 	if _, err := registrysel.CheckPin(ctx, resolver, b.Team.Namespace, b.Team.RegistryURL); err != nil {
 		return seatEvidence{}, seatBindingUnavailable("check team %s's registry %s: %v", b.Team.ID, b.Team.RegistryURL, err)
 	}
@@ -64,7 +64,7 @@ func readSeatEvidence(ctx context.Context, b seatBinding, chain map[string]any, 
 	// The status read that follows may wait for the registry: the membership
 	// ages meanwhile.
 	read.readAt = seatEvidenceNow()
-	if read.status, err = readSeatStatus(ctx, b.Issuer, chain, subject, resolver); err != nil {
+	if read.status, err = readSeatStatus(ctx, b.Issuer, chain, subject, resolver, use); err != nil {
 		return seatEvidence{}, err
 	}
 	return read, nil
@@ -72,8 +72,8 @@ func readSeatEvidence(ctx context.Context, b seatBinding, chain map[string]any, 
 
 // readSeatStatus is the one batched identity status of chain and its subject,
 // at the issuer's registry, checked against its domain's _awid record.
-func readSeatStatus(ctx context.Context, issuer seatBindingIssuer, chain map[string]any, subject awid.IDChainSubject, resolver awid.TXTResolver) (*awid.IDChainEvidence, error) {
-	status, err := pinnedStatus(ctx, resolver, issuer.Domain, issuer.RegistryURL)
+func readSeatStatus(ctx context.Context, issuer seatBindingIssuer, chain map[string]any, subject awid.IDChainSubject, resolver awid.TXTResolver, use seatStatusUse) (*awid.IDChainEvidence, error) {
+	status, err := sharedStatus(ctx, resolver, issuer.Domain, issuer.RegistryURL, issuer.IdentityHome, use)
 	if err != nil {
 		return nil, seatBindingUnavailable("read identity status in %s at %s: %v", issuer.Domain, issuer.RegistryURL, err)
 	}

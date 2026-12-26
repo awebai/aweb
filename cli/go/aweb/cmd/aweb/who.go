@@ -104,7 +104,19 @@ func newWhoCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			answer, err := executeWho(cmd.Context(), home, registry, &awid.NetTXTResolver{})
+			// Saying who this home is decides nothing and writes nothing: an
+			// ordinary read, served by what the home's other processes read. A command that checks
+			// its own identity before it acts (executeWho) shares nothing.
+			resolver := &awid.NetTXTResolver{}
+			answer, err := executeWhoReading(cmd.Context(), home, registry, resolver, func(pin, domain string, authority awid.DomainAuthority) (idexchange.Status, error) {
+				client, err := registrysel.Client(resolver, pin)
+				if err != nil {
+					return nil, err
+				}
+				status := idexchange.StatusFor(client, domain, authority)
+				status.Share = statusShare(authority, home.Root, seatStatusReadOnly)
+				return status, nil
+			})
 			if err != nil {
 				return err
 			}

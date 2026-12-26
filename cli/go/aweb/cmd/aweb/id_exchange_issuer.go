@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 
@@ -212,7 +213,9 @@ func selectAgentIssuer(home standinghome.Home, resolver awid.TXTResolver) (*chil
 		close:       func() {},
 	}
 	issuer.evidence = func(ctx context.Context, _, _ string) (*awid.IDChainEvidence, error) {
-		status, err := pinnedStatus(ctx, resolver, issuer.domain, issuer.pin)
+		// Issuing a child creates authority: live. What it reads is left
+		// for the ordinary reads of this home's other processes.
+		status, err := sharedStatus(ctx, resolver, issuer.domain, issuer.pin, home.Root, seatStatusLiveKept)
 		if err != nil {
 			return nil, err
 		}
@@ -409,6 +412,56 @@ func pinnedStatus(ctx context.Context, resolver awid.TXTResolver, domain, pin st
 		return nil, err
 	}
 	return idexchange.StatusFor(client, domain, authority), nil
+}
+
+// seatStatusUse is how a read of a seat's identity status uses this
+// process's shared status cache (awid.IDStatusShare). A call site names one:
+// nothing shares by default.
+type seatStatusUse int
+
+const (
+	// seatStatusOrdinary is a read on a per-request authority path
+	// (docs/id-certificates.md §4, R-1): an entry of the share aged 60
+	// seconds or less serves it.
+	seatStatusOrdinary seatStatusUse = iota
+	// seatStatusReadOnly is the ordinary read of a command that writes
+	// nothing: it is served as an ordinary read is, and what it reads at
+	// the registry itself is left in no file.
+	seatStatusReadOnly
+	// seatStatusLive is the read of a decision that creates authority: it
+	// reuses no entry, and leaves what it reads in no file.
+	seatStatusLive
+	// seatStatusLiveKept is seatStatusLive in a step of a machine's start,
+	// which leaves what it read for the ordinary reads of the steps after it.
+	seatStatusLiveKept
+)
+
+// sharedStatus is pinnedStatus whose answers are shared as use says: within
+// this process, and with the other processes of the machine whose standing
+// identity home is home, through that home's private status directory. A
+// home that is not a standing home shares within the process alone.
+func sharedStatus(ctx context.Context, resolver awid.TXTResolver, domain, pin, home string, use seatStatusUse) (*awid.IDStatusClient, error) {
+	client, err := registrysel.Client(resolver, pin)
+	if err != nil {
+		return nil, err
+	}
+	authority, err := registrysel.CheckPin(ctx, resolver, domain, pin)
+	if err != nil {
+		return nil, err
+	}
+	status := idexchange.StatusFor(client, domain, authority)
+	status.Share = statusShare(authority, home, use)
+	return status, nil
+}
+
+// statusShare is the share of the status read at authority's registry by a
+// process of the machine whose standing identity home is home.
+func statusShare(authority awid.DomainAuthority, home string, use seatStatusUse) *awid.IDStatusShare {
+	share := &awid.IDStatusShare{Origin: authority.RegistryURL, Authority: authority, Live: use == seatStatusLive || use == seatStatusLiveKept, LeaveNothing: use == seatStatusReadOnly || use == seatStatusLive}
+	if standing, err := standinghome.Resolve("", &home); err == nil && standing.State == standinghome.StateStanding {
+		share.Dir = filepath.Join(standing.Root, standinghome.IDStatusDir)
+	}
+	return share
 }
 
 // currentSubjectKey is the registry's current did:key for a registered ID,
