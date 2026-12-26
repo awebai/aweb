@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/awebai/aw/aweb"
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -104,7 +107,124 @@ func (p *permanentRunWorld) answers(round string, ids []string, waited <-chan aw
 	}
 }
 
-// Claude's and pi's way: aweb's own channel.
+// Pi's extension, as the framework gives it to pi: it asks its client who the
+// agent is, and only then opens the channel. The mail and the chat come into
+// the session by themselves.
+func TestPisExtensionBringsAPermanentRunItsMailAndChat(t *testing.T) {
+	p := newPermanentRunWorld(t)
+	var status workspaceStatusOutput
+	run := p.as(p.grant, "workspace", "status", "--json")
+	if run.exit != 0 || json.Unmarshal(run.stdout, &status) != nil || status.SelectedTeam != p.w.teamID || status.Workspace.Alias != "resident" {
+		t.Fatalf("a run asks who it is: exit %d: %s%s", run.exit, run.stdout, run.stderr)
+	}
+	for _, member := range status.Team {
+		if member.Alias == "resident" {
+			t.Fatalf("a run sees itself beside itself: %+v", status.Team)
+		}
+	}
+
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	extension, err := filepath.Abs("../../../../../framework/oats-package/capabilities/aweb-messaging/pi-extension/index.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := canonicalDir(t)
+	presented := filepath.Join(dir, "presented")
+	writeFileMode(t, filepath.Join(dir, "pi.cjs"), "const PI_PRESENTED = "+strconv.Quote(presented)+";\n"+standInPi, 0o600)
+	pi := exec.CommandContext(p.ctx, node, filepath.Join(dir, "pi.cjs"), "--extension", extension)
+	pi.Dir = dir
+	pi.Env = append(append(callerEnvironment(), p.env...), "AWEB_DELIVERY=channel", "AWEB_STANDING_PI_EXTENSION="+extension,
+		"AWEB_STANDING_CLIENT="+awebBinary(t), "AWEB_STANDING_IDENTITY_HOME="+p.grant.Root)
+	input, err := pi.StdinPipe() // Open for as long as the session is.
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pi.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = input.Close()
+		_ = pi.Process.Kill()
+		_ = pi.Wait()
+	})
+	texts, _ := p.writes("pi")
+	until := time.Now().Add(time.Minute)
+	for _, text := range texts {
+		for {
+			heard, _ := os.ReadFile(presented)
+			if strings.Contains(string(heard), text) {
+				break
+			}
+			if time.Now().After(until) {
+				t.Fatalf("%q did not come into the session in a minute; it has: %s", text, heard)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+}
+
+// Every command that an agent is told to run, by the text in its home, its
+// skill and pi's welcome, answers under the grant of a permanent agent's run.
+func TestAPermanentRunDoesWhatItIsTold(t *testing.T) {
+	p := newPermanentRunWorld(t)
+	texts, waited := p.writes("told")
+	var inbox awid.InboxResponse
+	run := p.as(p.grant, "mail", "inbox", "--json")
+	if run.exit != 0 || json.Unmarshal(run.stdout, &inbox) != nil || len(inbox.Messages) != 1 || inbox.Messages[0].Body != texts[0] {
+		t.Fatalf("its inbox: exit %d: %s%s", run.exit, run.stdout, run.stderr)
+	}
+	id := inbox.Messages[0].MessageID
+	for _, args := range [][]string{
+		{"workspace", "status"}, {"mail", "show", "--message-id", id, "--json"}, {"chat", "pending"},
+		{"mail", "send", "--to", "bob", "--subject", "told", "--body-file", bodyFile(t, "told")},
+		{"mail", "reply", id, "--body-file", bodyFile(t, "answered")}, {"mail", "ack", id},
+		{"chat", "send-and-leave", "bob", "--body-file", bodyFile(t, "here")},
+	} {
+		if run := p.as(p.grant, args...); run.exit != 0 {
+			t.Errorf("%v: exit %d: %s%s", args, run.exit, run.stdout, run.stderr)
+		}
+	}
+	if run := <-waited; run.exit != 0 {
+		t.Errorf("bob waited: exit %d: %s%s", run.exit, run.stdout, run.stderr)
+	}
+
+	// Who it is, it can ask also while its custody is away, as in the seconds
+	// after the background service was changed.
+	away := copiedHome(t, p.grant.Root)
+	record, err := awconfig.LoadGrantHome(away.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Custody.SocketPath = filepath.Join(away.Root, "nobody.sock")
+	if err := awconfig.SaveGrantHomeTo(awconfig.GrantHomeStatePath(away.Root), record); err != nil {
+		t.Fatal(err)
+	}
+	if run := p.as(away, "workspace", "status"); run.exit != 0 {
+		t.Errorf("who it is, without its custody: exit %d: %s%s", run.exit, run.stdout, run.stderr)
+	}
+	// Refused: another team than the grant's, a grant that may not read the
+	// team, by the service, and a grant that has ended.
+	refused := func(what, want string, run awebRun) {
+		t.Helper()
+		if said := string(run.stdout) + string(run.stderr); run.exit == 0 || !strings.Contains(said, want) {
+			t.Errorf("%s: exit %d, want %q: %s", what, run.exit, want, said)
+		}
+	}
+	refused("another team", "bound to team "+p.w.teamID, runAweb(t, p.ctx, awebBinary(t), canonicalDir(t), "http://127.0.0.1:9", p.env,
+		"--identity-home", p.grant.Root, "--team", "ops:"+p.w.domain, "workspace", "status"))
+	narrow := seatPath(t)
+	if _, err := executeGrantMint(p.ctx, p.resident, p.w.teamID, grantMintRequest{Scopes: []string{"mail.read"}, TTL: 5 * time.Minute, Out: narrow}, p.w.stack.TXTResolver()); err != nil {
+		t.Fatal(err)
+	}
+	refused("a grant for mail alone", "outside grant scope", p.as(resolvedSeat(t, narrow), "workspace", "status"))
+	p.end()
+	refused("an ended grant", `"code":"grant_revoked"`, p.as(p.grant, "workspace", "status", "--json"))
+}
+
+// Claude's way: aweb's own channel.
 func TestTheChannelBringsAPermanentRunItsMailAndChat(t *testing.T) {
 	p := newPermanentRunWorld(t)
 	// Its team sees when it was last here, as any other agent: only the

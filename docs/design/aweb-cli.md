@@ -2133,7 +2133,10 @@ written by `aweb id grant seat`.
 
 **A permanent agent's run hears by its seat as any agent does by its home.**
 `channel stdio`, `wake register` and the wake service take an agent's grant seat,
-and refuse a person's. The seat's own `grant.yaml` names the one team and
+and refuse a person's. So does `workspace status`, which pi's extension asks who
+the agent is before it opens the channel: the seat's record gives the team and
+the agent's name, the service lets a grant with `coord.read` read the team, and
+the agent's custody is not asked. The seat's own `grant.yaml` names the one team and
 service. The next start puts another grant in the same place: it deregisters the
 agent first, ends the old grant, and registers it again with the new one. The
 agent's custody signs what the run sends, and opens and writes encrypted mail and
