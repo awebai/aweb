@@ -283,12 +283,16 @@ test("an organisation's automation starts its agent in the team that declared it
   assert.ok(triggered.length > 0 && triggered.every((argv) => argv.includes("--team=product") && argv.includes("--answers-to=carla")), `the trigger's spawn names its team and owner: ${JSON.stringify(triggered)}`);
 });
 
-test("a permanent agent's automation is never started as a new agent of its soul", async (t) => {
-  const o = organisation(t);
-  const definition = { organization: "acme.com", teams: [{ name: "product", repositories: [], automations: [
-    { id: "nightly", permanentAgent: "librarian", soul: "reviewer", owner: "did:aw:x", runs: "build-1", schedule: "0 6 * * *", on: null, notes: null },
-  ] }] };
-  const found = O.orgAutomationEntries({ organization: "acme.com", commit: o.head, definition }, { origin: null, tz: "UTC", parseRepoRef: (ref) => ({ key: ref }) });
-  assert.deepEqual(found.byKind, { schedule: [], trigger: [] });
-  assert.match(found.problems[0].message, /runs permanent agent librarian/);
+test("a permanent agent's automations are messages to it, never new agents of its soul", async (t) => {
+  const o = organisation(t, orgFile('      nightly: { permanent-agent: librarian, runs: build-1, schedule: "0 6 * * *" }\n      review: { permanent-agent: librarian, runs: build-1, on: pull_request.opened }\n')
+    .replace("    automations:\n", "    permanent-agents: { librarian: { soul: reviewer, owner: did:aw:36BhQPTiSs6zPR3yMoBoPQ5zJQXL } }\n    automations:\n"));
+  const found = await discover(o.dir, { applied: answered(o.head) });
+  assert.deepEqual(found.problems, []);
+  const librarian = { name: "librarian", soul: "reviewer", team: "product" };
+  const [nightly] = found.byKind.schedule, [review] = found.byKind.trigger;
+  assert.deepEqual([nightly.definition.kind, nightly.definition.permanentAgent, nightly.definition.agent], ["wake", librarian, undefined]);
+  assert.match(nightly.definition.message, /^Automation nightly of team product \(acme\.test\) started you on its schedule/);
+  assert.deepEqual(review.definition.spawn.permanentAgent, librarian);
+  // Only the organisation's own file may name one.
+  await assert.rejects(T.triggerKind().expand({ name: "x", origin: { kind: "workspace" }, source: { definition: review.definition } }), { code: "E_TRIGGER_INVALID" });
 });
