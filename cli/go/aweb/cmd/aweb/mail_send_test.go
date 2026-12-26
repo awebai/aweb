@@ -667,8 +667,14 @@ func registeredMemberNamed(t *testing.T, ctx context.Context, w *teamWorld, alia
 // publishes it at the registry only.
 func publishAtRegistry(t *testing.T, ctx context.Context, w *teamWorld, home standinghome.Home, key ed25519.PrivateKey) {
 	t.Helper()
+	publishAtRegistryAsOf(t, ctx, w, home, key, time.Now)
+}
+
+// publishAtRegistryAsOf is publishAtRegistry with a key made at clock's time.
+func publishAtRegistryAsOf(t *testing.T, ctx context.Context, w *teamWorld, home standinghome.Home, key ed25519.PrivateKey, clock func() time.Time) {
+	t.Helper()
 	didAW := awid.ComputeStableID(key.Public().(ed25519.PublicKey))
-	assertion, err := standinghome.AddEncryptionKey(ctx, home.Root, key, standinghome.Bound{DIDKey: didOf(key), DIDAW: didAW}, time.Now)
+	assertion, err := standinghome.AddEncryptionKey(ctx, home.Root, key, standinghome.Bound{DIDKey: didOf(key), DIDAW: didAW}, clock)
 	if err != nil {
 		t.Fatal(err)
 	}
