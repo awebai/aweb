@@ -91,7 +91,10 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 		if kept, err := keptResidentHome(address.DIDAW); err == nil {
 			home = kept
 		} else if home.State == standinghome.StateFresh {
-			return nil // It was made elsewhere: the start says how to tell where it is.
+			if !recordNames(record.current, team.TeamID, address.DIDAW) {
+				return refuse("permanent_agent_name_taken", "%s exists already, and it was not made on this computer. Give the new agent another name in aweb-org.yaml, or start this one on the computer that made it.", agent.Address)
+			}
+			return nil // The team has it, from elsewhere: the start says how to tell where it is.
 		}
 	}
 
@@ -126,7 +129,14 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 		}
 		fmt.Fprintf(m.out, "%s is in team %s.\n", agent.Address, team.Name)
 	}
-	return m.apply(ctx, definition, founder, team, agent)
+	if err := m.delivered(ctx, record, home, founder, team, agent); err != nil {
+		return err
+	}
+	self, err := selectStandingIdentity(home, m.resolver)
+	if err != nil {
+		return err
+	}
+	return m.apply(ctx, definition, founder, self.record.StableID, team, agent)
 }
 
 // join admits the agent to the team with the key that founder keeps, and
@@ -159,12 +169,22 @@ func (m permanentAgentMaker) join(ctx context.Context, record *orgPlan, home sta
 	if _, err := executeTeamFetchCert(ctx, home, domain, team.Name, certificate, false, m.resolver); err != nil {
 		return err
 	}
-	connected, err := executeWorkspaceConnect(ctx, home, "", team.TeamID, m.resolver)
+	_, err = executeWorkspaceConnect(ctx, home, "", team.TeamID, m.resolver)
+	return err
+}
+
+// delivered refuses when mail for the agent does not reach the service that it
+// is connected to, which its start needs too.
+func (m permanentAgentMaker) delivered(ctx context.Context, record *orgPlan, home standinghome.Home, founder string, team orgTeam, agent orgPermanentAgent) error {
+	domain, _, err := awid.ParseTeamID(team.TeamID)
 	if err != nil {
 		return err
 	}
-	// Mail for it has to reach the service that it is connected to.
-	_, origin, err := awid.CanonicalTeamServerURL(connected.AwebURL)
+	service, err := standinghome.LoadSignedService(home, team.TeamID)
+	if err != nil {
+		return err
+	}
+	_, origin, err := awid.CanonicalTeamServerURL(service.Base)
 	if err != nil {
 		return err
 	}
@@ -198,9 +218,9 @@ func certificateIn(ctx context.Context, source teamControllerSource, domain, tea
 	return "", nil
 }
 
-// apply applies the file when this agent is all that it adds. What else a
-// person has changed there is theirs to look at first.
-func (m permanentAgentMaker) apply(ctx context.Context, definition *orgDefinition, founder string, team orgTeam, agent orgPermanentAgent) error {
+// apply applies the file. When this agent is all that it adds, that was
+// declared, committed and signed for; what else it changes is shown and asked.
+func (m permanentAgentMaker) apply(ctx context.Context, definition *orgDefinition, founder, did string, team orgTeam, agent orgPermanentAgent) error {
 	plan, err := planOrg(ctx, m.resolver, definition)
 	if err != nil {
 		return err
@@ -212,12 +232,37 @@ func (m permanentAgentMaker) apply(ctx context.Context, definition *orgDefinitio
 		return refuse("definition_not_committed", "%s is made. Commit aweb-org.yaml, which names it, then run this again.", agent.Address)
 	}
 	own := func(change string) bool {
-		return strings.HasPrefix(change, "add permanent agent ") && strings.HasSuffix(change, " to team "+team.Name)
+		return change == fmt.Sprintf("add permanent agent %s to team %s", did, team.Name)
 	}
-	if len(plan.changes) != 1 || !own(plan.changes[0]) {
-		return refuse("definition_not_applied", "%s is made. aweb-org.yaml changes more than this agent:\n  %s\nApply it with aweb org apply, then run this again.", agent.Address, strings.Join(plan.changes, "\n  "))
+	others := slices.DeleteFunc(slices.Clone(plan.changes), own)
+	if len(others) > 0 {
+		more := fmt.Sprintf("%s is made. aweb-org.yaml changes more than this agent:\n  %s\n", agent.Address, strings.Join(others, "\n  "))
+		if len(plan.uncompared) > 0 {
+			more += "What it says of these is applied too, and cannot be compared here: " + strings.Join(plan.uncompared, ", ") + ".\n"
+		}
+		person := m.person()
+		if person == nil {
+			return refuse("definition_not_applied", "%sIt was not applied, so the agent was not started. Run this at your own terminal, or apply the file with aweb org apply.", more)
+		}
+		yes, err := person.Confirm(more + "Apply aweb-org.yaml with these changes? [y/N] ")
+		if err != nil {
+			return err
+		}
+		if !yes {
+			return refuse("definition_not_applied", "You did not apply aweb-org.yaml, so %s was not started. Run the same command again when it says what you want.", agent.Name)
+		}
 	}
-	return runOrgApply(ctx, m.out, m.resolver, orgApply{home: founder}, false)
+	if err := runOrgApply(ctx, io.Discard, m.resolver, orgApply{home: founder}, false); err != nil {
+		return err
+	}
+	fmt.Fprintf(m.out, "Applied aweb-org.yaml. Starting %s.\n", agent.Name)
+	return nil
+}
+
+// recordNames is whether an organisation's record has the agent did in team.
+func recordNames(record map[string]any, team, did string) bool {
+	declared, ok := recordTeams(record)[team]
+	return ok && slices.ContainsFunc(declared["permanent_agents"].([]any), func(item any) bool { return item.(map[string]any)["did_aw"] == did })
 }
 
 // frameworkFlag is the value of the framework's flag name in args, given as

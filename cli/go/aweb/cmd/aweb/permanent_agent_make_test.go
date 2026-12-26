@@ -48,19 +48,19 @@ func TestAPersonMakesAPermanentAgentByStartingIt(t *testing.T) {
 		for _, name := range names {
 			agents += fmt.Sprintf("      %s: {soul: %s, owner: %s}\n", name, soul, owner.ID)
 		}
-		writeFileMode(t, filepath.Join(org.directory, "aweb-org.yaml"), fmt.Sprintf("organization: %s\nteams:\n  admin: {}\n  main: {}\n  crew:\n    souls: [%s]\n%s%s", org.domain, soul, more, agents), 0o644)
+		writeFileMode(t, filepath.Join(org.directory, "aweb-org.yaml"), fmt.Sprintf("organization: %s\nrules:\n  every-agent-answers-to-a-person: true\n  report-agents: true\nteams:\n  admin: {}\n  main: {}\n  crew:\n    souls: [%s]\n%s%s", org.domain, soul, more, agents), 0o644)
 		git("add", "aweb-org.yaml")
 	}
 	commit := func() { t.Helper(); git("commit", "-q", "-m", "declare") }
 
-	asked, yes, present := 0, true, true
+	asked, yes, present, question := 0, true, true, ""
 	maker := permanentAgentMaker{resolver: resolver, person: func() *personSelection {
 		if !present {
 			return nil
 		}
 		person := noKeychain(t, owner.ID, owner.Domain, &bytes.Buffer{})
 		person.Terminal = func() error { return nil }
-		person.Confirm = func(string) (bool, error) { asked++; return yes, nil }
+		person.Confirm = func(q string) (bool, error) { asked, question = asked+1, q; return yes, nil }
 		return person
 	}}
 	start := func(name string) (string, error) {
@@ -107,9 +107,9 @@ func TestAPersonMakesAPermanentAgentByStartingIt(t *testing.T) {
 		return binding
 	}
 
-	// The team is applied already, as a person has it who adds an agent.
+	// The team is there, and the file as org create wrote it was never applied
+	// from a commit: it still says that teams see the agents' reports.
 	declare("")
-	commit()
 	if applied, err := org.apply(t, org.home); err != nil {
 		t.Fatalf("apply the team: %q, %v", applied, err)
 	}
@@ -142,12 +142,17 @@ func TestAPersonMakesAPermanentAgentByStartingIt(t *testing.T) {
 		t.Fatalf("a file that is not committed: %v", err)
 	}
 	commit()
+	yes = false
+	if _, err := start("librarian"); refusalCode(err) != "definition_not_applied" || !strings.Contains(question, "report-agents") || !strings.Contains(question, "souls") {
+		t.Fatalf("a no to what else the file changes: %v, asked %q", err, question)
+	}
+	yes, asked = true, 0
 	said, err := start("librarian")
-	if err != nil || asked != 2 {
-		t.Fatalf("make the agent: %q, %v, asked %d times", said, err, asked)
+	if err != nil || asked != 1 || !strings.Contains(question, "Apply aweb-org.yaml with these changes?") {
+		t.Fatalf("make the agent: %q, %v, asked %d times: %q", said, err, asked, question)
 	}
 	made := startable("librarian")
-	if again, err := start("librarian"); err != nil || again != "" || asked != 2 {
+	if again, err := start("librarian"); err != nil || again != "" || asked != 1 {
 		t.Fatalf("the same command again: %q, %v, asked %d times", again, err, asked)
 	}
 	if home, err := keptResidentHome(made.ResidentDID); err != nil || !strings.HasSuffix(home.Root, filepath.Join("permanent-agents", "homes", org.domain, "librarian")) {
@@ -191,11 +196,26 @@ func TestAPersonMakesAPermanentAgentByStartingIt(t *testing.T) {
 	}
 	startable("scribe")
 
-	// The file changes more than the agent: that is shown, and is the
-	// person's to apply.
+	// The file changes more than the agent, and nobody is there to ask.
 	declare("    machines: {build-1: {}}\n", "librarian", "scribe", "reader")
 	commit()
-	if _, err := start("reader"); refusalCode(err) != "definition_not_applied" || !strings.Contains(err.Error(), "build-1") || !strings.Contains(err.Error(), "aweb org apply") {
+	if _, err := start("reader"); err != nil || !strings.Contains(question, "build-1") {
+		t.Fatalf("a yes to what else the file changes: %v, asked %q", err, question)
+	}
+	declare("    machines: {build-1: {}, build-2: {}}\n", "librarian", "scribe", "reader")
+	commit()
+	present = false
+	if _, err := start("reader"); refusalCode(err) != "definition_not_applied" || !strings.Contains(err.Error(), "build-2") || !strings.Contains(err.Error(), "aweb org apply") {
 		t.Fatalf("a file that changes more: %v", err)
+	}
+
+	// The name is an agent's that was made elsewhere, and is not this team's.
+	elsewhere, err := executeIDCreate(ctx, freshHome(t), idCreateRequest{Name: "poet", Domain: org.domain, FounderHome: org.home, Resolver: resolver})
+	if err != nil {
+		t.Fatalf("an agent made elsewhere: %+v, %v", elsewhere, err)
+	}
+	declare("", "librarian", "scribe", "reader", "poet")
+	if _, err := start("poet"); refusalCode(err) != "permanent_agent_name_taken" {
+		t.Fatalf("a name that is taken: %v", err)
 	}
 }
