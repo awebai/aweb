@@ -77,7 +77,7 @@ const { previewLaunchEnvironment, previewPaneEnvironment } = await kernelImport(
 const { PI_BRIDGE, piBridgeFolders, piBridgeSkewWarnings, planPiBridges, piBridgePlanLines, piBridgeStepProblem, piBridgeFailure, kernelLookup, kernelLookupResult, planCliUpdate, desktopFirstLine, bridgeLookup, bridgeLookupProblem } = await kernelImport("pi-bridge", () => import("../lib/pi-bridge.mjs"));
 const { loadLocal, validateWorkspace, validateLocal, discoverPackageSouls, unlockedPackages, workspaceWarnings, memberRowByKey } = await kernelImport("workspace", () => import("../lib/workspace.mjs"));
 const { discoveredTeamKeys, isTeamRefusal, localTeamsClosedProblem, recordedTeams, reportRows, soulKeyOf, soulTeams, teamKeyOf, teamModel } = await kernelImport("teams", () => import("../lib/teams.mjs"));
-const { DEFAULT_WITHOUT_REPOSITORY } = await kernelImport("organisation", () => import("../lib/organisation.mjs"));
+const { DEFAULT_WITHOUT_APP, DEFAULT_WITHOUT_REPOSITORY } = await kernelImport("organisation", () => import("../lib/organisation.mjs"));
 const { LAUNCH_KEY_UNCHECKED, LAUNCH_PREFERENCE_UNMATCHED, LAUNCH_PROBLEM_TEXT_MAX, launchKeyQuoted, launchKeysUnmatched, launchLayers, soulLaunchCommand, uncheckedSentences, unmatchedKeyMessage } = await kernelImport("launch-preference", () => import("../lib/launch-preference.mjs"));
 const { ORG_FILE, canonicalDeploymentPath, deploymentAbove, isDeployment } = await kernelImport("deployment-path", () => import("../lib/deployment-path.mjs"));
 const { canonicalHomePath } = await kernelImport("real-path", () => import("../lib/real-path.mjs"));
@@ -3174,6 +3174,7 @@ async function spawnCmd() {
           bail("E_PERMANENT_AGENT_UNAVAILABLE", "the resolved soul must use aweb messaging in the permanent agent's exact team");
         }
         const settings = { permanent_run: permanent.binding, client_path: permanent.client.path, client_sha256: permanent.client.sha256 };
+        if (needsApp(wsPrepared.resolution)) spawnChoices.apps = (await import("../lib/seat-settings.mjs")).appsOf(permanent.binding.team_id);
         wsPrepared = await prepareInstance(dirname(localPath), name, {
           spawn: spawnChoices, remoteOptions, discovery, local: { ...local, settings: { ...local.settings, [MESSAGING]: settings } },
         });
@@ -3181,7 +3182,7 @@ async function spawnCmd() {
         wsPrepared.resolution = permanent.withPermanentSelectionOrigins(wsPrepared.resolution, MESSAGING);
         permanent.recheck();
       } else if (local.organisation && !isPreview) {
-        const [{ namesIn, ownTeam, seatSettings }, { MESSAGING }] = await Promise.all([import("../lib/seat-settings.mjs"), import("../lib/organisation.mjs")]);
+        const [{ appsOf, namesIn, ownTeam, seatSettings }, { MESSAGING }] = await Promise.all([import("../lib/seat-settings.mjs"), import("../lib/organisation.mjs")]);
         let member;
         if (spawnChoices.team === undefined && isFrameworkPair() && wsPrepared.resolution.slots.messaging === MESSAGING && wsPrepared.resolution.teams.length > 1) {
           ({ label: spawnChoices.team, member } = ownTeam(wsPrepared.resolution.teams));
@@ -3192,9 +3193,13 @@ async function spawnCmd() {
         if (ownerAct === true || (ownerAct !== undefined && !isAbsolute(String(ownerAct)))) bail("E_BAD_ARGS", "--owner-act needs the absolute path of the act's file");
         const seat = seatSettings(wsPrepared.resolution, member, ownerAct === undefined ? undefined : String(ownerAct));
         if (seat) {
+          if (needsApp(wsPrepared.resolution)) spawnChoices.apps = appsOf(wsPrepared.resolution.defaultTeam.team, { person: seat.person, ownerAct: ownerAct === undefined ? undefined : String(ownerAct) });
           wsPrepared = await prepareInstance(dirname(localPath), name, { spawn: spawnChoices, remoteOptions, discovery, local: { ...local, settings: { ...local.settings, [MESSAGING]: seat.settings } } });
           // An agent is named in its team as it is here: the name chosen for it is one the team has had nobody by.
           if (flag("name") === undefined) teamNames = namesIn(wsPrepared.resolution.defaultTeam.team, seat.person);
+        } else if (needsApp(wsPrepared.resolution)) {
+          spawnChoices.apps = { why: "it takes no messaging, so it joins no team" };
+          wsPrepared = await prepareInstance(dirFlag(), name, { spawn: spawnChoices, remoteOptions, discovery });
         }
       }
       // Each package the soul composes is the content the lock records (E_PACKAGE_INTEGRITY), before the
@@ -3488,7 +3493,9 @@ async function spawnCmd() {
 
 /** The warnings of a start that its person is told under aweb. A default left out is one plain sentence, without its code. */
 const personsWarnings = (warnings = []) => warnings.filter((w) => w !== STANDING_CHANNEL_STATEMENT)
-  .map((w) => (w.startsWith(`${DEFAULT_WITHOUT_REPOSITORY}: `) ? w.slice(DEFAULT_WITHOUT_REPOSITORY.length + 2) : w));
+  .map((w) => { const code = [DEFAULT_WITHOUT_REPOSITORY, DEFAULT_WITHOUT_APP].find((c) => w.startsWith(`${c}: `)); return code ? w.slice(code.length + 2) : w; });
+/** Whether a start has to ask which apps the team has: a capability of `resolution` teaches one. */
+const needsApp = (resolution) => resolution.modules.some((m) => m.manifest.requiresApp !== undefined);
 
 /** The line naming the branch a FAILED_SPAWN_BRANCH_LEFT item speaks of, on a line of its own: the item names
  *  none. The receipt's `retention.recordedBranch` when the worktree step ran; otherwise the retained home's

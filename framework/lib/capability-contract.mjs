@@ -179,6 +179,9 @@ export function manifestContract(m) {
   // range goes with it: under a kernel that does not know it, the capability says itself that it has none.
   if (m.requiresRepository !== undefined && m.requiresRepository !== true) bad("/requiresRepository", "manifest requiresRepository must be true, or left out");
 
+  // `requiresApp`: the app, by its ID, that the capability teaches an agent to use.
+  if (m.requiresApp !== undefined && !(typeof m.requiresApp === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(m.requiresApp))) bad("/requiresApp", "manifest requiresApp must be an app's ID, like tasks");
+
   if (m.spawnReceipt !== undefined) {
     if (typeof m.spawnReceipt !== "boolean") bad("/spawnReceipt", "manifest spawnReceipt must be a boolean");
     else if (m.spawnReceipt && !(isObject(m.hooks) && m.hooks.spawn !== undefined)) bad("/spawnReceipt", "manifest spawnReceipt is the spawn hook's receipt, and it declares no spawn hook");

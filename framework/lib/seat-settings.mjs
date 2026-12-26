@@ -97,6 +97,18 @@ export function namesIn(team, person) {
   return json.members.map((m) => m.alias);
 }
 
+/** Which apps `team` has installed, by their IDs: `{ ids }`, or `{ why }` when that could not be read, which never
+ *  stops a start. Asked as `person`, as the owner whose act `ownerAct` starts the agent, or, for a permanent run,
+ *  as the owner whose foreground this start has. */
+export function appsOf(team, { person, ownerAct } = {}) {
+  const caller = ownerAct ? ["--owner-act", ownerAct] : person ? ["--human", person.did_aw, "--human-domain", person.domain] : [];
+  let answer;
+  try { answer = ask(nativeClient(), ["plugin", "installed", "--team-id", team, ...caller, "--json"], undefined, ownerAct || person ? null : permanentForegroundFD()); }
+  catch (e) { answer = { why: e.message }; }
+  const ids = answer.json?.team_id === team && Array.isArray(answer.json.apps) && answer.json.apps.every((id) => typeof id === "string") ? answer.json.apps : null;
+  return ids ? { ids } : { why: String(answer.why ?? "aweb gave no list").split("\n")[0].replace(/\.+$/, "") };
+}
+
 /** The client's code for a person who holds no membership of the team. */
 const NO_MEMBERSHIP = "team_membership_missing";
 /** What a start that names no team joins, of the teams that offer its soul: the one the person is a member of.

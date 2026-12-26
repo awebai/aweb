@@ -163,6 +163,15 @@ A self-contained package has an `oats.json`:
   the agent reads the sentence alone, and `aweb org check` says which defaults
   wait for a repository. A capability the **soul** names is not left out: it
   says itself what it lacks.
+- `requiresApp` is optional: the ID of the app that the capability teaches an
+  agent to use, as `aweb.tasks` does with `tasks`. It counts only in an
+  organization's directory. A start reads which apps the agent's team has
+  installed, and leaves out a **default** whose app is not among them, or
+  that nobody could tell of, with the warning `default-without-app`; the
+  start goes on. Preview, `inspect --soul` and `doctor --soul` read no apps:
+  they keep the default and say `default-app-not-asked`. A capability the
+  **soul** names is not left out. An existing instance keeps what it was
+  spawned with.
 - The hooks are `spawn`, `launch`, `retire`, `worktree` and `upgrade`
   ([The worktree event](#the-worktree-event),
   [The upgrade event](#the-upgrade-event)). A hook is a
