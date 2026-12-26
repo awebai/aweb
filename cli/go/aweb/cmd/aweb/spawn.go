@@ -154,6 +154,15 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 		}
 		return 0, true, nil
 	}
+	if verb == "retire" && slices.Contains(frameworkArgs, "--for-good") {
+		if globals.identityHome != nil {
+			return 1, true, usage("aweb retire NAME --for-good finds the agent by its name; leave out --identity-home")
+		}
+		if err := endPermanentAgent(root, frameworkArgs); err != nil {
+			return 1, true, err
+		}
+		return 0, true, nil
+	}
 	if globals.identityHome != nil {
 		if (verb != "retire" && (verb != "spawn" || !slices.Contains(frameworkArgs, "--permanent"))) ||
 			len(frameworkArgs) == 0 || frameworkArgs[0] == "" || strings.HasPrefix(frameworkArgs[0], "-") ||
