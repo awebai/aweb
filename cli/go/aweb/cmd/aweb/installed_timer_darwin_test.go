@@ -14,7 +14,8 @@ import (
 
 // `aweb machine add`, run by the installed pair in an organisation's
 // directory, sets the timer under this login's real launchd, and that timer,
-// ticked by nobody else, starts the agent of a schedule at its time. The Linux
+// ticked by nobody else, starts the agent of a schedule at its time, also after
+// an update from a version whose timer named its own files. The Linux
 // one is TestInstalledPairRunsTheOrganisationsSchedule. It runs where the
 // permanent agent's journeys do, by their inputs, on a disposable Mac.
 func TestInstalledPairsTimerStartsAnAgentOnAMac(t *testing.T) {
@@ -76,19 +77,54 @@ func TestInstalledPairsTimerStartsAnAgentOnAMac(t *testing.T) {
 		t.Fatalf("add the machine: %v", err)
 	}
 	t.Cleanup(func() { _, _ = installed("wake", "service", "remove", "--json") })
-	registered := time.Now().UTC().Truncate(time.Second)
-	receipt["registered_at"] = registered.Format(time.RFC3339)
 	raw, err := installed("machine", "add", "--json")
 	var added machineAddOutput
 	if err != nil || json.Unmarshal(raw, &added) != nil || !added.Tick.Installed || added.Tick.Directory != w.directory || added.Tick.Machine != "product/build-1" {
 		t.Fatalf("machine add in the organisation's directory: %s, %v", raw, err)
 	}
 	const label = "ai.oats.schedule-tick"
-	plist, err := os.ReadFile(filepath.Join(home, "Library", "LaunchAgents", label+".plist"))
-	if err != nil || !strings.Contains(string(plist), filepath.Join(pair, "framework", "aweb-framework")) {
-		t.Fatalf("the timer does not run the installed pair's launcher: %v\n%s", err, plist)
+	path, launcher := filepath.Join(home, "Library", "LaunchAgents", label+".plist"), filepath.Join(pair, "framework", "aweb-framework")
+	timer := func() string {
+		t.Helper()
+		plist, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(plist)
+	}
+	if !strings.Contains(timer(), launcher) {
+		t.Fatalf("the timer does not run the installed pair's launcher:\n%s", timer())
 	}
 	t.Cleanup(func() { _ = exec.Command("launchctl", "remove", label).Run() })
+
+	// The timer as an earlier version left it, loaded, whose directory is gone;
+	// then what an update runs. Only that has the timer run this version.
+	domain := "gui/" + strings.TrimSpace(userID(t))
+	const earlier = "/opt/aweb/0.1.10/framework/aweb-framework"
+	writeFileMode(t, path, strings.ReplaceAll(timer(), launcher, earlier), 0o644)
+	within := time.Now().Add(time.Minute)
+	_ = exec.CommandContext(ctx, "launchctl", "bootout", domain+"/"+label).Run()
+	for {
+		out, err := exec.CommandContext(ctx, "launchctl", "bootstrap", domain, path).CombinedOutput()
+		if err == nil {
+			break
+		}
+		if time.Now().After(within) {
+			t.Fatalf("load the earlier version's timer: %v %s", err, out)
+		}
+		time.Sleep(time.Second)
+	}
+	before, err := os.ReadDir(markers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered := time.Now().UTC().Truncate(time.Second)
+	receipt["updated_at"] = registered.Format(time.RFC3339)
+	out, err := installed("wake", "service", "install", "--json")
+	receipt["update"] = json.RawMessage(out)
+	if err != nil || !strings.Contains(timer(), launcher) || strings.Contains(timer(), earlier) {
+		t.Fatalf("the timer after the update's wake service install: %v %s\n%s", err, out, timer())
+	}
 
 	var last string
 	for until := time.Now().Add(6 * time.Minute); ; time.Sleep(10 * time.Second) {
@@ -108,13 +144,13 @@ func TestInstalledPairsTimerStartsAnAgentOnAMac(t *testing.T) {
 				t.Fatalf("the timer's run did not start its agent: %s", run.Error)
 			}
 			marked, _ := os.ReadDir(markers)
-			if err == nil && !at.Before(registered) && run.Home != "" && len(marked) > 0 {
+			if err == nil && !at.Before(registered) && run.Home != "" && len(marked) > len(before) {
 				receipt["run"] = map[string]any{"started_at": run.StartedAt, "outcome": run.Outcome, "harness_started": true, "ticked_by": "launchd " + label}
 				return
 			}
 		}
 		if time.Now().After(until) {
-			listed, _ := exec.Command("launchctl", "print", "gui/"+strings.TrimSpace(userID(t))+"/"+label).CombinedOutput()
+			listed, _ := exec.Command("launchctl", "print", domain+"/"+label).CombinedOutput()
 			t.Fatalf("no run by the timer in six minutes: %s\n%s", last, listed)
 		}
 	}
