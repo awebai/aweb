@@ -21,7 +21,7 @@ teams:
     valid: true, problems: [],
     definition: {
       organization: "acme.com", everyAgentAnswersToAPerson: true, threadsCloseByThemselves: false, repositories: [], packages: [], defaultCapabilities: [], sessionReader: null, taskReader: null,
-      teams: [{ name: "admin", teamId: "admin:acme.com", repositories: [], souls: [], machines: [], permanentAgents: [], automations: [], operations: [], warmCoordinator: null }],
+      teams: [{ name: "admin", teamId: "admin:acme.com", repositories: [], souls: [], machines: [], permanentAgents: [], automations: [], operations: [], warmCoordinator: null, warmCoordinators: [] }],
     },
   });
 });
@@ -68,9 +68,9 @@ teams:
     name: "release", teamId: "release:oats.example", repositories: [], souls: ["oats-maintainer"], machines: [{ id: "release-1" }],
     permanentAgents: [{ name: "release-maintainer", address: "oats.example/release-maintainer", soul: "oats-maintainer", owner: ownerDID }],
     automations: [{ id: "release", permanentAgent: null, soul: "oats-maintainer", owner: "ana", runs: "release-1", schedule: "30 2 * * 1", on: null }],
-    operations: ["teams.rotate"], warmCoordinator: null,
+    operations: ["teams.rotate"], warmCoordinator: null, warmCoordinators: [],
   });
-  assert.equal(product.warmCoordinator, "oats-product-expert");
+  assert.deepEqual([product.warmCoordinator, product.warmCoordinators], ["oats-product-expert", ["oats-product-expert"]]);
   assert.deepEqual(product.automations.map((a) => [a.soul, a.schedule, a.on]), [["oats.okf/knowledge-maintainer", null, "pull_request.opened"], ["oats-product-expert", "0 6 * * *", null]]);
   assert.deepEqual(design.repositories, ["git:github.com/oats/design"]);
 });
@@ -85,6 +85,14 @@ test("a refused file has no definition, and each problem says where, what, and w
 const team = (body) => `organization: acme.com\nteams:\n  product: { ${body} }\n`;
 const withRule = (rule, body) => `rules: { every-agent-answers-to-a-person: ${rule} }\n${team(body)}`;
 const at = (text) => parse(text).problems.map((p) => p.pointer);
+
+test("a team names one warm coordinator, or a list of them in its order", () => {
+  for (const [value, souls] of [["planner", ["planner"]], ["[planner]", ["planner"]], ["[a/assistant, planner]", ["a/assistant", "planner"]]]) {
+    const { definition, problems } = parse(team(`souls: [planner, a/assistant], warm-coordinator: ${value}`));
+    assert.deepEqual(problems, []);
+    assert.deepEqual([definition.teams[0].warmCoordinator, definition.teams[0].warmCoordinators], [souls[0], souls], value);
+  }
+});
 
 test("the switch that lets threads close by themselves is on only when the file says true", () => {
   for (const [rules, on] of [["threads-close-by-themselves: true", true], ["threads-close-by-themselves: false", false], ["every-agent-answers-to-a-person: true", false]]) {
@@ -131,7 +139,12 @@ for (const [name, text, pointer] of [
   ["an automation on an event aweb does not watch", team("souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m, on: push } }"), "/teams/product/automations/n/on"],
   ["a warm coordinator of a soul not offered", team("souls: [s], warm-coordinator: other"), "/teams/product/warm-coordinator"],
   ["a warm coordinator left empty", team("souls: [s], warm-coordinator: "), "/teams/product/warm-coordinator"],
-  ["a warm coordinator that is a list", team("souls: [s], warm-coordinator: [s]"), "/teams/product/warm-coordinator"],
+  ["a warm coordinator that is a map", team("souls: [s], warm-coordinator: { s: {} }"), "/teams/product/warm-coordinator"],
+  ["a list of warm coordinators that names no soul", team("souls: [s], warm-coordinator: []"), "/teams/product/warm-coordinator"],
+  ["a list of warm coordinators with a soul not offered", team("souls: [s], warm-coordinator: [s, other]"), "/teams/product/warm-coordinator/1"],
+  ["a list of warm coordinators with a list in it", team("souls: [s], warm-coordinator: [s, [s]]"), "/teams/product/warm-coordinator/1"],
+  ["a warm coordinator named two times", team("souls: [s, t], warm-coordinator: [s, t, s]"), "/teams/product/warm-coordinator/2"],
+  ["two warm coordinators with one last name", team("souls: [a/s, b/s], warm-coordinator: [a/s, b/s]"), "/teams/product/warm-coordinator/1"],
   ["a name no operation has", "organization: acme.com\nteams:\n  admin: { operations: [teams.rotate, nonsense] }\n", "/teams/admin/operations/1"],
   ["an operation in two teams", "organization: acme.com\nteams:\n  admin: { operations: [teams.rotate] }\n  b: { operations: [teams.create, teams.rotate] }\n", "/teams/b/operations/1"],
 ]) test(`${name} is refused at its place`, () => assert.deepEqual(at(text), [pointer]));

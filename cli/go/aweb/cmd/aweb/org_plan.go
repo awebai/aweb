@@ -113,8 +113,8 @@ func (d *orgDefinition) uncompared() []string {
 		}
 	}
 	for _, team := range d.Teams {
-		if team.WarmCoordinator != nil {
-			found = append(found, fmt.Sprintf("the warm coordinator of team %s (%s)", team.Name, *team.WarmCoordinator))
+		if n := len(team.WarmCoordinators); n > 0 {
+			found = append(found, fmt.Sprintf("the warm %s of team %s (%s)", plural(n, "coordinator", "coordinators"), team.Name, strings.Join(team.WarmCoordinators, ", ")))
 		}
 	}
 	return found
