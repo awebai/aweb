@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	aw "github.com/awebai/aw"
 	"github.com/awebai/aw/awconfig"
+	nativeawconfig "github.com/awebai/aw/aweb/awconfig"
 	nativeawid "github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/awid"
 )
@@ -85,16 +87,19 @@ func (r residentReads) RoundTrip(req *http.Request) (*http.Response, error) {
 // aw's custody does each hour: nobody else may run a command from this home for
 // months, and without it nobody can write to the agent encrypted any more.
 func (b residentBinding) keepEncryptionKey(ctx context.Context) {
-	ticker := time.NewTicker(time.Hour)
-	defer ticker.Stop()
 	for {
-		if err := b.renewEncryptionKey(ctx); err != nil && ctx.Err() == nil {
+		next := time.Hour
+		if err := b.renewEncryptionKey(ctx); errors.Is(err, nativeawconfig.ErrLockUnavailable) {
+			next = time.Minute // Somebody wrote to the home: nothing was tried.
+		} else if err != nil && ctx.Err() == nil {
 			fmt.Fprintf(os.Stderr, "resident custody: the encryption key could not be renewed, and is tried again in an hour: %v\n", err)
 		}
+		wait := time.NewTimer(next)
 		select {
 		case <-ctx.Done():
+			wait.Stop()
 			return
-		case <-ticker.C:
+		case <-wait.C:
 		}
 	}
 }
