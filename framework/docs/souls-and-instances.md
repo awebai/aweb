@@ -355,8 +355,8 @@ commands explicitly with `-c shell_environment_policy.set.<NAME>="<value>"`:
 - the launch configuration's literal values. A reference's value never goes
   on a command line.
 
-`PATH` comes from the launching shell, with the home's `.oats/bin` first, so
-only the execution passes it; the persisted command does not carry it. Codex
+`PATH` comes from the launching shell, with the home's `.oats/bin` first
+and the directory of the kernel's Node last, so only the execution passes it; the persisted command does not carry it. Codex
 runs tool commands through the user's login shell, and a profile that prepends
 directories puts those entries ahead of `.oats/bin`. A second `oats` in such a
 directory is found first.

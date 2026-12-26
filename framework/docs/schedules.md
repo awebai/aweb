@@ -915,7 +915,11 @@ automations:
 
 The timer looks each minute whether the agent runs, and starts it when it does
 not, in its one home, which is made first when there is none. So it comes up with
-the machine, and again when it falls over.
+the machine, and again when it falls over. On Linux it comes up with the machine
+only after `loginctl enable-linger NAME`, with your login's name: without it
+nothing of yours runs until you sign in. An agent that is not always on does not
+come back by itself after a restart: `aweb status` names the command that starts
+it.
 
 - **It goes on in its last conversation,** which says that it was started again:
   Claude Code, Codex and Pi. Antigravity cannot go back into one yet and gets a
@@ -945,7 +949,11 @@ that directory and installs the timer, with the launcher's private
 `tick-install`. Run anywhere else, it registers nothing and installs no timer:
 a personal machine runs none of an organisation's automations. Under the
 native pair the unit runs the pair's launcher (`node <release>/framework/aweb-framework
-schedule tick --host --json`), not `bin/oats.mjs`.
+schedule tick --host --json`), not `bin/oats.mjs`. An update of aweb runs `aweb
+wake service install`, which has such a unit run the new release, with the
+launcher's private `tick-renew`: its `PATH` stays, and its node too while that
+can run the new release. A unit that `oats schedule host install` wrote is left
+as it is.
 
 A directory whose `aweb-local.yaml` is gone, or has no `machine:`, leaves the
 registry at the next tick (`deregistered`, with the reason), once none of its
