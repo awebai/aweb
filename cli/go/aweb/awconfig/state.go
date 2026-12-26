@@ -5,15 +5,10 @@ import (
 	"path/filepath"
 
 	"github.com/awebai/aw/aweb/internal/atomicfile"
+	"github.com/awebai/aw/aweb/internal/userstate"
 )
 
-func DefaultUserStateDir() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".config", "aw"), nil
-}
+func DefaultUserStateDir() (string, error) { return userstate.Dir() }
 
 func DefaultAWIDStateDir() (string, error) {
 	home, err := os.UserHomeDir()

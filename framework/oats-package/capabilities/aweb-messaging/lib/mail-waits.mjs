@@ -10,8 +10,9 @@
 //
 // A text that was lost: the bridge writes one empty file for each into `.aweb-stream/lost/`, beside
 // the waiting store (lib/stream-bridge.mjs, LostTexts). The hook removes the files that it finds and
-// adds one fixed text for them (LOST_TEXT). The remove is the claim, so of several runs at once only
-// one tells. The bridge can be wrong about a loss, so the text says "if", and does no harm then.
+// adds one fixed text for them (LOST_TEXT). It renames a file first, and that is the claim: of
+// several runs at once only one tells. The remove is none: macOS says to several at once that each
+// of them removed the file. The bridge can be wrong about a loss, so the text says "if", and does no harm then.
 // Claude runs no hook for a call that it rejects before the call runs (a bad input, a permission):
 // the text then comes after the next call, so it names an earlier call too.
 //
@@ -43,7 +44,7 @@
 // backstop; it can fire only while the input is read, before the lock is taken. Claude ends the
 // hook at the 2 s that the bridge gives it: then `told` is not written, and the lock is taken over
 // after LOCK_STALE_MS.
-import { closeSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
@@ -71,17 +72,25 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 // A sender in aweb's address form, as aweb's channel itself shows a sender that it cannot verify
 // (packages/channel-core message_presentation.ts, claimedSenderIdentifier): an alias,
-// `<domain>/<alias>` (`acme.com/reviewer`), or a did:aw or did:key. Never spaces or
+// `<domain>/<alias>` (`acme.com/reviewer`), a member of another team
+// (`ops:other.org/yara`), or a did:aw or did:key. Never spaces or
 // other words of the sender; an alias can still be words with dashes, as in the channel's own tag.
 const ALIAS = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const DOMAIN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const DID = /^(?:did:aw:[1-9A-HJ-NP-Za-km-z]{1,28}|did:key:z[1-9A-HJ-NP-Za-km-z]{1,47})$/;
 
+export const TEAM_NOT_KNOWN = " (team not known)";
+
 /** The sender as the line shows it, or null when `from` is not in aweb's address form. */
 export function senderAddress(from) {
   if (typeof from !== "string") return null;
-  if (ALIAS.test(from) || DID.test(from)) return from;
-  const [domain, alias, extra] = from.split("/");
+  // As channel-core shows a sender with no address: of another team, or of none that is known.
+  const name = from.endsWith(TEAM_NOT_KNOWN) ? from.slice(0, -TEAM_NOT_KNOWN.length) : from;
+  if (ALIAS.test(name) || DID.test(name)) return from;
+  if (name !== from) return null;
+  const team = /^([^:/]+):(?=[^:]+$)/.exec(from);
+  if (team && !ALIAS.test(team[1])) return null;
+  const [domain, alias, extra] = from.slice(team ? team[0].length : 0).split("/");
   return extra === undefined && alias !== undefined && ALIAS.test(alias) && DOMAIN.test(domain) && !isIP(domain) ? from : null;
 }
 const KINDS = { mail: "Mail", chat: "A chat message" };
@@ -122,7 +131,9 @@ export function tellLost(dir) {
     if (!privateFolder(dirname(dir)) || !privateFolder(lost)) return "";
     for (const name of readdirSync(lost)) {
       if (!UUID.test(name)) continue;
-      try { unlinkSync(join(lost, name)); claimed += 1; } catch { /* another run took it */ }
+      const mine = join(lost, `${name}.${process.pid}`);
+      try { renameSync(join(lost, name), mine); claimed += 1; } catch { continue; /* another run took it */ }
+      rmSync(mine, { force: true });
     }
   } catch { /* none */ }
   return claimed ? LOST_TEXT : "";

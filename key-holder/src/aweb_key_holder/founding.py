@@ -49,16 +49,16 @@ class RegistryRefused(Refused):
         self.registry = {"status": status, "code": code}
 
 
-def name_founder(holder, person, identity_key):
+def name_founder(store, person, identity_key):
     """The operator's one act: who founds this organisation."""
-    root = holder.store.descriptor()
+    root = store.descriptor()
     try:
         derived = stable_id_from_did_key(identity_key)
     except ValueError as error:
         raise Refused("identity_key_mismatch") from error
     if derived != person:
         raise Refused("identity_key_mismatch")
-    with holder.store._connection() as db, db:
+    with store._connection() as db, db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT person, identity_key FROM founding").fetchone()
         if row is None:

@@ -26,7 +26,11 @@ from awid.dns_auth import (
     require_timestamp,
 )
 from awid.dns_auth import validate_did_key as _validate_did_key
-from awid.pagination import encode_cursor, validate_pagination_params
+from awid.pagination import (
+    decode_cursor,
+    encode_cursor,
+    validate_pagination_params,
+)
 from awid.ratelimit import (
     SignerCharge,
     count_signer,
@@ -562,6 +566,8 @@ class CertificateRegisterRequest(BaseModel):
     alias: str = Field(..., min_length=1, max_length=128)
     identity_scope: str = Field(default="global", max_length=32)
     certificate: str | None = Field(default=None, max_length=16384)
+    # The member's standing certificate that this one takes the place of.
+    replaces: str | None = Field(default=None, min_length=1, max_length=256)
 
     @model_validator(mode="before")
     @classmethod
@@ -598,6 +604,9 @@ class CertificateRegisterResponse(BaseModel):
 
 
 class CertificateStatusResponse(BaseModel):
+    """These four fields and no other: a released reader refuses an answer with
+    one that it does not know (docs/awid-sot.md, the certificate's status)."""
+
     team_id: str
     team_did_key: str
     status: Literal["active", "revoked"]
@@ -652,14 +661,16 @@ class CertificateRevokeResponse(BaseModel):
 
 
 # Released clients without pagination read one page as the complete set.
-# Keep their no-limit page at least this large; clients with cursor support
+# Keep a page without a limit at least this large; clients with cursor support
 # must follow has_more until the entire set is read.
-_UNPAGINATED_REVOCATION_PAGE_ROWS = 1000
+_REVOCATION_PAGE_ROWS = 1000
 
 
 class RevocationEntry(BaseModel):
     certificate_id: str
     revoked_at: str
+    # The member's next certificate, or null.
+    replaced_by: str | None
 
 
 class RevocationListResponse(BaseModel):
@@ -669,6 +680,11 @@ class RevocationListResponse(BaseModel):
     # that truncates its response at a row limit.
     has_more: bool = False
     next_cursor: str | None = None
+    # Where the list stood before this page was read: a reader sends it as
+    # ``after`` next time. Null for a list that never had a revocation.
+    position: str | None = None
+    # The ``after`` this answer goes on from. Null: it is of the whole list.
+    after: str | None = None
 
 
 class TeamRotateResponse(BaseModel):
@@ -1289,6 +1305,103 @@ async def rotate_team_key(
     return await write_with_signer_charge(request, write)
 
 
+def _certificate_already_registered() -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "certificate_already_registered",
+            "message": "Certificate already registered",
+        },
+    )
+
+
+def _stands(certificate: dict[str, Any], team_did_key: str) -> bool:
+    """Whether an unrevoked certificate still makes its holder a member: its ID
+    has not ended, and it is signed under the team's present key."""
+    if certificate["standing_handle_ended"]:
+        return False
+    signed = _parse_certificate_blob(certificate["certificate"])
+    # A record from before blobs were stored cannot show its key.
+    return signed is None or signed.get("team_did_key") == team_did_key
+
+
+async def _end_replaced_certificate(
+    tx, team: dict, body: CertificateRegisterRequest
+) -> bytes | None:
+    """Keep one standing certificate for each member of a team.
+
+    Revokes the one that ``body.replaces`` names and returns its handle. Refuses
+    a name that is not this member's own standing certificate, and a member who
+    has a standing certificate that the request does not name.
+    """
+    # One member is a permanent ID or, without one, a key
+    # (migration 010, team_member_identity).
+    member = body.member_did_aw or body.member_did_key
+    certificates = await tx.fetch_all(
+        """
+        SELECT certificate_id, alias, member_did_key, member_did_aw, certificate,
+               standing_handle, standing_handle_ended,
+               {{tables.team_member_identity}}(member_did_aw, member_did_key) = $2
+                   AS same_member
+        FROM {{tables.team_certificates}}
+        WHERE team_uuid = $1 AND revoked_at IS NULL
+          AND ({{tables.team_member_identity}}(member_did_aw, member_did_key) = $2
+               OR certificate_id = $3)
+        ORDER BY issued_at, id
+        FOR UPDATE
+        """,
+        team["team_uuid"],
+        member,
+        body.replaces,
+    )
+    standing = [c for c in certificates if _stands(c, team["team_did_key"])]
+    replaced = next((c for c in standing if c["certificate_id"] == body.replaces), None)
+    if body.replaces is not None:
+        own = replaced is not None and (
+            replaced["same_member"]
+            # Without a permanent ID: their new key, which only this name links
+            # to the old one, or the same key, which now has a permanent ID.
+            or not replaced["member_did_aw"]
+            and (
+                not body.member_did_aw
+                or replaced["member_did_key"] == body.member_did_key
+            )
+        )
+        if not own:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "replaces_another_member",
+                    "message": f"Certificate {body.replaces} is not this member's"
+                    " standing certificate in this team; nothing changed",
+                },
+            )
+    for held in standing:
+        if held["same_member"] and held is not replaced:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "member_has_certificate",
+                    "message": "This member already stands in the team as"
+                    f" {held['alias']}, with certificate {held['certificate_id']}."
+                    " To issue again, name that certificate in replaces",
+                    "alias": held["alias"],
+                    "certificate_id": held["certificate_id"],
+                },
+            )
+    if replaced is None:
+        return None
+    await tx.execute(
+        """
+        UPDATE {{tables.team_certificates}} SET revoked_at = NOW()
+        WHERE team_uuid = $1 AND certificate_id = $2
+        """,
+        team["team_uuid"],
+        body.replaces,
+    )
+    return replaced["standing_handle"]
+
+
 @router.post(
     "/{name}/certificates",
     response_model=CertificateRegisterResponse,
@@ -1331,12 +1444,26 @@ async def register_certificate(
             # A namespace or team retired while we waited must resolve as absent.
             await tx.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             await _lock_team_authority(tx, team_row)
+            # A request sent again after a lost answer hears that it was done,
+            # before its certificate counts as the member's other one.
+            if await tx.fetch_value(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM {{tables.team_certificates}}
+                    WHERE team_uuid = $1 AND certificate_id = $2)
+                """,
+                team_row["team_uuid"],
+                body.certificate_id,
+            ):
+                raise _certificate_already_registered()
+            ended_handle = await _end_replaced_certificate(tx, team_row, body)
             await tx.execute(
                 """
                 INSERT INTO {{tables.team_certificates}}
                     (team_uuid, certificate_id, member_did_key, member_did_aw,
-                     member_address, alias, identity_scope, certificate, standing_handle)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                     member_address, alias, identity_scope, certificate,
+                     standing_handle, replaces)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                 """,
                 team_row["team_uuid"],
                 body.certificate_id,
@@ -1347,7 +1474,14 @@ async def register_certificate(
                 body.identity_scope,
                 body.certificate,
                 new_handle(),
+                body.replaces,
             )
+            if ended_handle is not None:
+                await append_invalidations(tx, [ended_handle])
+    except StandingFeedUnavailableError as exc:
+        raise HTTPException(
+            status_code=503, detail="Standing feed position unavailable"
+        ) from exc
     except (QueryError, asyncpg.UniqueViolationError) as exc:
         # A transaction's connection raises asyncpg's error unwrapped.
         cause = exc.__cause__ if isinstance(exc, QueryError) else exc
@@ -1362,13 +1496,7 @@ async def register_certificate(
                     "message": "Alias already active in team",
                 },
             )
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "certificate_already_registered",
-                "message": "Certificate already registered",
-            },
-        )
+        raise _certificate_already_registered() from exc
 
     return CertificateRegisterResponse(
         registered=True, certificate_id=body.certificate_id
@@ -2017,6 +2145,7 @@ async def list_revocations(
     since: str | None = Query(default=None),
     limit: int | None = Query(default=None, ge=1),
     cursor: str | None = Query(default=None),
+    after: str | None = Query(default=None),
     db_infra=Depends(get_db),
 ) -> RevocationListResponse:
     db = db_infra.get_manager("aweb")
@@ -2043,16 +2172,30 @@ async def list_revocations(
     )
 
     try:
-        validated_limit, decoded_cursor = validate_pagination_params(limit, cursor)
+        decoded_cursor = decode_cursor(cursor)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if limit is None:
-        # Released clients without pagination send no limit and read the first
-        # page as complete; their historical page was 1000 rows. Keep that as
-        # this endpoint's no-limit page size so a mixed deployment never gets
-        # a SHORTER complete-looking page than it did before pagination
-        # existed. Explicit limits use the shared clamp.
-        validated_limit = _UNPAGINATED_REVOCATION_PAGE_ROWS
+    try:
+        decoded_after = decode_cursor(after)
+    except ValueError:
+        # Not a position of this list: the answer is the whole list.
+        decoded_after = None
+    validated_limit = min(limit or _REVOCATION_PAGE_ROWS, _REVOCATION_PAGE_ROWS)
+
+    # The position before the page: whatever commits between the two reads is
+    # above it, and is read next time.
+    listed = await db.fetch_one(
+        "SELECT l.list_id, l.position, p.mark FROM {{tables.team_revocation_lists}} l"
+        " JOIN {{tables.team_revocation_positions}} p"
+        " ON p.list_id = l.list_id AND p.position = l.position"
+        " WHERE l.domain = $1 AND l.team_name = $2",
+        domain,
+        name,
+    )
+    from_position = await _position_in(db, listed, decoded_after)
+    position = None
+    if listed is not None:
+        position = encode_cursor(await _list_position(db, listed, listed["position"]))
 
     # A revocation is one-way: the list covers every team ever created under
     # this domain and name, so deleting a team or its namespace and creating
@@ -2069,6 +2212,10 @@ async def list_revocations(
     ]
     params: list[object] = [domain, name]
 
+    if from_position is not None:
+        params.append(from_position)
+        where_clauses.append(f"revocation_position > ${len(params)}::bigint")
+
     if since is not None:
         try:
             since_ts = datetime.fromisoformat(since.replace("Z", "+00:00"))
@@ -2082,7 +2229,16 @@ async def list_revocations(
     # Pagination orders by (revoked_at, id): a mass revocation (team rotation)
     # stamps many rows with one revoked_at, so a timestamp-only cursor would
     # drop rows at page boundaries — the exact rows a verifier most needs.
-    if decoded_cursor is not None:
+    if decoded_cursor is not None and from_position is not None:
+        last_position = await _position_in(db, listed, decoded_cursor)
+        last_id = decoded_cursor.get("id")
+        if last_position is None or not isinstance(last_id, str):
+            raise HTTPException(status_code=400, detail="Invalid cursor")
+        params.extend([last_position, last_id])
+        where_clauses.append(
+            f"(revocation_position, id) > (${len(params) - 1}::bigint, ${len(params)}::uuid)"
+        )
+    elif decoded_cursor is not None:
         cursor_revoked_at = decoded_cursor.get("revoked_at")
         cursor_id = decoded_cursor.get("id")
         if not isinstance(cursor_revoked_at, str) or not isinstance(cursor_id, str):
@@ -2097,10 +2253,12 @@ async def list_revocations(
         )
 
     params.append(validated_limit + 1)
+    order = "revoked_at" if from_position is None else "revocation_position"
     query = (
-        "SELECT id, certificate_id, revoked_at"
+        "SELECT id, certificate_id, revoked_at, revocation_position,"
+        " {{tables.team_certificate_replaced_by}}(id) AS replaced_by"
         " FROM {{tables.team_certificates}}"
-        " WHERE " + " AND ".join(where_clauses) + " ORDER BY revoked_at, id"
+        " WHERE " + " AND ".join(where_clauses) + f" ORDER BY {order}, id"
         f" LIMIT ${len(params)}"
     )
     rows = await db.fetch_all(query, *params)
@@ -2109,29 +2267,77 @@ async def list_revocations(
     next_cursor = None
     if has_more and page_rows:
         last = page_rows[-1]
-        next_cursor = encode_cursor(
-            {
-                "revoked_at": last["revoked_at"].isoformat(),
-                "id": str(last["id"]),
-            }
-        )
+        if from_position is not None:
+            next_cursor = encode_cursor(
+                await _list_position(db, listed, last["revocation_position"])
+                | {"id": str(last["id"])}
+            )
+        else:
+            next_cursor = encode_cursor(
+                {
+                    "revoked_at": last["revoked_at"].isoformat(),
+                    "id": str(last["id"]),
+                }
+            )
 
     return RevocationListResponse(
         revocations=[
             RevocationEntry(
                 certificate_id=r["certificate_id"],
                 revoked_at=r["revoked_at"].isoformat(),
+                replaced_by=r["replaced_by"],
             )
             for r in page_rows
         ],
         has_more=has_more,
         next_cursor=next_cursor,
+        position=position,
+        after=after if from_position is not None else None,
     )
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+async def _position_mark(db, listed, position: int) -> str | None:
+    if position == listed["position"]:
+        return str(listed["mark"])
+    mark = await db.fetch_value(
+        "SELECT mark FROM {{tables.team_revocation_positions}}"
+        " WHERE list_id = $1 AND position = $2",
+        listed["list_id"],
+        position,
+    )
+    return None if mark is None else str(mark)
+
+
+async def _list_position(db, listed, position: int) -> dict[str, Any]:
+    """A position in one list; it reaches the reader encoded, and opaque."""
+    return {
+        "list": str(listed["list_id"]),
+        "position": position,
+        "mark": await _position_mark(db, listed, position),
+    }
+
+
+async def _position_in(db, listed, given: dict | None) -> int | None:
+    """The position ``given`` names in this list, or None.
+
+    None for every position but one that this list took and still has the mark
+    of. A registry that was rebuilt, or that lost its newest writes, may have
+    taken the same number for another change; the reader gets the whole list.
+    """
+    if listed is None or given is None or given.get("list") != str(listed["list_id"]):
+        return None
+    position = given.get("position")
+    if type(position) is not int or not 0 <= position <= listed["position"]:
+        return None
+    mark = given.get("mark")
+    if mark is None or mark != await _position_mark(db, listed, position):
+        return None
+    return position
 
 
 def _team_response(row) -> TeamResponse:

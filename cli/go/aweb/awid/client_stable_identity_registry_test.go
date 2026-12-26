@@ -254,8 +254,8 @@ func TestNormalizeSenderTrustRegistryDegradedRejectsStaleAddressPin(t *testing.T
 	})
 
 	status, _ := c.NormalizeSenderTrust(context.Background(), Verified, address, newDID, newStableID, nil, nil, nil)
-	if status != IdentityMismatch {
-		t.Fatalf("status=%q, want %q", status, IdentityMismatch)
+	if status != VerificationStale {
+		t.Fatalf("status=%q, want %q", status, VerificationStale)
 	}
 	if got := ps.Addresses[address]; got != oldStableID {
 		t.Fatalf("address pin=%q, want stale %q", got, oldStableID)

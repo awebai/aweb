@@ -70,7 +70,7 @@ test("permanent selection uses the exact applied blob, team and owner", (t) => {
   git(directory, "commit", "-qm", "changed owner");
   const changedCommit = git(directory, "rev-parse", "HEAD");
   git(directory, "replace", binding.definition_commit, changedCommit);
-  assert.throws(() => verifyPermanentAgentDefinition(file, selection, { ...binding, owner_did_aw: resident, did_aw: owner }), /differs from the definition/);
+  assert.throws(() => verifyPermanentAgentDefinition(file, selection, { ...binding, owner_did_aw: resident, did_aw: owner }), /differs from the applied one.*aweb org plan.*aweb org apply/);
 });
 
 test("explicit wrong permanent selection refuses before any local seat can start", (t) => {

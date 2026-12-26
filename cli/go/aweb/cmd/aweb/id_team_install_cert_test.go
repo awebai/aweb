@@ -132,7 +132,7 @@ func TestIDTeamFetchCertAdmitsAFreshSeat(t *testing.T) {
 	if _, err := executeWorkspaceConnect(ctx, resolvedHome(t, home), world.stack.ServerURL, world.teamID, world.stack.TXTResolver()); err != nil {
 		t.Fatalf("connect after admission: %v", err)
 	}
-	status, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), 50)
+	status, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), "", 50)
 	if err != nil || status.SelectedTeam != world.teamID || status.Workspace.Alias != "seat" {
 		t.Fatalf("status after admission %+v, %v", status, err)
 	}
@@ -227,9 +227,7 @@ func TestIDTeamInstallCertRefusals(t *testing.T) {
 	t.Run("a revoked certificate", func(t *testing.T) {
 		key := newKey(t)
 		cert := world.admit(t, ctx, "revoked", key)
-		if err := world.registry.RevokeCertificate(ctx, world.stack.RegistryURL, world.domain, world.team, cert.CertificateID, world.teamKey); err != nil {
-			t.Fatal(err)
-		}
+		world.revoke(t, ctx, cert)
 		refused(t, pinnedSeat(t, world.stack.RegistryURL, key), cert, "certificate_revoked")
 	})
 	t.Run("an unregistered certificate", func(t *testing.T) {
@@ -239,9 +237,11 @@ func TestIDTeamInstallCertRefusals(t *testing.T) {
 	t.Run("another certificate for the team", func(t *testing.T) {
 		key := newKey(t)
 		home := pinnedSeat(t, world.stack.RegistryURL, key)
-		if err := install(t, home, world.admit(t, ctx, "first", key)); err != nil {
+		first := world.admit(t, ctx, "first", key)
+		if err := install(t, home, first); err != nil {
 			t.Fatalf("first install: %v", err)
 		}
+		world.revoke(t, ctx, first)
 		refused(t, home, world.admit(t, ctx, "second", key), "certificate_conflict")
 	})
 	t.Run("a local identity of another team", func(t *testing.T) {
@@ -473,7 +473,7 @@ func TestIDTeamFetchCertForceReplacesARenewedCertificate(t *testing.T) {
 	if _, err := standinghome.LoadSignedService(resolvedHome(t, home), world.teamID); err != nil {
 		t.Fatalf("the binding after the replacement: %v", err)
 	}
-	status, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), 50)
+	status, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), "", 50)
 	if err != nil || status.Workspace.Alias != "seat" {
 		t.Fatalf("status under the renewed certificate: %+v, %v", status, err)
 	}
@@ -666,12 +666,16 @@ func TestIDTeamInstallCertConflictNamesNoForeignFlag(t *testing.T) {
 	home := pinnedSeat(t, world.stack.RegistryURL, key)
 	for i, alias := range []string{"first", "second"} {
 		file := filepath.Join(canonicalDir(t), alias+".pem")
-		if err := awid.SaveTeamCertificate(file, world.admit(t, ctx, alias, key)); err != nil {
+		cert := world.admit(t, ctx, alias, key)
+		if err := awid.SaveTeamCertificate(file, cert); err != nil {
 			t.Fatal(err)
 		}
 		_, err := executeTeamInstallCert(ctx, resolvedHome(t, home), file, world.stack.TXTResolver())
-		if i == 0 && err != nil {
-			t.Fatalf("first install: %v", err)
+		if i == 0 {
+			if err != nil {
+				t.Fatalf("first install: %v", err)
+			}
+			world.revoke(t, ctx, cert)
 		}
 		if i == 1 && (refusalCode(err) != "certificate_conflict" || strings.Contains(err.Error(), "--force")) {
 			t.Fatalf("install-cert conflict: %v", err)

@@ -164,7 +164,7 @@ class LiveChatTests(unittest.TestCase):
                 AWEB_STANDING_PLATFORM_ENABLED="true",
                 AWEB_STANDING_IDENTITY_HOME=receiver["home"],
                 AWEB_STANDING_CLIENT=world["client"],
-                AWEB_STANDING_ALLOWED_USERS=receiver["domain"] + "/alice",
+                AWEB_STANDING_ALLOWED_USERS=sender["did"],
                 AWEB_STANDING_ALLOW_ALL_USERS="false",
                 AWEB_STANDING_HOME_CHANNEL="alice",
             )

@@ -153,6 +153,26 @@ A self-contained package has an `oats.json`:
   `/compatibility` when it has none), and an older kernel refuses the
   capability with `E_CAPABILITY_INCOMPATIBLE` instead of composing it
   unchecked.
+- `requiresRepository: true` is optional: the capability keeps its files in
+  the repository of the soul that has it, as a knowledge capability does. It
+  counts only in an organization's directory (`aweb-org.yaml`): a soul from a
+  repository has that one, and a soul from a package has the first that the
+  file lists under `repositories:`. A **default** that declares it is left out
+  of a soul that has none, and preview, spawn and `doctor --soul` say so with
+  the warning `default-without-repository`; under aweb the person who starts
+  the agent reads the sentence alone, and `aweb org check` says which defaults
+  wait for a repository. A capability the **soul** names is not left out: it
+  says itself what it lacks.
+- `requiresApp` is optional: the ID of the app that the capability teaches an
+  agent to use, as `aweb.tasks` does with `tasks`. It counts only in an
+  organization's directory. A start reads which apps the agent's team has
+  installed, and leaves out a **default** whose app is not among them, with
+  the warning `default-without-app`. When the list cannot be read, the
+  default stays, with the warning `default-app-unread` and the reason, so its
+  text has to tell the agent to look for itself (`aweb plugin installed`). Preview, `inspect --soul` and `doctor --soul` read no apps:
+  they keep the default and say `default-app-not-asked`. A capability the
+  **soul** names is not left out. An existing instance keeps what it was
+  spawned with.
 - The hooks are `spawn`, `launch`, `retire`, `worktree` and `upgrade`
   ([The worktree event](#the-worktree-event),
   [The upgrade event](#the-upgrade-event)). A hook is a
@@ -729,7 +749,17 @@ Hooks receive:
 - the team and workspace variables of
   [Teams in the provider environment](#teams-in-the-provider-environment),
   plus `OATS_WORKSPACE_NAME`, `OATS_WORKSPACE_KEY` and `OATS_TEAM_SCOPE`
-  (the deployment directory). `OATS_TEAM_NAME` is always empty.
+  (the deployment directory). `OATS_TEAM_NAME` is always empty;
+- `OATS_SOUL_REPOSITORY`: in an organization's directory, the repository in
+  which a capability keeps this soul's files: the soul's own, or for a soul
+  from a package the first that `aweb-org.yaml` lists under `repositories:`.
+  It is an address that `git clone` takes, in the transport that the file
+  writes: `https://github.com/acme/souls.git` for `github.com/acme/souls`,
+  an `ssh` address as it stands, an absolute path for a local repository.
+  It never holds a password or a token, which `aweb-org.yaml` may not
+  contain, nor a branch or a folder. It is the empty string everywhere
+  else, and when there is no repository. An instance keeps the one it was
+  spawned with.
 
 A spawn hook also gets `OATS_TASK`, `OATS_REPO`, `OATS_BRANCH`, `OATS_WORK`,
 `OATS_HARNESS`, `OATS_KIND` and, for a spawn a trigger started,
@@ -883,7 +913,12 @@ after the start succeeds — the same record the spawn hook wrote and the retire
 hook later reads as `OATS_META` — so a provider that re-issues a credential at
 start (a renewed session grant, for example) leaves the CURRENT one on record. A
 launch hook that answers without `meta` keeps its previous entry; a start whose
-preparation fails changes nothing.
+preparation fails changes nothing. A hook that has nothing to change for this
+home answers `{"unchanged": true}`, with no `launch` and no `env`: what its
+provider contributed before stands. It may do so only where the kernel gave it
+`OATS_LAUNCH_UNCHANGED=1`: an older kernel takes that answer for an empty one,
+which removes the provider's contribution. Without the word, answer the whole
+contribution again.
 
 A launch hook's `brief` is not used. A home's `TASK.md` (which carries the
 spawn hooks' briefs) and `AGENTS.md` are composed once, at spawn, and no start
@@ -910,7 +945,9 @@ a real start. It runs twice per start:
    Desktop's start dialog uses) runs only this pass.
 2. **For real, without the flag.** This pass runs only once preflight has
    passed, including the check that the home is not already running
-   (`E_SESSION_RUNNING`), and before a restart stops the running harness.
+   (`E_SESSION_RUNNING`), and before a restart stops the running harness. A
+   permanent agent's restart stops it first: that hook ends the grant which
+   the running session speaks by.
 
 The real run's `meta` and warnings are what the start records. If its
 contribution differs from its preview contribution, the start is refused
@@ -2578,6 +2615,7 @@ In:
            { "name": "API_KEY", "value": "…", "source": "launch-config-reference", "secret": true } ],
   "unset": ["NAME"],
   "pathPrepend": ["/abs/home/.oats/bin"],
+  "pathAppend": ["/abs/node/bin"],
   "args": ["--flag", "value"],
   "promptFile": "/abs/home/TASK.md",
   "previous": null,
@@ -2597,6 +2635,9 @@ In:
   left out of this launch.
 - `pathPrepend` is the home's kernel shim directory. Put it first on the
   agent's `PATH`, so its plain `oats` is the kernel that launched it.
+- `pathAppend` is the directory of the Node that runs the kernel. Put it last
+  on the agent's `PATH`, so that its channel, its hooks and its `oats` find a
+  `node` where nothing before it has one.
 - `args` is the launch configuration's arguments, then the capabilities'
   launch arguments for the harness, as the words a shell would hand it
   (arguments the kernel cannot read as words are refused,

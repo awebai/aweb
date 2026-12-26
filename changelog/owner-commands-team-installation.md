@@ -1,1 +1,0 @@
-- aweb: `aweb app credential register`, `aweb app human`, `aweb app role designate|revoke` and `aweb app credential replace` take the app from the team's own installation, so nobody needs to know which agent's home installed it. `--app-home` is gone. If the app no longer serves the manifest the team installed, the command says so and starts nothing.

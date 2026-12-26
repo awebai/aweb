@@ -49,6 +49,8 @@ type realStack struct {
 	// Database is the PostgreSQL database the stack created, and drops when
 	// it stops.
 	Database string `json:"database"`
+	// redis is the address of the stack's private Redis.
+	redis string
 }
 
 var registryTLSOnce sync.Once
@@ -95,6 +97,18 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("HTTPS_PROXY", proxy); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+	// The egress guard (scripts/test-egress/native.py) keeps .test from its own
+	// proxy. This one is the way to teamRegistryHost, and where networkDown is:
+	// a computer whose hosts file has that name would go past both.
+	for _, name := range []string{"NO_PROXY", "no_proxy"} {
+		if direct, set := os.LookupEnv(name); set {
+			hosts := slices.DeleteFunc(strings.Split(direct, ","), func(host string) bool { return strings.TrimSpace(host) == ".test" })
+			if err := os.Setenv(name, strings.Join(hosts, ",")); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		}
 	}
 	// Tests isolate HOME, but their offline uv runs must keep the parent's
 	// populated cache: a project without a prepared environment builds from it.
@@ -431,6 +445,7 @@ func runStack(environ []string, settings map[string]string) (_ *stackRun, err er
 	if err := json.Unmarshal(run.output.Bytes(), &run.realStack); err != nil {
 		return nil, fmt.Errorf("real stack readiness %q: %w", run.output.Bytes(), err)
 	}
+	run.realStack.redis = strings.TrimSuffix(strings.TrimPrefix(redisURL, "redis://"), "/0")
 	if run.RegistryURL == "" || run.DNSPort == 0 {
 		return nil, fmt.Errorf("real stack readiness %q lacks the registry or the DNS zone", run.output.Bytes())
 	}

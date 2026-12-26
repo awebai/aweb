@@ -51,6 +51,7 @@ func TestSignedDisplayBinding(t *testing.T) {
 					for k, v := range signed {
 						outer[k] = v
 					}
+					outer["sender_membership"] = memberRow("crew:test.local", "sender", did)
 					want := Verified
 					switch mode {
 					case "tampered":

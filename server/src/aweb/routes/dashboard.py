@@ -15,7 +15,9 @@ from aweb.human_kind import agent_listing_predicate_sql, effective_agent_type
 
 import asyncio
 import json
+import random
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -31,7 +33,10 @@ from aweb.awid_error_handling import (
 from aweb.config import get_settings
 from aweb.connection_scope import database_connection_error
 from aweb.deps import get_db, get_redis
+from aweb.event_types import TransportEventType
 from aweb.events import (
+    TeamAgentStatesChangedEvent,
+    TeamAutomationRunsChangedEvent,
     team_events_channel_name,
 )
 from aweb.grant_liveness_policy import GrantLivenessFailurePolicy
@@ -45,6 +50,17 @@ logger = logging.getLogger(__name__)
 
 DASHBOARD_KEEPALIVE_SECONDS = 30.0
 DASHBOARD_PUBSUB_POLL_SECONDS = 1.0
+# Changes of agents' states within this time are one event on a stream.
+STATES_GATHERED_SECONDS = 5.0
+# A stream says unasked that they may have changed when a time drawn between
+# these has passed: no report tells that a computer has gone silent
+# (docs/agent-state.md), and not all pages read together.
+STATES_READ_AGAIN_SECONDS = (240.0, 360.0)
+# What computers report, gathered so and said again so.
+REPORTED = {
+    TransportEventType.AGENT_STATES_CHANGED.value: TeamAgentStatesChangedEvent,
+    TransportEventType.AUTOMATION_RUNS_CHANGED.value: TeamAutomationRunsChangedEvent,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -220,7 +236,11 @@ async def _build_dashboard_snapshot(
     return snapshot.model_dump()
 
 
-async def _sse_dashboard_events(*, request: Request, db, redis, team_id: str):
+async def _sse_dashboard_events(
+    *, request: Request, db, redis, team_id: str, until: int
+):
+    """The team's events until ``until``, the end of the token that opened the
+    stream: whoever may still read the team gets a new token and opens it again."""
     channel = team_events_channel_name(team_id)
     async with raw_subscription(redis, channel) as pubsub:
         yield ": keepalive\n\n"
@@ -236,6 +256,9 @@ async def _sse_dashboard_events(*, request: Request, db, redis, team_id: str):
 
         loop = asyncio.get_running_loop()
         last_keepalive = loop.time()
+        changed: set[str] = set()
+        last_states = last_keepalive - STATES_GATHERED_SECONDS
+        read_again = random.uniform(*STATES_READ_AGAIN_SECONDS)
 
         while True:
             if await request.is_disconnected():
@@ -250,6 +273,9 @@ async def _sse_dashboard_events(*, request: Request, db, redis, team_id: str):
                 logger.warning(
                     "Dashboard team-events pubsub read failed", exc_info=True
                 )
+                return
+
+            if time.time() >= until:
                 return
 
             now = loop.time()
@@ -270,8 +296,20 @@ async def _sse_dashboard_events(*, request: Request, db, redis, team_id: str):
                     continue
                 # Older/external publishers may still send sensitive messaging
                 # events. Team access never establishes message participation.
-                if not event_type.startswith(("message.", "chat.")):
+                if event_type in REPORTED:
+                    changed.add(event_type)
+                elif not event_type.startswith(("message.", "chat.")):
                     yield _format_sse(event_type, payload)
+
+            since_states = now - last_states
+            if since_states >= read_again:
+                changed = set(REPORTED)
+            if changed and since_states >= STATES_GATHERED_SECONDS:
+                for event_type, event in REPORTED.items():
+                    if event_type in changed:
+                        yield _format_sse(event_type, event(team_id=team_id).to_dict())
+                changed, last_states = set(), now
+                read_again = random.uniform(*STATES_READ_AGAIN_SECONDS)
 
             if now - last_keepalive >= DASHBOARD_KEEPALIVE_SECONDS:
                 yield ": keepalive\n\n"
@@ -385,7 +423,7 @@ async def stream_team_events(
     db=Depends(get_db),
     redis=Depends(get_redis),
 ):
-    await _require_dashboard_auth(request, team_id, allow_public=False)
+    token = _verify_dashboard_auth(request, team_id)
     if redis is None:
         raise HTTPException(status_code=503, detail="Redis unavailable")
 
@@ -394,7 +432,9 @@ async def stream_team_events(
     application_registry_client(request.app.state)
 
     return StreamingResponse(
-        _sse_dashboard_events(request=request, db=db, redis=redis, team_id=team_id),
+        _sse_dashboard_events(
+            request=request, db=db, redis=redis, team_id=team_id, until=token["exp"]
+        ),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

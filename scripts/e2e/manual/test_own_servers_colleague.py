@@ -143,7 +143,7 @@ class World:
 
 class Driver(unittest.TestCase):
     def setUp(self):
-        self.out = Path(tempfile.mkdtemp()) / "out"
+        self.out = Path(self.enterContext(tempfile.TemporaryDirectory())) / "out"
         for name, value in (
             ("admitted_pair", lambda d, e: PAIR),
             ("check_source", lambda p, r: None),
@@ -265,7 +265,7 @@ class Driver(unittest.TestCase):
             ),
         }
         for name, (said, docker, world) in cases.items():
-            self.out = Path(tempfile.mkdtemp()) / "out"
+            self.out = Path(self.enterContext(tempfile.TemporaryDirectory())) / "out"
             code, stdout, stderr = self.up(docker, world)
             self.assertEqual(code, 1, name)
             self.assertEqual(stdout, "", name)
@@ -314,7 +314,7 @@ class Driver(unittest.TestCase):
             "no state": lambda: (self.out / "cases" / "ox" / "state.json").unlink(),
         }
         for name, spoil in cases.items():
-            self.out = Path(tempfile.mkdtemp()) / "out"
+            self.out = Path(self.enterContext(tempfile.TemporaryDirectory())) / "out"
             world = World()
             self.up(Docker(), world)
             spoil()

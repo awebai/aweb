@@ -57,7 +57,6 @@ from awid_service.routes.dns_namespace_reverify import reverify_namespace_row
 
 _ADDRESS_ALREADY_BOUND_DETAIL = "address already bound to a different did_aw"
 _CUSTODY_DIFFERS_DETAIL = "address already registered with a different identity_custody"
-_SIGNED_PAYLOAD_HEADER = "X-AWEB-Signed-Payload"
 _DID_CURRENT_KEY_MISMATCH_DETAIL = "did_aw current key does not match"
 router = APIRouter(
     prefix="/v1/namespaces/{domain}/addresses",
@@ -237,18 +236,6 @@ def _raise_address_registration_conflict(
         raise HTTPException(status_code=409, detail=_DID_CURRENT_KEY_MISMATCH_DETAIL)
     if row["identity_custody"] != identity_custody:
         raise HTTPException(status_code=409, detail=_CUSTODY_DIFFERS_DETAIL)
-
-
-def _require_covered_custody(request: Request, identity_custody: str) -> None:
-    """Only a covering envelope signs the body, so only it may state custody."""
-    if (
-        identity_custody != CUSTODY_SELF
-        and request.headers.get(_SIGNED_PAYLOAD_HEADER) is None
-    ):
-        raise HTTPException(
-            status_code=401,
-            detail="identity_custody needs a covering controller envelope",
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -607,7 +594,6 @@ async def register_address(
         name=body.name,
         operation="register_address",
     )
-    _require_covered_custody(request, body.identity_custody)
 
     # DNS is read before the write takes its locks.
     await _ensure_fresh_verification(
@@ -1168,11 +1154,6 @@ async def address_holders(
     """
     db = db_infra.get_manager("aweb")
     domain = _validate_domain(domain)
-    if request.headers.get(_SIGNED_PAYLOAD_HEADER) is None:
-        raise HTTPException(
-            status_code=401,
-            detail="Reading address holders needs a covering controller envelope",
-        )
     caller_did = await _verify_address_signature(
         request, domain=domain, name=name, operation="read_addresses"
     )
@@ -1417,7 +1398,6 @@ async def reassign_address(
         name=name,
         operation="reassign_address",
     )
-    _require_covered_custody(request, body.identity_custody)
 
     # DNS is read before the write takes its locks.
     await _ensure_fresh_verification(

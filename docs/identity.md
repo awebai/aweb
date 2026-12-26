@@ -1028,6 +1028,35 @@ team keys are unchanged. Ask the issuer for a new grant. For an OATS seat, enabl
 renewal on launch and restart the seat so it receives a new delegation from the
 resident's current certificate.
 
+#### A thread's act through custody
+
+aweb's custody for a permanent agent also signs a mail with an act in its thread
+([mail and chat](mail-and-chat.md), "Questions in a thread"): `sign_thread_act`,
+named `sign_thread_act.v1` in `ops`. aw's custody has no such operation, and
+`sign_plain_message` refuses an act as before.
+
+The request is `{v: 1, op: "sign_thread_act", grant_id, session_did_key, team_id,
+subject_did_aw, subject_did_key, aud, nonce, timestamp, request_digest, signature,
+mail, thread_act}`, with the session's proof over the digest of all but the proof's
+own fields, as for the other operations. `mail` is `{to, to_did, to_stable_id,
+priority, subject, body, message_id, conversation_id}`; `thread_act` is the act in
+the exact bytes that are signed. Custody
+
+- admits it as a plain mail: the grant live at the service, its session key, team,
+  subject, audience and time, the scope `mail.send`, and each nonce once;
+- refuses with `message_not_allowed` a field, an act or a version that it doesn't
+  know, any other spelling of the act, and a mail that has not one recipient with a
+  registered ID, a message ID and a conversation;
+- signs `ask`, `answered_by`, `withdraw`, `resolve` and `reopen`. An `answer` is a
+  person's word, and it signs none;
+- refuses an `ask` with `not_your_person` unless its recipient is the person whom the
+  agent's own ID chain, in the agent's home, names as the nearest above it;
+- builds the signed bytes itself, with the agent as the sender and its own time, and
+  answers with them, the signature and the act.
+
+The client sends the mail only when the answer is exactly its mail with that act,
+signed by the agent's key. `thread_line` and `thread_readers` are no part of it.
+
 ### A grant held by a service
 
 A person who holds their own key can let a hosted service read their mail for
@@ -1179,10 +1208,16 @@ differs is who mints and what the grant may post.
   person with their own key who mints a grant with `mail.send` and sends from
   the grant home is therefore refused unless their mail is signed through
   their resident custody (above); without it they send from their own home.
+  A mail with no signature is refused with `403` and `reason`
+  `person_signature_required`, a chat send with `403` and `reason`
+  `person_grant_no_chat`, and a draft with `403` and `detail.code`
+  `person_grant_no_drafts`.
 - **The rule comes first.** A server announces that it enforces the rule in
-  its messaging capabilities. A service mints a held person's grant with
-  `mail.send` only against a server that announces it, and otherwise mints
-  the reading scopes alone and takes no act for that person.
+  its messaging capabilities (`GET /v1/messaging/capabilities`):
+  `person-grant-signed-mail-v1` is in `implemented` and `enabled`. A service
+  mints a held person's grant with `mail.send` only against a server that
+  announces it, and otherwise mints the reading scopes alone and takes no act
+  for that person.
 - **Encryption.** No key is published and none is shared with the session:
   the person's key already says `custody: "hosted_custodial"`, and it stays
   in custody. Custody opens each encrypted mail for the person's live session

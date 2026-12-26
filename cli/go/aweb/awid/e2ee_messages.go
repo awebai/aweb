@@ -748,33 +748,6 @@ func VerifyE2EEMessageEnvelopeSignature(envelope *E2EEMessageEnvelope) error {
 	return nil
 }
 
-func E2EERecipientFromEnvelopeSender(envelope *E2EEMessageEnvelope, now time.Time) (E2EERecipientKey, error) {
-	if envelope == nil {
-		return E2EERecipientKey{}, fmt.Errorf("missing e2ee envelope")
-	}
-	assertion := envelope.SenderEncryptionKey
-	if assertion == nil {
-		return E2EERecipientKey{}, fmt.Errorf("encrypted conversation does not include the sender E2E key assertion; ask the sender to update their client so that its encrypted messages carry it, or explicitly send a server-readable upgrade note with --plaintext")
-	}
-	from := envelope.From
-	if strings.TrimSpace(from.DID) == "" {
-		return E2EERecipientKey{}, fmt.Errorf("encrypted envelope sender did is missing")
-	}
-	if strings.TrimSpace(assertion.EncryptionKeyID) != strings.TrimSpace(from.EncryptionKeyID) {
-		return E2EERecipientKey{}, fmt.Errorf("sender encryption key assertion id does not match envelope sender key id")
-	}
-	if err := VerifyEncryptionKeyAssertion(assertion, strings.TrimSpace(from.DID), strings.TrimSpace(from.StableID), now); err != nil {
-		return E2EERecipientKey{}, err
-	}
-	return E2EERecipientKey{
-		Address:       strings.TrimSpace(from.Address),
-		DID:           strings.TrimSpace(from.DID),
-		StableID:      strings.TrimSpace(from.StableID),
-		TeamID:        strings.TrimSpace(from.TeamID),
-		EncryptionKey: assertion,
-	}, nil
-}
-
 func buildE2EEKeyWrap(cek []byte, messageID, conversationID string, sender E2EEIdentityRef, recipient E2EERecipientRef, purpose string, assertion *EncryptionKeyAssertion) (*E2EEKeyWrap, error) {
 	if len(cek) != 32 {
 		return nil, fmt.Errorf("content key must be 32 bytes")

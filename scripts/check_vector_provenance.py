@@ -142,6 +142,12 @@ ROOT_CONSUMERS = {
         "id-certificates-v1.json",
         '"../../../docs/vectors/id-certificates-v1.json"',
     ),
+    PurePosixPath("packages/channel-core/test/identity_home.test.ts"): _consumer(
+        "id-certificates-v1.json", '"docs/vectors/id-certificates-v1.json"'
+    ),
+    PurePosixPath("packages/channel-core/test/registry_asked.test.ts"): _consumer(
+        "id-certificates-v1.json", '"docs/vectors/id-certificates-v1.json"'
+    ),
     PurePosixPath("packages/channel-core/test/early_sender_reads.test.ts"): _consumer(
         {"id-certificates-v1.json", "identity-log-v1.json"},
         '"../../../docs/vectors/id-certificates-v1.json"',
@@ -263,6 +269,11 @@ ROOT_CONSUMERS = {
         "trust-web-cases-v1.json",
         'Path(__file__).resolve().parents[2] / "docs/vectors/trust-web-cases-v1.json"',
     ),
+    PurePosixPath("server/tests/test_hook_binding_activate_set.py"): _consumer(
+        "owner-act-set-v1.json",
+        "_ROOT = Path(__file__).resolve().parents[2]",
+        '_ROOT / "docs/vectors/owner-act-set-v1.json"',
+    ),
     PurePosixPath("server/tests/test_human_chat_policy.py"): _consumer(
         "id-certificates-v1.json",
         'Path(__file__).resolve().parents[2] / "docs/vectors/id-certificates-v1.json"',
@@ -370,6 +381,22 @@ ROOT_CONSUMERS = {
     ),
     PurePosixPath("cli/go/aweb/awid/thread_line_test.go"): _consumer(
         "thread-line-v1.json", '"../../../../docs/vectors/thread-line-v1.json"'
+    ),
+    PurePosixPath("cli/go/aweb/awid/thread_readers_test.go"): _consumer(
+        "thread-readers-v1.json", '"../../../../docs/vectors/thread-readers-v1.json"'
+    ),
+    PurePosixPath("server/tests/test_thread_readers.py"): _consumer(
+        "thread-readers-v1.json",
+        '"docs" / "vectors" / "thread-readers-v1.json"',
+    ),
+    PurePosixPath("cli/go/aweb/awid/hosted_mail_fields_test.go"): _consumer(
+        "hosted-mail-fields-v1.json",
+        '"../../../../docs/vectors/hosted-mail-fields-v1.json"',
+    ),
+    PurePosixPath("server/tests/test_hosted_mail_fields.py"): _consumer(
+        ("hosted-mail-fields-v1.json", "thread-line-v1.json"),
+        '_VECTORS / "hosted-mail-fields-v1.json"',
+        '_VECTORS / "thread-line-v1.json"',
     ),
     PurePosixPath("server/tests/test_thread_lines.py"): _consumer(
         "thread-line-v1.json",
@@ -806,6 +833,10 @@ ROOT_CONSUMERS = {
     PurePosixPath(
         "packages/channel-core/test/id_signature_non_narrowing.test.ts"
     ): _consumer(
+        "id-certificates-v1.json",
+        'new URL("../../../docs/vectors/id-certificates-v1.json", import.meta.url)',
+    ),
+    PurePosixPath("packages/channel-core/test/home_enrollment.test.ts"): _consumer(
         "id-certificates-v1.json",
         'new URL("../../../docs/vectors/id-certificates-v1.json", import.meta.url)',
     ),

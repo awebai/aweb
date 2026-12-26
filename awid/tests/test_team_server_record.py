@@ -15,7 +15,7 @@ from awid.team_server_record import (
     record_signing_bytes,
     verify_team_server_record,
 )
-from conftest import build_signed_headers as _sign
+from conftest import controller_auth
 from test_team_visibility_enforcement import _create_team, _setup_namespace
 
 VECTOR = json.loads(
@@ -226,9 +226,8 @@ async def test_rotation_leaves_the_record_refused_until_re_signed(
     rotated = await client.post(
         f"/v1/namespaces/{domain}/teams/ops/rotate",
         json={"expected_team_did_key": team_did, "new_team_did_key": new_did},
-        headers=_sign(
+        auth=controller_auth(
             ns_key,
-            ns_did,
             domain=domain,
             operation="rotate_team_key",
             name="ops",

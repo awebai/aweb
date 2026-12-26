@@ -45,6 +45,11 @@ func newMailInboxCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if held, err := heldMailOf(cmd); err != nil {
+				return err
+			} else if held != nil {
+				return held.runInbox(cmd, countOnly, limit)
+			}
 			ctx := commandContext(cmd)
 			if !countOnly {
 				return listMailInbox(ctx, cmd, showAll, limit, cursor)
@@ -58,16 +63,7 @@ func newMailInboxCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			result := struct {
-				UnreadCount int `json:"unread_count"`
-			}{count}
-			return printOutput(cmd, result, func(any) string {
-				unit := "messages"
-				if count == 1 {
-					unit = "message"
-				}
-				return fmt.Sprintf("%d unread %s\n", count, unit)
-			})
+			return printUnreadCount(cmd, count)
 		},
 	}
 	cmd.Flags().BoolVar(&countOnly, "count-only", false, "Count all unread mail without acknowledging or displaying messages")
@@ -76,6 +72,20 @@ func newMailInboxCmd() *cobra.Command {
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Continue from next_cursor in a previous inbox response")
 	addPersonFlags(cmd, &human, &humanDomain, "Read")
 	return cmd
+}
+
+// printUnreadCount is the answer of `mail inbox --count-only`.
+func printUnreadCount(cmd *cobra.Command, count int) error {
+	result := struct {
+		UnreadCount int `json:"unread_count"`
+	}{count}
+	return printOutput(cmd, result, func(any) string {
+		unit := "messages"
+		if count == 1 {
+			unit = "message"
+		}
+		return fmt.Sprintf("%d unread %s\n", count, unit)
+	})
 }
 
 // countUnreadMail is aw's (cli/go/cmd/aw/mail.go): the unread inbox walked in

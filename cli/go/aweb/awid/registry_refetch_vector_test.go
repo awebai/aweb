@@ -240,7 +240,7 @@ func TestRegistryRefetchConformance(t *testing.T) {
 
 			for i, step := range tc.Steps {
 				now = now.Add(time.Duration(step.AdvanceSeconds) * time.Second)
-				status := client.checkStableIdentityRegistry(context.Background(), Verified, tc.Address, step.FromDID, tc.FromStableID, "").status
+				status := client.checkStableIdentityRegistry(context.Background(), Verified, tc.Address, step.FromDID, tc.FromStableID, "", nil).status
 				if string(status) != step.ExpectedStatus {
 					t.Fatalf("step %d: status=%q, want %q", i, status, step.ExpectedStatus)
 				}

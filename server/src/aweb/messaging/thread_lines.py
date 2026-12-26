@@ -126,6 +126,34 @@ def thread_line_key(fields: dict[str, Any]) -> str | None:
     return key if valid else None
 
 
+def line_words(line: dict[str, Any]) -> str:
+    """The words a mail's body begins with to say this line, as its sender writes it.
+
+    docs/mail-and-chat.md, "Thread lines"; the aweb client's BodyLine.
+    """
+    key, value = line["key"], line.get("value")
+    if key in ("points", "view"):
+        return f"{key}:"
+    if key == "parent" and value is None:
+        return "parent: none"
+    if key in ("starting", "agent"):
+        words = f"{key}: {line['agent']} | {value}"
+        return words + (f"\ntask: {line['task']}" if "task" in line else "")
+    words = f"{key}: {value}"
+    if "note" in line:
+        words += f" {line['note']}"
+    return words + (f"\non: {line['on']}" if "on" in line else "")
+
+
+def line_begins(line: dict[str, Any], body: str) -> bool:
+    """Whether body begins with the line's words; points may go on beside them."""
+    words = line_words(line)
+    rest = body.removeprefix(words)
+    return body.startswith(words) and (
+        rest == "" or rest[0] == "\n" or (line["key"] == "points" and rest[0] == " ")
+    )
+
+
 async def quiet_line_key(
     db,
     *,

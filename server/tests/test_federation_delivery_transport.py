@@ -595,7 +595,6 @@ def test_id_tree_registry_reads_use_the_same_pinned_transport():
     import aweb.federation.transport as transport
 
     assert id_tree_registry.PinnedTransport is transport.PinnedTransport
-    assert id_tree_registry.admitted_addresses is transport.admitted_addresses
 
 
 def test_federation_authority_carries_the_delivery_transport(monkeypatch):
@@ -603,7 +602,6 @@ def test_federation_authority_carries_the_delivery_transport(monkeypatch):
     from aweb.federation.transport import AddressCheckedTransport, delivery_transport
 
     monkeypatch.delenv("AWEB_FEDERATION_TEST", raising=False)
-    monkeypatch.delenv("AWEB_FEDERATION_TEST_DEFAULT_REGISTRY", raising=False)
     database = SimpleNamespace(get_manager=lambda _name: object())
     authority = build_federation_authority_activation(
         database, public_origin="https://aweb.example"
@@ -643,11 +641,7 @@ class Rows:
 def _authority(monkeypatch, setting: str | None, row: dict | None = None):
     from aweb.federation.activation import build_federation_authority_activation
 
-    for name in (
-        "APP_ENV",
-        "AWEB_FEDERATION_TEST",
-        "AWEB_FEDERATION_TEST_DEFAULT_REGISTRY",
-    ):
+    for name in ("APP_ENV", "AWEB_FEDERATION_TEST"):
         monkeypatch.delenv(name, raising=False)
     if setting is None:
         monkeypatch.delenv(PRIVATE_DELIVERY_ORIGINS, raising=False)
@@ -905,10 +899,34 @@ def test_only_the_delivery_transport_receives_the_private_delivery_origins():
             callers.append(
                 (path.relative_to(SOURCE).as_posix(), "private_origins" in keywords)
             )
-    assert sorted(callers) == [
-        ("federation/id_tree_registry.py", False),
-        ("federation/transport.py", True),
-    ]
+    assert callers == [("federation/transport.py", True)]
+
+
+@pytest.mark.asyncio
+async def test_our_private_registry_is_read_and_never_delivered_to(monkeypatch):
+    from awid.federation_errors import FederationAuthorityError
+
+    from aweb.federation.transport import admitted_addresses
+
+    # Anyone may publish a delivery origin; it must not reach the registry that
+    # only this server's operator named.
+    monkeypatch.setenv("AWID_REGISTRY_URL", "https://registry.acme.internal")
+    authority = _authority(monkeypatch, None)
+    hosts = Hosts({"registry.acme.internal": ("10.0.0.7",)})
+    assert authority.resolver.origin_context.own_registry == (
+        "https://registry.acme.internal"
+    )
+    authority.resolver.host_resolver = hosts
+    assert await authority.resolver.registry_addresses(
+        "https://registry.acme.internal"
+    ) == ("10.0.0.7",)
+    with pytest.raises(FederationAuthorityError) as refused:
+        await admitted_addresses(
+            "https://registry.acme.internal",
+            host_resolver=hosts,
+            origin_context=authority.resolver.origin_context,
+        )
+    assert refused.value.reason == "sender_registry_origin_forbidden"
 
 
 @pytest.mark.parametrize(

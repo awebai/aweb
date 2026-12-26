@@ -1,0 +1,216 @@
+{
+  "schema": "aweb.trust.row-sender.v1",
+  "description": "The sender of a row whose encrypted envelope this signer signed: the fields that the row confirms, or none when the row names another sender.",
+  "vectors": [
+    {
+      "name": "every field alike",
+      "signer": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:signer",
+        "address": "example.test/signer"
+      },
+      "row": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:signer",
+        "address": "example.test/signer"
+      },
+      "expected": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:signer",
+        "address": "example.test/signer"
+      }
+    },
+    {
+      "name": "a row with the stable ID in the place of the DID",
+      "signer": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:signer",
+        "address": "example.test/signer"
+      },
+      "row": {
+        "did": "did:aw:signer",
+        "stable_id": "",
+        "address": "example.test/signer"
+      },
+      "expected": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:signer",
+        "address": "example.test/signer"
+      }
+    },
+    {
+      "name": "a row that names the sender by the stable ID alone",
+      "signer": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:signer",
+        "address": "example.test/signer"
+      },
+      "row": {
+        "did": "",
+        "stable_id": "did:aw:signer",
+        "address": ""
+      },
+      "expected": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:signer",
+        "address": ""
+      }
+    },
+    {
+      "name": "a row with no stable ID confirms none",
+      "signer": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:signer",
+        "address": "example.test/signer"
+      },
+      "row": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "",
+        "address": "example.test/signer"
+      },
+      "expected": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "",
+        "address": "example.test/signer"
+      }
+    },
+    {
+      "name": "a row with no address confirms none",
+      "signer": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:signer",
+        "address": "example.test/signer"
+      },
+      "row": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:signer",
+        "address": ""
+      },
+      "expected": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:signer",
+        "address": ""
+      }
+    },
+    {
+      "name": "an envelope that signs neither takes none from the row",
+      "signer": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "",
+        "address": ""
+      },
+      "row": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:signer",
+        "address": "example.test/signer"
+      },
+      "expected": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "",
+        "address": ""
+      }
+    },
+    {
+      "name": "neither gives a stable ID or an address",
+      "signer": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "",
+        "address": ""
+      },
+      "row": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "",
+        "address": ""
+      },
+      "expected": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "",
+        "address": ""
+      }
+    },
+    {
+      "name": "a row with another DID",
+      "signer": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:signer",
+        "address": "example.test/signer"
+      },
+      "row": {
+        "did": "did:key:z6MkAnother",
+        "stable_id": "did:aw:signer",
+        "address": "example.test/signer"
+      },
+      "expected": null
+    },
+    {
+      "name": "a row with another stable ID",
+      "signer": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:signer",
+        "address": "example.test/signer"
+      },
+      "row": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:another",
+        "address": "example.test/signer"
+      },
+      "expected": null
+    },
+    {
+      "name": "a row with another address",
+      "signer": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:signer",
+        "address": "example.test/signer"
+      },
+      "row": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:signer",
+        "address": "example.test/another"
+      },
+      "expected": null
+    },
+    {
+      "name": "a row with another stable ID in the place of the DID",
+      "signer": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:signer",
+        "address": "example.test/signer"
+      },
+      "row": {
+        "did": "did:aw:another",
+        "stable_id": "",
+        "address": "example.test/signer"
+      },
+      "expected": null
+    },
+    {
+      "name": "a row that names another by the stable ID alone",
+      "signer": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:signer",
+        "address": "example.test/signer"
+      },
+      "row": {
+        "did": "",
+        "stable_id": "did:aw:another",
+        "address": ""
+      },
+      "expected": null
+    },
+    {
+      "name": "a row that names no sender",
+      "signer": {
+        "did": "did:key:z6MkSigner",
+        "stable_id": "did:aw:signer",
+        "address": "example.test/signer"
+      },
+      "row": {
+        "did": "",
+        "stable_id": "",
+        "address": "example.test/signer"
+      },
+      "expected": null
+    }
+  ]
+}
