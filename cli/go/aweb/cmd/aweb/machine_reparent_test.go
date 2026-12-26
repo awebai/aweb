@@ -66,6 +66,17 @@ func TestAMachineMovesToThePersonSignedInHere(t *testing.T) {
 		t.Fatal("the agent's machine reads as moved before any move")
 	}
 
+	// The person who added it had said yes to reports.
+	reports := func(what string, want bool) {
+		t.Helper()
+		if yes, err := machineReportsAgents(); err != nil || yes != want {
+			t.Fatalf("%s: the machine reports its agents: %v, %v; want %v", what, yes, err, want)
+		}
+	}
+	if err := chooseReportAgents(true); err != nil {
+		t.Fatal(err)
+	}
+
 	var asked []string
 	replacement := func(answer bool) *personSelection {
 		p := &personSelection{ID: replaced.Person.StableID, Domain: replaced.Domain, Keychain: replaced.Keychain, Show: &bytes.Buffer{},
@@ -92,6 +103,7 @@ func TestAMachineMovesToThePersonSignedInHere(t *testing.T) {
 	if err != nil || who.HumanID == nil || *who.HumanID != w.Person.StableID {
 		t.Fatalf("after a no the machine answers to %+v (%v), want %s", who.HumanID, err, w.Person.StableID)
 	}
+	reports("after a no", true)
 	before, err := machineHead(resolvedHome(t, root))
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +113,7 @@ func TestAMachineMovesToThePersonSignedInHere(t *testing.T) {
 	if err != nil || moved.Status != "moved" || moved.ID != added.ID || moved.HumanID != replaced.Person.StableID || moved.From != w.Person.StableID {
 		t.Fatalf("move: %+v, %v", moved, err)
 	}
+	reports("moved to another person, who has not been asked", false)
 	if !slices.Equal(asked, []string{question, question}) {
 		t.Fatalf("asked %q", asked)
 	}

@@ -44,7 +44,9 @@ computer's own choice counts: `aweb machine add --report-agents`, or later
 `aweb machine report-agents on` and `off`. A person at the terminal says yes to
 either, whoever signs for the computer; with nobody there it is added without
 reports. `off` anybody may say. A computer that a service rents out has the yes of
-the page that rented it, at its first add alone. Without that word nothing is sent. A
+the page that rented it, at its first add alone. A computer that is added, or that
+moves to another person (`aweb machine re-parent`), has the choice that this
+command got, and nothing of an earlier one. Without a yes nothing is sent. A
 file that is applied later decides from then on, also by its silence. A computer
 that was added before this version reports nothing until it is told to.
 
