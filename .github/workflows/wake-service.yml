@@ -108,7 +108,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        journey: ${{ fromJSON(inputs.journeys || '["TestInstalledPairMakesAPermanentAgentByOneYes", "TestInstalledPairRunsAPermanentAgent", "TestInstalledPairsTimerStartsAnAgentOnAMac", "TestInstalledPairAgentsHearTheirMessages"]') }}
+        journey: ${{ fromJSON(inputs.journeys || '["TestInstalledPairMakesAPermanentAgentByOneYes", "TestInstalledPairRunsAPermanentAgent", "TestInstalledPairsTimerStartsAnAgentOnAMac", "TestInstalledPairAgentsHearTheirMessages", "TestInstalledPairsTimerRunsAPermanentAgentEachNight"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
