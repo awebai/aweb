@@ -51,7 +51,14 @@ type helperWorld struct {
 
 func newHelperWorld(t *testing.T, ctx context.Context, serviceEnv ...string) helperWorld {
 	t.Helper()
-	w := newPersonTeamWorldWith(t, ctx, false, serviceEnv...).connected(t, ctx)
+	return newHelperWorldBehind(t, ctx, func(string) {}, serviceEnv...)
+}
+
+// newHelperWorldBehind is newHelperWorld with a proxy before the service
+// (newPersonTeamWorldBehind).
+func newHelperWorldBehind(t *testing.T, ctx context.Context, listens func(listener string), serviceEnv ...string) helperWorld {
+	t.Helper()
+	w := newPersonTeamWorldBehind(t, ctx, false, listens, serviceEnv...).connected(t, ctx)
 	prompts := new(int)
 	w.asPerson(t, prompts)
 	t.Chdir(canonicalDir(t))

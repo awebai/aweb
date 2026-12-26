@@ -620,7 +620,7 @@ func sendMailAndParent(send mailRequestSender, req *awid.SendMessageRequest, par
 			if req.SettleByMessageID && isChosenSendOutcome(err) {
 				return nil, err
 			}
-			return nil, fmt.Errorf("thread %s exists with its parent; verify delivery before continuing with --conversation-id %s: %v", opening.ConversationID, opening.ConversationID, err)
+			return nil, linesNotSent(err, req, opening.ConversationID, fmt.Sprintf("thread %s exists (its parent line opened it)", opening.ConversationID), nil, true)
 		}
 		if resp.ConversationID == "" {
 			resp.ConversationID = opening.ConversationID
@@ -648,7 +648,7 @@ func sendMailAndParent(send mailRequestSender, req *awid.SendMessageRequest, par
 		if req.SettleByMessageID && isChosenSendOutcome(err) {
 			return nil, chosenSendResultError(err, resp.MessageID, resp.ConversationID, fmt.Sprintf("mail %s is in thread %s, and its parent line", resp.MessageID, resp.ConversationID))
 		}
-		return nil, fmt.Errorf("mail %s was sent in thread %s; verify the parent update before retrying: %v", resp.MessageID, resp.ConversationID, err)
+		return nil, linesNotSent(err, req, resp.ConversationID, fmt.Sprintf("mail %s is in thread %s", resp.MessageID, resp.ConversationID), []threadLine{{name: "parent", body: parentReq.Body, messageID: parentReq.MessageID}}, false)
 	}
 	return resp, nil
 }

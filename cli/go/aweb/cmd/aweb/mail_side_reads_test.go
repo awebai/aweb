@@ -69,8 +69,8 @@ func TestAMailIntoAConversationMakesItsTwoReadsTogether(t *testing.T) {
 			t.Fatalf("%v: exit %d, %d waits met and %d not, want 3 and 0; stdout=%s stderr=%s", args, run.exit, met.Load(), missed.Load(), run.stdout, run.stderr)
 		}
 	}
-	// When the read of who it is with fails, nothing is sent, and the error
-	// says so of the line and of the mail.
+	// When the read of who it is with fails before the first of a line and a
+	// mail, nothing is sent, and the error says so of the whole command.
 	w.proxy.set(func(p *idProxy) {
 		p.sends = nil
 		p.before = func(_ *http.Request, path string) {
@@ -80,7 +80,7 @@ func TestAMailIntoAConversationMakesItsTwoReadsTogether(t *testing.T) {
 		}
 	})
 	run := w.mail(t, alice, "send", "--conversation-id", asked.ConversationID, "--task", "a-task", "--body", "and last")
-	if run.exit == 0 || len(w.proxy.sent()) != 0 || !strings.Contains(string(run.stderr), "not sent, or not known to be sent: the task line, the mail.") {
+	if run.exit == 0 || len(w.proxy.sent()) != 0 || !strings.Contains(string(run.stdout), `"code":"recipient_registry_unavailable"`) || !strings.Contains(string(run.stderr), "Nothing was sent; send it again later.") {
 		t.Fatalf("a failed read of the recipient: exit %d, %d sends; stdout=%s stderr=%s", run.exit, len(w.proxy.sent()), run.stdout, run.stderr)
 	}
 }

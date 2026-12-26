@@ -1,0 +1,73 @@
+//go:build darwin || linux
+
+package main
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/wakeservice"
+)
+
+// computerForPermanentAgents refuses a computer on which a permanent agent of
+// the person in use could not start: it is not theirs, or aweb's background
+// service, which holds the agent's identity while it runs, does not run.
+func computerForPermanentAgents(ctx context.Context, resolver awid.TXTResolver) error {
+	root, err := machineHomePath()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(filepath.Join(root, standinghome.InstalledChainFile)); errors.Is(err, fs.ErrNotExist) {
+		return refuse("machine_not_added", "This computer isn't set up for agents yet. Run aweb machine add first, then this command again.")
+	}
+	selected, err := personlocal.Selected()
+	if err != nil {
+		return err
+	}
+	if err := checkOwnersMachine(ctx, selected, resolver); err != nil {
+		return err
+	}
+	return backgroundServiceRuns(ctx)
+}
+
+// backgroundServiceRuns refuses, in a person's words, a computer whose service
+// manager does not run the background service of this aweb.
+func backgroundServiceRuns(ctx context.Context) error {
+	service, err := bareWakeService()
+	if err != nil {
+		return err
+	}
+	status, err := service.Status(ctx)
+	if err != nil {
+		return serviceForPermanentAgents(status, err, nil)
+	}
+	self, err := processExecutable(os.Getpid())
+	if err != nil {
+		return err
+	}
+	return serviceForPermanentAgents(status, nil, func() error { return service.VerifyManagedPID(ctx, status.PID, self) })
+}
+
+// serviceForPermanentAgents is why the service that status describes cannot
+// hold a permanent agent's identity, or nil. unread is why status could not be
+// told; verify is whether its process is this aweb's.
+func serviceForPermanentAgents(status wakeservice.Status, unread error, verify func() error) error {
+	const code = "background_service_unavailable"
+	switch {
+	case unread != nil:
+		return refuse(code, "aweb can't tell whether its background service runs on this computer, and a permanent agent needs it. aweb wake service status says more.")
+	case !status.Installed:
+		return refuse(code, "aweb's background service isn't installed on this computer, and a permanent agent needs it. Run aweb machine add, then this command again.")
+	case status.PID == 0:
+		return refuse(code, "aweb's background service is installed on this computer and isn't running, and a permanent agent needs it. Run aweb wake service install to start it, then this command again.")
+	case verify() != nil:
+		return refuse(code, "aweb's background service on this computer isn't the one of this aweb, and a permanent agent needs that one. Run aweb wake service install, then this command again.")
+	}
+	return nil
+}
