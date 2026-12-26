@@ -1,0 +1,155 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/awid"
+)
+
+// runsSaid is what each report says of automations and runs: "-" for a list
+// that it does not have.
+func runsSaid(reports []sentReport) string {
+	said := []string{}
+	for _, report := range reports {
+		line := fmt.Sprint(report.Whole)
+		if report.Automations == nil {
+			line += " -"
+		} else {
+			names := []string{}
+			for _, one := range report.Automations {
+				names = append(names, one.Name)
+			}
+			line += " [" + strings.Join(names, " ") + "]"
+		}
+		for _, run := range report.Runs {
+			what := "?"
+			switch {
+			case run.Agent != nil:
+				what = "agent"
+			case run.Grant != nil:
+				what = "grant"
+			case run.Failure != nil:
+				what = *run.Failure
+			}
+			line += " " + run.ID + ":" + what
+		}
+		said = append(said, line)
+	}
+	return strings.Join(said, "; ")
+}
+
+func deskTakesRuns(notTaken string) func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		_, _ = io.WriteString(w, `{"next_within":300,"send_whole":false,"not_taken":[`+notTaken+`],"takes":["runs"]}`)
+	}
+}
+
+func TestAComputerSaysItsAutomationsAndTheirRuns(t *testing.T) {
+	w := newStatesWorld(t)
+	home, did := w.agent()
+	domain, team, err := awid.ParseTeamID(w.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, filepath.Join(w.acts.directory, "aweb-org.yaml"), "organization: "+domain+"\n", 0o644)
+	automation := func(name string) map[string]any {
+		return map[string]any{"organization": domain, "team": team, "name": name, "commit": "c1", "when": map[string]any{"kind": "always"},
+			"soul": "librarian", "soul_description": nil, "harness": nil, "owner": "did:aw:ana"}
+	}
+	run := func(id string, over bool, who, is string) map[string]any {
+		return map[string]any{"organization": domain, "team": team, "automation": "nightly", "id": id, "started_at": "2026-12-26T05:00:00Z",
+			"cause": map[string]any{"kind": "always"}, "over": over, who: is}
+	}
+	here := func(automations []map[string]any, runs ...map[string]any) {
+		w.answer("runs.json", map[string]any{"automations": automations, "runs": runs})
+	}
+	expect := func(what string, reports []sentReport, want string) {
+		t.Helper()
+		if got := runsSaid(reports); got != want {
+			t.Fatalf("%s: reports %q, want %q; it logged %q", what, got, want, w.said)
+		}
+	}
+	nightly, review := automation("nightly"), automation("review")
+	w.actWorld.status(working(home))
+	here([]map[string]any{nightly, review}, run("r2", false, "agent", did), run("r1", true, "failure", "harness_missing"))
+
+	// A service that does not say that it takes them is told nothing of them,
+	// and the framework is not asked.
+	expect("an older service", append(w.after(0), w.after(6*time.Minute)...), "true -; false -")
+	if reads := string(mustRead(t, filepath.Join(w.answers, "reads"))); strings.Contains(reads, "runs") {
+		t.Fatalf("the framework was asked: %q", reads)
+	}
+	w.desk.answer = deskTakesRuns("")
+	expect("it says that it takes them", w.after(6*time.Minute), "false -")
+	first := w.after(time.Minute)
+	expect("all at first", first, "true [nightly review] r2:agent r1:harness_missing")
+	if one := first[0].Automations[0]; one.Team != w.teamID || one.Owner != "did:aw:ana" || string(one.When) != `{"kind":"always"}` || first[0].Runs[0].Team != w.teamID || *first[0].Runs[0].Agent != did {
+		t.Fatalf("the report is %+v", first[0])
+	}
+	expect("with nothing new", w.after(time.Minute), "")
+
+	// What changed, and one that is no longer here: then all automations are
+	// said, and no run again.
+	nightly["commit"] = "c2"
+	here([]map[string]any{nightly, review}, run("r3", false, "grant", "g-1"), run("r2", true, "agent", did), run("r1", true, "failure", "harness_missing"))
+	expect("a change", w.after(time.Minute), "false [nightly] r3:grant")
+	here([]map[string]any{nightly}, run("r3", false, "grant", "g-1"))
+	expect("an automation that is gone", w.after(time.Minute), "true [nightly]")
+
+	// What the service does not take is said again. An agent that ended and
+	// that the service never had: its run is told as a start that failed.
+	w.desk.answer = deskTakesRuns(`{"automation":{"team":"` + w.teamID + `","name":"review"},"code":"team_not_read"},{"run":"r4","code":"agent_not_found"},{"run":"r5","code":"agent_not_found"},{"run":"r6","code":"agent_not_found"}`)
+	here([]map[string]any{nightly, review}, run("r6", true, "grant", "g-0"), run("r5", true, "agent", did), run("r4", false, "agent", did))
+	expect("not taken", w.after(time.Minute), "false [review] r6:grant r5:agent r4:agent")
+	w.desk.answer = deskTakesRuns("")
+	expect("said again", w.after(time.Minute), "false [review] r5:other r4:agent")
+	expect("and taken", w.after(time.Minute), "")
+
+	// The harness is gone and no agent is left: the team learns it all the same,
+	// also from a wake service that has just started.
+	w.actWorld.status()
+	here([]map[string]any{nightly}, run("r7", true, "failure", "harness_missing"))
+	w.loop.services, w.loop.serviceOf, w.loop.watch.answers = nil, nil, nil
+	w.loop.watch.takesRuns = false
+	if got := runsSaid(append(w.after(time.Minute), w.after(time.Minute)...)); got != "true -; true [nightly] r7:harness_missing" {
+		t.Fatalf("with no agent here: %q; it logged %q", got, w.said)
+	}
+}
+
+// One report holds what the service takes; the newest runs go first and the
+// rest with the next.
+func TestMoreRunsThanAReportHolds(t *testing.T) {
+	clock := time.Now()
+	l := &agentStateLoop{now: func() time.Time { return clock }}
+	now, to := teamRuns{over: map[string]bool{}}, newToldRuns()
+	for n := range 900 {
+		agent := "did:key:" + strings.Repeat("z", 48)
+		now.runs = append(now.runs, saidRun{ID: fmt.Sprintf("%024x", n), Team: "product:acme.test", Automation: "nightly", Agent: &agent, StartedAt: "2026-12-26T05:00:00Z", Cause: []byte(`{"kind":"always"}`)})
+	}
+	told := 0
+	for left := true; left; {
+		var runs []saidRun
+		_, runs, left = l.newRuns(&to, now, false)
+		if len(runs) == 0 || runs[0].ID != now.runs[told].ID {
+			t.Fatalf("after %d runs it says %d more, from %+v", told, len(runs), runs)
+		}
+		size := 0
+		for _, one := range runs {
+			size += len(wordsOf(wordsOf(one)))
+		}
+		if size > runsBytes+len(runs) {
+			t.Fatalf("a report has %d bytes of runs", size)
+		}
+		told += len(runs)
+		l.took(&to, now, false, nil, runs, nil)
+	}
+	if told != len(now.runs) {
+		t.Fatalf("told %d of %d runs", told, len(now.runs))
+	}
+}

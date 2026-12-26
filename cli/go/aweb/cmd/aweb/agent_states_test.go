@@ -34,6 +34,9 @@ type sentReport struct {
 	MadeAt     string      `json:"made_at"`
 	Whole      bool        `json:"whole"`
 	Agents     []saidState `json:"agents"`
+	// nil when the report has no such list.
+	Automations []saidAutomation `json:"automations"`
+	Runs        []saidRun        `json:"runs"`
 }
 
 // statesDesk is a stand-in for the service, for what a real one does seldom:

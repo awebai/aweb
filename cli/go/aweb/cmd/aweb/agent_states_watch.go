@@ -132,11 +132,7 @@ type fileStamp struct {
 // stateFiles is when each file that tells of a change was written.
 func stateFiles(rows []agentRow) map[string]fileStamp {
 	stamps := map[string]fileStamp{}
-	stamp := func(path string) {
-		if info, err := os.Stat(path); err == nil {
-			stamps[path] = fileStamp{info.ModTime(), info.Size()}
-		}
-	}
+	stamp := func(path string) { stamp(stamps, path) }
 	folders := map[string]bool{}
 	if folder := os.Getenv("CLAUDE_CONFIG_DIR"); folder != "" {
 		folders[folder] = true
@@ -165,6 +161,12 @@ func stateFiles(rows []agentRow) map[string]fileStamp {
 	return stamps
 }
 
+func stamp(stamps map[string]fileStamp, path string) {
+	if info, err := os.Stat(path); err == nil {
+		stamps[path] = fileStamp{info.ModTime(), info.Size()}
+	}
+}
+
 // agentWatch holds what the framework last said of the computer's agents.
 type agentWatch struct {
 	framework frameworkbundle.Framework
@@ -176,11 +178,18 @@ type agentWatch struct {
 	// failure is why the framework could not be asked or read, last time.
 	failure string
 	logf    func(string, ...any)
+	// takesRuns is whether a service takes the automations and their runs;
+	// else the framework is not asked for them.
+	takesRuns, askedRuns bool
 }
 
 type agentAnswer struct {
 	rows []agentRow
 	at   time.Time
+	// organization is whether it is of an organisation's directory, and runs
+	// its automations here and their runs, nil when they are not known.
+	organization bool
+	runs         *machineRuns
 }
 
 func (w *agentWatch) rows() (rows []agentRow) {
@@ -188,6 +197,12 @@ func (w *agentWatch) rows() (rows []agentRow) {
 		rows = append(rows, answer.rows...)
 	}
 	return rows
+}
+
+// lacksRuns reports whether a service takes runs since the framework was last
+// asked, without them.
+func (w *agentWatch) lacksRuns() bool {
+	return w.takesRuns && !w.askedRuns
 }
 
 // look asks the framework when a file has changed, or a minute has passed.
@@ -201,10 +216,17 @@ func (w *agentWatch) look(ctx context.Context, directory string, homes []string)
 		return
 	}
 	files := stateFiles(w.rows())
-	if since < stateAskedAnyway && maps.Equal(files, w.files) {
+	for dir, answer := range w.answers {
+		if answer.organization {
+			for _, path := range runFiles(dir) {
+				stamp(files, path)
+			}
+		}
+	}
+	if since < stateAskedAnyway && maps.Equal(files, w.files) && !w.lacksRuns() {
 		return
 	}
-	w.asked = now
+	w.asked, w.askedRuns = now, w.takesRuns
 	answers := map[string]agentAnswer{}
 	covered := map[string]bool{}
 	failure := ""
@@ -216,6 +238,14 @@ func (w *agentWatch) look(ctx context.Context, directory string, homes []string)
 			var before bool
 			if answer, before = w.answers[dir]; !before {
 				return
+			}
+		}
+		if _, err := os.Stat(filepath.Join(dir, "aweb-org.yaml")); err == nil && w.takesRuns {
+			answer.organization = true
+			if runs, err := orgRunsOf(ctx, w.framework, dir); err == nil {
+				answer.runs = runs
+			} else {
+				failure = "the framework could not be asked in " + dir + ": " + err.Error()
 			}
 		}
 		answers[dir] = answer

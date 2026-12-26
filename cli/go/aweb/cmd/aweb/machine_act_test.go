@@ -74,6 +74,7 @@ func actFramework(t *testing.T, answers, ran string) string {
 		"org-definition) /bin/cat > /dev/null; /bin/cat '"+answers+"/org.json' ;;\n"+
 		"status) echo status >> '"+answers+"/reads'; /bin/cat '"+answers+"/status.json' ;;\n"+
 		"souls) echo souls >> '"+answers+"/reads'; /bin/cat '"+answers+"/souls.json' ;;\n"+
+		"org-runs) echo runs >> '"+answers+"/reads'; /bin/cat '"+answers+"/runs.json' ;;\n"+
 		"--version) /bin/cat '"+answers+"/version.json' ;;\n"+
 		"spawn|start|stop|retire)\n"+
 		"  line=\"$(pwd -P):\"; handed=\n"+

@@ -1,6 +1,7 @@
 # The runs of an automation, for its team
 
-Status: built in the service; the computer does not report them yet.
+Status: built in the service and in the computer's background service; not yet
+released.
 
 An automation of the organization's file starts an agent at a time, or when
 something happens in a repository; or it keeps a permanent agent on. Its team sees which automations it has, when
@@ -47,8 +48,9 @@ has read that, since a service that does not know them refuses the whole report.
 - **`agent: null` is a start that failed,** and only then there is a `failure`,
   one of the kinds below. It is over when it is reported. The text of the
   failure stays on the computer: it can hold paths and more. An agent that has
-  ended on its computer and was never known to the service is reported so too:
-  else nobody would learn of that run.
+  ended on its computer and was never known to the service is reported so too, as
+  `other`: else nobody would learn of that run. A run that the service has with
+  its agent is not made a failed one by it.
 - `id` is the computer's and stays the same for the same run. A start that is
   tried again is another run.
 - With `whole: true` the report holds every automation of the computer, and the
@@ -71,7 +73,8 @@ has read that, since a service that does not know them refuses the whole report.
 | `other` | looks on that computer |
 
 The computer takes the kind from the framework's error code alone, never from
-its text, and says `other` where the code does not tell.
+its text, and says `other` where the code does not tell. No code tells yet that
+a program is not signed in.
 
 **`unconfirmed` ends by itself.** When the framework cannot tell whether a start
 succeeded, the computer looks for the run's agent each minute. If it is there,
@@ -195,6 +198,18 @@ state of an automation (its newest run's: an open question there is
 
 The team's event stream says `automation.runs_changed` when one of these would
 read otherwise, gathered as `agent.states_changed` is. Nobody polls.
+
+## Where the computer reads them
+
+From the framework's record of each automation's runs, when one of its files
+changes and once a minute. A run is recorded with who its agent is, since that
+agent may retire with its home before the next look; a run from before this
+version has no such record and is not reported. They are told to the service of
+the automation's team: the one that an agent of the team here has, or had. The
+organization's `report-agents` decides, as for the states.
+
+A permanent agent's run that began and ended while the service could not be
+reached, more than 15 minutes ago, is not taken any more.
 
 ## What stays on the computer
 

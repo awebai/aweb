@@ -312,6 +312,8 @@ async def keep_runs(
             failure = EXCLUDED.failure, state = EXCLUDED.state,
             state_at = EXCLUDED.state_at, agent_gone_at = NULL
         WHERE (r.subject, r.failure) IS DISTINCT FROM (EXCLUDED.subject, EXCLUDED.failure)
+          -- A run that had an agent is no start that failed.
+          AND (r.subject IS NULL OR EXCLUDED.subject IS NOT NULL)
         RETURNING r.team_id, r.automation, r.started_at, r.xmax = 0 AS is_new
         """,
         machine_id,

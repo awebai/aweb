@@ -203,6 +203,11 @@ async def test_an_agent_that_finished_and_retired(world):  # noqa: F811
     ended = read[_id(1)]["ended_at"]
     assert ended is not None and read[_id(4)]["ended_at"] is not None
 
+    # Said again as a start that failed, a run keeps its agent.
+    await _say(world, runs=[_run_of(3, ago=7, failure="other")])
+    read = {one["id"]: one for one in await _runs(world, reader)}
+    assert read[_id(3)]["result"] == "running" and read[_id(3)]["agent"]
+
     # The computer says all that it has, without an agent whose state it never
     # said. What ended a run before is not moved.
     await _say(world, whole=True)
