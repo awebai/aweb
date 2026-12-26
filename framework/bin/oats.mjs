@@ -3180,7 +3180,11 @@ async function spawnCmd() {
         // Keep the resolution and all existing provenance immutable.
         wsPrepared.resolution = permanent.withPermanentSelectionOrigins(wsPrepared.resolution, MESSAGING);
         permanent.recheck();
-      } else if (local.organisation && !isPreview) {
+      } else if (local.organisation && isPreview) {
+        // A preview of an automation's start (oats schedule test, oats trigger test) is refused where the start is.
+        const answersTo = valueFlag("answers-to");
+        if (answersTo !== undefined) (await import("../lib/seat-settings.mjs")).seatSettings(wsPrepared.resolution, undefined, undefined, answersTo);
+      } else if (local.organisation) {
         const [{ namesIn, ownTeam, seatSettings }, { MESSAGING }] = await Promise.all([import("../lib/seat-settings.mjs"), import("../lib/organisation.mjs")]);
         let member;
         if (spawnChoices.team === undefined && isFrameworkPair() && wsPrepared.resolution.slots.messaging === MESSAGING && wsPrepared.resolution.teams.length > 1) {
