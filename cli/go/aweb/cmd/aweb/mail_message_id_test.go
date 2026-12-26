@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -71,6 +72,9 @@ type idProxy struct {
 	mu             sync.Mutex
 	// lose is how many of the next sends are passed on and get no answer.
 	lose int
+	// loseAs is what comes in place of a lost answer: "" for none, "502" for a
+	// proxy's own, or "cut" for the answer's beginning.
+	loseAs string
 	// unanswered sends are not passed on, and get no answer.
 	unanswered bool
 	// failReads answers each read of a message by its ID with a 500.
@@ -121,7 +125,7 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	read := r.Method == http.MethodGet && idProxyRead.MatchString(path)
 	p.mu.Lock()
 	lose, unanswered, failReads, refusal, refusalStatus := false, p.unanswered, p.failReads, p.refusal, p.refusalStatus
-	hold, before := p.hold, p.before
+	hold, before, loseAs := p.hold, p.before, p.loseAs
 	long := p.long && r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/")
 	if send {
 		p.sends = append(p.sends, plainBody(r, body))
@@ -176,8 +180,16 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if lose {
 		// The service stored the mail; its answer is lost on the way back.
-		_, _ = io.Copy(io.Discard, response.Body)
-		hangUp()
+		stored, _ := io.ReadAll(response.Body)
+		switch loseAs {
+		case "502":
+			http.Error(w, "<html>Bad Gateway</html>", http.StatusBadGateway)
+		case "cut":
+			w.Header().Set("Content-Length", strconv.Itoa(len(stored)))
+			_, _ = w.Write(stored[:len(stored)/2])
+		default:
+			hangUp()
+		}
 		return
 	}
 	if long {

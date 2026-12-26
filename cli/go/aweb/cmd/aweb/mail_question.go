@@ -560,7 +560,7 @@ func sendThreadAct(ctx context.Context, c messaging, req *awid.SendMessageReques
 // sendThreadActWithLines is sendThreadAct with the act's parent and task
 // lines (sendMailWithLines).
 func sendThreadActWithLines(ctx context.Context, c messaging, req *awid.SendMessageRequest, parent, task string) (threadActAnswer, error) {
-	resp, linesSent, err := sendMailWithLines(func(req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
+	resp, linesSent, err := sendMailWithLines(c, func(req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
 		return c.SendMessageByIdentity(ctx, req)
 	}, req, parent, task, false)
 	if err != nil {
