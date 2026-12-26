@@ -126,11 +126,16 @@ func heldInstalledApps(ctx context.Context, p *personSelection, teamID string) (
 		return out, false, err
 	}
 	defer profile.Close()
-	apps, err := profile.HeldTeamApps(ctx, strings.TrimSpace(teamID))
+	if teamID = strings.TrimSpace(teamID); teamID == "" {
+		if teamID, err = onlyHeldTeam(ctx, profile, "there are no apps to list", "--team-id"); err != nil {
+			return out, true, heldRefusal(err)
+		}
+	}
+	apps, err := profile.HeldTeamApps(ctx, teamID)
 	if err != nil {
 		return out, true, heldRefusal(err)
 	}
-	return pluginInstalledOutput{TeamID: strings.TrimSpace(teamID), Apps: apps}, true, nil
+	return pluginInstalledOutput{TeamID: teamID, Apps: apps}, true, nil
 }
 
 // anonymousTeamRead reads the team with no member's signature: a public

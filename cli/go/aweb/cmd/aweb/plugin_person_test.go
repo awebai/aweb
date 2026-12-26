@@ -181,6 +181,23 @@ func TestAPersonWhoseKeyTheServiceHoldsListsTheAppsOfTheirTeam(t *testing.T) {
 			t.Fatalf("the apps of %s: %v", teamID, got)
 		}
 	}
+	// With no team named it is their one team; with several, those are named.
+	in := func(teams ...string) {
+		h.organizations = []map[string]any{{"domain": w.domain, "registry_origin": h.person.Person.RegistryURL, "person_id": selection.ID,
+			"custody": "service", "admin_team_id": "admin:" + w.domain, "teams": append([]string{"admin:" + w.domain}, teams...)}}
+	}
+	in(team)
+	if out, _ := read(""); out.exit != 0 || installedAppsOf(t, out.stdout)["team_id"] != team {
+		t.Fatalf("the apps of their one team: exit %d %s %s", out.exit, out.stdout, out.stderr)
+	}
+	in(team, empty)
+	if out, refused := read(""); out.exit == 0 || refused.Message != "you are in more than one team; name one with --team-id:\n\n  "+empty+"\n  "+team {
+		t.Fatalf("no team named by a person in two: exit %d %+v", out.exit, refused)
+	}
+	h.organizations = nil
+	if out, refused := read(""); out.exit == 0 || refused.Message != "You are in no team yet, so there are no apps to list. Ask an admin of an organization to add you to one." {
+		t.Fatalf("a person in no team: exit %d %+v", out.exit, refused)
+	}
 	// They add and remove one on the service's own page, and nothing is changed
 	// here. A request to the service that it does not know fails the test.
 	change := func(asked ...string) string {

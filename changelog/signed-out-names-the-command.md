@@ -1,0 +1,1 @@
+- `aweb auth status`, signed out, gives the command to sign in again.

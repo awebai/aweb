@@ -71,7 +71,7 @@ func heldMailOf(cmd *cobra.Command) (*heldMail, error) {
 		h.asks = cmd.ErrOrStderr()
 	}
 	if h.team == "" {
-		if h.team, err = onlyHeldTeam(ctx, held); err != nil {
+		if h.team, err = onlyHeldTeam(ctx, held, "you have no mail", "--team"); err != nil {
 			return nil, heldRefusal(err)
 		}
 	}
@@ -81,7 +81,9 @@ func heldMailOf(cmd *cobra.Command) (*heldMail, error) {
 
 // onlyHeldTeam is the team a command reads when none is named: the person's
 // one team. An organisation's admin team counts only for a person in no other.
-func onlyHeldTeam(ctx context.Context, held *founderauth.Profile) (string, error) {
+// A person in no team is told that so nothing, and one in several names the
+// team with flag.
+func onlyHeldTeam(ctx context.Context, held *founderauth.Profile, nothing, flag string) (string, error) {
 	organisations, err := held.Organisations(ctx)
 	if err != nil {
 		return "", err
@@ -101,12 +103,12 @@ func onlyHeldTeam(ctx context.Context, held *founderauth.Profile) (string, error
 	}
 	switch len(teams) {
 	case 0:
-		return "", refuse("no_team_membership", "You are in no team yet, so you have no mail. Ask an admin of an organization to add you to one.")
+		return "", refuse("no_team_membership", "You are in no team yet, so %s. Ask an admin of an organization to add you to one.", nothing)
 	case 1:
 		return teams[0], nil
 	}
 	slices.Sort(teams)
-	return "", usage("you are in more than one team; name one with --team:\n\n  %s", strings.Join(teams, "\n  "))
+	return "", usage("you are in more than one team; name one with %s:\n\n  %s", flag, strings.Join(teams, "\n  "))
 }
 
 // ask makes one request in the person's sign-in. Where this computer may not
