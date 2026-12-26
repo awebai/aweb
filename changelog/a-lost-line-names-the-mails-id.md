@@ -1,1 +1,0 @@
-- When the answer to a parent or task line of `aweb mail send` or `aweb mail ask` is lost, the message gives the mail's own ID and says to run the command again with `--message-id` and that ID, which writes nothing twice. It gave the line's ID, and asked for "the same" one, which nobody had seen.
