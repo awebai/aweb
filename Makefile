@@ -128,7 +128,7 @@ STATIC_CHECKS := \
 	test-commit-hook check-aw-commit-repo-stamp check-cli-go-tidy test-python-locks \
 	check-generated-copies test-generated-copies _candidate-channel-version \
 	test-cli-reference test-mcp-tools-reference test-federation-error-reference \
-	test-federation-harness test-hermes-platform-source check-a2a-copy-guardrails \
+	check-federation-harness test-hermes-platform-source check-a2a-copy-guardrails \
 	test-wake-channel-core-bundle test-aweb-channel-stdio-bundle \
 	test-aweb-wake-runner-bundle test-go-vulnerability-audit test-egress-controls \
 	test-tmux-guard test-npm-exact-publish test-pypi-exact-publish \
@@ -269,10 +269,14 @@ test-federation-authority-mutations:
 
 # The direct-core historical harness inventories all 51 contract rows without
 # claiming ingress coverage and kills topology/provenance weakening mutations.
-test-federation-harness:
-	cd server && uv sync --frozen
+# Its tests need PostgreSQL, so check-static takes the inventory alone.
+.PHONY: check-federation-harness
+check-federation-harness:
 	python3 scripts/check_federation_harness.py
 	python3 scripts/check_federation_harness.py --self-test
+
+test-federation-harness: check-federation-harness
+	cd server && uv sync --frozen
 	cd server && PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync pytest -q tests/test_federation_preactivation_harness.py
 
 # The public CLI inventory comes from live Cobra help. Root completion is an

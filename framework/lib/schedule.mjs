@@ -21,7 +21,7 @@
  *  succeeded. A launch whose side effects cannot be confirmed stays
  *  `unknown`, its job blocked until `reconcile` proves what happened; it keeps
  *  its host slot too, unless it is a command whose process exit was observed. */
-import { isPermanentRun } from "./pair-hook.mjs";
+import { isPermanentRun, serviceSubject } from "./pair-hook.mjs";
 import { hostRunAdmissionOpen, hostRunChildArgs } from "./host-run-admission.mjs";
 import { runScheduleCommand } from "./schedule-command.mjs";
 import { kernelCommand } from "./kernel-command.mjs";
@@ -685,13 +685,24 @@ function startupInProgress(home) {
   return readStartExited(home)?.startId !== String(pending?.id);
 }
 
-/** The session of a permanent agent's home now: `{ session, end }`, the id of its start and, when it is over, how
- *  it ended (SESSION_END); null for a home that is gone. */
+/** `{ who, harness }` for a run in a home with the record `meta`: who it is for its team's service (lib/pair-hook.mjs
+ *  serviceSubject) and what it runs in. A run keeps them, since its agent may retire with its home before anybody
+ *  asks. Empty when the home does not say who it is. */
+function whoIn(meta) {
+  const who = meta ? serviceSubject(meta.capabilityMeta) : null;
+  return who ? { who, harness: meta.launch?.harness ?? meta.harness ?? null } : {};
+}
+export function whoRuns(home) {
+  const record = home ? readHomeRecord(home) : null;
+  return whoIn(record?.state === "record" ? record.meta : null);
+}
+/** The session of a permanent agent's home now: `{ session, end, who, harness }`, the id of its start, when it is
+ *  over how it ended (SESSION_END), and who it is (whoIn); null for a home that is gone. */
 export function permanentSession(home, io) {
   if (!existsSync(home)) return null;
   const record = readHomeRecord(home), meta = record.state === "record" ? record.meta : null;
   const over = meta !== null && observeHome(home, io).outcome === "stopped";
-  return { session: meta?.startId ?? null, end: over ? sessionEndOf(home, meta) : null };
+  return { session: meta?.startId ?? null, end: over ? sessionEndOf(home, meta) : null, ...whoIn(meta) };
 }
 /** `run`, a run of a permanent agent: work that it was told, or is to be. The run takes no slot, so its record alone
  *  says when it was over (`stoppedAt`) and how (`sessionEnd`): when the session it was told in is, `now`
@@ -700,7 +711,7 @@ export function watchedRun(run, now, at) {
   if (!run?.home || run.stoppedAt || !["started", "delivered"].includes(run.outcome)) return run;
   const ended = (sessionEnd, note) => ({ ...run, stoppedAt: at.toISOString(), sessionEnd, note });
   if (now === null) return ended(SESSION_END.STOPPED, "it was retired here");
-  const seen = run.session === undefined ? { ...run, session: now.session } : run;
+  const seen = run.session === undefined ? { ...run, session: now.session, ...(now.who ? { who: now.who, harness: now.harness } : {}) } : run;
   if (now.session !== seen.session) {
     const stop = readStopReceipt(run.home);
     return ended(stop?.startId === seen.session && stop.resume !== true ? SESSION_END.STOPPED : SESSION_END.LOST, "another session of it has started since");
@@ -859,7 +870,7 @@ function launchSpawn(ws, def, minute, io) {
   let r;
   if (io?.spawn) r = io.spawn(root, agent, opts);
   else r = spawnViaCli(ws, root, agent, opts, workspaceSpawnContext(ws), io);
-  const run = { instance: r.instance, home: r.home, launched: !!r.instance, kind: "spawn", ...(r.materialized ? { materialized: r.materialized } : {}), ...runWarnings(r) };
+  const run = { instance: r.instance, home: r.home, launched: !!r.instance, kind: "spawn", ...whoRuns(r.home), ...(r.materialized ? { materialized: r.materialized } : {}), ...runWarnings(r) };
   if (def.wake && r.home) {
     try { run.wakeSchedule = saveWakeForHome(ws, { instance: r.instance, home: r.home, wake: def.wake }); }
     catch (e) { run.wakeScheduleError = { code: e.code || "E_SCHEDULE_INVALID", message: e.message }; }
@@ -954,7 +965,7 @@ const UNCONFIRMED_ERROR_CODES = new Set(["E_OPERATION_TIMEOUT", "E_OPERATION_RES
 export function reportsRetainedEffects(message) { return /INCOMPLETE|quarantin|retain|could not (?:be )?(?:verif|confirm)/i.test(String(message || "")); }
 /** A start refused at the home's lifecycle claim (lib/core.mjs startClaimed): before any effect,
  *  so no harness was allocated and the slot it reserved is free again. */
-const claimRefused = (e) => e?.code === "E_LIFECYCLE_BUSY" || e?.code === "E_INSTANCE_RETIRING";
+export const claimRefused = (e) => e?.code === "E_LIFECYCLE_BUSY" || e?.code === "E_INSTANCE_RETIRING";
 /** What a claim refusal of a start (claimRefused) established, in stable words, from its code and
  *  `details.holder` (lib/errors.mjs BUSY_HOLDERS): never that an act runs when that is not known. */
 function claimRefusalSaid(e) {
@@ -1513,7 +1524,7 @@ export function runNow(ws, qid, { now = new Date(), io, force = false, ctx = nul
 /** Record that `attempt` made the agent `adopted`, as it looks now, and hold the job's slot while it is there. */
 function adoptRun(ws, id, js, attempt, kind, adopted, io) {
   const seen = observeHome(adopted.home, io);
-  js.lastRun = { scheduledFor: attempt.scheduledFor, startedAt: attempt.startedAt || js.lastRun?.startedAt, kind, launched: true, ...adopted, outcome: seen.outcome, ...(seen.error ? { error: seen.error } : {}), ...(seen.note ? { note: seen.note } : {}) };
+  js.lastRun = { scheduledFor: attempt.scheduledFor, startedAt: attempt.startedAt || js.lastRun?.startedAt, kind, launched: true, ...adopted, ...whoRuns(adopted.home), outcome: seen.outcome, ...(seen.error ? { error: seen.error } : {}), ...(seen.note ? { note: seen.note } : {}) };
   if (seen.outcome !== "ended") { if (!jobLockInfo(ws, id)) acquireJobLock(ws, id, { scheduledFor: attempt.scheduledFor, reconciled: true }); } else releaseJobLock(ws, id);
 }
 /** Resolve an attempt whose result was never recorded, under the host lock:
