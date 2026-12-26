@@ -125,14 +125,20 @@ func TestInstalledPairChangesItsServiceUnderPermanentAgents(t *testing.T) {
 	if err != nil || len(died) < 2 {
 		t.Fatalf("the service in %s has processes %v, want itself and its custody: %v", group, died, err)
 	}
-	for _, process := range died {
-		pid, err := strconv.Atoi(process)
-		if err != nil {
+	// All at once, its custody first: whoever sees another die would put its
+	// things in order, and a crash leaves them.
+	pids := make([]int, len(died))
+	for k, process := range died {
+		if pids[k], err = strconv.Atoi(process); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, pid := range slices.Backward(pids) {
 		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 			t.Fatalf("kill %d: %v", pid, err)
 		}
+	}
+	for _, pid := range pids {
 		for syscall.Kill(pid, 0) == nil {
 			if p.ctx.Err() != nil {
 				t.Fatalf("%d of the service still lives", pid)
@@ -178,6 +184,7 @@ func TestInstalledPairChangesItsServiceUnderPermanentAgents(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(other)) })
 	writeFileMode(t, filepath.Join(other, "node"), string(program), 0o755)
 	at := slices.IndexFunc(p.env, func(entry string) bool { return strings.HasPrefix(entry, "PATH=") })
+	usual := p.env[at]
 	p.env[at] = "PATH=" + other + ":" + strings.TrimPrefix(p.env[at], "PATH=")
 	must("the change of Node", install(p.bin))
 	unit, err := os.ReadFile(filepath.Join(p.home, ".config", "systemd", "user", "ai.aweb.standing-wake.service"))
@@ -211,6 +218,7 @@ func TestInstalledPairChangesItsServiceUnderPermanentAgents(t *testing.T) {
 	must("the update again", install(later))
 	whole("after an update that was killed, and run again", later)
 
-	// The clean-up is this version's.
+	// The clean-up is this version's, on the usual Node: the other one goes.
+	p.env[at] = usual
 	must("back to this version", install(p.bin))
 }
