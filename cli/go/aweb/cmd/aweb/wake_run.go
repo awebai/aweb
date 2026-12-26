@@ -162,7 +162,8 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 						}
 						return homes
 					},
-					watch: agentWatch{framework: framework, now: time.Now, logf: logf},
+					watch:  agentWatch{framework: framework, now: time.Now, logf: logf},
+					allows: (&agentReports{resolver: &awid.NetTXTResolver{}, framework: framework, chosen: machineReportsAgents, now: time.Now, logf: logf}).allows,
 				}
 				states.run(ctx)
 			}()

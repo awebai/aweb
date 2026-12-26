@@ -161,7 +161,7 @@ export const machineZone = () => Intl.DateTimeFormat().resolvedOptions().timeZon
 
 /** `git fetch origin`, with the remote's configured refspec and nothing else: no merge, checkout, reset or
  *  force. It can add objects, never change the commit the record names. → `{}` | `{ error }` */
-async function fetchOrigin(dir) {
+export async function fetchOrigin(dir) {
   try { await runGit(["-C", dir, "fetch", "--quiet", "origin"], { timeout: GIT_FETCH_TIMEOUT_MS }); return {}; }
   catch (e) { return { error: scrubGitLine(String(e?.stderr ?? e?.message ?? "").trim().split("\n").pop() || "git fetch failed") }; }
 }

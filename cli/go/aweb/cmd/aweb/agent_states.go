@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -34,6 +35,7 @@ const (
 	agentStatesApart     = 6 * time.Second
 	agentStatesCallLimit = 15 * time.Second
 	agentStatesMost      = 1000
+	agentStatesLeaveFor  = 24 * time.Hour
 	codeClockWrong       = "clock_wrong"
 	codeMachineUnknown   = "machine_unknown"
 )
@@ -71,6 +73,8 @@ type toldService struct {
 	whole bool
 	// late says that a round had to leave the service alone until next.
 	late bool
+	// leaving is since when none of this machine's agents is to be told there.
+	leaving time.Time
 	// next is the soonest next call, and by the latest: a sign of life.
 	next, by time.Time
 	failed   time.Duration
@@ -99,6 +103,9 @@ type agentStateLoop struct {
 	logf     func(string, ...any)
 	report   func([]wake.AgentStatesStatus)
 	watch    agentWatch
+	// allows is whether the organisation of domain wants its agents reported,
+	// given the organisations' directories here (agentReports).
+	allows func(ctx context.Context, domain string, directories []string) bool
 
 	services map[string]*toldService
 	// named are the grants whose run has said that it is on this machine.
@@ -143,15 +150,21 @@ func (l *agentStateLoop) round(ctx context.Context) {
 	if l.watch.asked.Equal(asked) && !l.due() {
 		return
 	}
-	now := l.states(ctx, root)
+	now := l.states(ctx, root, directory)
 	for service := range now {
 		if l.services[service] == nil {
 			l.services[service] = &toldService{told: map[stateSubject]string{}, again: map[stateSubject]retryAt{}, whole: true}
 		}
 	}
 	for service, to := range l.services {
-		if len(now[service]) == 0 && len(to.told) == 0 {
-			// It has no agent of this machine any more.
+		if len(now[service]) > 0 {
+			to.leaving = time.Time{}
+		} else if to.leaving.IsZero() {
+			to.leaving = l.now()
+		}
+		if len(now[service]) == 0 && (len(to.told) == 0 || l.now().Sub(to.leaving) > agentStatesLeaveFor) {
+			// It has no agent of this machine any more, or none that may be
+			// told there, and knows it, or has not taken it for a day.
 			delete(l.services, service)
 			continue
 		}
@@ -177,12 +190,22 @@ func (l *agentStateLoop) due() bool {
 }
 
 // states is the state of each agent of this machine by the service of its
-// team, "" for one that is not known.
-func (l *agentStateLoop) states(ctx context.Context, root string) map[string]map[stateSubject]string {
+// team, "" for one that is not known, of the organisations that want it.
+func (l *agentStateLoop) states(ctx context.Context, root, directory string) map[string]map[stateSubject]string {
+	directories := []string{}
+	for _, dir := range append([]string{directory}, slices.Sorted(maps.Keys(l.watch.answers))...) {
+		if of, in := organizationDirectoryOf(dir); dir != "" && in && !slices.Contains(directories, of) {
+			directories = append(directories, of)
+		}
+	}
+	allows := func(team string) bool {
+		domain, _, err := awid.ParseTeamID(team)
+		return err == nil && l.allows(ctx, domain, directories)
+	}
 	found, unread := map[string]map[stateSubject]string{}, map[string]string{}
 	for _, answer := range l.watch.answers {
 		for _, row := range answer.rows {
-			service, subject, err := l.seat(ctx, root, row.Home)
+			service, subject, err := l.seat(ctx, root, row.Home, allows)
 			if err != nil {
 				unread[row.Home] = err.Error()
 				if l.unread[row.Home] != err.Error() {
@@ -207,8 +230,9 @@ func (l *agentStateLoop) states(ctx context.Context, root string) map[string]map
 }
 
 // seat is the service and the name there of the agent whose home is
-// agentHome; the service is "" for one that has no seat of aweb's.
-func (l *agentStateLoop) seat(ctx context.Context, root, agentHome string) (service string, subject stateSubject, err error) {
+// agentHome; the service is "" for one that has no seat of aweb's, or whose
+// team's organisation is not to be told, as allows says.
+func (l *agentStateLoop) seat(ctx context.Context, root, agentHome string, allows func(team string) bool) (service string, subject stateSubject, err error) {
 	var home standinghome.Home
 	for _, name := range []string{standinghome.SeatDirName, permanentGrantDir} {
 		dir := filepath.Join(agentHome, name)
@@ -225,7 +249,7 @@ func (l *agentStateLoop) seat(ctx context.Context, root, agentHome string) (serv
 		return "", stateSubject{}, nil
 	case standinghome.StateGrantSeat:
 		seat, err := standinghome.LoadGrantSeat(home, "")
-		if err != nil || seatOfPerson(seat) {
+		if err != nil || seatOfPerson(seat) || !allows(seat.Service.Team) {
 			return "", stateSubject{}, err
 		}
 		grant := strings.TrimSpace(seat.Grant.GrantID)
@@ -252,6 +276,9 @@ func (l *agentStateLoop) seat(ctx context.Context, root, agentHome string) (serv
 	binding, err := standinghome.LoadService(home, "")
 	if err != nil {
 		return "", stateSubject{}, err
+	}
+	if !allows(binding.Team) {
+		return "", stateSubject{}, nil
 	}
 	return binding.Base, stateSubject{Agent: record.DID}, nil
 }

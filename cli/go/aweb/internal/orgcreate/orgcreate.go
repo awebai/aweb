@@ -4,6 +4,7 @@
 package orgcreate
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -510,12 +511,23 @@ func InitialOrganisationRecord(domain, registry string, main bool) map[string]an
 
 // Definition is the aweb-org.yaml of InitialOrganisationRecord's
 // organisation. Its first team offers the soul that ships with aweb.
+// Unlike the file of somebody who joins, it says that the organisation's
+// computers report their agents.
 func Definition(name, domain string, main bool) []byte {
+	file := definition(name, domain, "")
 	if main {
-		return TeamDefinition(name, domain, MainTeam)
+		file = TeamDefinition(name, domain, MainTeam)
 	}
-	return definition(name, domain, "")
+	return bytes.Replace(file, []byte("\nteams:\n"), []byte("\n"+reportAgentsLine+"teams:\n"), 1)
 }
+
+// reportAgentsLine is the switch that docs/agent-state.md describes.
+const reportAgentsLine = `  # Each computer of the organization tells the service of an agent's team, and so
+  # the team's members, which agents run on it, whether they work, and when. It
+  # sends nothing that they write and no names of files. false, or no line: nothing
+  # is sent. It holds once this file is applied.
+  report-agents: true
+`
 
 // TeamDefinition is the aweb-org.yaml of somebody in an organisation's team:
 // it names the admin team, and theirs, which offers the soul that ships
