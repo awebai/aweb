@@ -14,7 +14,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isolateSessionEnvironment, oatsSocket, systemExecutable, waitUntil } from "./helpers/host-fixture.mjs";
+import { KERNEL_NODE_DIR, isolateSessionEnvironment, oatsSocket, systemExecutable, waitUntil } from "./helpers/host-fixture.mjs";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
 
 // The probe's rename tool, found on the caller's PATH: the isolated PATH links only the fixture's own tools.
@@ -182,7 +182,7 @@ test("a fake version-manager wrapper whose PATH arrives without its companion st
   }
 });
 
-test("no creator, an instance or another, passes PATH to the window's client: the pane's PATH is its own shim and then the server's, with no directory only the creator has, and the harness is the server's", async () => {
+test("no creator, an instance or another, passes PATH to the window's client: the pane's PATH is its own shim, the server's and the kernel's Node, with no directory only the creator has, and the harness is the server's", async () => {
   await startServer(SERVER_PATH);
   const clientSeen = join(base, "client-env");
   const front = bin("front-bin", { tmux: `#!/bin/sh\ncase " $* " in *" new-window "*) ${ENV} > ${shq(clientSeen)} ;; esac\nexec ${shq(TMUX)} "$@"\n` });
@@ -195,7 +195,7 @@ test("no creator, an instance or another, passes PATH to the window's client: th
     const client = envOf(readFileSync(clientSeen, "utf8"));
     assert.equal("PATH" in client, false, `${name}: the new-window client has no PATH`);
     assert.equal(client.LANG, "C.UTF-8", `${name}: it has the creator's locale`);
-    assert.equal(paneEnv(child.home).PATH, `${shimOf(child.home)}:${SERVER_PATH}`, `${name}: the pane's PATH`);
+    assert.equal(paneEnv(child.home).PATH, `${shimOf(child.home)}:${SERVER_PATH}:${KERNEL_NODE_DIR}`, `${name}: the pane's PATH`);
     assert.equal(executableOf(child.home), PROBE_EXE, `${name}: the harness is looked up on the server's PATH`);
     assert.equal(existsSync(join(child.home, "decoy-ran")), false);
   }
@@ -207,7 +207,7 @@ test("a session that does not exist yet on a running server: its pane takes the 
   await ready(child.home);
   assert.equal(child.tmux.session, "late");
   assert.equal(executableOf(child.home), PROBE_EXE);
-  assert.equal(paneEnv(child.home).PATH, `${shimOf(child.home)}:${SERVER_PATH}`);
+  assert.equal(paneEnv(child.home).PATH, `${shimOf(child.home)}:${SERVER_PATH}:${KERNEL_NODE_DIR}`);
 });
 
 test("two creators with different plans: the spawn that loses the server's creation looks its harness up again on the winner's PATH, or is refused and compensated when the winner's PATH has none", async () => {
@@ -220,7 +220,7 @@ test("two creators with different plans: the spawn that loses the server's creat
   assert.equal(executableOf(child.home), PROBE_EXE, "the winner's harness, recorded");
   assert.ok(readJson(join(child.home, "instance.json")).command.includes(PROBE_EXE), "and in the command");
   assert.equal(existsSync(join(child.home, "decoy-ran")), false, "the decoy the plan found never ran");
-  assert.equal(paneEnv(child.home).PATH, `${shimOf(child.home)}:${SERVER_PATH}`);
+  assert.equal(paneEnv(child.home).PATH, `${shimOf(child.home)}:${SERVER_PATH}:${KERNEL_NODE_DIR}`);
   // The spawn hook had the plan's pane-side answer; the launch ran another: both named, in the answer and in the home.
   assert.deepEqual(handed(child.home), [{ event: "spawn", preview: false, executable: join(decoyBin, "claude") }]);
   assertReplaced(child.warnings, child.home, join(decoyBin, "claude"), PROBE_EXE);
@@ -300,7 +300,7 @@ test("a session whose environment overrides PATH: the pane takes the session's P
   const child = spawned(spawn("session-path", { session: "own-path", path: `${decoyBin}:${SYSTEM}` }));
   await ready(child.home);
   assert.equal(executableOf(child.home), PROBE_EXE);
-  assert.equal(paneEnv(child.home).PATH, `${shimOf(child.home)}:${SERVER_PATH}`);
+  assert.equal(paneEnv(child.home).PATH, `${shimOf(child.home)}:${SERVER_PATH}:${KERNEL_NODE_DIR}`);
   assert.equal(existsSync(join(child.home, "decoy-ran")), false);
 });
 
@@ -337,7 +337,7 @@ test("precedence: a declared absolute executable is used with no lookup; a launc
   const configured = spawned(spawn("configured-path", { session: "cleared", path: `${decoyBin}:${SYSTEM}`, config: "withpath" }));
   await ready(configured.home);
   assert.equal(executableOf(configured.home), PROBE_EXE, "looked up on the configuration's PATH");
-  assert.equal(paneEnv(configured.home).PATH, `${shimOf(configured.home)}:${SERVER_PATH}`, "which is the pane's");
+  assert.equal(paneEnv(configured.home).PATH, `${shimOf(configured.home)}:${SERVER_PATH}:${KERNEL_NODE_DIR}`, "which is the pane's");
 });
 
 test("a harness found only on the creating process's PATH is refused before anything is created: the message names where it looked and the remedies, never a PATH's contents", async () => {
