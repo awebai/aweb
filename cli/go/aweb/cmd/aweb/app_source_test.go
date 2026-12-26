@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,24 +34,35 @@ func TestAnAgentUsesItsTeamsAppWithNoInstallOfItsOwn(t *testing.T) {
 		t.Fatalf("the agent's home holds an install: %v", err)
 	}
 
-	// The app serves another manifest than the one that the team approved.
+	// A home with a copy of its own follows the team as well.
+	w.run(t, w.other, "plugin", "install", w.appOrigin).must(t)
 	w.app.publish(hookedManifest(t, w.appOrigin, "2.0.0"))
+	read().must(t) // The copy is the approved manifest: no other is read.
+	reached := len(calls.requests())
+	w.run(t, w.owner, "plugin", "update", "fixture").must(t)
+	read().must(t) // Version 2, which the team approves now.
+	w.app.publish(nil)
+	if out := read(); out.exit == 0 {
+		t.Fatalf("an older copy ran while the app served no manifest: %s", out.stdout)
+	}
+	w.run(t, w.owner, "fixture", "workspace-read", "--page_id", "p1").must(t) // It has the approved copy.
+	if now := len(calls.requests()); now != reached+2 {
+		t.Fatalf("the app was reached %d times, want 2", now-reached)
+	}
+
+	// The app serves another manifest than the one that the team approved.
+	w.app.publish(hookedManifest(t, w.appOrigin, "3.0.0"))
 	if out := read(); out.exit == 0 || !strings.Contains(string(out.stdout), "no longer serves the manifest") {
 		t.Fatalf("an unapproved manifest: exit %d %s %s", out.exit, out.stdout, out.stderr)
 	}
-	// Nor does a home's own copy stand in for the approved one.
-	if out := w.run(t, w.owner, "fixture", "workspace-read", "--page_id", "p1"); out.exit == 0 {
-		t.Fatalf("the admin's own copy ran beside an unapproved manifest: %s", out.stdout)
-	}
-	w.app.publish(hookedManifest(t, w.appOrigin, "1.0.0"))
-	read().must(t)
 
+	// Uninstalled, it is no command any more, with a copy or without.
 	w.run(t, w.owner, "plugin", "uninstall", "fixture").must(t)
-	before := len(calls.requests())
-	if out := read(); out.exit == 0 {
-		t.Fatalf("an uninstalled app was called: %s", out.stdout)
+	reached = len(calls.requests())
+	if out := read(); out.exit == 0 || !strings.Contains(string(out.stdout)+string(out.stderr), "unknown command") {
+		t.Fatalf("an uninstalled app: exit %d %s %s", out.exit, out.stdout, out.stderr)
 	}
-	if after := calls.requests(); len(after) != before || after[0].Method != http.MethodGet {
-		t.Fatalf("an uninstalled app was reached: %d requests, then %d", before, len(after))
+	if now := len(calls.requests()); now != reached {
+		t.Fatal("an uninstalled app was reached")
 	}
 }

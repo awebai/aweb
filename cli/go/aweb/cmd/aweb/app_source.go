@@ -8,6 +8,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/appmanifest"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -21,9 +22,10 @@ type appSource struct {
 // appSourceFor finds the app name for a command in home. The installation of
 // the home's selected team governs (docs/app-installation-api.md, "Commands
 // from the team's installation"): what the team installed, its members use
-// with nothing installed in their own homes. A home's own install is the path
-// for its identity, where the team has no installation, and where the team's
-// service cannot be read now. It is nil when nothing offers the app.
+// with nothing installed in their own homes, and what it did not, they do not.
+// A home's own copy is for an app of its identity, for a home with no team's
+// service, and for while the installation cannot be read. It is nil when
+// nothing offers the app.
 func appSourceFor(ctx context.Context, home standinghome.Home, team string, reserved map[string]bool, name string) (*appSource, error) {
 	path := manifestPluginManifestPath(home.Root, name)
 	data, err := readFileBounded(path, maxManifestBytes)
@@ -37,14 +39,24 @@ func appSourceFor(ctx context.Context, home standinghome.Home, team string, rese
 			return nil, err
 		}
 	}
-	if identity == nil {
-		resolved, err := teamAppSource(ctx, home, team, reserved, name)
-		if resolved != nil {
-			return &appSource{resolved: resolved}, nil
-		}
-		var unread *teamAppsUnread
-		if err != nil && (!own || !errors.As(err, &unread)) {
+	if _, err := standinghome.LoadSignedService(home, team); err == nil && identity == nil {
+		ctx, cancel := context.WithTimeout(ctx, awid.APITimeout())
+		defer cancel()
+		teamID, installation, err := teamInstallation(ctx, home, team, name)
+		var unread *installationUnread
+		switch {
+		case errors.As(err, &unread) && own:
+			// The copy, below.
+		case err != nil:
 			return nil, err
+		case installation == nil:
+			return nil, nil
+		case !own || appmanifest.ManifestDigest(data) != installation.Digest:
+			app, err := pinnedTeamApp(ctx, teamID, name, *installation, reserved)
+			if err != nil {
+				return nil, err
+			}
+			return &appSource{resolved: app.Resolved}, nil
 		}
 	}
 	if !own {
@@ -57,38 +69,26 @@ func appSourceFor(ctx context.Context, home standinghome.Home, team string, rese
 	return &appSource{resolved: resolved, identity: identity}, nil
 }
 
-// teamAppsUnread is a team's installation, or the manifest it pins, that could
-// not be read now. Any other failure is the installation's answer: a manifest
-// that is no longer the pinned one offers nothing.
-type teamAppsUnread struct{ err error }
+// installationUnread is a team's installation that could not be read now.
+type installationUnread struct{ err error }
 
-func (e *teamAppsUnread) Error() string { return e.err.Error() }
-func (e *teamAppsUnread) Unwrap() error { return e.err }
+func (e *installationUnread) Error() string { return e.err.Error() }
+func (e *installationUnread) Unwrap() error { return e.err }
 
-// teamAppSource is the manifest that the installation of the home's selected
-// team pins, or nil when the team has none, or the home no team with a service.
-func teamAppSource(ctx context.Context, home standinghome.Home, team string, reserved map[string]bool, name string) (*appmanifest.Resolved, error) {
-	if _, err := standinghome.LoadSignedService(home, team); err != nil {
-		return nil, nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, awid.APITimeout())
-	defer cancel()
+// teamInstallation is the active installation of the app name in the home's
+// selected team, nil when the team's service says that there is none.
+func teamInstallation(ctx context.Context, home standinghome.Home, team, name string) (string, *grantapps.Installation, error) {
 	client, signed, err := signedTeamClient(ctx, home, team, nil)
 	if err != nil {
-		return nil, &teamAppsUnread{fmt.Errorf("%s is no command of aweb, and the apps of the team could not be read: %w", name, err)}
+		return "", nil, &installationUnread{fmt.Errorf("%s is no command of aweb, and the apps of the team could not be read: %w", name, err)}
 	}
-	app, err := installedTeamApp(ctx, client, signed.Team, name, reserved)
-	if err == nil {
-		return app.Resolved, nil
+	installation, err := activeTeamInstallation(ctx, client, signed.Team, name)
+	var unavailable *grantapps.Unavailable
+	switch {
+	case errors.As(err, &unavailable):
+		return "", nil, &installationUnread{err}
+	case err != nil:
+		return signed.Team, nil, nil
 	}
-	var coded *codedError
-	if errors.As(err, &coded) {
-		switch coded.code {
-		case "app_installation_inactive":
-			return nil, nil
-		case "app_installation_unavailable", appmanifest.CodeCatalogUnavailable, appmanifest.CodeVariantUnavailable, appmanifest.CodeLegacyUnavailable:
-			return nil, &teamAppsUnread{err}
-		}
-	}
-	return nil, err
+	return signed.Team, &installation, nil
 }

@@ -163,9 +163,10 @@ and its grants. It holds only under these rules.
    two of the home's teams is never ambiguous.
 5. **No installation, no commands.** A team with no installation record,
    including a team with no coordination server, offers nothing this way.
-   A per-home install remains the path there, and while the team's service or
-   the pinned manifest cannot be read. It never stands in for a manifest that
-   is no longer the pinned one.
+   A home's own copy of an app is then for a team with no coordination server,
+   for an app of the home's identity, and for while the team's service cannot
+   be read. Once the installation is read, the copy counts only when its digest
+   is the pinned one, and then no other manifest is fetched.
 6. **Identity tools are not team authority.** A version 4 manifest's
    `"identity"` tools may be offered beside the team's tools and are signed
    identity-only ([Manifest version 4](app-manifest.md#manifest-version-4)).
