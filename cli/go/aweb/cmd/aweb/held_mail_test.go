@@ -33,7 +33,7 @@ type heldMailDoor struct {
 	// noScope: the sign-in was not given the scope to read.
 	noScope bool
 	// page, when set, is where the person has yet to let this computer read,
-	// and asked counts the reads refused for it.
+	// and asked counts the reads refused for it. Every second one fails.
 	page  string
 	asked int
 	ended bool
@@ -87,6 +87,7 @@ func (d *heldMailDoor) serve(w http.ResponseWriter, r *http.Request) bool {
 	if !ended && !noScope && team == d.team && page != "" {
 		d.asked++
 	}
+	fails := d.asked%2 == 0
 	d.mu.Unlock()
 	switch {
 	case ended:
@@ -97,6 +98,9 @@ func (d *heldMailDoor) serve(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	case team != d.team:
 		d.refuse(w, http.StatusNotFound, "not_a_member")
+		return true
+	case page != "" && fails:
+		d.refuse(w, http.StatusServiceUnavailable, "mail_unavailable")
 		return true
 	case page != "":
 		w.WriteHeader(http.StatusForbidden)

@@ -111,13 +111,15 @@ func onlyHeldTeam(ctx context.Context, held *founderauth.Profile) (string, error
 
 // ask makes one request in the person's sign-in. Where this computer may not
 // read their mail yet, a person at the terminal is told the page where they
-// allow it, and the request is made again until they have.
+// allow it, and the request is made again until they have; one that failed
+// meanwhile and may come back doesn't end the wait.
 func (h *heldMail) ask(ctx context.Context, request func(*founderauth.Profile) error) error {
 	told, until := false, time.Now().Add(heldReadingWait)
 	for {
 		err := h.once(ctx, request)
 		var refused *founderauth.Error
-		if h.asks == nil || !errors.As(err, &refused) || refused.Code != codeReadingNotAllowed || refused.ApproveURL == "" || !time.Now().Before(until) {
+		notYet := h.asks != nil && errors.As(err, &refused) && refused.Code == codeReadingNotAllowed && refused.ApproveURL != ""
+		if !notYet && !(told && founderauth.MayComeBack(err)) || !time.Now().Before(until) {
 			return err
 		}
 		if !told {

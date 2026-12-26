@@ -706,7 +706,7 @@ func (p *Profile) ownPage(page string) string {
 	if err != nil || parsed.User != nil || !awid.SameRegistryOrigin(parsed.Scheme+"://"+parsed.Host, p.state.Origin) {
 		return ""
 	}
-	return parsed.String()
+	return awid.SanitizeErrorText(parsed.String())
 }
 
 func (p *Profile) accept(answer sessionAnswer) error {
