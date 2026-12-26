@@ -230,7 +230,7 @@ messages until you end it and start it anew once:
 
 ```sh
 aweb --identity-home HOME retire RUN
-aweb spawn SOUL --team TEAM --permanent NAME
+aweb --identity-home HOME spawn SOUL --team TEAM --permanent NAME
 ```
 
 HOME is the agent's identity directory, the one that `aweb id create` made. RUN
