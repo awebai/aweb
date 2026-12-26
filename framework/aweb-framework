@@ -13,10 +13,10 @@
 // be applied; with --standing or --applied it is the lenient one, for a file
 // that the organization has already (beside their code below).
 //
-// `tick-install` and `tick-remove` are aweb's too (docs/design/aweb-cli.md section 2.8.2), for
-// `aweb machine add` and `aweb wake service remove`: the first registers the organisation's directory it runs
+// `tick-install`, `tick-renew` and `tick-remove` are aweb's too (docs/design/aweb-cli.md section 2.8.2), for
+// `aweb machine add`, `aweb wake service install` and `aweb wake service remove`: the first registers the organisation's directory it runs
 // in with the host timer and installs the timer, when the directory's aweb-local.yaml names this machine; the
-// second removes the timer when no directory is registered (lib/org-tick.mjs). Each prints one JSON line, an
+// second has the timer of an earlier version run this one; the third removes the timer when no directory is registered (lib/org-tick.mjs). Each prints one JSON line, an
 // error as {"error":{"code","message"}} with exit 1.
 //
 // `org-souls` is aweb's too: it reads, from this host's cache only, whether each
@@ -53,10 +53,10 @@ if (process.argv[2] === "org-definition" && process.argv.length === 3) {
   // The words of an `aweb spawn` of a permanent agent, before aweb makes it (lib/command-flags.mjs).
   const { acceptsPermanentSpawn } = await import("./lib/command-flags.mjs");
   process.stdout.write(`${JSON.stringify({ accepted: acceptsPermanentSpawn(process.argv.slice(3)) })}\n`);
-} else if ((process.argv[2] === "tick-install" || process.argv[2] === "tick-remove") && process.argv.length === 3) {
-  const { tickOrganisation, removeIdleTick } = await import("./lib/org-tick.mjs");
+} else if (["tick-install", "tick-renew", "tick-remove"].includes(process.argv[2]) && process.argv.length === 3) {
+  const { tickOrganisation, renewTick, removeIdleTick } = await import("./lib/org-tick.mjs");
   try {
-    const answer = process.argv[2] === "tick-install" ? tickOrganisation(process.cwd()) : removeIdleTick();
+    const answer = process.argv[2] === "tick-install" ? tickOrganisation(process.cwd()) : process.argv[2] === "tick-renew" ? renewTick() : removeIdleTick();
     process.stdout.write(`${JSON.stringify(answer)}\n`);
   } catch (e) {
     process.stdout.write(`${JSON.stringify({ error: { code: e.code || "E_SCHEDULE_HOST", message: e.message } })}\n`);

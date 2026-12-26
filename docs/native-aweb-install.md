@@ -222,7 +222,10 @@ Do steps 1 to 3 again, which installs the newest release. When this machine
 runs the wake service, the install updates it to the new release too. If it
 cannot (for example, when it runs in an agent's shell rather than yours), it
 says so and prints the one command to run in your own terminal:
-`aweb wake service install`. Keep the old version's directory while any agent
+`aweb wake service install`. From 0.1.11 on, the same step also moves the timer
+that runs your organization's automations to the new version. When you update to
+0.1.10 or an earlier version, do that yourself: run `aweb machine add` again in
+the organization's directory. Keep the old version's directory while any agent
 you started with it is still there.
 
 A permanent agent that you started with 0.1.10 or earlier does not hear new
@@ -233,10 +236,18 @@ aweb --identity-home HOME retire RUN
 aweb --identity-home HOME spawn SOUL --team TEAM --permanent NAME
 ```
 
-HOME is the agent's identity directory, the one that `aweb id create` made. RUN
-is what `aweb status` calls it. SOUL, TEAM and NAME are as you started it.
+HOME is the agent's identity directory, the one that `aweb id create` made. SOUL,
+TEAM and NAME are as you started it. To find RUN, run this in your organization's
+directory, with the agent's address, and keep both kinds of quotes:
 
-It keeps its name and its mail. Its notes and files don't come along: `retire`
+```sh
+grep -l '"DOMAIN/NAME"' agents/*/instances/*/instance.json
+```
+
+RUN is the directory's name before `/instance.json`. Check it: `retire` ends
+whichever agent you name.
+
+The agent keeps its name and its mail. Its notes and files don't come along: `retire`
 prints the folder where it keeps a copy. Copy what it needs into its new home.
 What it wrote in your organization's directory stays where it was.
 

@@ -32,16 +32,7 @@ func newWakeServiceCommand() *cobra.Command {
 			Short: "Install and start the wake service; aweb machine add does it for you",
 			Args:  cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
-				out, err := startWakeService(cmd.Context(), hostWakeService)
-				if err != nil {
-					return err
-				}
-				return printOutput(cmd, out, func(any) string {
-					if out.Started {
-						return out.lines()
-					}
-					return "aweb already runs in the background on this machine, so mail reaches your agents.\n" + out.lines()
-				})
+				return runWakeServiceInstall(cmd, hostWakeService, renewHostMachineTick)
 			},
 		},
 		&cobra.Command{
@@ -89,6 +80,65 @@ func newWakeServiceCommand() *cobra.Command {
 		},
 	)
 	return service
+}
+
+// wakeServiceInstallOutput is what installing the wake service did, and to the
+// timer of the organisations' automations with it.
+type wakeServiceInstallOutput struct {
+	wakeServiceOutput
+	TickRenewed bool `json:"tick_renewed"`
+}
+
+// runWakeServiceInstall installs and starts service, then, with tickRenew, has
+// the timer of the organisations' automations run this version: an update of
+// aweb runs this command, and the timer names the version that installed it
+// (docs/design/aweb-cli.md section 2.8.2). A timer that cannot be renewed
+// leaves the service installed; a warning says so, and what installs it again.
+func runWakeServiceInstall(cmd *cobra.Command, service func() (wakeservice.Service, error), tickRenew func(context.Context) (machineTickRenewal, error)) error {
+	started, err := startWakeService(cmd.Context(), service)
+	if err != nil {
+		return err
+	}
+	out := wakeServiceInstallOutput{wakeServiceOutput: started}
+	renewal, err := tickRenew(cmd.Context())
+	if err != nil {
+		renewal.Failed = strings.TrimSuffix(err.Error(), ".")
+	}
+	out.TickRenewed = renewal.Renewed
+	out.Warnings = append(out.Warnings, renewal.Warnings...)
+	if renewal.Failed != "" {
+		out.Warnings = append(out.Warnings, tickNotRenewed(renewal))
+	}
+	return printOutput(cmd, out, func(any) string {
+		text := out.lines()
+		if !out.Started {
+			text = "aweb already runs in the background on this machine, so mail reaches your agents.\n" + text
+		}
+		if out.TickRenewed {
+			text += "The organization's automations run with this version of aweb too.\n"
+		}
+		return text
+	})
+}
+
+// tickNotRenewed says that the timer does not run this version, and the one
+// command that mends it, in the directory it is run in.
+func tickNotRenewed(renewal machineTickRenewal) string {
+	where := "your organization's directory"
+	if len(renewal.Organisations) > 0 {
+		where = renewal.Organisations[0]
+	}
+	return fmt.Sprintf("The timer of your organization's automations on this machine was not moved to this version of aweb: %s. Run this in %s:\n\n  aweb machine add\n", renewal.Failed, where)
+}
+
+// renewHostMachineTick has this user's timer of organisation automations run
+// this release, where an earlier one installed it.
+func renewHostMachineTick(ctx context.Context) (machineTickRenewal, error) {
+	framework, err := releaseFramework()
+	if err != nil {
+		return machineTickRenewal{}, err
+	}
+	return renewMachineTick(ctx, framework)
 }
 
 // wakeServiceOutput is what starting the wake service did.

@@ -104,6 +104,7 @@ func TestInstalledPairAgentsHearTheirMessages(t *testing.T) {
 		permanent, ordinary := "standing-"+harness, "ordinary-"+harness
 		made(permanent, "--harness", harness)
 		p.installed(p.w.directory, "spawn", "aweb-agent", "--team", "main", "--harness", harness, "--name", ordinary, "--json")
+		p.retires(t, ordinary)
 		kept += "      desk-" + harness + ": {permanent-agent: " + permanent + ", runs: build-1}\n"
 		for _, name := range []string{permanent, ordinary} {
 			hears(name, harness, "after its first start")
@@ -160,6 +161,19 @@ type hearing struct {
 	hears func(name, harness, when string)
 }
 
+// retires ends the agent name when the test is over: one that still runs still
+// listens, and the stack's server waits for it.
+func (p installedPerson) retires(t *testing.T, name string) {
+	t.Helper()
+	t.Cleanup(func() {
+		cmd := exec.CommandContext(p.ctx, p.bin, "retire", name, "--json")
+		cmd.Env, cmd.Dir = p.env, p.w.directory
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("retire %s: %v %s", name, err, out)
+		}
+	})
+}
+
 func newHearing(t *testing.T, p installedPerson) hearing {
 	t.Helper()
 	team := awid.BuildTeamID(p.w.domain, "main")
@@ -168,13 +182,7 @@ func newHearing(t *testing.T, p installedPerson) hearing {
 	}
 	made := func(name string, words ...string) {
 		t.Helper()
-		t.Cleanup(func() {
-			cmd := exec.CommandContext(p.ctx, p.bin, "retire", name, "--json")
-			cmd.Env, cmd.Dir = p.env, p.w.directory
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Errorf("retire %s: %v %s", name, err, out)
-			}
-		})
+		p.retires(t, name)
 		if said, exit := p.answering(name, "y", words...); exit != 0 {
 			t.Fatalf("make %s: exit %d\n%s", name, exit, said)
 		}
