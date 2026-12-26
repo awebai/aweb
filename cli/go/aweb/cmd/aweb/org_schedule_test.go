@@ -88,6 +88,15 @@ func TestAnOrganisationsScheduleStartsItsAgent(t *testing.T) {
 		!strings.Contains(run.Error, "test tmux refused") {
 		t.Fatalf("the organisation's schedule did not reach its agent's session: %+v", run)
 	}
+	// The file says that carla answers for this one, and the machine is not
+	// hers: an agent started here would answer to somebody else.
+	raw = framework("schedule", "run", "product/weekly", "--json")
+	if err := json.Unmarshal(raw, &ran); err != nil {
+		t.Fatalf("schedule run: %s, %v", raw, err)
+	}
+	if run := ran.Result.Schedule.LastRun; run.Outcome != "launch-failed" || !strings.Contains(run.Error, "this automation answers to carla, and an agent started here answers to founder ("+selection.ID+")") {
+		t.Fatalf("an automation of another person's: %+v", run)
+	}
 }
 
 // scheduledWorld is an organisation, founded in w, that applied a committed
@@ -146,7 +155,9 @@ func scheduleIn(t *testing.T, ctx context.Context, w foundedWorld, source, pairF
 		t.Fatalf("serve the team product: %v", err)
 	}
 	definition := "organization: " + w.domain + "\nrepositories: [" + souls + "]\nteams:\n  admin: {}\n  main: {}\n" +
-		"  product: { souls: [reviewer], machines: { build-1: {} }, automations: { nightly: { soul: reviewer, owner: founder, runs: build-1, schedule: \"* * * * *\" } } }\n"
+		"  product: { souls: [reviewer], machines: { build-1: {} }, automations: {\n" +
+		"    nightly: { soul: reviewer, owner: founder, runs: build-1, schedule: \"* * * * *\" },\n" +
+		"    weekly: { soul: reviewer, owner: carla, runs: build-1, schedule: \"0 6 * * 1\" } } }\n"
 	writeFileMode(t, filepath.Join(w.directory, "aweb-org.yaml"), definition, 0o644)
 	git(w.directory, "init", "-q")
 	git(w.directory, "remote", "add", "origin", "https://github.com/acme/org.git")

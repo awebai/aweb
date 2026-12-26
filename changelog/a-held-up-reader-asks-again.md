@@ -1,0 +1,1 @@
+- When a registry's answer about a sender breaks off or does not read while the computer sleeps or is very busy, `aweb` asks again, and the message waits until then.

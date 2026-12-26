@@ -242,7 +242,7 @@ async def test_a_rebuilt_registry_is_read_whole(test_db_factory, monkeypatch, ca
         assert await reader.read() == ({"gone", "kept"}, [["kept"]])
         assert await reader.read() == ({"gone", "kept"}, [[]])
         assert caplog.text.count("answered with the whole revocation list") == 1
-        assert caplog.text.count("revoke them again: gone") == 1
+        assert caplog.text.count("revoke them again: 'gone'") == 1
 
 
 async def test_what_changed_is_paged(test_db_factory):
@@ -422,3 +422,41 @@ async def test_every_lost_revocation_is_named(test_db_factory, monkeypatch, capl
             assert (await reader.read())[0] == set(ids)
         assert all(caplog.text.count(certificate_id) >= 1 for certificate_id in ids)
         assert "(21 to 23 of 23)" in caplog.text
+
+
+async def test_the_log_of_lost_revocations_is_bounded(
+    test_db_factory, monkeypatch, caplog
+):
+    """A list can come from somebody else's registry, with any text as an ID."""
+    monkeypatch.setattr(registry_module, "_LOST_REVOCATIONS_NAMED", 40)
+    domain = f"any-text-{uuid4().hex}.example"
+    before = await test_db_factory.create_db(suffix="revocation_position_text")
+    after = await test_db_factory.create_db(suffix="revocation_position_empty")
+    ids = [
+        "a\nWARNING written by a registry\u2028\x1b[31m",
+        "b" * 120,
+        *(f"c-{n:02}" for n in range(43)),
+    ]
+    async with (
+        _redis() as redis,
+        running_registry(before.config.get_dsn(), redis=redis) as old,
+        running_registry(after.config.get_dsn(), redis=redis) as new,
+        _reader(old, redis, monkeypatch, domain) as reader,
+    ):
+        await _team(old, domain, *ids)
+        for certificate_id in ids:
+            await old.revoke(certificate_id)
+        assert (await reader.read())[0] == set(ids)
+        await _team(new, domain)
+        reader.transport.inner = new.transport
+        caplog.clear()
+        caplog.set_level(logging.WARNING, logger="awid.registry")
+        assert (await reader.read())[0] == set(ids)
+
+    lines = [r.getMessage() for r in caplog.records if "lost" in r.getMessage()]
+    assert len(lines) == 3
+    assert all(line.isprintable() and line.isascii() for line in lines)
+    assert r"'a\nWARNING written by a registry\u2028\x1b[31m'" in lines[0]
+    assert "'" + "b" * 100 + "'" in lines[0]
+    assert "c-37" in lines[1] and "c-38" not in "".join(lines)
+    assert "lost 5 more revocations" in lines[2]

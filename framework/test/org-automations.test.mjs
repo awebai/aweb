@@ -273,14 +273,14 @@ test("an organisation's automation starts its agent in the team that declared it
   S.runNow(o.dir, "product/nightly", { now: new Date("2026-12-21T05:00:00Z"), io: { oatsBin: oats.bin, noLaunch: true }, ctx });
   const [preview, spawned] = oats.calls();
   assert.deepEqual([preview[0], preview[1], preview.includes("--preview")], ["spawn", "reviewer", true]);
-  assert.ok(preview.includes("--team=product"), `the schedule's preview names its team: ${JSON.stringify(preview)}`);
+  assert.ok(preview.includes("--team=product") && preview.includes("--answers-to=carla"), `the schedule's preview names its team and owner: ${JSON.stringify(preview)}`);
   assert.deepEqual([spawned[0], spawned[1], spawned.includes("--preview")], ["spawn", "reviewer", false]);
-  assert.ok(spawned.includes("--team=product"), `the scheduled spawn names its team: ${JSON.stringify(spawned)}`);
+  assert.ok(spawned.includes("--team=product") && spawned.includes("--answers-to=carla"), `the scheduled spawn names its team and owner: ${JSON.stringify(spawned)}`);
   // The trigger's own path (trigger test, through its run definition) names it too.
   const gh = (args) => (args[0] === "auth" ? { status: 0, stdout: "Logged in to github.com account kb-bot (keyring)\n", stderr: "" } : { status: 0, stdout: "{}", stderr: "" });
   await T.testTrigger(o.dir, REVIEW_ID, { io: { oatsBin: oats.bin, gh }, ctx });
   const triggered = oats.calls().slice(2);
-  assert.ok(triggered.length > 0 && triggered.every((argv) => argv.includes("--team=product")), `the trigger's spawn names its team: ${JSON.stringify(triggered)}`);
+  assert.ok(triggered.length > 0 && triggered.every((argv) => argv.includes("--team=product") && argv.includes("--answers-to=carla")), `the trigger's spawn names its team and owner: ${JSON.stringify(triggered)}`);
 });
 
 test("a permanent agent's automation is never started as a new agent of its soul", async (t) => {
