@@ -16,6 +16,12 @@ an operator-managed admin grant. The named refusal is
 `403` with `detail.code: "admin_required"`; another team's context gets `404`.
 Ordinary members can preview and request an installation, without granting use.
 
+In an organization on the hosted service, installing, updating and uninstalling
+an app is the operation `apps.install`. Like every operation it belongs to the
+admin team, unless the organization's file gives it to another team
+([the organization record](awid-sot.md#public-organisation-record)). A person who holds
+it and is a member of the team may do it; an agent may not.
+
 Install/update and request approval first check the optional
 `app.state.install_admission_policy(tx, subject, *, action, app_id,
 unverified_origin)`. This admits only fetching; the requested origin is an
@@ -96,7 +102,8 @@ unless `--grant-scope` selects a smaller set. `aw plugin update <app>` preserves
 the team's existing selection by default, dropping scopes the new bytes no
 longer request. It never silently grants new scopes; an admin selects those
 explicitly with `--grant-scope` (repeat or comma-separate; an empty value grants
-none).
+none). This holds for an install or update from an agent's home. A person's yes
+grants all that the command showed them, and it names what is new.
 
 Every successful confirmation returns the installation record. It stores the
 fetched bytes and their digest, sets `state: "active"` and
@@ -111,6 +118,24 @@ without an explicit scope selection, install preserves the existing grants
 that the new manifest still requests, just as update does.
 
 There is no legacy any-member or unverified-install path.
+
+**A person installs an app for a team.** `aweb plugin install <origin>` and
+`aweb plugin uninstall <app-id>`, with `--human` and `--human-domain`, or signed
+in on this machine with no home selected, act for the team of `--team`, or for
+the person's active one, through the same routes and rules as from an agent's
+home. The person signs as a member of the team. Before anything is written they
+are shown the app's address, what its commands say they do and the permissions it
+asks for, and are asked once. Where there is no
+terminal, as in a script, `--grant-scope` with every permission that the app
+asks for is their yes; without it the install is refused with
+`confirmation_required`. The flag never replaces the question at a terminal, and
+never leads to more than it names: an app that asks for more is refused with
+`scopes_not_named`. Nothing is stored on the
+machine and no event subscription is made: both are an agent's own. The team's
+agents can use the app at once, a permanent agent from its next start.
+`admin_required` names who can do it. In an agent's session both are refused with
+`person_required` before anything is opened or asked, and the refusal gives the
+command for the person.
 
 ## Installation reads
 
@@ -130,7 +155,7 @@ install authority never activates an owner-controlled hook.
 
 ## Commands from the team's installation
 
-A member's client may show and dispatch an app's commands from its selected
+A member's client shows and dispatches an app's commands from its selected
 team's active installation, with no per-home `plugin install`. This changes
 which commands a home offers, not who may call what: a call is still the
 member's team-auth request, which the app authorizes under that installation
@@ -163,7 +188,10 @@ and its grants. It holds only under these rules.
    two of the home's teams is never ambiguous.
 5. **No installation, no commands.** A team with no installation record,
    including a team with no coordination server, offers nothing this way.
-   A per-home install remains the path there.
+   A home's own copy of an app is then for a team with no coordination server,
+   for an app of the home's identity, and for while the team's service cannot
+   be read. Once the installation is read, the copy counts only when its digest
+   is the pinned one, and then no other manifest is fetched.
 6. **Identity tools are not team authority.** A version 4 manifest's
    `"identity"` tools may be offered beside the team's tools and are signed
    identity-only ([Manifest version 4](app-manifest.md#manifest-version-4)).
@@ -180,8 +208,19 @@ in it: what these commands sign and start names the installation. The owner stil
 sees the act, the app and its origin before signing, and every check those
 commands make is unchanged.
 
-This rule changes no consent. Minting a grant that carries app tools still
-needs the explicit per-resident approval of the current installation, as
+**A permanent agent's run.** The run of a permanent agent that its team declares
+takes the team's active installations in the same way, at each start: the
+team's admin approved them, and the run is the agent itself. Its grant carries
+their team tools from the pinned manifest, never an identity tool. An app that
+cannot be read is left out and named, and does not stop the start. An app that
+is installed or updated later is there from the agent's next start; one that is
+uninstalled is refused at the next call. The run also has a copy of each
+manifest, beside its grant: with it the agent lists its apps
+(`aweb plugin installed`), reads their help and calls the tools that nobody
+signs. The copy is no authority. The list names the apps that the run was
+started without in `left_out`; a grant that does not know its team's apps
+refuses with `apps_unknown` and never answers with an empty list. Any other grant that carries app tools
+still needs the resident's approval of the current installation, as
 [CLI upgrade and replacement approval](#cli-upgrade-and-replacement-approval)
 requires. Offering a command is not approving it for a grant.
 

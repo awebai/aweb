@@ -7,9 +7,9 @@
  *    apply (section 14), so no host-side owner or trust check is added.
  *  - WHERE is the machine's own file, aweb-local.yaml (Appendix D), never in Git: `machine: <team>/<machine>`
  *    says which declared machine this is. A host with no such file runs none of them.
- *  This version runs an automation of a soul, on a schedule (the machine's own time zone) or on a pull request
- *  event of the team's repositories (or, with none, the organisation's own). lib/org-definition.mjs refuses
- *  the others. */
+ *  This version runs an automation on a schedule (the machine's own time zone) or on a pull request event of the
+ *  team's repositories (or, with none, the organisation's own): a new agent of its soul each time, or the
+ *  team's permanent agent, in its one home. lib/org-definition.mjs refuses the others. */
 import { createHash } from "node:crypto";
 import { decodeUtf8, lineAt } from "./canonical-json.mjs";
 import { parseConfigData } from "./config-data.mjs";
@@ -50,6 +50,7 @@ export async function appliedDefinition(dir, { applied, fetchOrigin }) {
 /** The task of one run. The file names a soul, which knows its work; the task says only who started it. A
  *  trigger's names the pull request by its repository, number and link, never its title or body. */
 const scheduleTask = (org, team, a) => `Automation ${a.id} of team ${team} (${org}) started you on its schedule (${a.schedule}). Do the work your soul is for.`;
+const alwaysOnTask = (org, team, a) => `Automation ${a.id} of team ${team} (${org}) keeps you on, and has just started you. Read your notes and go on with the work your soul is for.`;
 const triggerTask = (org, team, a) => `Automation ${a.id} of team ${team} (${org}) started you for pull request {repo}#{number} ({url}), on ${a.on}. Do the work your soul is for.`;
 
 /** The name of the trigger that watches one repository: the automation's, then 8 hex of SHA-256 over the
@@ -75,11 +76,24 @@ export function orgAutomationEntries({ organization, commit, definition }, { ori
   for (const team of definition.teams) {
     for (const a of team.automations) {
       if (a.soul === null) continue; // refused by the definition's reader; nothing else is run
+      if (a.permanentAgent !== null && a.owner === null) {
+        problems.push({ code: "E_AUTOMATION_SCHEMA", kind: a.on === null ? "schedule" : "trigger", repoKey: origin?.key ?? null, path: `${ORG_FILE}#/teams/${team.name}/automations/${a.id}`, message: `automation ${a.id} of team ${team.name} does not run: permanent agent ${a.permanentAgent} has no owner, and only its owner can start it. Add owner: to it in ${ORG_FILE}, with that person's did:aw, and apply the file` });
+        continue;
+      }
+      const permanentAgent = a.permanentAgent === null ? null : { name: a.permanentAgent, soul: a.soul, team: team.name };
       const base = { member: team.name, description: null, owner: a.owner, runsOn: `${team.name}/${a.runs}`, enabled: true,
         origin: { kind: ORGANISATION, repoKey: origin?.key ?? null, path: ORG_FILE, commit, team: team.name, pointer: `/teams/${team.name}/automations/${a.id}` } };
       if (a.schedule !== null) {
         add({ ...base, kind: "schedule", id: `${team.name}/${a.id}`, name: a.id,
-          source: { definition: { kind: "spawn", cron: a.schedule, tz, agent: a.soul, task: scheduleTask(organization, team.name, a) } } });
+          source: { definition: permanentAgent
+            ? { kind: "wake", cron: a.schedule, tz, permanentAgent, message: scheduleTask(organization, team.name, a) }
+            : { kind: "spawn", cron: a.schedule, tz, agent: a.soul, task: scheduleTask(organization, team.name, a) } } });
+        continue;
+      }
+      if (a.on === null) {
+        // Always on: looked at each minute.
+        add({ ...base, kind: "schedule", id: `${team.name}/${a.id}`, name: a.id,
+          source: { definition: { kind: "wake", cron: "* * * * *", tz, permanentAgent, alwaysOn: true, message: alwaysOnTask(organization, team.name, a) } } });
         continue;
       }
       const watched = team.repositories.length ? team.repositories : origin ? [origin.ref] : [];
@@ -94,7 +108,7 @@ export function orgAutomationEntries({ organization, commit, definition }, { ori
         const name = repositoryTriggerName(a.id, repo);
         add({ ...base, kind: "trigger", id: `${team.name}/${name}`, name,
           source: { definition: { on: { source: "github.pull_request", repo, events: [a.on.slice("pull_request.".length)] },
-            spawn: { soul: a.soul, task: triggerTask(organization, team.name, a) } } } });
+            spawn: { soul: a.soul, task: triggerTask(organization, team.name, a), ...(permanentAgent ? { permanentAgent } : {}) } } } });
       }
     }
   }
@@ -118,7 +132,7 @@ const TRIGGERED_NAME_MAX = 40 - 9 - 6;
  * the machine. → parseOrgDefinition's answer.
  */
 export async function checkOrgDefinition(bytes, { kinds }) {
-  const read = parseOrgDefinition(bytes);
+  const read = parseOrgDefinition(bytes, { written: true });
   if (!read.valid) return read;
   const { definition } = read;
   const found = orgAutomationEntries({ organization: definition.organization, commit: "0".repeat(40), definition },
@@ -151,7 +165,7 @@ export const machineZone = () => Intl.DateTimeFormat().resolvedOptions().timeZon
 
 /** `git fetch origin`, with the remote's configured refspec and nothing else: no merge, checkout, reset or
  *  force. It can add objects, never change the commit the record names. → `{}` | `{ error }` */
-async function fetchOrigin(dir) {
+export async function fetchOrigin(dir) {
   try { await runGit(["-C", dir, "fetch", "--quiet", "origin"], { timeout: GIT_FETCH_TIMEOUT_MS }); return {}; }
   catch (e) { return { error: scrubGitLine(String(e?.stderr ?? e?.message ?? "").trim().split("\n").pop() || "git fetch failed") }; }
 }

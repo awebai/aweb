@@ -3,6 +3,7 @@ package awid
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -91,6 +92,28 @@ type UnansweredReadError struct{ Err error }
 func (e *UnansweredReadError) Error() string { return e.Err.Error() }
 
 func (e *UnansweredReadError) Unwrap() error { return e.Err }
+
+// NotSent is err, a read before a send that nobody answered, as a person is
+// told it: what could not be checked, that nothing was sent, and the cause.
+// It classifies as err does.
+func NotSent(what string, err error) error { return &notSentError{what: what, err: err} }
+
+type notSentError struct {
+	what string
+	err  error
+}
+
+func (e *notSentError) Error() string {
+	cause := e.err.Error()
+	if body, status, refused := refusalBody(e.err); refused {
+		if _, text := responseDetail(body); text != "" {
+			cause = fmt.Sprintf("HTTP %d: %s", status, text)
+		}
+	}
+	return e.what + " Nothing was sent; send it again later.\nDetail: " + cause
+}
+
+func (e *notSentError) Unwrap() error { return e.err }
 
 // RecipientRegistryUnavailable reports whether a send failed for that reason:
 // the service's refusal with that code, or a read before the send that nobody

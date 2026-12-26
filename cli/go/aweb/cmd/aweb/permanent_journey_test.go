@@ -71,8 +71,10 @@ func declarePermanentAgent(t *testing.T, ctx context.Context, w foundedWorld, so
 		"--origin", strings.TrimSuffix(w.stack.ServerURL, "/api"), "--founder-home", w.home, "--json"), nil)
 
 	// The declaration, committed. The plan names the agent's creation.
-	definition := fmt.Sprintf("organization: %s\nteams:\n  admin: {}\n  main: {}\n  %s:\n    souls: [%s]\n    permanent-agents:\n      %s: {soul: %s, owner: %s}\n",
-		w.domain, d.team, soul, d.name, soul, owner.ID)
+	definition := fmt.Sprintf("organization: %s\nteams:\n  admin: {}\n  main: {}\n  %s:\n    souls: [%s]\n    machines: {build-1: {}}\n    permanent-agents:\n      %s: {soul: %s, owner: %s}\n"+
+		"    automations:\n      nightly: {permanent-agent: %s, runs: build-1, schedule: \"0 3 * * *\"}\n"+
+		"      desk: {permanent-agent: %s, runs: build-1}\n",
+		w.domain, d.team, soul, d.name, soul, owner.ID, d.name, d.name)
 	writeFileMode(t, filepath.Join(w.directory, "aweb-org.yaml"), definition, 0o644)
 	git := func(args ...string) string {
 		t.Helper()
@@ -88,7 +90,7 @@ func declarePermanentAgent(t *testing.T, ctx context.Context, w foundedWorld, so
 	git("add", "aweb-org.yaml")
 	git("commit", "-q", "-m", "declare the librarian")
 	d.commit = git("rev-parse", "HEAD")
-	if plan, err := o.plan(t); err == nil || !strings.Contains(err.Error(), "id create --name "+d.name+" --domain "+w.domain) {
+	if plan, err := o.plan(t); err == nil || !strings.Contains(err.Error(), "aweb spawn "+soul+" --team "+d.team+" --permanent "+d.name) {
 		t.Fatalf("the plan before the agent exists: %q, %v", plan, err)
 	}
 

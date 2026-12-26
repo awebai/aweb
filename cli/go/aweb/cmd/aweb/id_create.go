@@ -134,7 +134,10 @@ func newIDCreateCmd() *cobra.Command {
 			"Prepare the controller first with `aweb id namespace prepare-controller`.\n" +
 			"This registers the namespace if needed, mints a did:aw, stores the signing\n" +
 			"key, and claims the address atomically at the controller's pinned registry. Retry with the same\n" +
-			"home and parameters after an interruption.",
+			"home and parameters after an interruption.\n" +
+			"With --founder-home, the person at the terminal is asked to sign for the agent.\n" +
+			"The exit code is 0 whether they do or not: with --json, human_id names who\n" +
+			"signed, and unsigned says that nobody did and what to run.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("founder-home") {
@@ -195,6 +198,7 @@ func newIDCreateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			sayHoldsKey(cmd.ErrOrStderr(), home.Root)
 			return printOutput(cmd, out, formatIDCreate)
 		},
 	}
@@ -218,6 +222,11 @@ func executeIDCreate(ctx context.Context, home standinghome.Home, req idCreateRe
 	domain, err := normalizeNamespaceDomain(req.Domain)
 	if err != nil {
 		return idCreateOutput{}, err
+	}
+	if home.State == standinghome.StateFresh {
+		if err := newKeyPlace(home.Root, "signing.key"); err != nil {
+			return idCreateOutput{}, err
+		}
 	}
 	identityPath := filepath.Join(home.Root, "identity.yaml")
 	signingKeyPath := filepath.Join(home.Root, "signing.key")

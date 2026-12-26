@@ -15,6 +15,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/foundercli"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/wakeservice"
@@ -28,6 +29,9 @@ type machineAddOutput struct {
 	Status  string `json:"status"`
 	ID      string `json:"did_aw"`
 	HumanID string `json:"human_id"`
+
+	// ReportAgents is this machine's own choice (docs/agent-state.md).
+	ReportAgents bool `json:"report_agents"`
 
 	machineActServiceOutput
 	WakeService wakeServiceOutput `json:"wake_service"`
@@ -59,8 +63,9 @@ func newMachineCommand() *cobra.Command {
 				if readerIsTerminal(in) {
 					return usage("--enrolment-stdin is for a rented machine's first boot: it reads the machine's enrolment from standard input, which is a terminal here. To add a machine of your own, run aweb machine add.")
 				}
+				reports, _ := cmd.Flags().GetBool("report-agents")
 				return runMachineAddWith(cmd, func(ctx context.Context) (machineAddOutput, error) {
-					return executeEnrolledMachineAdd(ctx, in, resolver, heldMachinePoll, machineEnrolmentLife)
+					return executeEnrolledMachineAdd(ctx, in, resolver, reports, heldMachinePoll, machineEnrolmentLife)
 				}, hostWakeService, hostMachineTick)
 			}
 			selection, err := personlocal.Selected()
@@ -98,9 +103,11 @@ func newMachineCommand() *cobra.Command {
 			return runMachineAdd(cmd, person, selection.Registry, resolver, hostWakeService, hostMachineTick)
 		},
 	}
+	add.Flags().Bool("report-agents", false, "Let your team see whether the agents on this computer work, are idle or stopped, and when they ran, where no organization's file says so")
 	add.Flags().BoolVar(&enrolment, "enrolment-stdin", false, "At a rented machine's first boot: read its enrolment from standard input, and add it with nobody at its terminal")
 	machine.AddCommand(add)
 	machine.AddCommand(newMachineActServiceCommand())
+	machine.AddCommand(newMachineReportAgentsCommand(confirmReports))
 	machine.AddCommand(newMachineRemoveCommand())
 	machine.AddCommand(newMachineReparentCommand())
 	return machine
@@ -129,6 +136,12 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 	if err != nil {
 		return err
 	}
+	if err := choiceOfAdd(cmd, out.Status == "added"); err != nil {
+		return err
+	}
+	if out.ReportAgents, err = machineReportsAgents(); err != nil {
+		return err
+	}
 	added := "This machine is added"
 	if out.Status == "already_added" {
 		added = "This machine is already added"
@@ -138,8 +151,10 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 		return serviceNotRunning(added, out.ID, err)
 	}
 	ticked, err := tick(cmd.Context())
+	unavailable := ""
 	if frameworkUnavailable(err) {
-		ticked, err = machineTickOutput{Warnings: []string{"the organization's automations cannot run here: " + err.(*refusal).message}}, nil
+		unavailable = err.(*refusal).message
+		ticked, err = machineTickOutput{Warnings: []string{"no agent and no automation of the organization can start here yet: " + unavailable}}, nil
 	}
 	if err != nil {
 		// The service runs and the timer is not installed: one refusal
@@ -152,7 +167,12 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 		for _, warning := range started.Warnings {
 			text += "Warning: " + warning + "\n"
 		}
-		return text + out.machineActServiceOutput.lines() + ticked.lines() + "Next, in your organization's directory, start an agent:\n\n" + strings.TrimSuffix(foundercli.FirstAgent(), "\n") + machineIDDetail(out.ID) + "\n"
+		text += reportAgentsText(out.ReportAgents) + out.machineActServiceOutput.lines() + ticked.lines()
+		if unavailable != "" {
+			// A start needs the same framework, so it is not the next step.
+			return text + "When that is fixed, " + finishAdd + machineIDDetail(out.ID) + "\n"
+		}
+		return text + "Next, in your organization's directory, start an agent:\n\n" + strings.TrimSuffix(foundercli.FirstAgent(), "\n") + machineIDDetail(out.ID) + "\n"
 	})
 }
 
@@ -160,6 +180,10 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 // directory the add runs in (installMachineTick).
 func hostMachineTick(ctx context.Context) (machineTickOutput, error) {
 	framework, err := releaseFramework()
+	var refused *frameworkbundle.Refusal
+	if errors.As(err, &refused) && refused.Step == frameworkbundle.StepInterpreter {
+		return machineTickOutput{}, refuse(codeFrameworkRefused, "they need %s, and the terminal this ran in finds none that it can use", frameworkbundle.SupportedNodeWords)
+	}
 	if err != nil {
 		return machineTickOutput{}, refuse(codeFrameworkRefused, "%v", err)
 	}

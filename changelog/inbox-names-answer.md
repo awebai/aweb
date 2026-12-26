@@ -1,0 +1,1 @@
+- `aweb mail inbox` says how to answer a question by the number of a choice: `aweb mail answer ID N`.

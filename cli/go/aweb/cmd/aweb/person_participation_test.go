@@ -48,6 +48,13 @@ func newOutsidePersonTeamWorld(t *testing.T, ctx context.Context) personTeamWorl
 
 func newPersonTeamWorldWith(t *testing.T, ctx context.Context, outside bool, serviceEnv ...string) personTeamWorld {
 	t.Helper()
+	return newPersonTeamWorldBehind(t, ctx, outside, func(string) {}, serviceEnv...)
+}
+
+// newPersonTeamWorldBehind is newPersonTeamWorldWith with a proxy before the
+// service, which is told the service's listener before anybody calls it.
+func newPersonTeamWorldBehind(t *testing.T, ctx context.Context, outside bool, listens func(listener string), serviceEnv ...string) personTeamWorld {
+	t.Helper()
 	t.Setenv("HOME", canonicalDir(t))
 	// The registry signs member standing (AW_COMMAND_STANDING), and the
 	// service requires it on every ordinary team request
@@ -58,6 +65,7 @@ func newPersonTeamWorldWith(t *testing.T, ctx context.Context, outside bool, ser
 		env = append(env, "AW_COMMAND_TEAM_REGISTRY_DOMAIN="+idDomain, "AW_COMMAND_TEAM_REGISTRY_CONTROLLER="+didOf(idKey))
 	}
 	op := newServiceOperatorWith(t, ctx, "/api", env...)
+	listens(op.stack.ServerListenerURL)
 	op.register(t, op.base).answer(t, registerKeys...)
 	op.setServer(t, op.base).answer(t, serverKeys...)
 	var person personWorld

@@ -461,6 +461,7 @@ func newIDGrantMintCommand() *cobra.Command {
 					fmt.Fprintf(cmd.ErrOrStderr(), "App %s excluded: %s. Re-approve for this team's installation: %s\n", skipped.AppID, skipped.Code, shellCommand(skipped.RecoveryCommand...))
 				}
 			}
+			sayHoldsKey(cmd.ErrOrStderr(), out)
 			return printOutput(cmd, answer, formatGrantMint)
 		},
 	}
@@ -500,6 +501,9 @@ func executeGrantMint(ctx context.Context, home standinghome.Home, teamSelector 
 	ttl := req.TTL
 	out, err := freshGrantSeat(req.Out)
 	if err != nil {
+		return grantMintOutput{}, err
+	}
+	if err := newKeyPlace(out, standinghome.GrantSigningKeyFile); err != nil {
 		return grantMintOutput{}, err
 	}
 	socket, err := grantCustodySocket(req.CustodySocket)

@@ -127,7 +127,7 @@ func writeStart(directory string, definition []byte) error {
 	}
 	path := filepath.Join(directory, orgDefinitionFile)
 	if held, err := os.ReadFile(path); err == nil {
-		if !bytes.Equal(held, definition) {
+		if !orgcreate.IsDefinition(held, orgcreate.WithReports(definition)) {
 			return fmt.Errorf("%s is another team's, and is left as it is", path)
 		}
 		return nil
@@ -149,8 +149,8 @@ const (
 // its owner's agents of teamID in, when nobody has sat at it to make one
 // (aweb-aein.27): the one startJoined leaves a person, in the home, named
 // after the organisation, with the same definition. own says the definition
-// there is the machine's: exactly what this function writes, which it tells
-// by the file's bytes alone. To its own it adds a team it does not list yet.
+// there is the machine's: what aweb writes and nobody has touched
+// (untouchedDefinition). To its own it adds a team it does not list yet.
 // Any other definition of that organisation is the person's, and is never
 // written: a team it lists starts there, and one it does not is refused. A
 // directory of another organisation is never used.
@@ -197,18 +197,35 @@ func machineStartDirectory(teamID string) (directory string, own bool, err error
 		return "", false, refuse(codeMachineStartDirectory, "%s is not a definition of %s, so its agents are not started in %s.", path, domain, directory)
 	}
 	_, listed := file.Teams[team]
-	// The machine's own file is the bytes it writes for the teams the file
-	// lists, in the file's order, and nothing else.
-	teams := machineDefinitionTeams(held)
 	// A definition that is a link is never the machine's to write.
-	own = at.Mode().IsRegular() && teams != nil && bytes.Equal(held, orgcreate.TeamsDefinition(name, domain, teams...))
+	with := untouchedDefinition(held, name, domain)
+	own = at.Mode().IsRegular() && with != nil
 	switch {
 	case listed:
 		return directory, own, nil
 	case !own:
 		return "", false, refuse(codeDefinitionTeamUnlisted, "%s does not list the team %s. It is your own definition, so aweb did not change it: add %s to its teams, with the souls it offers, and start the agent again.", path, team, team)
 	}
-	return directory, true, atomicfile.Write(path, orgcreate.TeamsDefinition(name, domain, append(teams, team)...), 0o644)
+	return directory, true, atomicfile.Write(path, with(team), 0o644)
+}
+
+// untouchedDefinition is whether held is what aweb writes for the teams that it
+// lists, in its order: the file of a team join or of this machine, or that of
+// org create, which has report-agents. It gives the same file with one team
+// more, or nil when the file is a person's.
+func untouchedDefinition(held []byte, name, domain string) (with func(team string) []byte) {
+	teams := machineDefinitionTeams(held)
+	if teams == nil {
+		return nil
+	}
+	plain := func(teams ...string) []byte { return orgcreate.TeamsDefinition(name, domain, teams...) }
+	reporting := func(teams ...string) []byte { return orgcreate.WithReports(plain(teams...)) }
+	for _, write := range []func(...string) []byte{plain, reporting} {
+		if bytes.Equal(held, write(teams...)) {
+			return func(team string) []byte { return write(append(teams, team)...) }
+		}
+	}
+	return nil
 }
 
 // machineTeamLine is a team's line in a definition the machine wrote.

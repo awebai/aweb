@@ -6,15 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 func newOrgApplyCommand() *cobra.Command {
@@ -47,6 +50,8 @@ type orgApply struct {
 	// named is whether the command names that person.
 	named bool
 	wait  time.Duration
+	// shown is whether the person has read the whole plan and said yes to it.
+	shown bool
 	// confirm asks whether to apply what removes something; nil asks the
 	// person at the terminal.
 	confirm awid.ConfirmPrompt
@@ -64,25 +69,44 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 	if err != nil {
 		return err
 	}
-	commit := definitionCommit(ctx, definition.source)
+	return applyOrgPlan(ctx, out, resolver, definition, plan, definitionCommit(ctx, definition.source), request, asJSON)
+}
+
+// applyOrgPlan signs plan, which compares definition, at commit, with the
+// organisation. What is signed is what plan says: where the file, its commit
+// or the organisation is another by the time the person has answered, nothing
+// is.
+func applyOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver, definition *orgDefinition, plan *orgPlan, commit any, request orgApply, asJSON bool) error {
+	// What runs, runs from the applied commit: a record that names none would
+	// stop it.
+	if applied, _ := plan.current["definition_commit"].(string); applied != "" && commit == nil && len(plan.changes) > 0 {
+		return refuse("definition_not_committed", "aweb-org.yaml isn't committed yet. Applied like this, every automation would stop and no permanent agent would start. Commit it, then run aweb org apply again. Nothing was applied.")
+	}
 	plan.record["definition_commit"] = commit
 	if len(plan.changes) == 0 && (commit == nil || commit == plan.current["definition_commit"]) {
 		plan.notePermanentMembership()
 		return plan.write(out, asJSON, "unchanged", nothingToApply)
 	}
+	// Product spec section 7: an admin applies the file.
+	if marker := agentRuntimeMarker(); marker != "" {
+		return refuse("definition_not_applied", "aweb-org.yaml was not applied: an agent cannot apply it (%s is set). See what it changes with aweb org plan, and run aweb org apply at your own terminal.", marker)
+	}
 	if plan.hosted {
 		if request.home != "" {
 			return usage("--home is for a domain whose key you hold; the hosted service holds the key of %s", definition.Organization)
 		}
-		if err := confirmRemovals(plan, request.confirm); err != nil {
+		if err := confirmPlan(ctx, out, resolver, definition, plan, commit, request, asJSON); err != nil {
 			return err
 		}
-		return applyHostedOrg(ctx, out, resolver, plan, request, asJSON)
+		if err := applyHostedOrg(ctx, out, resolver, plan, request, asJSON); err != nil || asJSON {
+			return err
+		}
+		return sayToPush(ctx, out, commit)
 	}
 	if request.named {
 		return usage("--human is for a hosted organization; the key of %s signs its file", definition.Organization)
 	}
-	home := request.home
+	home, err := request.home, error(nil)
 	if home == "" {
 		if home, err = orgcreate.FounderHome(".", definition.Organization); err != nil {
 			return err
@@ -91,19 +115,8 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 	if home, err = filepath.Abs(home); err != nil {
 		return err
 	}
-	if err := confirmRemovals(plan, request.confirm); err != nil {
+	if err := confirmPlan(ctx, out, resolver, definition, plan, commit, request, asJSON); err != nil {
 		return err
-	}
-	if len(plan.removes) > 0 {
-		// Publishing replaces whatever record is there, and what was
-		// confirmed is what it would remove from this one.
-		now, err := readOrgRecord(ctx, resolver, definition.Organization)
-		if err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(now.current, plan.current) {
-			return refuse("organization_changed", "The organization changed meanwhile, so nothing was applied. See how aweb-org.yaml differs now with aweb org plan.")
-		}
 	}
 	check := func() error {
 		return plan.checkPermanentAgents(ctx, resolver, definition.Organization)
@@ -116,27 +129,119 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 		return err
 	}
 	plan.notePermanentMembership()
-	return plan.write(out, asJSON, "applied", "Applied.")
+	if err := plan.write(out, asJSON, "applied", "Applied."); err != nil || asJSON {
+		return err
+	}
+	return sayToPush(ctx, out, commit)
 }
 
-// confirmRemovals asks, naming everything that plan removes, whether to apply
-// it. A plan that removes nothing is not asked about.
-func confirmRemovals(plan *orgPlan, confirm awid.ConfirmPrompt) error {
-	if len(plan.removes) == 0 {
+func sayToPush(ctx context.Context, out io.Writer, commit any) error {
+	if note := pushNote(ctx, commit, "this"); note != "" {
+		_, err := fmt.Fprintln(out, note)
+		return err
+	}
+	return nil
+}
+
+// pushNote asks for a push of the applied commit, so that the organisation's
+// other computers know what, when no remote has it, as far as this computer
+// knows: they look for this very commit. Empty without a remote.
+func pushNote(ctx context.Context, commit any, what string) string {
+	applied, _ := commit.(string)
+	if applied == "" || !hasRemote(ctx) {
+		return ""
+	}
+	if there, err := exec.CommandContext(ctx, "git", "branch", "-r", "--contains", applied).Output(); err != nil || len(bytes.TrimSpace(there)) > 0 {
+		return ""
+	}
+	branch := gitBranch(ctx)
+	if branch == "" {
+		branch = "this commit"
+	}
+	return fmt.Sprintf("Push %s, so that your other computers know %s too. Don't squash it: they look for this very commit.", branch, what)
+}
+
+func hasRemote(ctx context.Context) bool {
+	remotes, err := exec.CommandContext(ctx, "git", "remote").Output()
+	return err == nil && len(bytes.TrimSpace(remotes)) > 0
+}
+
+// gitBranch is the branch that is checked out here, or empty.
+func gitBranch(ctx context.Context) string {
+	branch, err := exec.CommandContext(ctx, "git", "symbolic-ref", "--short", "-q", "HEAD").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(branch))
+}
+
+// confirmPlan shows what plan changes before any of it is signed, has the
+// person at the terminal confirm it, unless they have said yes to all of it,
+// and then holds that what they read is still so. With nobody at a terminal a
+// plan that removes nothing goes on, as a person's own script needs.
+func confirmPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver, definition *orgDefinition, plan *orgPlan, commit any, request orgApply, asJSON bool) error {
+	asked := request.shown
+	if !request.shown {
+		if !asJSON {
+			if err := plan.announce(out); err != nil {
+				return err
+			}
+		}
+		var err error
+		if asked, err = confirmChanges(plan, request.confirm, asJSON); err != nil {
+			return err
+		}
+	}
+	held, err := os.ReadFile(orgDefinitionFile)
+	if err != nil || !bytes.Equal(held, definition.source) || definitionCommit(ctx, definition.source) != commit {
+		return refuse("definition_changed", "aweb-org.yaml, or its commit, changed meanwhile, so nothing was applied. Run this again to see what it changes now.")
+	}
+	if !asked {
 		return nil
+	}
+	// Publishing replaces whatever record is there, and what was confirmed is
+	// what it would change of this one.
+	now, err := readOrgRecord(ctx, resolver, definition.Organization)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(now.current, plan.current) {
+		return refuse("organization_changed", "The organization changed meanwhile, so nothing was applied. See how aweb-org.yaml differs now with aweb org plan.")
+	}
+	return nil
+}
+
+// confirmChanges asks whether to apply what plan changes, and reports whether
+// it did. A plan that removes something is always asked about; any other, also
+// one whose applied file cannot be read here, only at a terminal, and not for a program that reads JSON.
+func confirmChanges(plan *orgPlan, confirm awid.ConfirmPrompt, asJSON bool) (bool, error) {
+	present := confirm != nil || humanAtTerminal() == nil
+	if len(plan.changes) == 0 && !plan.unread || len(plan.removes) == 0 && (asJSON || !present) {
+		return false, nil
 	}
 	if confirm == nil {
 		confirm = confirmAtTerminal
 	}
-	removes := strings.Join(plan.removes, "\n") + "\n"
-	confirmed, err := confirm(fmt.Sprintf("Applying aweb-org.yaml to %s will:\n%sApply it? [y/N] ", plan.record["domain"], removes))
+	question := fmt.Sprintf("Apply these changes to %s? [y/N] ", plan.record["domain"])
+	if asJSON || !term.IsTerminal(int(os.Stdout.Fd())) {
+		// The plan went elsewhere, or was not printed: it is not on the screen.
+		lines := slices.Clone(plan.changes)
+		if plan.unread {
+			lines = append(lines, plan.notCompared())
+		}
+		question = strings.Join(append(lines, question), "\n")
+	}
+	confirmed, err := confirm(question)
+	if err != nil && len(plan.removes) > 0 {
+		return false, refuse("confirmation_required", "Applying aweb-org.yaml to %s will:\n%s\nIt needs a person at a terminal to confirm that. Nothing was applied.", plan.record["domain"], strings.Join(plan.removes, "\n"))
+	}
 	if err != nil {
-		return refuse("confirmation_required", "Applying aweb-org.yaml to %s will:\n%sIt needs a person at a terminal to confirm that. Nothing was applied.", plan.record["domain"], removes)
+		return false, err
 	}
 	if !confirmed {
-		return refuse("apply_not_confirmed", "Nothing was applied.")
+		return false, refuse("apply_not_confirmed", "Nothing was applied.")
 	}
-	return nil
+	return true, nil
 }
 
 // confirmAtTerminal asks the person at the terminal, and fails when there is

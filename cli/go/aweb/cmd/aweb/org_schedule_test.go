@@ -89,12 +89,21 @@ func TestAnOrganisationsScheduleStartsItsAgent(t *testing.T) {
 		t.Fatalf("the organisation's schedule did not reach its agent's session: %+v", run)
 	}
 	// The file says that carla answers for this one, and the machine is not
-	// hers: an agent started here would answer to somebody else.
+	// hers: an agent started here would answer to somebody else. The test of
+	// the schedule says so before its day comes.
+	const crossed = "this automation answers to carla, and an agent started here answers to founder ("
+	var tested struct {
+		Result struct{ Test struct{ Problems []string } }
+	}
+	if raw := framework("schedule", "test", "product/weekly", "--json"); json.Unmarshal(raw, &tested) != nil ||
+		len(tested.Result.Test.Problems) != 1 || !strings.HasPrefix(tested.Result.Test.Problems[0], crossed+selection.ID+")") {
+		t.Fatalf("the test of another person's automation: %s", raw)
+	}
 	raw = framework("schedule", "run", "product/weekly", "--json")
 	if err := json.Unmarshal(raw, &ran); err != nil {
 		t.Fatalf("schedule run: %s, %v", raw, err)
 	}
-	if run := ran.Result.Schedule.LastRun; run.Outcome != "launch-failed" || !strings.Contains(run.Error, "this automation answers to carla, and an agent started here answers to founder ("+selection.ID+")") {
+	if run := ran.Result.Schedule.LastRun; run.Outcome != "launch-failed" || !strings.Contains(run.Error, crossed+selection.ID+")") {
 		t.Fatalf("an automation of another person's: %+v", run)
 	}
 }

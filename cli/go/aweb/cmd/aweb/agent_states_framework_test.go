@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -41,6 +42,7 @@ func TestTheTeamSeesWhatAnAgentOnThisComputerDoes(t *testing.T) {
 		homes:  func() []string { return []string{home} },
 		report: func(states []wake.AgentStatesStatus) { reported = states },
 		watch:  agentWatch{framework: f.framework, now: time.Now, logf: t.Logf},
+		allows: func(context.Context, string, []string) bool { return true },
 	}
 	framework := func(args ...string) {
 		t.Helper()
@@ -101,6 +103,18 @@ func TestTheTeamSeesWhatAnAgentOnThisComputerDoes(t *testing.T) {
 			}
 		}
 		t.Errorf("%s writes no file that is looked at", what)
+	}
+
+	// The organisation's directory is in Git, which takes none of the seat's
+	// keys, though everything is added.
+	for _, args := range [][]string{{"add", "-A"}, {"diff", "--cached", "--name-only"}} {
+		out, err := exec.Command("git", append([]string{"-C", w.directory}, args...)...).CombinedOutput()
+		if err != nil || strings.Contains(string(out), "instances/") || strings.Contains(string(out), ".key") {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(seat, "signing.key")); err != nil {
+		t.Fatalf("the seat's key: %v", err)
 	}
 
 	// The stand-in says nothing of itself: it runs, and is not called idle.

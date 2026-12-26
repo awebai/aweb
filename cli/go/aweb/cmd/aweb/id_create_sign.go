@@ -7,9 +7,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -64,10 +66,6 @@ func createAndSign(ctx context.Context, home standinghome.Home, name, domain str
 	if person == nil {
 		return unsigned("was created with nobody at a terminal to sign for it")
 	}
-	who := person.Address
-	if who == "" {
-		who = person.ID
-	}
 	declined := false
 	asking := *person
 	asking.Confirm = func(question string) (bool, error) {
@@ -75,15 +73,34 @@ func createAndSign(ctx context.Context, home standinghome.Home, name, domain str
 		declined = err == nil && !yes
 		return yes, err
 	}
-	err = personSignsFor(ctx, home, out.DIDAW, out.DIDKey, &asking, fmt.Sprintf("Sign for %s, so it answers to %s? [y/N] ", out.Address, who), resolver)
+	err = personSignsFor(ctx, home, out.DIDAW, out.DIDKey, &asking, takeResponsibility(out.Address, person.ID), resolver)
 	if declined {
-		return unsigned("was created, and you did not sign for it")
+		return unsigned("was created, and you did not take responsibility for it")
 	}
 	if err != nil {
 		return idCreateOutput{}, fmt.Errorf("%s is created, and signing for it did not finish: %w. Run the same command again to go on", out.Address, err)
 	}
 	out.HumanID = person.ID
 	return out, nil
+}
+
+// takeResponsibility asks a person to sign for an agent that has its address
+// already: a no leaves that as it is.
+func takeResponsibility(address, person string) string {
+	return asWhom(person) + fmt.Sprintf("%s already has an address. Will you take responsibility for it? [y/N] ", address)
+}
+
+// asWhom says as whom the person in use signs, where this computer has more
+// than one sign-in: the one that they may have forgotten to switch from.
+func asWhom(id string) string {
+	signIns, err := founderauth.SignIns()
+	if err != nil || !slices.ContainsFunc(signIns, func(s personlocal.Selection) bool { return s.ID != id }) {
+		return ""
+	}
+	if name := signInName(id); name != "" {
+		return "You are acting as " + name + ".\n"
+	}
+	return ""
 }
 
 // createdIsRegistered holds when the address found in a home resolves, at the

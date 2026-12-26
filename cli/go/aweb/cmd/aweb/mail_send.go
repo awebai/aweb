@@ -195,7 +195,7 @@ func newMailSendCmd() *cobra.Command {
 				}
 			}
 			req.EncryptE2EE, req.E2EEInherited = encrypt, inherited
-			resp, linesSent, err := sendMailWithLines(func(req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
+			resp, linesSent, err := sendMailWithLines(c, func(req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
 				if targetKind == "alias" {
 					return c.SendMessage(ctx, req)
 				}
@@ -475,6 +475,11 @@ func clientAgentForAlias(ctx context.Context, c *aweb.Client, targetAlias string
 func recipientLookupError(c messaging, alias, source string, err error) error {
 	if ownCertificateRevoked(err) {
 		return removedSenderError{team: c.Service.Team, person: c.person != nil, err: err}
+	}
+	// Nobody can say it now, so no other spelling helps either.
+	var unread *awid.UnansweredReadError
+	if errors.As(err, &unread) {
+		return awid.NotSent(fmt.Sprintf("Whether %s is in your team could not be checked now.", termtext.Line(alias)), err)
 	}
 	return fmt.Errorf("cannot confirm recipient %q: %s lookup failed: %w; retry or use the recipient's full address or DID", alias, source, err)
 }

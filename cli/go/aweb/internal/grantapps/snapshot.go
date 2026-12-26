@@ -7,6 +7,7 @@ package grantapps
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -88,6 +89,20 @@ func Save(residentHome string, snap *Snapshot) error {
 		return err
 	}
 	return f.Close()
+}
+
+// Remove takes away the snapshot of a grant that has ended, and its directory
+// when nothing else is in it.
+func Remove(residentHome, grantID string) error {
+	path, err := Path(residentHome, grantID)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	_ = os.Remove(filepath.Dir(path))
+	return nil
 }
 
 // Load reads the grant's snapshot; anything not exactly the format, or for

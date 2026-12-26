@@ -1,0 +1,1 @@
+- `aweb plugin installed` lists the apps that your team has installed and its agents can use. A person asks as themselves, an agent from its own home. `--json` answers with `team_id` and `apps`.

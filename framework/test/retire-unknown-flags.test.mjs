@@ -151,6 +151,9 @@ test("--plan, --plan-revision and --idempotency-key are read, with --home and --
   const self = d.fx.cli(["retire", "dev-guarded", "--self"]);
   assert.equal(self.status, 1, self.stdout + self.stderr);
   assert.equal(self.stderr, 'oats: --self given but "dev-guarded" is not the calling instance\n');
+  const nobody = d.fx.cli(["retire", "--self"]);
+  assert.equal(nobody.status, 1, nobody.stdout + nobody.stderr);
+  assert.match(nobody.stderr, /usage: oats retire <instance>/, "--self alone names nobody outside an agent's session");
   d.untouched("dev-guarded", before, "--plan and --self");
   const applied = d.fx.cli(["retire", "dev-guarded", "--plan-revision", spaced.planRevision, "--idempotency-key", "key-1", `--home=${home}`, "--dir", d.fx.dep, "--json"]);
   assert.equal(applied.status, 0, applied.stdout + applied.stderr);

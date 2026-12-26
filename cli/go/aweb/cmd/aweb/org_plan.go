@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os/exec"
 	"slices"
 	"strings"
 
@@ -23,6 +24,7 @@ func newOrgPlanCommand() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			asJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
+			sayOrganizationKeysTracked(cmd.ErrOrStderr())
 			return runOrgPlan(cmd.Context(), cmd.OutOrStdout(), &awid.NetTXTResolver{}, asJSON)
 		},
 	}
@@ -57,7 +59,7 @@ const nothingToApply = "aweb-org.yaml changes nothing in the registry. There is 
 const permanentMembershipNotCompared = "team membership of permanent agents and their owners (checked when the agent starts)"
 
 func (p *orgPlan) notePermanentMembership() {
-	if len(p.permanent) > 0 {
+	if len(p.permanent) > 0 && !slices.Contains(p.uncompared, permanentMembershipNotCompared) {
 		p.uncompared = append(p.uncompared, permanentMembershipNotCompared)
 	}
 }
@@ -84,12 +86,35 @@ func (p *orgPlan) write(out io.Writer, asJSON bool, status, conclusion string) e
 		}
 		return json.NewEncoder(out).Encode(answer)
 	}
-	lines := append(slices.Clone(p.changes), conclusion)
+	lines := []string{conclusion}
+	if !p.announced {
+		lines = append(slices.Clone(p.changes), conclusion)
+	}
 	for _, owner := range owners {
 		lines = append(lines, fmt.Sprintf("Verified owner of %s in %s is %s (name unavailable).", owner.Address, owner.TeamID, owner.DID))
 	}
+	if len(p.uncompared) > 0 && !p.announced {
+		lines = append(lines, p.notCompared())
+	}
+	_, err := fmt.Fprintln(out, strings.Join(lines, "\n"))
+	return err
+}
+
+func (p *orgPlan) notCompared() string {
+	return "Not compared: " + strings.Join(p.uncompared, ", ") + ". The registry's record does not hold them."
+}
+
+// announce prints what the plan changes, and what was not compared, before it
+// is applied; write then says only how that ended.
+func (p *orgPlan) announce(out io.Writer) error {
+	p.notePermanentMembership()
+	lines := slices.Clone(p.changes)
 	if len(p.uncompared) > 0 {
-		lines = append(lines, "Not compared: "+strings.Join(p.uncompared, ", ")+". The registry's record does not hold them.")
+		lines = append(lines, p.notCompared())
+	}
+	p.announced = true
+	if len(lines) == 0 {
+		return nil
 	}
 	_, err := fmt.Fprintln(out, strings.Join(lines, "\n"))
 	return err
@@ -148,6 +173,11 @@ type orgPlan struct {
 	// changes are what applying the record would change, one line each, and
 	// removes those of them that remove a team or what a team holds.
 	changes, removes []string
+	// unread is whether the applied file cannot be read here, so that what this
+	// one changes of it cannot be told.
+	unread bool
+	// announced is whether the changes are printed already.
+	announced bool
 }
 
 // readOrgRecord is the record domain's registry holds, verified under the
@@ -233,7 +263,7 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 		}
 		permanent := make([]any, 0, len(team.PermanentAgents))
 		for _, agent := range team.PermanentAgents {
-			resolved, err := plan.resolvePermanentAgent(ctx, resolver, domain, agent)
+			resolved, err := plan.resolvePermanentAgent(ctx, resolver, domain, team.TeamID, agent)
 			if err != nil {
 				return nil, err
 			}
@@ -256,9 +286,28 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 	if err := awid.CheckOrganisationRecord(record, domain, registryURL); err != nil {
 		return nil, fmt.Errorf("aweb-org.yaml cannot be applied: %w", err)
 	}
-	plan.record, plan.uncompared = record, definition.uncompared()
+	plan.record = record
 	plan.changes, plan.removes = orgChanges(current, record)
+	plan.compareFiles(ctx, definition)
+	for _, lines := range [][]string{plan.changes, plan.removes} {
+		for i, line := range lines {
+			lines[i] = oneLine(line)
+		}
+	}
 	return plan, nil
+}
+
+// definitionAt is the aweb-org.yaml of the working directory as commit has it.
+func definitionAt(ctx context.Context, commit string) (*orgDefinition, error) {
+	source, err := exec.CommandContext(ctx, "git", "--no-replace-objects", "cat-file", "blob", commit+":./"+orgDefinitionFile).Output()
+	if err != nil {
+		return nil, err
+	}
+	framework, err := foregroundFramework()
+	if err != nil {
+		return nil, err
+	}
+	return standingOrgDefinition(ctx, framework, source)
 }
 
 func registryHasNo(err error) bool {

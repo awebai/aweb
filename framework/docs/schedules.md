@@ -818,6 +818,9 @@ organization: github.com/acme/org   # the repository that holds aweb-org.yaml
 machine: product/build-1            # <team>/<machine>, as aweb-org.yaml declares it
 ```
 
+In a directory whose repository has no origin, kept on this machine alone,
+`organization:` is left out.
+
 The file has only these two keys; any other key, a `machine:` that is not
 `<team>/<machine>`, or an `organization:` that is not this directory's origin
 means the machine runs none of the organisation's automations
@@ -855,12 +858,85 @@ its runs' agents, `<soul>-<name>-<YYYYMMDDHHMM>`, within 64.
 Its agent starts in the team that declared it (`--team <team>`), and its task
 names the automation and what started it; a pull request's title and body
 never reach it. It answers to the person whose machine this is, and the
-file's `owner:` has to name that person: by their `did:aw`, or by the name they
-have in the team. Where it names somebody else the start is refused
-(`E_AUTOMATION_OWNER`), and nothing runs. `aweb org check` refuses an automation of a permanent agent,
-one with neither `schedule:` nor `on:` (always on), and one with both: those
-do not run yet. Past runs are the machine's own, as for every schedule and
+file's `owner:` has to name that person. Write their `did:aw`, which stays theirs;
+the name they have in the team works too, until somebody else has it. Where it
+names somebody else the start is refused (`E_AUTOMATION_OWNER`), nothing runs,
+and `oats schedule test` and `oats trigger test` say so before. A soul with
+`messaging: none` joins no team, so its owner is not compared. `aweb org check` refuses an automation
+with both `schedule:` and `on:`, and one of a soul with neither: that would always
+be on, which only a permanent agent can be (below). Past runs are the machine's own, as for every schedule and
 trigger: `oats schedule show`, `oats trigger status`.
+
+**A run that is over holds nothing.** Nobody watches these runs on the machine,
+so an automation goes on by itself where a schedule or trigger of your own waits
+for you:
+
+- An agent whose session is gone (the machine restarted, its program ended, it
+  was stopped) without `retire --self` holds neither the next run nor the next
+  pull request. It stays as it is, and you retire it when you no longer want it
+  (`aweb retire <agent>`). One that still runs holds the next, also when a
+  person has started it again.
+- A scheduled start whose outcome is not known is settled each minute: the run
+  is the agent's that records this automation, whatever that agent is called.
+  With no such agent after 10 minutes the start failed
+  (`E_SPAWN_UNCONFIRMED`), and the next run comes at its time. No `reconcile` is
+  needed.
+
+**An automation of a permanent agent is a message to it.** `permanent-agent:
+NAME` in place of `soul:` runs the team's own agent, in its one home, with the
+notes and files that it left there. It answers to that agent's owner, so the
+automation names none. At its time, or for each pull request:
+
+- an agent that runs is told its work, in the session that it has;
+- a stopped one is started first, and one with no home here yet gets it, as
+  `aweb spawn ... --permanent NAME` gives it, with that start's own checks: its
+  owner is signed in here and added this machine. It is told once its session
+  runs, at the next tick, or at the trigger's next poll;
+- a start that is refused says why in the run's record, and is tried again at the
+  next due time, or poll.
+
+All automations of one permanent agent name the same machine. `aweb stop NAME`
+stops it until its next time. It is never retired by a run. It takes none of the
+host's places for scheduled runs (`maxConcurrent`): those limit the agents that
+automations make anew. The record of each run says when the session was over that
+it was told its work in (`stoppedAt`), and how (`sessionEnd`: `stopped`, `exited`
+or `lost`).
+
+To move it to another machine, stop it on the old one first (`aweb stop NAME`),
+then name the new one in `runs:`. Nothing on the old machine stops it by itself,
+and the agent would run twice.
+
+**Always on: a permanent agent's automation with neither `schedule:` nor `on:`.**
+
+```yaml
+automations:
+  desk: { permanent-agent: front-desk, runs: office }
+```
+
+The timer looks each minute whether the agent runs, and starts it when it does
+not, in its one home, which is made first when there is none. So it comes up with
+the machine, and again when it falls over.
+
+- **It goes on in its last conversation,** which says that it was started again:
+  Claude Code, Codex and Pi. Antigravity cannot go back into one yet and gets a
+  new conversation. So does one that does not stay up for ten minutes, since its
+  conversation may be why, and Claude Code where it would first ask at the
+  terminal how to go on with a long one: nobody is there. A new conversation gets
+  a message that says what started it; the notes and files are the same.
+- **Stopped stays stopped.** After `aweb stop NAME` this automation does not start
+  it, also not after a restart of the machine, until somebody runs `aweb start
+  NAME`. A schedule or a trigger of the same agent does start it at its time, and
+  from then on it is kept on again. One that was retired here is not made
+  again until somebody does it with `aweb spawn ... --permanent NAME`.
+- **One that does not stay up is started less and less often.** The first start
+  is at once; then the pause grows from one minute to an hour. Ten minutes up,
+  and it counts as new. A start that is refused counts too, and the run's record
+  says why.
+- To end it, take the automation out of the file, apply it, and stop the agent.
+
+**For pull requests from people outside, name a `soul:`, not a permanent agent.**
+A permanent agent's notes stay from one run to the next, so what a stranger wrote
+in a pull request can stay with it. A `soul:` starts a new agent for each one.
 
 **The timer runs the directories this machine was added in.** The host timer
 ticks only the directories in its registry. `aweb machine add`, run in an

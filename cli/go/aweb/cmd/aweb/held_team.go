@@ -118,6 +118,21 @@ func heldTeamMembers(ctx context.Context, held *founderauth.Profile, selection p
 	return out, nil
 }
 
+// heldInstalledApps is `plugin installed` for p when their service holds
+// their key: the apps of a team they are in, read by the service as them.
+func heldInstalledApps(ctx context.Context, p *personSelection, teamID string) (out pluginInstalledOutput, held bool, err error) {
+	profile, _, err := heldSignIn(ctx, p.ID, p.Domain, teamServiceResolver)
+	if err != nil || profile == nil {
+		return out, false, err
+	}
+	defer profile.Close()
+	apps, err := profile.HeldTeamApps(ctx, strings.TrimSpace(teamID))
+	if err != nil {
+		return out, true, heldRefusal(err)
+	}
+	return pluginInstalledOutput{TeamID: strings.TrimSpace(teamID), Apps: apps}, true, nil
+}
+
 // anonymousTeamRead reads the team with no member's signature: a public
 // team answers, and a private one refuses, which readTeamServerWith takes
 // as the sign to establish the team's key from its controller-signed key

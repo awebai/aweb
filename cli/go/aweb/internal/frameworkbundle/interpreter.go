@@ -10,6 +10,9 @@ import (
 // satisfy (docs/design/aweb-cli.md section 2.8.1, The host interpreter).
 const SupportedNode = "^22.13.0 || >=23.4.0"
 
+// SupportedNodeWords is SupportedNode for a person.
+const SupportedNodeWords = "Node.js 22 from 22.13 on, or 23.4 or newer"
+
 // ReasonNodeUnsupported is the framework's code for an interpreter outside
 // SupportedNode.
 const ReasonNodeUnsupported = "E_NODE_UNSUPPORTED"

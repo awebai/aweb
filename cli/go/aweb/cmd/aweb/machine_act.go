@@ -1,14 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"gopkg.in/yaml.v3"
 	"io/fs"
 	"os"
@@ -558,8 +556,8 @@ func (m *machineActs) teamLabel(ctx context.Context, teamID string) (string, boo
 		m.logf("machine act: %v", err)
 		return "", false
 	}
-	definition, _, err := orgDefinitionOf(ctx, m.framework, source)
-	if err != nil || definition == nil {
+	definition, err := standingOrgDefinition(ctx, m.framework, source)
+	if err != nil {
 		m.logf("machine act: the organisation's definition in %s could not be read: %v", m.directory, err)
 		return "", false
 	}
@@ -655,8 +653,7 @@ func (m *machineActs) startDirectory(act *awid.MachineAct) string {
 }
 
 // machineMadeDefinition reports whether the definition in directory is one
-// this machine wrote for itself: exactly the bytes machineStartDirectory
-// writes for the teams it lists.
+// that this machine may add a team to (untouchedDefinition).
 func machineMadeDefinition(directory string) bool {
 	held, err := os.ReadFile(filepath.Join(directory, orgDefinitionFile))
 	if err != nil {
@@ -665,12 +662,11 @@ func machineMadeDefinition(directory string) bool {
 	var file struct {
 		Organization string `yaml:"organization"`
 	}
-	teams := machineDefinitionTeams(held)
-	if yaml.Unmarshal(held, &file) != nil || teams == nil {
+	if yaml.Unmarshal(held, &file) != nil {
 		return false
 	}
 	label, _, _ := strings.Cut(file.Organization, ".")
-	return bytes.Equal(held, orgcreate.TeamsDefinition(label, file.Organization, teams...))
+	return untouchedDefinition(held, label, file.Organization) != nil
 }
 
 // startMembersAgent starts the agent of an act whose owner is proved a
