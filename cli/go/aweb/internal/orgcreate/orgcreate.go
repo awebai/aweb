@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -544,9 +545,9 @@ func Definition(name, domain string, main bool) []byte {
 }
 
 // WithReports is file, a definition that this package wrote without it, with
-// report-agents.
+// report-agents and report-automations.
 func WithReports(file []byte) []byte {
-	return bytes.Replace(file, []byte("\nteams:\n"), []byte("\n"+reportAgentsLine+"teams:\n"), 1)
+	return bytes.Replace(file, []byte("\nteams:\n"), []byte("\n"+reportAgentsLine+reportAutomationsLine+"teams:\n"), 1)
 }
 
 // reportAgentsLine is the switch that docs/agent-state.md describes.
@@ -557,10 +558,31 @@ const reportAgentsLine = `  # Each computer of the organization tells the servic
   report-agents: true
 `
 
-// IsDefinition is whether held is definition, or what an aweb before 0.1.11
-// wrote in its place: the same without report-agents.
+// reportAutomationsLine is the switch that docs/automation-runs.md describes,
+// off until an administrator turns it on. It names all that is sent: what goes
+// beyond it needs a line of its own again.
+const reportAutomationsLine = `  # Set this to true to share each team's automation details with its members.
+  # Computers report to the team's service. Members can see automation names,
+  # schedules, run times, triggers and results. They can also see the owner,
+  # the soul's name and description, the tool used and the commit.
+  # This includes the full names of watched repositories and links to pull requests.
+  # If false or omitted, no new automation details are sent; runs that were
+  # reported stay visible for up to 90 days. It needs report-agents: true.
+  # An aweb before 0.1.12 cannot read a file with this line.
+  report-automations: false
+`
+
+// Generations is definition, a file as Definition or WithReports writes it, and
+// what older awebs wrote in its place: 0.1.11 without report-automations, and
+// those before it without report-agents too.
+func Generations(definition []byte) [][]byte {
+	of0111 := bytes.Replace(definition, []byte(reportAutomationsLine), nil, 1)
+	return [][]byte{definition, of0111, bytes.Replace(of0111, []byte(reportAgentsLine), nil, 1)}
+}
+
+// IsDefinition is whether held is definition as any aweb wrote it.
 func IsDefinition(held, definition []byte) bool {
-	return bytes.Equal(held, definition) || bytes.Equal(held, bytes.Replace(definition, []byte(reportAgentsLine), nil, 1))
+	return slices.ContainsFunc(Generations(definition), func(one []byte) bool { return bytes.Equal(held, one) })
 }
 
 // TeamDefinition is the aweb-org.yaml of somebody in an organisation's team:

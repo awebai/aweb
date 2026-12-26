@@ -240,10 +240,59 @@ async def keep_automations(
     return {row["team_id"] for row in rows}
 
 
+async def keep_reported(
+    tx,
+    *,
+    machine_id: str,
+    reported: Mapping[str, bool],
+    whole: Collection[str] | None,
+) -> set[str]:
+    """Whether the computer tells each team of its automations; whole is all the
+    teams that it named, when it said all. The teams for which that changed."""
+    rows = await tx.fetch_all(
+        """
+        INSERT INTO {{tables.automation_reports}} AS a (machine_id, team_id, reported)
+        SELECT $1, team_id, reported
+        FROM unnest($2::text[], $3::boolean[]) AS said(team_id, reported)
+        ON CONFLICT (machine_id, team_id) DO UPDATE SET reported = EXCLUDED.reported
+        WHERE a.reported <> EXCLUDED.reported
+        RETURNING team_id
+        """,
+        machine_id,
+        list(reported),
+        list(reported.values()),
+    )
+    if whole is not None:
+        rows += await tx.fetch_all(
+            """
+            DELETE FROM {{tables.automation_reports}}
+            WHERE machine_id = $1 AND team_id <> ALL($2::text[])
+            RETURNING team_id
+            """,
+            machine_id,
+            list(whole),
+        )
+    return {row["team_id"] for row in rows}
+
+
+async def automations_reported(db, team_id: str) -> bool | None:
+    """Whether any computer tells the team of its automations: False when those
+    that say anything of it say no, None when none does."""
+    return await db.fetch_value(
+        "SELECT bool_or(reported) FROM {{tables.automation_reports}} WHERE team_id = $1",
+        team_id,
+    )
+
+
 async def reporting_teams(db, machine_id: str) -> set[str]:
-    """The teams for which the computer has reported automations."""
+    """The teams that the computer has told of its automations, or that it does
+    not tell of them."""
     rows = await db.fetch_all(
-        "SELECT DISTINCT team_id FROM {{tables.automations}} WHERE machine_id = $1",
+        """
+        SELECT team_id FROM {{tables.automations}} WHERE machine_id = $1
+        UNION
+        SELECT team_id FROM {{tables.automation_reports}} WHERE machine_id = $1
+        """,
         machine_id,
     )
     return {row["team_id"] for row in rows}
@@ -267,6 +316,15 @@ async def keep_membership(
         list(member_of),
         list(member_of.values()),
         now,
+    )
+    rows += await tx.fetch_all(
+        """
+        DELETE FROM {{tables.automation_reports}}
+        WHERE machine_id = $1 AND team_id = ANY($2::text[])
+        RETURNING team_id
+        """,
+        machine_id,
+        [team for team, member in member_of.items() if not member],
     )
     return {row["team_id"] for row in rows}
 

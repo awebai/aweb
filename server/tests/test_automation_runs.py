@@ -46,12 +46,16 @@ def _run_of(number, automation="nightly", ago=0, **subject):
     }
 
 
-async def _say(world, *entries, automations=None, runs=None, whole=False):  # noqa: F811
+async def _say(  # noqa: F811
+    world, *entries, automations=None, runs=None, reported=None, whole=False
+):
     def change(report):
         if automations is not None:
             report["automations"] = automations
         if runs is not None:
             report["runs"] = runs
+        if reported is not None:
+            report["automations_reported"] = reported
 
     answered = await _report(world, *entries, whole=whole, change=change)
     assert answered.status_code == 200, answered.text
@@ -134,6 +138,38 @@ async def test_a_team_reads_its_automations_and_how_each_run_ended(world):  # no
     ]
     # A whole report that says nothing of automations drops none.
     assert (await _automations(reader))["nightly"]["on"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_team_knows_whether_it_is_told_of_automations(world):  # noqa: F811
+    reader = await _connect(world)
+
+    async def reported():
+        read = await reader.request("GET", "/v1/automations")
+        assert read.status_code == 200, read.text
+        return read.json()["reported"], [a["on"] for a in read.json()["automations"]]
+
+    idle, other = _said(reader, "idle"), "crew:nobody.example"
+    await _say(world, idle)
+    assert await reported() == (None, [])
+    await _say(world, automations=[], reported={TEAM: False, other: False})
+    assert await reported() == (False, [])
+    await _say(world, automations=[NIGHTLY], reported={TEAM: True})
+    assert await reported() == (True, [True])
+    # Nothing said of it changes nothing.
+    await _say(world, idle, whole=True)
+    assert await reported() == (True, [True])
+    # The line is gone from the file: said to be off, and what the team had stays.
+    await _say(world, idle, automations=[], reported={TEAM: False}, whole=True)
+    assert await reported() == (False, [False])
+    # The computer has no agent in the team any more.
+    await _say(world, idle, automations=[], reported={}, whole=True)
+    assert await reported() == (None, [False])
+
+    broken = await _report(
+        world, change=lambda report: report.update(automations_reported={TEAM: "yes"})
+    )
+    assert broken.status_code == 422, broken.text
 
 
 @pytest.mark.asyncio

@@ -13,12 +13,48 @@ all its runs: each is work that it was told, in a session under one grant. What 
 may report, of time, silence and trust holds here too. Everything here is for
 display.
 
+## Who decides
+
+The organization, in its `aweb-org.yaml`:
+
+```yaml
+rules:
+  report-agents: true
+  report-automations: true
+```
+
+- **Without `report-automations: true` nothing of this document is sent,** also
+  where `report-agents: true` stands: that line says yes to the agents and
+  whether they work, and to no more. The file that `aweb org create` writes says
+  `false`, with a comment that names all that is sent; an administrator turns it
+  on.
+- **It counts only beside `report-agents: true`,** since how a run ends is what its
+  agent does. So `report-agents: false` is enough to stop both. A file that has
+  `report-automations: true` alone reads, and `aweb org plan` says that it does
+  nothing.
+- A computer's own yes, `aweb machine report-agents on`, never covers it.
+- **Turned off,** the computer says once that it has no automations to tell of, so
+  that the page shows them as off. Runs that the team was told of stay for it,
+  up to 90 days.
+- **When it can't be known,** because the registry does not answer or the file can't
+  be read, nothing is sent, also not that empty list: not to know isn't "off".
+- **An aweb before 0.1.12 can't read a file that has this line,** `true` or `false`,
+  and starts nothing from it. Update aweb on every computer first; `aweb org
+  plan` says so when the line is turned on.
+- What is to be sent beyond what is named here needs a line of its own again.
+
 ## What the computer reports
 
 Two lists more in the same signed report, `automations` and `runs`, each with
 only what changed. The service's answer to a report says what it takes beside
 the states, `"takes": ["runs"]`; the computer sends the two lists only after it
 has read that, since a service that does not know them refuses the whole report.
+
+With them goes `"automations_reported": {"<team>": true}`: for each team whose
+agents this computer may tell of, whether it tells of its automations too. `false`
+is a file without the line. It is said when it changes, and with `whole: true` it
+names all of the computer's teams. So a team that is shown no automation can know
+why.
 
 ```json
 {"automations": [
@@ -164,12 +200,18 @@ computer is silent, a run that had not ended has `result: "running"` with
 `GET /v1/automations`, for the current members of the team:
 
 ```json
-{"automations": [{"team": "product:example.com", "name": "nightly-knowledge", "on": true,
+{"team_id": "product:example.com", "reported": true,
+ "automations": [{"team": "product:example.com", "name": "nightly-knowledge", "on": true,
    "when": {…}, "soul": "librarian", "soul_description": "…", "harness": "codex", "commit": "…",
    "owner": "did:aw:…", "person": "did:aw:…",
    "machine": {"id": "did:aw:…", "offline_since": null},
    "run_count": 12, "last_run": {…}}]}
 ```
+
+**`reported`** is `true` when any computer tells this team of its automations,
+`false` when those that say anything of it say no, and `null` when none has said
+anything: no computer with an agent of the team has reported yet, or only one
+that is older. An empty list alone says none of these.
 
 **A time that was missed.** A computer that was off or asleep at the time does
 not start the automation later, and reports nothing of it: there was no run. So
@@ -206,7 +248,7 @@ changes and once a minute. A run is recorded with who its agent is, since that
 agent may retire with its home before the next look; a run from before this
 version has no such record and is not reported. They are told to the service of
 the automation's team: the one that an agent of the team here has, or had. The
-organization's `report-agents` decides, as for the states.
+organization's file decides ([Who decides](#who-decides)).
 
 Runs hold no state back: when a service refuses a report with the two lists as
 malformed or too large, the computer sends the next one without them, says so in

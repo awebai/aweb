@@ -11,6 +11,7 @@ from aweb.automation_runs import (
     AutomationView,
     RunView,
     automation_runs,
+    automations_reported,
     team_automations,
 )
 from aweb.deps import get_db
@@ -21,6 +22,7 @@ router = APIRouter(prefix="/v1/automations", tags=["automations"])
 
 class AutomationsResponse(BaseModel):
     team_id: str
+    reported: bool | None
     automations: list[AutomationView]
 
 
@@ -37,6 +39,7 @@ async def list_automations(
     response.headers["Cache-Control"] = "no-store"
     return AutomationsResponse(
         team_id=identity.team_id,
+        reported=await automations_reported(db.get_manager("aweb"), identity.team_id),
         automations=await team_automations(db.get_manager("aweb"), identity.team_id),
     )
 

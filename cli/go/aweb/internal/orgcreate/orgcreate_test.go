@@ -482,11 +482,15 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 // wrote. Any other text is somebody's own.
 func TestTheFileOfAnOlderAwebIsThisOrganisations(t *testing.T) {
 	const older = "# acme\norganization: acme.example\nrepositories: []\npackages: {}\ndefaults:\n  capabilities: []\nrules:\n  every-agent-answers-to-a-person: true\nteams:\n  admin: {}\n"
+	// As 0.1.11 wrote it.
+	const agentsOnly = "# acme\norganization: acme.example\nrepositories: []\npackages: {}\ndefaults:\n  capabilities: []\nrules:\n  every-agent-answers-to-a-person: true\n" +
+		"  # Each computer of the organization tells the service of an agent's team, and so\n  # the team's members, which agents run on it, whether they work, and when. It\n" +
+		"  # sends nothing that they write and no names of files. false, or no line: nothing\n  # is sent. It holds once this file is applied.\n  report-agents: true\nteams:\n  admin: {}\n"
 	now := Definition("acme", "acme.example", false)
-	if string(now) == older || !IsDefinition(now, now) || !IsDefinition([]byte(older), now) {
-		t.Fatalf("the older file is not taken for this organisation's:\n%s", now)
+	if string(now) == older || string(now) == agentsOnly || !IsDefinition(now, now) || !IsDefinition([]byte(older), now) || !IsDefinition([]byte(agentsOnly), now) {
+		t.Fatalf("the older files are not taken for this organisation's:\n%s", now)
 	}
-	for _, other := range []string{strings.Replace(older, "true", "false", 1), older + "  crew: {}\n", strings.Replace(string(now), "report-agents: true", "report-agents: false", 1)} {
+	for _, other := range []string{strings.Replace(older, "true", "false", 1), older + "  crew: {}\n", strings.Replace(string(now), "\n  report-agents: true", "\n  report-agents: false", 1), strings.Replace(string(now), "report-automations: false", "report-automations: true", 1)} {
 		if IsDefinition([]byte(other), now) {
 			t.Errorf("taken for the file that org create writes:\n%s", other)
 		}
