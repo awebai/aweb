@@ -19,7 +19,7 @@ delete process.env.OATS_INSTANCE_HOME;
 const T = await import("../lib/org-tick.mjs");
 const { namesNoMachine } = await import("../lib/org-machine.mjs");
 const { readRegistry, registerWorkspace, unregisterWorkspace, tickHost } = await import("../lib/schedule.mjs");
-const { hostUnitPaths } = await import("../lib/schedule-host.mjs");
+const { hostUnitPaths, renderLaunchdPlist, renderSystemdUnits, renewHostUnit } = await import("../lib/schedule-host.mjs");
 const { enterFrameworkPair } = await import("../lib/framework-pair.mjs");
 test.after(() => rmSync(base, { recursive: true, force: true }));
 
@@ -123,7 +123,7 @@ test("the tick drops a directory that names no machine, unless one of its jobs h
   assert.deepEqual(readRegistry().workspaces, [placed], "the slot freed, the next tick drops it");
 });
 
-// Last: entering the pair is for the whole process.
+// From here on: entering the pair is for the whole process.
 test("under the native pair the unit runs the pair's launcher", () => {
   clear();
   enterFrameworkPair();
@@ -135,4 +135,98 @@ test("under the native pair the unit runs the pair's launcher", () => {
   assert.doesNotMatch(unit, /bin\/oats\.mjs/);
   unregisterWorkspace(org);
   T.removeIdleTick({ exec: m.exec });
+});
+
+/** The timer's files as another version of aweb, or another program, wrote them. */
+function writeUnit(values) {
+  const p = hostUnitPaths();
+  if (p.plist) return writeFileSync(p.plist, renderLaunchdPlist(values));
+  const units = renderSystemdUnits(values);
+  writeFileSync(p.service, units.service); writeFileSync(p.timer, units.timer);
+}
+const EARLIER = "/opt/aweb/0.1.10/framework/aweb-framework";
+const command = () => readFileSync(commandFile(), "utf8");
+/** `manager`, for a computer on which only the nodes in `works` start this version. */
+function managerOf(works, more = () => undefined) {
+  const m = manager();
+  return { ...m, exec: (bin, args) => {
+    if (args.at(-1) === "--version") { m.calls.push(`${bin} --version`); if (!works.includes(bin)) throw new Error("no such node"); return ""; }
+    return more(bin, args) ?? m.exec(bin, args);
+  } };
+}
+const changes = (m) => m.calls.filter((c) => /bootout|bootstrap|enable|disable|daemon-reload/.test(c));
+
+test("an update's timer runs the new version, with the PATH and the node it had, and a second time nothing happens", () => {
+  clear();
+  const m = managerOf([process.execPath]);
+  const org = organisation(NAMED);
+  T.tickOrganisation(org, { exec: m.exec });
+  // The operator's tools are on the timer's PATH, and not where the update runs.
+  writeUnit({ node: process.execPath, oatsBin: EARLIER, path: "/Users/ada/tools/bin:/usr/bin:/bin", oatsHomeDir: process.env.OATS_HOME_DIR });
+  const PATH = process.env.PATH;
+  process.env.PATH = "/usr/bin:/bin";
+  try {
+    assert.deepEqual(T.renewTick({ exec: m.exec }), { renewed: true, warnings: [] });
+    assert.doesNotMatch(command(), /0\.1\.10/);
+    assert.match(command(), /aweb-framework/);
+    assert.match(command(), /\/Users\/ada\/tools\/bin:\/usr\/bin:\/bin["<]/, "its PATH stays as it was");
+    assert.ok(command().includes(process.execPath));
+    assert.equal(m.loaded(), true);
+    m.calls.length = 0;
+    assert.deepEqual(T.renewTick({ exec: m.exec }), { renewed: false, warnings: [] });
+    assert.deepEqual(changes(m), [], "the same timer is not loaded again");
+  } finally { process.env.PATH = PATH; }
+});
+
+test("a node that can't run the new version is replaced", () => {
+  const m = managerOf([]);
+  writeUnit({ node: "/gone/node/bin/node", oatsBin: EARLIER, path: "/usr/bin:/bin", oatsHomeDir: process.env.OATS_HOME_DIR });
+  assert.equal(T.renewTick({ exec: m.exec }).renewed, true);
+  assert.doesNotMatch(command(), /\/gone\/node/);
+  assert.match(command(), /\/usr\/bin:\/bin["<]/);
+});
+
+test("an update makes no timer, and leaves one alone that isn't aweb's or runs no directory", () => {
+  const m = managerOf([process.execPath]);
+  const theirs = { node: process.execPath, oatsBin: "/opt/oats/bin/oats.mjs", path: "/usr/bin:/bin", oatsHomeDir: process.env.OATS_HOME_DIR };
+  writeUnit(theirs);
+  assert.deepEqual(T.renewTick({ exec: m.exec }), { renewed: false, warnings: [] });
+  assert.match(command(), /\/opt\/oats\/bin\/oats\.mjs/);
+  writeUnit({ ...theirs, oatsBin: EARLIER });
+  clear();
+  assert.deepEqual(T.renewTick({ exec: m.exec }), { renewed: false, warnings: [] }, "no directory is registered");
+  assert.match(command(), /0\.1\.10/);
+  const org = organisation(NAMED);
+  registerWorkspace(org);
+  for (const f of new Set([unitFile(), commandFile()])) rmSync(f);
+  assert.deepEqual(T.renewTick({ exec: m.exec }), { renewed: false, warnings: [] });
+  assert.equal(existsSync(unitFile()), false, "a timer that was taken away stays away");
+  assert.deepEqual(m.calls, []);
+});
+
+test("a timer that can't be renewed says why, and in which directory machine add installs it", () => {
+  const [org] = readRegistry().workspaces;
+  const refusing = managerOf([process.execPath], (bin, args) => { if (args.includes("daemon-reload") || args[0] === "bootstrap") throw Object.assign(new Error("refused"), { stderr: "not today" }); });
+  writeUnit({ node: process.execPath, oatsBin: EARLIER, path: "/usr/bin:/bin", oatsHomeDir: process.env.OATS_HOME_DIR });
+  const said = T.renewTick({ exec: refusing.exec });
+  assert.equal(said.renewed, false);
+  assert.match(said.failed, /not today/);
+  assert.deepEqual(said.organisations, [org]);
+  // Another list of directories than this terminal's.
+  writeUnit({ node: process.execPath, oatsBin: EARLIER, path: "/usr/bin:/bin", oatsHomeDir: "/elsewhere" });
+  assert.match(T.renewTick({ exec: refusing.exec }).failed, /the timer runs with OATS_HOME_DIR=\/elsewhere/);
+  assert.match(command(), /0\.1\.10/);
+});
+
+test("on a Mac the timer is loaded again once launchd has let the running tick go", () => {
+  const os = "darwin", unitDir = join(base, "agents");
+  mkdirSync(unitDir);
+  const { plist } = hostUnitPaths(os, { unitDir });
+  writeFileSync(plist, renderLaunchdPlist({ node: process.execPath, oatsBin: EARLIER, path: "/usr/bin:/bin" }));
+  const m = manager();
+  m.exec("launchctl", ["bootstrap"]);
+  let busy = 2;
+  const exec = (bin, args) => { if (args[0] === "bootstrap" && busy-- > 0) throw Object.assign(new Error("5"), { stderr: "Bootstrap failed: 5: Input/output error" }); return args.at(-1) === "--version" ? "" : m.exec(bin, args); };
+  assert.equal(renewHostUnit({ exec, os, unitDir }).renewed, true);
+  assert.equal(m.loaded(), true);
 });

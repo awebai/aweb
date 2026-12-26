@@ -1,12 +1,12 @@
 /** lib/org-tick.mjs — which organisation directories the host timer ticks, for the native pair's
- *  `aweb machine add` and `aweb wake service remove` (docs/design/aweb-cli.md section 2.8.2). The timer is
+ *  `aweb machine add`, `aweb wake service install` and `aweb wake service remove` (docs/design/aweb-cli.md section 2.8.2). The timer is
  *  lib/schedule-host.mjs's and the registry lib/schedule.mjs's; this only decides when to use them. */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { machineHere } from "./automations.mjs";
 import { ORG_FILE, deploymentAbove } from "./deployment-path.mjs";
 import { readRegistry, registerWorkspace } from "./schedule.mjs";
-import { hostUnitStatus, installHostUnit, uninstallHostUnit } from "./schedule-host.mjs";
+import { hostUnitStatus, installHostUnit, renewHostUnit, uninstallHostUnit } from "./schedule-host.mjs";
 
 /** The line a machine added outside an organisation's directory is told. */
 export const ELSEWHERE = "run aweb machine add in your organization's directory to run its automations here";
@@ -22,6 +22,19 @@ export function tickOrganisation(cwd, { exec } = {}) {
   registerWorkspace(dir);
   const { warnings } = installHostUnit({ exec });
   return { directory: dir, machine, warnings };
+}
+
+/** The host timer that an earlier version of aweb installed, renewed to run this one, while a directory is
+ *  registered with it. → `{ renewed, warnings }`, or `{ renewed: false, warnings: [], failed, organisations }`:
+ *  why it could not be, and the organisations' directories in which `aweb machine add` installs it again. */
+export function renewTick({ exec } = {}) {
+  let organisations = [];
+  try {
+    const directories = readRegistry().workspaces;
+    if (!directories.length) return { renewed: false, warnings: [] };
+    organisations = directories.filter((dir) => existsSync(join(dir, ORG_FILE)) && machineHere(dir).machine);
+    return renewHostUnit({ exec });
+  } catch (e) { return { renewed: false, warnings: [], failed: e.message, organisations }; }
 }
 
 /** Removes the host timer when it ticks no directory any more. → `{ removed, directories }`: the directories

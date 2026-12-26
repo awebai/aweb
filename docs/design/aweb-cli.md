@@ -1174,6 +1174,15 @@ and removed.
   and fails, and the next add tries again.
 - Under the native pair the unit runs the release's launcher with its node,
   the pair the wake service runs (section 2.8.1), never `bin/oats.mjs`.
+- `aweb wake service install`, which an update runs, has a timer that an
+  earlier version installed run this one, with the framework's private
+  `tick-renew`, while a directory is registered. The unit names the launcher of
+  the version that wrote it, and that version may not take what the
+  organisation has applied since. The unit keeps its `PATH`, and its node
+  unless that node cannot run this version. The command makes no timer, changes
+  none that is not the pair's, and loads nothing again when the unit is the
+  same. A timer that cannot be renewed leaves the service installed: a warning
+  says why, and to run `aweb machine add` in the organisation's directory.
 - A directory whose `aweb-local.yaml` is gone, or has no `machine:`, leaves the
   registry at the next tick, once none of its jobs holds a slot.
 - `aweb wake service remove`, after the service, runs `tick-remove`. That
@@ -1182,8 +1191,9 @@ and removed.
   the timer was not checked.
 
 The JSON of `machine add` carries `tick`: `{installed, directory, machine,
-warnings}`, or `{installed: false, reason}`. The JSON of `wake service remove`
-is `{removed, tick_removed, warnings}`.
+warnings}`, or `{installed: false, reason}`. The JSON of `wake service install`
+is `{started, tick_renewed, warnings}`, and that of `wake service remove`
+`{removed, tick_removed, warnings}`.
 
 ## Founding an organisation
 
