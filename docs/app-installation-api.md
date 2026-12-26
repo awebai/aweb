@@ -102,7 +102,8 @@ unless `--grant-scope` selects a smaller set. `aw plugin update <app>` preserves
 the team's existing selection by default, dropping scopes the new bytes no
 longer request. It never silently grants new scopes; an admin selects those
 explicitly with `--grant-scope` (repeat or comma-separate; an empty value grants
-none).
+none). This holds for an install or update from an agent's home. A person's yes
+grants all that the command showed them, and it names what is new.
 
 Every successful confirmation returns the installation record. It stores the
 fetched bytes and their digest, sets `state: "active"` and
@@ -122,7 +123,14 @@ There is no legacy any-member or unverified-install path.
 `aweb plugin uninstall <app-id>`, with `--human` and `--human-domain`, or signed
 in on this machine with no home selected, act for the team of `--team`, or for
 the person's active one, through the same routes and rules as from an agent's
-home. The person signs as a member of the team. Nothing is stored on the
+home. The person signs as a member of the team. Before anything is written they
+are shown the app's address, what its commands say they do and the permissions it
+asks for, and are asked once. Where there is no
+terminal, as in a script, `--grant-scope` with every permission that the app
+asks for is their yes; without it the install is refused with
+`confirmation_required`. The flag never replaces the question at a terminal, and
+never leads to more than it names: an app that asks for more is refused with
+`scopes_not_named`. Nothing is stored on the
 machine and no event subscription is made: both are an agent's own. The team's
 agents can use the app at once, a permanent agent from its next start.
 `admin_required` names who can do it. In an agent's session both are refused with
