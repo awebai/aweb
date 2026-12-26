@@ -32,7 +32,7 @@ func writeSeat(t *testing.T, root, base, registry string) ed25519.PrivateKey {
 	if err := awid.SaveSigningKeyExclusive(filepath.Join(root, GrantSigningKeyFile), key); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteGrantRegistry(root, registry, seatIdentityRegistry); err != nil {
+	if err := WriteGrantRegistry(root, registry, seatIdentityRegistry, nil); err != nil {
 		t.Fatal(err)
 	}
 	state := &awconfig.GrantHome{Version: awconfig.GrantHomeSchemaVersion, GrantID: "6f1c2b9e-1d2a-4c3b-9e8f-0a1b2c3d4e5f",

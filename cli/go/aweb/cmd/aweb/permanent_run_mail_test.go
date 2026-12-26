@@ -224,6 +224,75 @@ func TestAPermanentRunDoesWhatItIsTold(t *testing.T) {
 	refused("an ended grant", `"code":"grant_revoked"`, p.as(p.grant, "workspace", "status", "--json"))
 }
 
+// An agent asks its person while it runs, by its grant: the question reaches
+// the person, verified, and their choice comes back to the run.
+func TestAPermanentRunAsksItsPerson(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	t.Cleanup(cancel)
+	t.Setenv("HOME", canonicalDir(t))
+	w := newServiceTeam(t, ctx).teamWorld
+	person, key, _ := registeredMember(t, ctx, w, "person", "human")
+	chain, err := standinghome.LoadInstalledChain(person.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := readPermanentMailIdentity(t, person)
+	p := &permanentRunWorld{t: t, ctx: ctx, w: w, socket: socketPath(t), env: []string{clientZoneEnv + "=" + w.stack.zoneAddress(), "SSL_CERT_FILE=" + w.stack.RegistryCAFile}}
+	p.resident, _, _ = registeredMemberUnder(t, ctx, w, "resident", "agent", &idHolder{id: identity.StableID, didKey: identity.DID, key: key, chain: chain})
+	startCustodyCompanion(t, ctx, buildCustodyCompanion(t, ctx), p.resident, w.teamID, p.socket, p.env)
+	p.mint(seatPath(t))
+	mail := func(home standinghome.Home, args ...string) commandRun {
+		return runCommandLine(t, w.stack.TXTResolver(), home.Root, append([]string{"mail"}, args...)...)
+	}
+
+	asked := mail(p.grant, "ask", "--subject", "Colour", "--body", "Which one?", "--choice", "Red", "--choice", "Blue").thread(t)
+	if got := message(t, mail(person, "inbox").inbox(t), asked.MessageID); got.VerificationStatus != awid.Verified || !strings.HasPrefix(got.Body, "Which one?") {
+		t.Fatalf("the person received %+v", got)
+	}
+	mail(person, "answer", asked.MessageID, "2").thread(t)
+	var inbox awid.InboxResponse
+	if run := p.as(p.grant, "mail", "inbox", "--json"); run.exit != 0 || json.Unmarshal(run.stdout, &inbox) != nil || len(inbox.Messages) != 1 ||
+		inbox.Messages[0].FromStableID != identity.StableID || inbox.Messages[0].VerificationStatus != awid.Verified {
+		t.Fatalf("their answer in the run's inbox: exit %d: %s%s", run.exit, run.stdout, run.stderr)
+	}
+	if read := mail(p.grant, "show", "--conversation-id", asked.ConversationID).thread(t).Thread; len(read.Questions) != 1 || read.Questions[0].State != "answered" {
+		t.Fatalf("the run reads %+v", read)
+	}
+
+	// Answered in words, the run closes its question with their mail; it
+	// withdraws one, and finishes the matter.
+	second := mail(p.grant, "ask", "--conversation-id", asked.ConversationID, "--body", "And when?", "--choice", "Now").thread(t)
+	words := mail(person, "reply", second.MessageID, "--body", "On Tuesday.").thread(t)
+	mail(p.grant, "answered", second.MessageID, "--by", words.MessageID).thread(t)
+	third := mail(p.grant, "ask", "--conversation-id", asked.ConversationID, "--body", "Sure?", "--choice", "Yes").thread(t)
+	mail(p.grant, "withdraw", third.MessageID).thread(t)
+	mail(p.grant, "resolve", asked.ConversationID).thread(t)
+	child := mail(p.grant, "ask", "--subject", "Oats", "--body", "More?", "--choice", "Yes", "--parent", asked.ConversationID).thread(t)
+	if child.ConversationID == asked.ConversationID {
+		t.Fatalf("a question under its parent: %+v", child)
+	}
+
+	// A run that an earlier aweb started has no copy of the certificate.
+	old := copiedHome(t, p.grant.Root)
+	pin := filepath.Join(old.Root, standinghome.GrantRegistryFile)
+	data, err := os.ReadFile(pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]string
+	if err := json.Unmarshal(data, &record); err != nil || record["id_chain"] == "" {
+		t.Fatalf("the run's copy: %v, %s", err, data)
+	}
+	delete(record, "id_chain")
+	if data, err = json.Marshal(record); err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, pin, string(data), 0o600)
+	if run := mail(old, "ask", "--subject", "Colour", "--body", "Which?", "--choice", "Red"); run.exit == 0 || !strings.Contains(string(run.stdout), "stop and start the agent once") {
+		t.Fatalf("a run without the copy: exit %d: %s", run.exit, run.stdout)
+	}
+}
+
 // Claude's way: aweb's own channel.
 func TestTheChannelBringsAPermanentRunItsMailAndChat(t *testing.T) {
 	p := newPermanentRunWorld(t)

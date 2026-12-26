@@ -358,7 +358,7 @@ func (w *statesWorld) permanentRun() string {
 	if err := awid.SaveSigningKey(filepath.Join(seat, standinghome.GrantSigningKeyFile), newKey(t)); err != nil {
 		t.Fatal(err)
 	}
-	if err := standinghome.WriteGrantRegistry(seat, w.world.op.stack.RegistryURL, w.world.op.stack.RegistryURL); err != nil {
+	if err := standinghome.WriteGrantRegistry(seat, w.world.op.stack.RegistryURL, w.world.op.stack.RegistryURL, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := awconfig.SaveGrantHomeTo(filepath.Join(seat, standinghome.GrantFile), &awconfig.GrantHome{

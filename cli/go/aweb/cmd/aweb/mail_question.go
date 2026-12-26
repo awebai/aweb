@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
@@ -793,8 +794,22 @@ func inThread(messages []awid.InboxMessage, messageID string) bool {
 }
 
 // personKey is the current key of the person id, as the registry's list of
-// c's team names them.
+// c's team names them. The session of a permanent agent has no key that a
+// private team's list is read with, so there it is the person's own record at
+// the registry, which anybody reads.
 func personKey(ctx context.Context, c messaging, id string) (string, error) {
+	if c.Home.State == standinghome.StateGrantSeat {
+		pin := c.Service.IdentityRegistry
+		registry, err := registrysel.Client(teamServiceResolver, pin)
+		if err != nil {
+			return "", err
+		}
+		current, err := registry.ResolveKeyAt(ctx, pin, id)
+		if err != nil {
+			return "", fmt.Errorf("read the current key of the person you answer to: %w", err)
+		}
+		return current.CurrentDIDKey, nil
+	}
 	listed, err := executeTeamMembers(ctx, c.Home, c.Service.Team, "", false, teamServiceResolver)
 	if err != nil {
 		return "", err

@@ -301,7 +301,7 @@ func TestGrantSeatWriterRefusesABusyOrOccupiedOutput(t *testing.T) {
 
 	t.Run("fresh", func(t *testing.T) {
 		out := seatPath(t)
-		if err := writeGrantSeat(out, key, seatService, state); err != nil {
+		if err := writeGrantSeat(out, key, seatService, nil, state); err != nil {
 			t.Fatalf("write a fresh seat: %v", err)
 		}
 		resolvedSeat(t, out)
@@ -317,7 +317,7 @@ func TestGrantSeatWriterRefusesABusyOrOccupiedOutput(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer lock.Close()
-		if err := writeGrantSeat(out, key, seatService, state); err == nil {
+		if err := writeGrantSeat(out, key, seatService, nil, state); err == nil {
 			t.Fatal("wrote a seat whose home lock another writer holds")
 		}
 		if entries, _ := os.ReadDir(out); len(entries) != 1 {
@@ -334,7 +334,7 @@ func TestGrantSeatWriterRefusesABusyOrOccupiedOutput(t *testing.T) {
 		if err := os.WriteFile(foreign, []byte("did: did:key:z6Mkother\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err := writeGrantSeat(out, key, seatService, state)
+		err := writeGrantSeat(out, key, seatService, nil, state)
 		if err == nil || !strings.Contains(err.Error(), "identity.yaml") {
 			t.Fatalf("write into an occupied output: %v", err)
 		}
