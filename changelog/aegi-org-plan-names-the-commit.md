@@ -1,1 +1,0 @@
-- `aweb org plan` names the commit first where `aweb-org.yaml` isn't committed: "Commit aweb-org.yaml, then apply it with aweb org apply." The agent that comes with aweb commits the file whenever it adds a team.

@@ -1,1 +1,0 @@
-- `deploy/team`: `team.registryUrl` is `https://api.awdid.org` when the file does not give it, in place of `https://api.awid.ai`, which takes no writes any more. If your file has no `team.registryUrl`, write into it, before you upgrade, the registry that your domain's `_awid` record names. Otherwise the server may read your team at another registry than its own, as a stranger.

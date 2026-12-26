@@ -1,1 +1,0 @@
-- **An update of aweb also moves the timer of your organization's automations to the new version.** Before, the timer kept running the version that you had, until you ran `aweb machine add` again.

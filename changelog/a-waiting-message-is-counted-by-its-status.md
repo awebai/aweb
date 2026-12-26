@@ -1,1 +1,0 @@
-- The wake service counts a message that waits under a sender status it does not know as refused, as it withholds its text, and tries it again as seldom as one.

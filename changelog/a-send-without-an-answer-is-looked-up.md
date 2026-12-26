@@ -1,1 +1,0 @@
-- When the service stored a mail and its answer was lost, `aweb` looks the mail up by its ID and says that it was sent, or that the outcome is not known and under which ID to send it again; also for the first mail of a thread. A chat says to look in the conversation first.

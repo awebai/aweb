@@ -1,1 +1,0 @@
-- **An automation in the organization's file can run a permanent agent:** `permanent-agent: NAME`, with `schedule:` or `on:`. The agent is started in its own home when it is stopped, and told its work as a message; its notes and files stay from one run to the next. `aweb org check` refuses a permanent agent without an owner.

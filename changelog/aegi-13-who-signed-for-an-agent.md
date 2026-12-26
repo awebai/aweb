@@ -1,1 +1,0 @@
-- `aweb id team add-member` asks who signed for an agent that has an address, and refuses one that nobody signed for, with the owner's command. `aweb org plan` names the next command while a declared permanent agent does not exist yet or its owner has not signed for it.

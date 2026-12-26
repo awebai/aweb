@@ -1,1 +1,0 @@
-- A 502 from a proxy, or an answer that breaks off, no longer counts as a mail that was not sent: `aweb` looks the mail up by its ID, as after a lost answer. With `--parent` or `--task`, `aweb` names the ID of the mail and not of the line beside it, so the same command again under that ID completes what is missing.

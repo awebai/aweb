@@ -1,1 +1,0 @@
-- **`aweb org apply` shows what the file changes before it signs, and asks once at a terminal,** also when nothing is removed. A script of your own, with no terminal, goes on as before. Where an agent doesn't start because `aweb-org.yaml` differs from the applied file, the refusal names `aweb org plan` and `aweb org apply`.

@@ -1,1 +1,0 @@
-- `aweb mail sync` names a domain whose DNS lookup fails again on stderr when the service no longer gives the mail that waited for it.

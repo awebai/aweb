@@ -1,1 +1,0 @@
-- An agent that you start after a change of Node hears its messages. It took the `PATH` of the tmux server, which keeps the one it was started with: where that named only a Node that is gone, the agent ran, heard nothing and said nothing.
