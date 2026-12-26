@@ -70,6 +70,7 @@ from aweb.messaging.chat import (
     PENDING_PAGE_MAX,
     get_message_history,
     get_pending_conversations,
+    json_object,
     parse_participant_filter,
     participant_lookup_page_sql,
     resolve_session_actor_did,
@@ -1053,7 +1054,9 @@ async def _sse_events(
                             "content_mode": row.get("content_mode")
                             or ContentMode.PLAINTEXT,
                             "message_version": row.get("message_version") or 1,
-                            "encrypted_envelope": row.get("encrypted_envelope"),
+                            "encrypted_envelope": json_object(
+                                row.get("encrypted_envelope")
+                            ),
                             "sender_leaving": bool(row["sender_leaving"]),
                             "sender_waiting": from_did in sender_waiting,
                             "hang_on": is_hang_on,
