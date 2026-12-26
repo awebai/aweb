@@ -372,7 +372,7 @@ func stoppedAfter(done string, err error) error {
 	if errors.As(err, &refused) {
 		return refuse(refused.code, "%s. %s", done, refused.message)
 	}
-	return fmt.Errorf("%s: %w. Run the same command again to go on", done, err)
+	return fmt.Errorf("%s: %w. It isn't running yet. Run the same command again to go on", done, err)
 }
 
 // recordNames is whether an organisation's record has the agent did in team.
