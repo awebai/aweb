@@ -149,6 +149,15 @@ test("#816 assertNoFixtureProcesses: fails naming a process left working in the 
   assertNoFixtureProcesses(b);
 });
 
+test("assertNoFixtureProcesses: a process that is still ending, as a pane's shell on a loaded host, is waited for", () => {
+  const b = base("oats-e-"), pid = leaveSleep(b);
+  try {
+    // From outside: the check blocks this process while it waits.
+    execFileSync("sh", ["-c", `(sleep 4; kill -9 ${pid}) >/dev/null 2>&1 &`], { cwd: "/" });
+    assertNoFixtureProcesses(b);
+  } finally { endLeftover(pid); }
+});
+
 test("leaveSleep: a sleep that cannot start in its directory is a setup failure, and no pid is published", () => {
   const b = base("oats-n-");
   // The error path for a child that ended, which signals nothing: not the polls' path, which may kill.
@@ -188,7 +197,9 @@ test("#816 v2Deployment: its base, its children's environment and its in-process
   const fx = v2Deployment({ t });
   let leftover;
   try {
-    assert.ok(fx.base.length < 40, fx.base);
+    // Short: the file's own directory and one name. That directory holds the file's number in its run
+    // (/private/tmp/ot-XXXXXX/289 on macOS), so up to four digits count here.
+    assert.ok(fx.base.length < 45, fx.base);
     assert.equal(fx.env.GIT_CONFIG_GLOBAL, "/dev/null");
     assert.equal(fx.env.PATH.split(delimiter)[1], join(fx.base, "fixture-bin"), "its inert harnesses, then the stubs");
     const saved = process.env.HTTPS_PROXY;

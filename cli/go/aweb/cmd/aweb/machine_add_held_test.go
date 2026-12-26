@@ -79,6 +79,9 @@ type heldPersonService struct {
 	mints       []map[string]any
 	mintReads   int
 	mintSettled bool
+	// nobodyYet is an account whose person has not begun in the browser: the
+	// session names none, and every organization is unknown.
+	nobodyYet bool
 	// mail, when set, serves the session's mail (held_mail_test.go).
 	mail *heldMailDoor
 	// mintStalls has the service never settle the mint it was asked.
@@ -167,6 +170,19 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 			fingerprint, _ = awid.IDKeyFingerprint(h.key)
 		}
 		reply(http.StatusAccepted, map[string]any{"state": "pending", "approve_url": heldApproveURL, "key_fingerprint": fingerprint, "expires_at": later})
+	}
+	if h.nobodyYet {
+		answer := reply
+		reply = func(status int, body any) {
+			if session, ok := body.(map[string]any); ok && session["person"] != nil {
+				session["person"] = nil
+			}
+			answer(status, body)
+		}
+		if strings.HasPrefix(r.URL.Path, sessionPath+"/organizations/") {
+			reply(http.StatusNotFound, map[string]any{"code": "organisation_unknown"})
+			return
+		}
 	}
 	switch r.Method + " " + r.URL.Path {
 	case "POST /api/v1/cli/sign-in/start":
