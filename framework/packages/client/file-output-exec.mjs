@@ -8,10 +8,11 @@
  * - The child starts in a session of its own (`detached`; `execFile` drops that option, so this stands on
  *   `spawn`), stdin `ignore`: a signal to the client's process group (Ctrl-C, a hang-up) never reaches it.
  * - Before the spawn: a private dir (`mkdtemp` under the OS temp dir, mode 0700) and two files in it (`wx`,
- *   0600), each with a write fd and a read fd. The write fds are the child's stdout and stderr. Right after the
- *   spawn the client's write fds are closed, both files unlinked and the dir removed: the child writes to its
- *   open inodes, the client reads back from its own fds, nothing is left on disk even after a client crash, and
- *   no path is reused. Any failure before the spawn returns closes and removes what was made, then throws.
+ *   0600), each with a write fd and a read fd; then both files are unlinked and the dir removed. The write fds
+ *   are the child's stdout and stderr, and the client closes its own right after the spawn: the child writes to
+ *   its open inodes, the client reads back from its own fds, nothing is left on disk even after a client crash
+ *   (one that comes once the child runs finds no file to leave), and no path is reused. Any failure before the
+ *   spawn returns closes and removes what was made, then throws.
  * - On the child's `close`, each read fd is read from position 0, bounded by `maxBuffer` (default 1 MiB, as
  *   execFile): more is a RangeError with code ERR_CHILD_PROCESS_STDIO_MAXBUFFER, over any exit status, with what
  *   fits passed on. The fds are closed, then the callback is called once, as execFile calls it: `(null, stdout,
@@ -66,13 +67,15 @@ export function execFileToFiles(bin, argv, options = {}, callback = () => {}) {
       paths[name] = path;
       read[name] = openSync(path, 'r');
     }
+    // Before the spawn, not after it: a client that stops or ends between the two would leave them on disk.
+    removeFiles();
     child = spawn(bin, argv, { cwd, env, detached: true, stdio: ['ignore', write.stdout, write.stderr], shell: false, windowsHide: true });
   } catch (error) {
     closeAll(write); closeAll(read); removeFiles();
     throw error;
   }
-  // The child holds its own copies now: the client's write fds, the names and the dir go at once.
-  closeAll(write); removeFiles();
+  // The child holds its own copies now: the client's write fds go at once.
+  closeAll(write);
 
   let over = false;
   function finish(error, readOutput) {

@@ -93,6 +93,7 @@ export function viewerPrefix(pid) {
  * @param {(args: string[]) => string} io.tmuxOut    run a tmux command, return trimmed stdout
  * @param {(target: string, cols: number, rows: number) => any} io.spawnPty
  * @param {() => boolean} [io.forwardsBoundKey]     this tmux sends a bound key on (3.3+): the C-b table; absent: none
+ * @param {() => boolean} [io.readsPasteMarks]      this tmux reads the marks of a paste (3.4+): no guess at one; absent: tmux's guess stays
  * @param {() => string} [io.uniqueName]            viewer session name (default: prefix+pid+counter+random)
  * @returns {{ target: string, viewer: string, pty: any,
  *             killViewer: () => void }}
@@ -247,6 +248,10 @@ export function openTerm(spec, io) {
     io.tmux(["set-option", "-t", viewer, "prefix", "None"]);
     io.tmux(["set-option", "-t", viewer, "prefix2", "None"]);
     io.tmux(["set-option", "-t", viewer, "key-table", table]);
+    // No guess that fast keys are a paste, as in the kernel's viewer (lib/session-viewer.mjs, which says
+    // more): tmux before 3.7 sent keys that came in one piece past the tables, and the agent lost a C-b.
+    // Only where tmux reads the marks of a real paste: before 3.4 the guess alone keeps one out of the tables.
+    if (io.readsPasteMarks?.()) io.tmux(["set-option", "-t", viewer, "assume-paste-time", "0"]);
     for (const binding of LOCKED_TABLE_BINDINGS) {
       io.tmux(["bind-key", "-T", table, ...binding]);
     }

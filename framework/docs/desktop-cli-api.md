@@ -9151,7 +9151,7 @@ reading asks it for a live read, and every other reading for nothing
   passes through.
 - It sets no deadline. The sweep runs in a process session of its own, and its
   stdout and stderr are files, not pipes: `execFileToFiles`
-  (`packages/client/file-output-exec.mjs`) unlinks them right after the spawn
+  (`packages/client/file-output-exec.mjs`) unlinks them before the spawn
   and reads them back from its own descriptors. Neither the client's exit nor
   a signal to it reaches the sweep, and nothing is left on disk. A caller that
   passes its own exec must keep those three properties: detached, file-backed,

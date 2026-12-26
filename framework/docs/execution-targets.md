@@ -2057,6 +2057,19 @@ oats session attach --home /abs/home --detach-key 'C-\'
   `C-b` waits for the next key with no timeout: tmux holds the client in the
   viewer's `C-b` table for that one key.
 
+  **Keys that arrive in one piece are keys, on tmux 3.4 and later**
+  (`VIEWER_PASTE_MIN_TMUX`). There the viewer sets `assume-paste-time 0` on
+  its own session. By default tmux takes keys that come within 1 ms of each
+  other for a paste, from the third one on, and sends them past the key
+  tables. Keys that a slow line held back come so: of `x`, `C-b` and `c` in
+  one piece, the agent read `xc`, and it read a detach key or
+  `Shift+PageUp` too. A real paste needs no guess there: the terminal marks
+  it (bracketed paste), and tmux reads the marks. Before 3.4 tmux does not
+  read them, and only the guess keeps a paste out of the key tables, so it
+  stays, with this limit: a `C-b` in keys that arrive in one piece can be
+  lost. tmux 3.7 and later do not guess for a terminal that marks its
+  pastes.
+
   **Every viewer's tables are its own.** A viewer reads a key table named
   as its session (`oatsview-<pid>-<8 hex>`), and a viewer without a detach
   key has its `C-b` table beside it, `<session>-prefix`. Both are bound
@@ -2094,6 +2107,9 @@ oats session attach --home /abs/home --detach-key 'C-\'
   own viewer, as the Desktop's local one does: `lib/session-viewer.mjs`
   exports the tables as data, `VIEWER_BINDINGS`, `PREFIX_KEY`,
   `PREFIX_TABLE_SUFFIX` and `LOCKED_PREFIX_BINDINGS`):
+  - On tmux 3.4 and later, the viewer's session has `assume-paste-time 0`
+    (never on an older one: see above). A viewer without it works, and can
+    lose a `C-b` in keys that arrive in one piece on tmux before 3.7.
   - The viewer's table binds `C-b` to `switch-client -T <session>-prefix`.
   - That table binds `[` to `copy-mode`. It binds `WheelUpPane`,
     `MouseDrag1Pane` and `S-PageUp` to `send-keys C-b ;` followed by the

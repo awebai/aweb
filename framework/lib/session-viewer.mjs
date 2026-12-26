@@ -151,17 +151,25 @@ export function tmuxHasClientFeatures(versionText) {
  *  "Make send-keys without arguments send the key it is bound to (if bound to a key)", commit
  *  9f6164a05). Before it such a send-keys sends nothing, and the key after C-b would be lost. */
 export const VIEWER_PREFIX_MIN_TMUX = "3.3";
-const [PREFIX_MIN_MAJOR, PREFIX_MIN_MINOR] = VIEWER_PREFIX_MIN_TMUX.split(".").map(Number);
-/** Whether a `tmux -V` answer names a tmux of VIEWER_PREFIX_MIN_TMUX or later: `tmux X.Y` with an
- *  optional letter suffix, or a development build `tmux next-X.Y`, which is X.Y in the making and
- *  newer than every earlier release. `tmux master`, another vendor's spelling or no answer is not
- *  one: the viewer then has no C-b. */
-export function tmuxForwardsBoundKey(versionText) {
+/** The first tmux that reads the marks which a terminal puts around a paste (bracketed paste): tmux
+ *  3.4 (its CHANGES, "3.3a to 3.4": "Have tmux recognise pasted text wrapped in bracket paste
+ *  sequences, rather than only forwarding them to the program inside"). Before it only a guess, by the
+ *  speed of the keys, keeps a paste out of the key tables. */
+export const VIEWER_PASTE_MIN_TMUX = "3.4";
+/** Whether a `tmux -V` answer names a tmux of `least` or later: `tmux X.Y` with an optional letter
+ *  suffix, or a development build `tmux next-X.Y`, which is X.Y in the making and newer than every
+ *  earlier release. `tmux master`, another vendor's spelling or no answer is not one. */
+function tmuxFrom(least, versionText) {
   const m = /^tmux (?:next-)?(\d+)\.(\d+)[a-z]*$/.exec(String(versionText ?? "").trim());
   if (!m) return false;
-  const [major, minor] = [Number(m[1]), Number(m[2])];
-  return major > PREFIX_MIN_MAJOR || (major === PREFIX_MIN_MAJOR && minor >= PREFIX_MIN_MINOR);
+  const [major, minor] = [Number(m[1]), Number(m[2])], [leastMajor, leastMinor] = least.split(".").map(Number);
+  return major > leastMajor || (major === leastMajor && minor >= leastMinor);
 }
+/** Whether this tmux sends a bound key on (VIEWER_PREFIX_MIN_TMUX). Without it the viewer has no C-b. */
+export const tmuxForwardsBoundKey = (versionText) => tmuxFrom(VIEWER_PREFIX_MIN_TMUX, versionText);
+/** Whether this tmux reads the marks of a paste (VIEWER_PASTE_MIN_TMUX). Without it the viewer leaves
+ *  tmux's guess as it is. */
+export const tmuxReadsPasteMarks = (versionText) => tmuxFrom(VIEWER_PASTE_MIN_TMUX, versionText);
 /** The feature that names `sessionViewer` in `oats version --json` and `oats status --json` (and a
  *  roster's `probe.sessionViewer`): listed by every kernel that has it, whatever this host's tmux. */
 export const PREFIX_SCROLL_FEATURE = "session-attach-prefix-scroll";
@@ -174,15 +182,15 @@ export function readSessionViewer({ exec = execFileSync } = {}) {
   try { text = exec("tmux", ["-V"], { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"] }); } catch { /* no tmux, or no answer */ }
   return { prefixScroll: tmuxForwardsBoundKey(text) };
 }
-/** The probe's answers per `exec`, `{ sync, forwards }`: one `tmux -V` per process for the real
- *  one, and a fresh probe for each fake a test injects. A probe that fails answers no to both:
+/** The probe's answers per `exec`, `{ sync, forwards, pasteMarks }`: one `tmux -V` per process for the real
+ *  one, and a fresh probe for each fake a test injects. A probe that fails answers no to all:
  *  never the attach's failure. */
 const probed = new WeakMap();
 function probeTmux(exec, run) {
   if (!probed.has(exec)) {
     let text = null;
     try { text = run(["-V"]); } catch { /* no answer: today's client, and no C-b */ }
-    probed.set(exec, { sync: tmuxHasClientFeatures(text), forwards: tmuxForwardsBoundKey(text) });
+    probed.set(exec, { sync: tmuxHasClientFeatures(text), forwards: tmuxForwardsBoundKey(text), pasteMarks: tmuxReadsPasteMarks(text) });
   }
   return probed.get(exec);
 }
@@ -228,10 +236,18 @@ export function prepareSessionViewer(target, { exec = execFileSync, detachKey, s
     // when this agent retires. Disable window navigation in the viewer only.
     for (const name of ["prefix", "prefix2"]) run(["set-option", "-t", viewer, name, "None"]);
     // One `tmux -V`: whether this tmux forwards a key after C-b (the C-b table and the line that
-    // names it), and whether its client takes `-T sync` (below).
+    // names it), whether it reads the marks of a paste, and whether its client takes `-T sync` (below).
     const probe = probeTmux(exec, run);
     prefixed = locked && probe.forwards;
     run(["set-option", "-t", viewer, "key-table", table]);
+    // By default tmux takes keys that come within 1 ms of each other for a paste, from the third one
+    // on, and sends them to the pane past every key table. Keys that a slow line held back come so: of
+    // `x C-b c` in one piece, C-b still switched the table and c went past it, so the agent read `xc`,
+    // without the C-b; and it read a detach key, or Shift+PageUp. A tmux that reads the marks which the
+    // terminal puts around a paste needs no guess (3.7 and later do not guess for such a terminal). An
+    // older one does: with no guess, the keys of a paste would work the viewer (a `q` in it leaves copy
+    // mode, and the rest is typed at the agent).
+    if (probe.pasteMarks) run(["set-option", "-t", viewer, "assume-paste-time", "0"]);
     // The viewer shows one agent, so a status line would only repeat its name: a keyed viewer has
     // none. The locked viewer's status line is its scroll keys, which a person can find nowhere
     // else (#1502 part D); it takes the client's last row. Session-scoped on the temporary
