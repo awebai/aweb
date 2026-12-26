@@ -17,6 +17,7 @@ import asyncio
 import json
 import random
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -235,7 +236,11 @@ async def _build_dashboard_snapshot(
     return snapshot.model_dump()
 
 
-async def _sse_dashboard_events(*, request: Request, db, redis, team_id: str):
+async def _sse_dashboard_events(
+    *, request: Request, db, redis, team_id: str, until: int
+):
+    """The team's events until ``until``, the end of the token that opened the
+    stream: whoever may still read the team gets a new token and opens it again."""
     channel = team_events_channel_name(team_id)
     async with raw_subscription(redis, channel) as pubsub:
         yield ": keepalive\n\n"
@@ -268,6 +273,9 @@ async def _sse_dashboard_events(*, request: Request, db, redis, team_id: str):
                 logger.warning(
                     "Dashboard team-events pubsub read failed", exc_info=True
                 )
+                return
+
+            if time.time() >= until:
                 return
 
             now = loop.time()
@@ -415,7 +423,7 @@ async def stream_team_events(
     db=Depends(get_db),
     redis=Depends(get_redis),
 ):
-    await _require_dashboard_auth(request, team_id, allow_public=False)
+    token = _verify_dashboard_auth(request, team_id)
     if redis is None:
         raise HTTPException(status_code=503, detail="Redis unavailable")
 
@@ -424,7 +432,9 @@ async def stream_team_events(
     application_registry_client(request.app.state)
 
     return StreamingResponse(
-        _sse_dashboard_events(request=request, db=db, redis=redis, team_id=team_id),
+        _sse_dashboard_events(
+            request=request, db=db, redis=redis, team_id=team_id, until=token["exp"]
+        ),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

@@ -1503,7 +1503,7 @@ upstream operator that holds `AWEB_DASHBOARD_JWT_SECRET`.
 |-------|---------|
 | `GET /v1/teams/{team_id}/agents` | List active agents in team |
 | `GET /v1/teams/{team_id}/agents/{alias}` | Agent detail |
-| `GET /v1/teams/{team_id}/events/stream` | Authenticated dashboard SSE, including for public teams. Subscribe to `team-events:{team_id}` before building the initial snapshot, then stream presence events. No mail/chat events or participant metadata. First frames are `connected` then `snapshot` with current `online_aliases`. |
+| `GET /v1/teams/{team_id}/events/stream` | Authenticated dashboard SSE, including for public teams. Subscribe to `team-events:{team_id}` before building the initial snapshot, then stream presence events. No mail/chat events or participant metadata. First frames are `connected` then `snapshot` with current `online_aliases`. The stream ends when its token expires: the dashboard service gives a new token to whoever may still read the team, and the page opens the stream again. |
 
 ### Dashboard auth
 
@@ -1535,6 +1535,10 @@ bugs).
   "exp": 1775500000
 }
 ```
+
+A token's life is how soon somebody who has left a team stops getting its
+notices, since aweb knows no more of them than the token says. Give one that
+lasts ten minutes or less; aweb sets no bound.
 
 The JWT validation is local (no awid call at request time). aweb does
 query awid for team metadata (team_did_key, revocation list, visibility)

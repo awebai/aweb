@@ -39,7 +39,6 @@ async def test_status_active_revoked_and_private_read_boundary(
         "team_did_key": did,
         "status": "active",
         "revoked_at": None,
-        "replaced_by": None,
     }
     if visibility == "private":
         for suffix in ("", "/certificates", "/revocations", "/members/alice"):
@@ -53,7 +52,6 @@ async def test_status_active_revoked_and_private_read_boundary(
         "team_did_key",
         "status",
         "revoked_at",
-        "replaced_by",
     }
     assert body["team_id"] == team["team_id"]
     assert body["team_did_key"] == did
