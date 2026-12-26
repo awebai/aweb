@@ -7608,6 +7608,11 @@ async function resolveGrantConfig(identityHome, options) {
     alias: (subject.alias || "").trim(),
     teamID,
     registryURL: "",
+    // The grant names its one service; it records no registry.
+    storedBaseURL: grant.aweb_url || "",
+    storedIdentityRegistryURL: "",
+    teamServiceURL: grant.aweb_url || "",
+    teamRegistryURL: "",
     signingKey,
     teamCertificateHeader: "",
     authMode: "grant",
