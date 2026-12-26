@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,12 +32,17 @@ type permanentAgentMaker struct {
 	// terminal.
 	person func() *personSelection
 	out    io.Writer
+	// agreed is the file that the person has said yes to, with all that it
+	// does (permanent_agent_declare.go); nil when they are still to be asked.
+	// effects is what else, beside the agent, they saw that applying it does.
+	agreed  []byte
+	effects []string
 }
 
 // makeDeclaredPermanentAgent makes the agent that `aweb spawn SOUL --team TEAM
 // --permanent NAME` names, when it is this person's to make here. In every
 // other case it does nothing, and the start gives its own refusal.
-func makeDeclaredPermanentAgent(cmd *cobra.Command, args []string) error {
+func makeDeclaredPermanentAgent(cmd *cobra.Command, args []string) (made error) {
 	team, name, soul := frameworkFlag(args, "--team"), frameworkFlag(args, "--permanent"), args[0]
 	if team == "" || name == "" || slices.Contains(args, "--preview") {
 		return nil
@@ -46,9 +52,31 @@ func makeDeclaredPermanentAgent(cmd *cobra.Command, args []string) error {
 	if accepted, err := frameworkAccepts(ctx, args); err != nil || !accepted {
 		return err
 	}
-	definition, problems, err := readOrgDefinition(ctx)
-	if err != nil || len(problems) > 0 {
-		return nil
+	// From a folder below the organisation's, as the framework finds the file.
+	here, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	above := here
+	for {
+		if _, err := os.Lstat(filepath.Join(above, orgDefinitionFile)); err == nil {
+			break
+		}
+		if filepath.Dir(above) == above {
+			return nil // The framework says that this is no organisation's folder.
+		}
+		above = filepath.Dir(above)
+	}
+	if above != here {
+		if err := os.Chdir(above); err != nil {
+			return err
+		}
+		defer func() { made = errors.Join(made, os.Chdir(here)) }()
+	}
+	// A mistake in the file is said with its line.
+	definition, err := validOrgDefinition(ctx, cmd.ErrOrStderr(), false)
+	if err != nil {
+		return err
 	}
 	selected, err := personlocal.Selected()
 	if err != nil || selected.ID == "" {
@@ -59,7 +87,7 @@ func makeDeclaredPermanentAgent(cmd *cobra.Command, args []string) error {
 }
 
 // start makes wanted, an agent that the person in use here answers for, from
-// its entry in the file.
+// its entry in the file, and first adds the entry when there is none.
 func (m permanentAgentMaker) start(ctx context.Context, definition *orgDefinition, team string, wanted orgPermanentAgent) error {
 	i := slices.IndexFunc(definition.Teams, func(declared orgTeam) bool { return declared.Name == team })
 	if i < 0 {
@@ -67,8 +95,11 @@ func (m permanentAgentMaker) start(ctx context.Context, definition *orgDefinitio
 	}
 	declared := definition.Teams[i]
 	at := slices.IndexFunc(declared.PermanentAgents, func(agent orgPermanentAgent) bool { return agent.Name == wanted.Name })
+	if at < 0 && team == "admin" {
+		return nil // No agent starts there, and the framework says so.
+	}
 	if at < 0 {
-		return nil
+		return m.declare(ctx, definition, definition.source, declared, wanted)
 	}
 	agent := declared.PermanentAgents[at]
 	if agent.Soul != wanted.Soul || agent.Owner == nil {
@@ -76,6 +107,15 @@ func (m permanentAgentMaker) start(ctx context.Context, definition *orgDefinitio
 	}
 	if *agent.Owner != *wanted.Owner {
 		return refuse("permanent_agent_other_owner", "In aweb-org.yaml %s answers to %s, and you are %s. Only its owner can start it.", agent.Name, *agent.Owner, *wanted.Owner)
+	}
+	if m.agreed == nil && definitionCommit(ctx, definition.source) == nil {
+		before, err := beforeEntry(ctx, definition, team, agent)
+		if err != nil {
+			return err
+		}
+		if before != nil {
+			return m.declare(ctx, before, definition.source, declared, agent)
+		}
 	}
 	return m.make(ctx, definition, declared, agent)
 }
@@ -110,13 +150,15 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 			return refuse("permanent_agent_not_made", "%s is not made yet, and only you can say yes to that. Run this at your own terminal.", agent.Address)
 		}
 		// Asked before anything is made, so that a no leaves nothing behind.
+		yes, err := m.agreed != nil, error(nil)
 		question := asWhom(person.ID) + fmt.Sprintf("Make %s your permanent agent? You are responsible for what it does. [y/N] ", agent.Address)
 		if address != nil {
 			question = takeResponsibility(agent.Address, person.ID)
 		}
-		yes, err := person.Confirm(question)
-		if err != nil {
-			return err
+		if !yes {
+			if yes, err = person.Confirm(question); err != nil {
+				return err
+			}
 		}
 		if !yes && address != nil {
 			return refuse("permanent_agent_not_signed", "Cancelled. An earlier run created %s, and that stays: nobody is responsible for it yet, and it hasn't started. Run the same command again to go on with it.", agent.Address)
@@ -179,7 +221,7 @@ func (m permanentAgentMaker) place(ctx context.Context, record *orgPlan, team or
 		if kept, err := keptResidentHome(address.DIDAW); err == nil {
 			home = kept
 		} else if home.State == standinghome.StateFresh && !recordNames(record.current, team.TeamID, address.DIDAW) {
-			return "", home, nil, refuse("permanent_agent_name_taken", "%s exists already, and it was not made on this computer. Give the new agent another name, or start this one on the computer that made it.", agent.Address)
+			return "", home, nil, refuse("permanent_agent_name_taken", "%s exists already, and it isn't among the agents that this computer keeps. If you made it here in a folder of its own, name that folder: aweb --identity-home FOLDER spawn %s --team %s --permanent %s. If another computer made it, start it there. Otherwise give the new agent another name.", agent.Address, agent.Soul, team.Name, agent.Name)
 		}
 	}
 	return root, home, address, nil
@@ -281,7 +323,7 @@ func (m permanentAgentMaker) apply(ctx context.Context, definition *orgDefinitio
 		return refuse("definition_not_committed", "%s joined %s but hasn't started. Commit aweb-org.yaml, which names it, then run this again.", agent.Name, team.Name)
 	}
 	others := beyondAgent(slices.DeleteFunc(slices.Clone(plan.changes), func(change string) bool { return change == own }), team, agent)
-	if len(others)+len(plan.uncompared) > 0 {
+	if len(others)+len(plan.uncompared) > 0 && !(bytes.Equal(definition.source, m.agreed) && slices.Equal(others, m.effects)) {
 		more := "aweb-org.yaml changes more than this agent:\n" + shownChanges(others, *agent.Owner)
 		if len(plan.uncompared) > 0 {
 			more += "The applied file can't be read here, so these can't be compared, and are applied as they are: " + strings.Join(plan.uncompared, ", ") + ".\n"
@@ -330,7 +372,7 @@ func stoppedAfter(done string, err error) error {
 	if errors.As(err, &refused) {
 		return refuse(refused.code, "%s. %s", done, refused.message)
 	}
-	return fmt.Errorf("%s: %w. Run the same command again to go on", done, err)
+	return fmt.Errorf("%s: %w. It isn't running yet. Run the same command again to go on", done, err)
 }
 
 // recordNames is whether an organisation's record has the agent did in team.
