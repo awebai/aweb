@@ -1327,9 +1327,7 @@ async def _answering_person(
             person.certificate_id,
         )
         raise person_removed()
-    machine = nearest_machine(
-        request.state.id_chain, did_key=cert_info["did_key"], human_did_aw=human
-    )
+    machine = nearest_machine(request.state.id_chain, human_did_aw=human)
     if machine is None:
         return person
     return replace(person, machine_id=machine[0], machine_domain=machine[1])
