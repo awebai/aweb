@@ -3190,7 +3190,8 @@ async function spawnCmd() {
         // A start a machine's owner asked for names its act (docs/machine-act.md): the client reads the person from it.
         const ownerAct = flag("owner-act");
         if (ownerAct === true || (ownerAct !== undefined && !isAbsolute(String(ownerAct)))) bail("E_BAD_ARGS", "--owner-act needs the absolute path of the act's file");
-        const seat = seatSettings(wsPrepared.resolution, member, ownerAct === undefined ? undefined : String(ownerAct));
+        // --answers-to <owner> (internal, for an organisation's automations): the owner its file declares.
+        const seat = seatSettings(wsPrepared.resolution, member, ownerAct === undefined ? undefined : String(ownerAct), valueFlag("answers-to"));
         if (seat) {
           wsPrepared = await prepareInstance(dirname(localPath), name, { spawn: spawnChoices, remoteOptions, discovery, local: { ...local, settings: { ...local.settings, [MESSAGING]: seat.settings } } });
           // An agent is named in its team as it is here: the name chosen for it is one the team has had nobody by.
