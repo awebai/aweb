@@ -1884,6 +1884,21 @@ command takes no
 other controller or registry selector, and a selected founder identity
 does not supply namespace authority.
 
+Whoever creates an agent signs for it (product spec section 13). When the
+person in use on this machine runs that command at their own terminal, it
+asks once, naming the agent's address and the person, and on a yes runs
+the exchange `aweb machine add` runs for a machine: the person's
+invitation, the new home's request, the person's receive and approve, and
+the home's import. The answer then names them as `human_id`. Nothing new is
+authorized: the person signs with their own key, as `id child invite
+--human` and approve do, and `--founder-home` still supplies only the
+namespace controller. With nobody signed in, in a recognised agent runtime
+or with no terminal, and on a no, the agent is created as before and the
+answer's `unsigned` gives the command its owner starts with. A run stopped
+during the signing is run again with the same arguments: it finds the
+agent it created, unsigned, and goes on. Once the agent is signed for, the
+same command is refused as for any home that holds an identity.
+
 The custodian sets the namespace's shared delivery default separately
 with `aweb org set-delivery-origin --domain D --origin O --founder-home F`.
 It uses the original locked controller with the same DNS, namespace and

@@ -133,43 +133,7 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 	}
 	gitCalls := filepath.Join(canonicalDir(t), "git-calls")
 	writeFileMode(t, filepath.Join(harness, "git"), gitRecorder(realGit, gitCalls), 0o755)
-	// A pane runs its harness from the login shell's PATH, not the unit's
-	// (framework/lib/login-environment.mjs captureLoginEnvironment; core.mjs
-	// launchLookup), and the stand-in is where the native installer puts
-	// claude: ~/.local/bin, which a login shell's profile puts on PATH.
-	localBin := filepath.Join(home, ".local", "bin")
-	standIn := filepath.Join(localBin, "claude")
-	if err := os.MkdirAll(localBin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// Created only if nothing is there, and removed only while it is still
-	// the file this case created.
-	created, err := os.OpenFile(standIn, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
-	if err != nil {
-		t.Fatalf("this case puts its stand-in harness at %s: %v", standIn, err)
-	}
-	ours, err := created.Stat()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		now, err := os.Lstat(standIn)
-		if err != nil || !os.SameFile(ours, now) {
-			t.Errorf("the stand-in harness at %s is no longer the file this case created; left as it is: %v", standIn, err)
-			return
-		}
-		if err := os.Remove(standIn); err != nil {
-			t.Errorf("remove the stand-in harness: %v", err)
-		}
-	})
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, werr := created.WriteString(standInClaude(node, markers))
-	if cerr := created.Close(); werr != nil || cerr != nil {
-		t.Fatalf("write the stand-in harness: %v %v", werr, cerr)
-	}
+	standIn := installStandInClaude(t, home, markers)
 	// The framework's own capture of the login's PATH, and its own lookup on
 	// it, reach the stand-in. A capture that fails is kept as that fact only.
 	framework := filepath.Join(filepath.Dir(bin), "framework", "lib")
@@ -415,6 +379,48 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 		}
 	}
 	witnessed = true
+}
+
+// installStandInClaude puts the stand-in harness where the native installer
+// puts claude: ~/.local/bin, which a login shell's profile puts on PATH. A
+// pane runs its harness from the login shell's PATH, not the unit's
+// (framework/lib/login-environment.mjs captureLoginEnvironment; core.mjs
+// launchLookup). It is created only if nothing is there, and removed only
+// while it is still the file this case created.
+func installStandInClaude(t *testing.T, home, markers string) string {
+	t.Helper()
+	localBin := filepath.Join(home, ".local", "bin")
+	standIn := filepath.Join(localBin, "claude")
+	if err := os.MkdirAll(localBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	created, err := os.OpenFile(standIn, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
+	if err != nil {
+		t.Fatalf("this case puts its stand-in harness at %s: %v", standIn, err)
+	}
+	ours, err := created.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		now, err := os.Lstat(standIn)
+		if err != nil || !os.SameFile(ours, now) {
+			t.Errorf("the stand-in harness at %s is no longer the file this case created; left as it is: %v", standIn, err)
+			return
+		}
+		if err := os.Remove(standIn); err != nil {
+			t.Errorf("remove the stand-in harness: %v", err)
+		}
+	})
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, werr := created.WriteString(standInClaude(node, markers))
+	if cerr := created.Close(); werr != nil || cerr != nil {
+		t.Fatalf("write the stand-in harness: %v %v", werr, cerr)
+	}
+	return standIn
 }
 
 // standInClaude is the stand-in harness: it leaves its marker (the directory it
