@@ -51,17 +51,19 @@ type hostedAcceptRecord struct {
 }
 
 type hostedAcceptMeta struct {
-	Version           int    `json:"version"`
-	BindingID         string `json:"binding_id"`
-	AttemptKey        string `json:"attempt_key"`
-	IntentSHA256      string `json:"intent_sha256"`
-	TeamID            string `json:"team_id"`
-	TeamDIDKey        string `json:"team_did_key"`
-	RegistryURL       string `json:"registry_url"`
-	APIBase           string `json:"api_base"`
-	MemberDIDKey      string `json:"member_did_key"`
-	SubjectID         string `json:"subject_id,omitempty"`
-	SubjectAddress    string `json:"subject_address,omitempty"`
+	Version      int    `json:"version"`
+	BindingID    string `json:"binding_id"`
+	AttemptKey   string `json:"attempt_key"`
+	IntentSHA256 string `json:"intent_sha256"`
+	TeamID       string `json:"team_id"`
+	TeamDIDKey   string `json:"team_did_key"`
+	RegistryURL  string `json:"registry_url"`
+	APIBase      string `json:"api_base"`
+	MemberDIDKey string `json:"member_did_key"`
+	// Of a registered agent only: globalAcceptDisk keeps them, never a seat's
+	// record, which clients already installed read.
+	SubjectID         string `json:"-"`
+	SubjectAddress    string `json:"-"`
 	Alias             string `json:"alias"`
 	CreatorID         string `json:"creator_id"`
 	SubjectDomain     string `json:"subject_issuer_domain"`
@@ -99,6 +101,14 @@ type hostedAcceptPrivate struct {
 type hostedAcceptDisk struct {
 	hostedAcceptMeta
 	hostedAcceptPrivate
+}
+
+// globalAcceptDisk is the record of a registered agent's own accept, in a
+// folder of its own.
+type globalAcceptDisk struct {
+	hostedAcceptDisk
+	AgentID      string `json:"subject_id"`
+	AgentAddress string `json:"subject_address"`
 }
 
 // body is the request as it is sent, and sent again.
@@ -390,10 +400,16 @@ func readHostedAcceptRecordFileAt(root, bindingID string, global bool) (*hostedA
 	if err := closedMembers(object, "the hosted admission record", strings.Fields(members)...); err != nil {
 		return nil, seatBindingMismatch("the hosted admission record has noncanonical members; keep its original bytes and check the retained attempt")
 	}
-	var disk hostedAcceptDisk
-	if decodeOne(raw, &disk) != nil {
+	var agent globalAcceptDisk
+	var into any = &agent.hostedAcceptDisk
+	if global {
+		into = &agent
+	}
+	if decodeOne(raw, into) != nil {
 		return nil, seatBindingMismatch("the hosted admission record is malformed; it is kept unchanged")
 	}
+	disk := agent.hostedAcceptDisk
+	disk.SubjectID, disk.SubjectAddress = agent.AgentID, agent.AgentAddress
 	if err := readBesideHostedAccept(root, bindingID, &disk); err != nil {
 		return nil, seatBindingUnavailable("what is kept beside the hosted admission record cannot be read; keep its original attempt")
 	}
@@ -495,7 +511,11 @@ func writeHostedAcceptRecord(root string, r *hostedAcceptRecord) error {
 		}
 		meta.State = "prepared"
 	}
-	raw, err := json.Marshal(hostedAcceptDisk{meta, private})
+	var disk any = hostedAcceptDisk{meta, private}
+	if global {
+		disk = globalAcceptDisk{hostedAcceptDisk{meta, private}, meta.SubjectID, meta.SubjectAddress}
+	}
+	raw, err := json.Marshal(disk)
 	if err != nil {
 		return seatBindingUnavailable("the original hosted admission cannot be encoded")
 	}
