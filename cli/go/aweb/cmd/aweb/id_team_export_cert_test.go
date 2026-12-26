@@ -227,6 +227,16 @@ func TestTeamExportCertRefusesACertificateThatIsNotThePersonsGlobalMembership(t 
 	defer cancel()
 	w := newSeatBindingMembershipWorld(t, ctx)
 	resolver := w.op.stack.TXTResolver()
+	// A member has one standing certificate: theirs ends before another is made.
+	end := func(t *testing.T, certificateID string) {
+		t.Helper()
+		if _, err := executeTeamRemoveMember(ctx, resolvedHome(t, w.op.home), teamRemoveMemberRequest{
+			Team: "crew", Namespace: w.op.domain, Registry: w.op.pin(t), CertificateID: certificateID,
+		}, resolver); err != nil {
+			t.Fatal(err)
+		}
+	}
+	end(t, w.handback.CertificateID)
 	for name, request := range map[string]teamAddMemberRequest{
 		"a local membership":          {DID: w.person.Person.DIDKey, DIDAW: w.person.Person.StableID, Name: "local", Local: true},
 		"a membership of another DID": {DID: w.person.Person.DIDKey, DIDAW: w.binding.Issuer.ID, Name: "other", Global: true},
@@ -243,6 +253,7 @@ func TestTeamExportCertRefusesACertificateThatIsNotThePersonsGlobalMembership(t 
 				t.Fatal("exported a certificate that is not the person's global membership")
 			}
 			requireNoFile(t, path)
+			end(t, added.CertificateID)
 		})
 	}
 }
