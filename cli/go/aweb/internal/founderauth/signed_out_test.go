@@ -1,6 +1,9 @@
 package founderauth
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // What needs the session of a sign-in that has none gives the command that
 // makes one, never a word to fill in.
@@ -10,8 +13,16 @@ func TestSignedOutNamesTheCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	_, err = p.sessionPath("")
-	if want := "You're signed out. Run this to sign in again:\n\n  " + p.login(); err == nil || err.Error() != want || !isCode(err, "signed_out") {
-		t.Fatalf("said %q, want %q", err, want)
+	said := func(want string) {
+		t.Helper()
+		if _, err := p.sessionPath(""); err == nil || err.Error() != want+p.login() || !isCode(err, "signed_out") {
+			t.Fatalf("said %q, want %q", err, want+p.login())
+		}
+	}
+	said("You're signed out. To sign in again, run:\n\n  ")
+	p.state.Address = ""
+	said("You're signed out. Replace EMAIL with your email address and run:\n\n  ")
+	if !strings.HasSuffix(p.login(), " EMAIL") {
+		t.Fatalf("with no address known: %q", p.login())
 	}
 }

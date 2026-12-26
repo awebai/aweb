@@ -27,7 +27,10 @@ type IdentityResult struct {
 
 func (p *Profile) sessionPath(tail string) (string, error) {
 	if p.state.Session == nil || !sessionToken.MatchString(p.state.Session.ID) {
-		return "", refusal("signed_out", "You're signed out. "+p.rerun("Run", " to sign in again"))
+		if p.state.Address == "" {
+			return "", refusal("signed_out", "You're signed out. Replace EMAIL with your email address and run:\n\n  "+p.login())
+		}
+		return "", refusal("signed_out", "You're signed out. To sign in again, run:\n\n  "+p.login())
 	}
 	return "/api/v1/cli/sessions/" + p.state.Session.ID + tail, nil
 }
