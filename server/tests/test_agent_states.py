@@ -30,7 +30,7 @@ from test_team_admission_requests import (
     world,  # noqa: F401
 )
 
-from aweb import agent_state
+from aweb import agent_state, answering_person
 from aweb.events import team_events_channel_name
 from aweb.routes import agent_states, dashboard
 
@@ -398,6 +398,43 @@ async def test_a_permanent_agents_run_and_its_computer_have_to_agree(
     assert await state() == "working"
     await subject.request("POST", f"/v1/identity-grants/{newer.grant_id}/revoke")
     assert await state() == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_a_team_that_cannot_be_read_spoils_no_other_state(
+    world,  # noqa: F811
+    monkeypatch,
+):
+    agent = await _connect(world)
+    subject = Agent(
+        world, world.person_key, world.person.team_certificate, world.person.chain
+    )
+    run = await _run(world, subject)
+    named = await run.request(
+        "PUT", "/v1/agents/me/machine", {"machine": world.machine_id}
+    )
+    assert named.status_code == 200, named.text
+    entries = [{"grant": run.grant_id, "state": "working"}, _said(agent, "idle")]
+    assert (await _report(world, *entries)).json()["not_taken"] == []
+
+    asked = []
+
+    async def away(*_, **__):
+        asked.append(1)
+        raise answering_person._unavailable()
+
+    monkeypatch.setattr(agent_states, "resolve_answering_person", away)
+    entries = [{"grant": run.grant_id, "state": "idle"}, _said(agent, "working")]
+    answered = await _report(world, *entries, whole=True)
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["not_taken"] == [
+        {"grant": run.grant_id, "code": "team_not_read"}
+    ]
+    kept = await world.env.db.fetch_all(
+        "SELECT state FROM {{tables.agent_states}} ORDER BY state"
+    )
+    assert [row["state"] for row in kept] == ["working", "working"]
+    assert len(asked) == 1
 
 
 @pytest.mark.asyncio

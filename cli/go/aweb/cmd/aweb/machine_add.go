@@ -29,6 +29,9 @@ type machineAddOutput struct {
 	ID      string `json:"did_aw"`
 	HumanID string `json:"human_id"`
 
+	// ReportAgents is this machine's own choice (docs/agent-state.md).
+	ReportAgents bool `json:"report_agents"`
+
 	machineActServiceOutput
 	WakeService wakeServiceOutput `json:"wake_service"`
 	Tick        machineTickOutput `json:"tick"`
@@ -98,9 +101,11 @@ func newMachineCommand() *cobra.Command {
 			return runMachineAdd(cmd, person, selection.Registry, resolver, hostWakeService, hostMachineTick)
 		},
 	}
+	add.Flags().Bool("report-agents", false, "Let your team see whether the agents on this computer work, are idle or stopped, and when they ran, where no organization's file says so")
 	add.Flags().BoolVar(&enrolment, "enrolment-stdin", false, "At a rented machine's first boot: read its enrolment from standard input, and add it with nobody at its terminal")
 	machine.AddCommand(add)
 	machine.AddCommand(newMachineActServiceCommand())
+	machine.AddCommand(newMachineReportAgentsCommand())
 	machine.AddCommand(newMachineRemoveCommand())
 	machine.AddCommand(newMachineReparentCommand())
 	return machine
@@ -129,6 +134,14 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 	if err != nil {
 		return err
 	}
+	if yes, _ := cmd.Flags().GetBool("report-agents"); yes {
+		if err := chooseReportAgents(true); err != nil {
+			return err
+		}
+	}
+	if out.ReportAgents, err = machineReportsAgents(); err != nil {
+		return err
+	}
 	added := "This machine is added"
 	if out.Status == "already_added" {
 		added = "This machine is already added"
@@ -152,7 +165,7 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 		for _, warning := range started.Warnings {
 			text += "Warning: " + warning + "\n"
 		}
-		return text + out.machineActServiceOutput.lines() + ticked.lines() + "Next, in your organization's directory, start an agent:\n\n" + strings.TrimSuffix(foundercli.FirstAgent(), "\n") + machineIDDetail(out.ID) + "\n"
+		return text + reportAgentsText(out.ReportAgents) + out.machineActServiceOutput.lines() + ticked.lines() + "Next, in your organization's directory, start an agent:\n\n" + strings.TrimSuffix(foundercli.FirstAgent(), "\n") + machineIDDetail(out.ID) + "\n"
 	})
 }
 

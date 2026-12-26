@@ -19,6 +19,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/wake"
 )
@@ -111,6 +112,8 @@ type statesWorld struct {
 	clock  time.Time
 	status []wake.AgentStatesStatus
 	said   []string
+	// private are the domains whose organisation wants nothing reported.
+	private map[string]bool
 }
 
 func newStatesWorld(t *testing.T) *statesWorld {
@@ -124,7 +127,8 @@ func newStatesWorld(t *testing.T) *statesWorld {
 	w.loop = &agentStateLoop{
 		home: func() (string, error) { return a.machine.Root, nil }, homes: func() []string { return nil }, resolver: a.acts.resolver,
 		now: now, logf: logf, report: func(states []wake.AgentStatesStatus) { w.status = states },
-		watch: agentWatch{framework: a.acts.framework, now: now, logf: logf},
+		watch:  agentWatch{framework: a.acts.framework, now: now, logf: logf},
+		allows: func(_ context.Context, domain string, _ []string) bool { return !w.private[domain] },
 	}
 	if _, err := writeActService(a.machine.Root, "https://example.org", a.acts.directory, false); err != nil {
 		t.Fatal(err)
@@ -222,6 +226,62 @@ func TestAComputerSaysWhatChangedAndThatItIsThere(t *testing.T) {
 	}
 	w.actWorld.status(working(other))
 	expect("once it answers", w.after(time.Minute), "false working")
+}
+
+// An organisation that wants nothing reported gets one last empty report, or
+// none when it was never told anything; its permanent agents' runs do not even
+// say where they are. Another organisation on the same machine is told as before.
+func TestAnOrganisationThatWantsNoReports(t *testing.T) {
+	w := newStatesWorld(t)
+	domain, _, err := awid.ParseTeamID(w.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, _ := w.agent()
+	w.teamID = "crew:elsewhere.example"
+	other, otherDID := w.agent()
+	w.teamID = "crew:" + domain
+	run := w.permanentRun()
+
+	w.private = map[string]bool{domain: true, "elsewhere.example": true}
+	w.actWorld.status(working(home), working(other), working(run))
+	for range 20 {
+		if reports := w.after(5 * time.Minute); len(reports) != 0 || len(w.desk.named) != 0 {
+			t.Fatalf("a private organisation's agents are told: %s, runs %q", says(reports), w.desk.named)
+		}
+	}
+	w.private = nil
+	if reports := w.after(5 * time.Minute); says(reports) != "true working working working" || len(w.desk.named) != 1 {
+		t.Fatalf("once it wants them: %s, runs %q", says(reports), w.desk.named)
+	}
+	w.private = map[string]bool{domain: true}
+	if reports := w.after(5 * time.Minute); says(reports) != "true working" || reports[0].Agents[0].Agent != otherDID {
+		t.Fatalf("one of two organisations no more: %+v", reports)
+	}
+	w.private["elsewhere.example"] = true
+	if reports := w.after(5 * time.Minute); says(reports) != "true" {
+		t.Fatalf("the last one no more: %s", says(reports))
+	}
+	for range 20 {
+		if reports := w.after(5 * time.Minute); len(reports) != 0 {
+			t.Fatalf("after the last report: %s", says(reports))
+		}
+	}
+	// A last report that nobody takes is tried for a day.
+	w.private = nil
+	w.after(5 * time.Minute)
+	w.private = map[string]bool{domain: true, "elsewhere.example": true}
+	w.desk.answer = deskRefuses(http.StatusBadGateway, "")
+	tried := 0
+	for range 24*12 + 2 {
+		tried += len(w.after(5 * time.Minute))
+	}
+	if tried < 2 {
+		t.Errorf("the last report was tried %d times", tried)
+	}
+	if reports := w.after(time.Hour); len(reports) != 0 {
+		t.Errorf("after a day it still sends %s", says(reports))
+	}
 }
 
 func TestAServiceThatDoesNotTakeAReport(t *testing.T) {
@@ -374,6 +434,29 @@ func TestAChangeIsToldWithinSeconds(t *testing.T) {
 	}
 	writeFileMode(t, record, "{  }", 0o600)
 	told(w, 0, w.after(8*time.Second), "false stopped")
+}
+
+// A framework that does not answer is asked once for each deployment, however
+// many agents of it this service wakes.
+func TestASilentFrameworkIsAskedOncePerDeployment(t *testing.T) {
+	root := canonicalDir(t)
+	writeFileMode(t, filepath.Join(root, "oats-local.yaml"), "", 0o600)
+	asked := filepath.Join(canonicalDir(t), "asked")
+	silent := filepath.Join(canonicalDir(t), "oats")
+	writeFileMode(t, silent, "#!/bin/sh\necho \"$@\" >> '"+asked+"'\necho nonsense\n", 0o755)
+	homes := []string{}
+	for _, name := range []string{"a", "b", "c"} {
+		home := filepath.Join(root, "agents", "dev", "instances", name)
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		homes = append(homes, home)
+	}
+	watch := agentWatch{framework: frameworktest.Write(t, silent), now: time.Now, logf: t.Logf}
+	watch.look(t.Context(), "", homes)
+	if data, err := os.ReadFile(asked); err != nil || strings.Count(string(data), "status") != 1 {
+		t.Fatalf("the framework was asked: %v\n%s", err, data)
+	}
 }
 
 func TestTheStateOfARowOfTheFramework(t *testing.T) {

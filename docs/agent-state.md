@@ -1,7 +1,8 @@
 # The state of an agent on another computer
 
 Status: built in the service and in the computer's background service; not yet
-released.
+released. Nothing is sent unless the organization says so ("Who decides whether
+anything is sent", below).
 
 A person sees in the browser whether an agent of their team works, is idle,
 has stopped or needs somebody, also when it runs on another computer. Only
@@ -11,6 +12,52 @@ service gives it to the team's members.
 A state is for display. It admits, wakes and removes nobody, it is no act of
 the agent, and it never makes a thread "needs you": that comes from verified
 mail alone.
+
+## Who decides whether anything is sent
+
+The organization, in its `aweb-org.yaml`:
+
+```yaml
+rules:
+  report-agents: true
+```
+
+- **What leaves the computer:** which agents of the organization's teams run on
+  it, by their keys, whether each works, is idle, waits, has stopped or was
+  lost, and when that changed. Nothing that an agent reads or writes, and no
+  names of files.
+- **To whom:** the service of the agent's team, which shows it to the team's
+  members. To nobody else.
+- **How often:** within seconds when something changes, and every few minutes
+  that the computer is there.
+- **On and off:** `true` turns it on. `false`, or no such line, is off: then
+  nothing is sent, not even an empty report. The file that `aweb org create`
+  writes says `true`, with a comment that says this.
+
+It is the file that the organization applied that counts, at the commit that its
+signed record names, and never the one that lies in a directory. Each computer
+reads it for itself, every 5 minutes. A computer with agents of two organizations
+reports those of the one that says yes.
+
+**An organization that never applied a file** has nobody to say yes in it, so the
+computer's own choice counts: `aweb machine add --report-agents`, or later
+`aweb machine report-agents on` and `off`. Without that word nothing is sent. A
+file that is applied later decides from then on, also by its silence. A computer
+that was added before this version reports nothing until it is told to.
+
+**What is not known is no.** That is so when the registry does not answer, when
+the file's commit is not on this computer and cannot be fetched, or when a file
+was applied that is in no commit. An answer that was read counts for an hour.
+
+**When it is turned off,** the service gets one last report with `whole: true`,
+which holds none of that organization's agents, so it drops what it kept of them.
+If the service does not take it, the computer tries for a day, and then sends
+nothing more. If the background service was not running when the switch changed,
+no last report is sent, and the service holds the computer for silent after 10
+minutes.
+
+A client older than 0.1.11 refuses a file with this line, as every word that it
+does not know. Update each computer that reads the file before you add it.
 
 ## The computer's report
 
@@ -110,6 +157,8 @@ In this order, so that a report costs nothing before it has earned it:
    this computer as its parent, as the service recorded when the agent last
    connected.
    Else `agent_not_found` or `not_this_computers`.
+   For a run whose team's registry does not answer now it is `team_not_read`:
+   what was kept of that run stays, and the others are taken.
 
 The service keeps one row for each computer and one for each agent's state.
 `state_at` is the service's time when it took a state that differs from the
