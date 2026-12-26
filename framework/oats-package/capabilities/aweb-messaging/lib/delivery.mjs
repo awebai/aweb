@@ -1,6 +1,7 @@
 // How an agent's mail reaches it while it runs, whatever it speaks by: its own seat, or the grant of a
 // permanent agent's run. A harness that loads aweb's own channel holds the agent's stream itself; any other is
 // woken by the standing wake broker, which types into its session.
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { isStreamBridge } from "./stream-bridge.mjs";
 
@@ -12,14 +13,15 @@ const shellQuoted = (word) => `'${word.replaceAll("'", `'\\''`)}'`;
 // settings install, the launch names its copy (AWEB_STANDING_PI_EXTENSION) and only that one serves
 // the seat. Any other harness is woken by the broker.
 const PI_EXTENSION = fileURLToPath(new URL("../pi-extension/index.js", import.meta.url));
+const CLAUDE_PLUGIN = fileURLToPath(new URL("../plugin", import.meta.url));
 export const NATIVE = {
   __proto__: null,
-  claude: { delivery: "native-channel", launch: `--plugin-dir ${shellQuoted(fileURLToPath(new URL("../plugin", import.meta.url)))} --dangerously-load-development-channels plugin:aweb-channel-standing@inline`, env: {} },
-  pi: { delivery: "native-pi", launch: `--extension ${shellQuoted(PI_EXTENSION)}`, env: { AWEB_STANDING_PI_EXTENSION: PI_EXTENSION } },
+  claude: { delivery: "native-channel", launch: `--plugin-dir ${shellQuoted(CLAUDE_PLUGIN)} --dangerously-load-development-channels plugin:aweb-channel-standing@inline`, env: {}, file: `${CLAUDE_PLUGIN}/.mcp.json` },
+  pi: { delivery: "native-pi", launch: `--extension ${shellQuoted(PI_EXTENSION)}`, env: { AWEB_STANDING_PI_EXTENSION: PI_EXTENSION }, file: PI_EXTENSION },
 };
 
 /** The hook's answer for an agent that speaks by `identityHome` with the client `client`, in a harness that holds
- *  its stream itself; null when the broker has to wake it, which then needs a registration. */
+ *  its stream itself, or a refusal when its channel is not here; null when the broker has to wake it, which then needs a registration. */
 export function channelAnswer(env, client, identityHome) {
   const harness = env.OATS_HARNESS, channel = NATIVE[harness];
   // With these `aweb channel stdio` says in the agent's home that it cannot hear its mail
@@ -32,6 +34,8 @@ export function channelAnswer(env, client, identityHome) {
   // configuration's executable), the bridge holds that stream: Claude gets no channel, so the
   // launcher waits for no development-channel prompt.
   if (harness === "claude" && isStreamBridge(env.OATS_HARNESS_EXECUTABLE)) return { ok: true, env: { ...agentEnv, AWEB_DELIVERY: "stream" } };
+  // A harness given a channel that is not there starts all the same, and hears nothing.
+  if (channel && !existsSync(channel.file)) return { ok: false, code: "channel_missing", message: `the agent would hear no message: ${channel.file} is missing. Install aweb again, then run the same command` };
   if (channel) return { ok: true, env: { ...agentEnv, ...channel.env, AWEB_DELIVERY: "channel" }, launch: { [harness]: channel.launch } };
   return null;
 }
