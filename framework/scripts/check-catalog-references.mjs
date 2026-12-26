@@ -23,7 +23,8 @@ export function checkCatalogReferences(root) {
     const pin = catalog[id];
     assert.ok(pin, `workspace package missing from official catalog: ${id}`);
     const request = parsePackageRequest(id, value, { packages: catalog });
-    assert.ok(request.at === pin.ref && sameRepo(parseRepoRef(request.remoteRef).key, parseRepoRef(pin.url).key), `oats-workspace.yaml: ${id} pin differs from catalog`);
+    // A version that the entry's pair has is its commit, and any other version its tag.
+    assert.ok(request.at === (pin.pair?.commit ?? pin.ref) && sameRepo(parseRepoRef(request.remoteRef).key, parseRepoRef(pin.url).key), `oats-workspace.yaml: ${id} pin differs from catalog`);
     examples++;
   }
   const files = [];

@@ -8,12 +8,13 @@ import "../scripts/test-file-tmpdir.mjs";
 // the payload's manifest version at the entry's nested path, to the digest of the candidate tree.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { resolvePackages } from "../lib/packages.mjs";
+import { parsePackageRequest, resolvePackages, standalonePackages } from "../lib/packages.mjs";
 import * as realRemote from "../lib/remote.mjs";
 import { contentDigest, OATS_ALIAS_SYMLINK } from "../lib/remote.mjs";
-import { ROOT, entry, frameworkStandIn as standIn } from "./helpers/framework-stand-in.mjs";
+import { ROOT, catalog, entry, pair, frameworkStandIn as standIn } from "./helpers/framework-stand-in.mjs";
 
 const version = entry.ref.split("/").at(-1);
 const manifest = JSON.parse(readFileSync(join(ROOT, "oats-package", "oats-package.json"), "utf8"));
@@ -45,6 +46,20 @@ test("the shipped catalog entry is the aweb repository's framework tag at the ne
   assert.equal(entry.ref, `framework/v${manifest.version}`);
   assert.equal(entry.path, "framework/oats-package");
   assert.equal(version, `v${manifest.version}`, "the catalog names the version the payload's manifest carries");
+});
+
+// The aweb repository has no framework/ tag: its releases carry their framework by the exact commit,
+// which the release build writes into the entry's `pair` (scripts/build-aweb-dev-pair.sh). The source's
+// own `pair` is what a kernel run from a checkout reads, and a bare version: a commit that is there.
+test("the source's entry gives its version by a commit of this repository that carries it", (t) => {
+  assert.match(pair.commit, /^[0-9a-f]{40}$/);
+  assert.equal(`v${pair.version}`, version);
+  assert.deepEqual(standalonePackages(catalog.packages), { packages: { "oats.framework": pair.version }, problems: [] });
+  for (const asked of [version, pair.version]) assert.equal(parsePackageRequest("oats.framework", asked, catalog).at, pair.commit, asked);
+  const git = (...args) => execFileSync("git", ["-C", ROOT, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  if (git("rev-parse", "--is-shallow-repository").trim() === "true") return t.diagnostic("a shallow clone: the commit is not looked at");
+  git("merge-base", "--is-ancestor", pair.commit, "HEAD");
+  assert.equal(JSON.parse(git("show", `${pair.commit}:${entry.path}/oats-package.json`)).version, pair.version, "the commit's payload is of that version");
 });
 
 test("with the entry's exact tag absent, resolution refuses and falls back to no other tag, branch or checkout", { timeout: 120_000 }, async (t) => {

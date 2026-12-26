@@ -431,11 +431,16 @@ A soul that names one of the package's capabilities with
   "policy": "docs/official-catalog.md",
   "packages": {
     "oats.okf":       { "url": "https://github.com/oats-project/oats-okf.git", "ref": "v6.3.0", "path": "oats-package" },
-    "oats.framework": { "url": "https://github.com/awebai/aweb.git", "ref": "framework/v1.32.0", "path": "framework/oats-package" }
+    "oats.framework": { "url": "https://github.com/awebai/aweb.git", "ref": "framework/v1.32.0", "path": "framework/oats-package",
+                        "pair": { "version": "1.32.0", "commit": "e95ff7e38e895a11a07a86c087279776368e135c" } }
   }
 }
 ```
 
-`ref` carries the tag convention: a workspace's `oats.framework: v1.32.0`
-resolves to tag `framework/v1.32.0`. Resolving through the catalog never
+`ref` carries the tag convention: a workspace's `oats.okf: v6.3.0` resolves to
+tag `v6.3.0`. A `pair` comes before it: its `version` is exactly its `commit`,
+and no tag is read. `oats.framework` has one, since the aweb repository tags no
+framework version: in this repository, the commit of an aweb release that
+carries the version; in an installed `aweb`, that release's own commit, with the
+version followed by `+` and the commit's first 12 digits. Resolving through the catalog never
 advances a lock by itself: `oats sync` does, and says so.

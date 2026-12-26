@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 
 export const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 export const catalog = JSON.parse(readFileSync(join(ROOT, "package-catalog.json"), "utf8"));
-export const entry = catalog.packages["oats.framework"];
+/** The entry without its `pair`, whose commit is the aweb repository's: a stand-in is read by its tag. */
+export const { pair, ...entry } = catalog.packages["oats.framework"];
 
 // Taken when this module loads, before a test file isolates its own process environment (whose PATH
 // may then hold neither git nor tar).
