@@ -162,14 +162,14 @@ test("an update's timer runs the new version, with the PATH and the node it had,
   const org = organisation(NAMED);
   T.tickOrganisation(org, { exec: m.exec });
   // The operator's tools are on the timer's PATH, and not where the update runs.
-  writeUnit({ node: process.execPath, oatsBin: EARLIER, path: "/Users/ada/tools/bin:/usr/bin:/bin", oatsHomeDir: process.env.OATS_HOME_DIR });
+  writeUnit({ node: process.execPath, oatsBin: EARLIER, path: "/Users/alex/tools/bin:/usr/bin:/bin", oatsHomeDir: process.env.OATS_HOME_DIR });
   const PATH = process.env.PATH;
   process.env.PATH = "/usr/bin:/bin";
   try {
     assert.deepEqual(T.renewTick({ exec: m.exec }), { renewed: true, warnings: [] });
     assert.doesNotMatch(command(), /0\.1\.10/);
     assert.match(command(), /aweb-framework/);
-    assert.match(command(), /\/Users\/ada\/tools\/bin:\/usr\/bin:\/bin["<]/, "its PATH stays as it was");
+    assert.match(command(), /\/Users\/alex\/tools\/bin:\/usr\/bin:\/bin["<]/, "its PATH stays as it was");
     assert.ok(command().includes(process.execPath));
     assert.equal(m.loaded(), true);
     m.calls.length = 0;
