@@ -15,6 +15,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/foundercli"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/wakeservice"
@@ -138,8 +139,10 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 		return serviceNotRunning(added, out.ID, err)
 	}
 	ticked, err := tick(cmd.Context())
+	unavailable := ""
 	if frameworkUnavailable(err) {
-		ticked, err = machineTickOutput{Warnings: []string{"the organization's automations cannot run here: " + err.(*refusal).message}}, nil
+		unavailable = err.(*refusal).message
+		ticked, err = machineTickOutput{Warnings: []string{"no agent and no automation of the organization can start here yet: " + unavailable}}, nil
 	}
 	if err != nil {
 		// The service runs and the timer is not installed: one refusal
@@ -152,7 +155,12 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 		for _, warning := range started.Warnings {
 			text += "Warning: " + warning + "\n"
 		}
-		return text + out.machineActServiceOutput.lines() + ticked.lines() + "Next, in your organization's directory, start an agent:\n\n" + strings.TrimSuffix(foundercli.FirstAgent(), "\n") + machineIDDetail(out.ID) + "\n"
+		text += out.machineActServiceOutput.lines() + ticked.lines()
+		if unavailable != "" {
+			// A start needs the same framework, so it is not the next step.
+			return text + "When that is fixed, " + finishAdd + machineIDDetail(out.ID) + "\n"
+		}
+		return text + "Next, in your organization's directory, start an agent:\n\n" + strings.TrimSuffix(foundercli.FirstAgent(), "\n") + machineIDDetail(out.ID) + "\n"
 	})
 }
 
@@ -160,6 +168,10 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 // directory the add runs in (installMachineTick).
 func hostMachineTick(ctx context.Context) (machineTickOutput, error) {
 	framework, err := releaseFramework()
+	var refused *frameworkbundle.Refusal
+	if errors.As(err, &refused) && refused.Step == frameworkbundle.StepInterpreter {
+		return machineTickOutput{}, refuse(codeFrameworkRefused, "they need %s, and the terminal this ran in finds none that it can use", frameworkbundle.SupportedNodeWords)
+	}
 	if err != nil {
 		return machineTickOutput{}, refuse(codeFrameworkRefused, "%v", err)
 	}

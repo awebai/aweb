@@ -18,16 +18,21 @@ import (
 // stands.
 const hostedApplyEvery = 2 * time.Second
 
+// applyUnconfirmed is an apply whose result this aweb does not know. Another
+// apply is no way to learn it: it submits the file as it is by then.
+const applyUnconfirmed = "We couldn't confirm the change yet. Run aweb org plan to see whether it is in. Running aweb org apply again submits the file as it is now."
+
 // hostedApplyRefusals says the service's refusals that an admin can act on.
 var hostedApplyRefusals = map[string]string{
 	"base_changed":            "another apply changed the organization meanwhile. See how aweb-org.yaml differs now with aweb org plan",
-	"apply_in_progress":       "another apply is unfinished. Run aweb org apply again later",
+	"apply_in_progress":       "another change to the organization is not finished yet. Once it is, aweb org plan shows how aweb-org.yaml differs",
 	"not_a_current_holder":    "you are not a current member of the organization's admin team",
 	"request_unauthenticated": "the service could not authenticate the request",
 	"organisation_not_active": "the organization is still being created, or is frozen",
-	"evidence_unavailable":    "the service could not read what it needs. Run aweb org apply again later",
+	"evidence_unavailable":    "the service could not read what it needs. Run aweb org plan to see how the organization stands",
 	"operation_unknown":       "aweb-org.yaml gives a team an operation that the service does not know",
 	"team_not_registered":     "aweb-org.yaml names a team that the service does not hold. Create it with aweb id team create --name NAME",
+	"apply_refused":           "the registry declined the change. Run aweb org plan to see how the organization stands",
 	"admins_admit_moved":      "the operation admins.admit cannot move to another team yet",
 }
 
@@ -97,7 +102,7 @@ func applyHostedOrg(ctx context.Context, out io.Writer, resolver awid.TXTResolve
 		}
 		status, answer, err := client.PostOrganisationRecord(ctx, []byte(body))
 		if err != nil {
-			return withErrorClassification("apply_unknown", fmt.Errorf("the apply to %s has no confirmed result: run aweb org apply again to learn it: %w", domain, err))
+			return withErrorClassification("apply_unknown", fmt.Errorf("%s\nDetail: %w", applyUnconfirmed, err))
 		}
 		settled, named, err := hostedApplyAnswer(domain, instruction, status, answer)
 		if err != nil {
@@ -109,7 +114,7 @@ func applyHostedOrg(ctx context.Context, out io.Writer, resolver awid.TXTResolve
 		instruction = named
 		ask["instruction_id"] = instruction
 		if time.Now().Add(hostedApplyEvery).After(deadline) {
-			if err := plan.write(out, asJSON, "pending", "Not applied yet: the hosted service is still at it. Run aweb org apply again to learn the result."); err != nil {
+			if err := plan.write(out, asJSON, "pending", applyUnconfirmed); err != nil {
 				return err
 			}
 			return &retainedResult{exit: 2, message: "apply pending"}
@@ -139,7 +144,7 @@ func applyHostedOrg(ctx context.Context, out io.Writer, resolver awid.TXTResolve
 // the record is applied, or the instruction that will apply it, which is the
 // one already named when one is.
 func hostedApplyAnswer(domain, instruction string, status int, answer []byte) (settled bool, named string, err error) {
-	unknown := withErrorClassification("apply_unknown", fmt.Errorf("the service gave an answer this aweb does not know (HTTP %d): run aweb org apply again to learn the result", status))
+	unknown := withErrorClassification("apply_unknown", fmt.Errorf("%s\nDetail: the service gave an answer this aweb does not know (HTTP %d)", applyUnconfirmed, status))
 	var said struct {
 		Status        string
 		Code          string
@@ -168,12 +173,19 @@ func hostedApplyAnswer(domain, instruction string, status int, answer []byte) (s
 	if !serviceCodePattern.MatchString(said.Code) || (said.Reason != "" && !serviceCodePattern.MatchString(said.Reason)) {
 		return false, "", unknown
 	}
+	support := said.Code
+	if said.Reason != "" {
+		support += " (" + said.Reason + ")"
+	}
+	if said.Code == "apply_not_shown" {
+		return false, "", refuse(said.Code, "%s\nFor support: %s", applyUnconfirmed, support)
+	}
 	why, ok := hostedApplyRefusals[said.Code]
 	if !ok {
-		why = said.Code
+		why = "it gave a reason this aweb does not know. Run aweb org plan to see how the organization stands"
 	}
-	if said.Reason != "" {
-		why += " (" + said.Reason + ")"
+	if !ok || said.Reason != "" {
+		return false, "", refuse(said.Code, "The hosted service did not apply aweb-org.yaml to %s: %s.\nFor support: %s", domain, why, support)
 	}
 	return false, "", refuse(said.Code, "The hosted service did not apply aweb-org.yaml to %s: %s.", domain, why)
 }
