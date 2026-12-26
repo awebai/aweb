@@ -98,9 +98,9 @@ func (m heldAgentMaker) applied(ctx context.Context, agent orgPermanentAgent, in
 	return nil
 }
 
-// teamInvitation is the file beside the agent's own home that keeps the
+// heldInvitationFile is the file beside the agent's own home that keeps the
 // invitation to its team until it has joined: the service gives it once.
-const teamInvitation = "team-invitation"
+const heldInvitationFile = "team-invitation"
 
 // joined takes the agent into its team by an invitation that the service mints
 // as the person, and connects it to the team's service. The agent accepts by its
@@ -121,7 +121,7 @@ func (m heldAgentMaker) joined(ctx context.Context, home standinghome.Home, team
 	if err != nil {
 		return err
 	}
-	accept := globalAcceptRequest{file: standinghome.BesidePath(home.Root, teamInvitation), team: team, namespace: domain,
+	accept := globalAcceptRequest{file: standinghome.BesidePath(home.Root, heldInvitationFile), team: team, namespace: domain,
 		name: agent.Name, service: served.ServerURL, subject: self.record.StableID}
 	for until, minted := time.Now().Add(heldAddressLimit), false; ; {
 		if _, err := os.Lstat(accept.file); errors.Is(err, fs.ErrNotExist) {
