@@ -1,0 +1,1 @@
+- In an organization, a capability is told the address of the repository in which it keeps its soul's files (`OATS_SOUL_REPOSITORY`). The catalog names `oats.okf` at `github.com/oats-project/oats-okf`.

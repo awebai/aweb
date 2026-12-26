@@ -32,10 +32,12 @@
       "command": "bin/aweb-messaging.mjs spawn",
       "required": true
     },
+    "launch": "bin/aweb-messaging.mjs launch",
     "retire": "bin/aweb-messaging.mjs retire"
   },
+  "launchPreview": true,
   "spawnReceipt": true,
-  "retirement": { "disposable": { "home": [".aweb-standing-seat", ".aweb-permanent-grant"] } },
+  "retirement": { "disposable": { "home": [".aweb-standing-seat", ".aweb-permanent-grant", ".aweb-permanent-grant.apps"] } },
   "settings": {
     "permanent_run": {
       "hostOnly": true,

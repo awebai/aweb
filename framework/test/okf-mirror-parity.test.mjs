@@ -97,7 +97,7 @@ test("checked-in mirror is a complete standalone inventory with consistent pendi
   const inventory = checkOkfMirror();
   const catalog = JSON.parse(readFileSync(join(REPO_ROOT, "package-catalog.json"), "utf8"));
   assert.equal(`v${inventory.version}`, catalog.packages["oats.okf"].ref);
-  assert.equal(inventory.source.repository, "https://github.com/awebai/oats-okf.git");
+  assert.equal(inventory.source.repository, "https://github.com/oats-project/oats-okf.git");
   assert.equal(inventory.release.plannedTag, `v${inventory.version}`);
   if (inventory.release.status === "pending") {
     assert.equal(inventory.release.published, false);

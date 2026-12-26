@@ -107,7 +107,7 @@ test("a host that changed its workspace string has not moved to another workspac
 });
 
 test("the mirror check knows the okf repository by either owner, in the transports it knows, and by nothing else", () => {
-  const canonical = "https://github.com/awebai/oats-okf.git";
+  const canonical = "https://github.com/oats-project/oats-okf.git";
   for (const owner of ["awebai", "oats-project"]) {
     for (const url of [`https://github.com/${owner}/oats-okf.git`, `https://github.com/${owner}/oats-okf`, `git@github.com:${owner}/oats-okf.git`, `git@github.com:${owner}/oats-okf`, `ssh://git@github.com/${owner}/oats-okf.git`, `ssh://git@github.com/${owner}/oats-okf`]) {
       assert.equal(repositoryIdentity(url), canonical, url);
