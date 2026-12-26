@@ -30,6 +30,11 @@ if (process.argv[2] === "org-definition" && process.argv.length === 3) {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   process.stdout.write(`${JSON.stringify(await checkOrgDefinition(Buffer.concat(chunks), { kinds: [scheduleKind(), triggerKind()] }))}\n`);
+} else if (process.argv[2] === "org-definition" && process.argv[3] === "--applied" && process.argv.length === 6) {
+  // The file at the commit that the caller read in the organization's signed record, in the directory it runs in.
+  const { appliedDefinition, fetchOrigin } = await import("./lib/org-automations.mjs");
+  const [definition_commit, organization] = process.argv.slice(4);
+  process.stdout.write(`${JSON.stringify(await appliedDefinition(process.cwd(), { applied: () => ({ organization, definition_commit }), fetchOrigin }))}\n`);
 } else if ((process.argv[2] === "tick-install" || process.argv[2] === "tick-remove") && process.argv.length === 3) {
   const { tickOrganisation, removeIdleTick } = await import("./lib/org-tick.mjs");
   try {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os/exec"
 	"slices"
 	"strings"
 
@@ -148,6 +149,12 @@ type orgPlan struct {
 	// changes are what applying the record would change, one line each, and
 	// removes those of them that remove a team or what a team holds.
 	changes, removes []string
+	// stopsReports is whether the definition takes back the report-agents of
+	// the applied file, which it does only from a commit.
+	stopsReports bool
+	// reports is whether the definition changes report-agents, which only
+	// the applied file holds: applying it needs a commit.
+	reports bool
 }
 
 // readOrgRecord is the record domain's registry holds, verified under the
@@ -258,7 +265,53 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 	}
 	plan.record, plan.uncompared = record, definition.uncompared()
 	plan.changes, plan.removes = orgChanges(current, record)
+	plan.compareReports(ctx, definition)
 	return plan, nil
+}
+
+// compareReports adds what definition changes of report-agents to the plan's
+// changes. The record does not hold it: it is compared with the file at the
+// commit that the record names.
+func (p *orgPlan) compareReports(ctx context.Context, definition *orgDefinition) {
+	applied := false
+	if commit, _ := p.current["definition_commit"].(string); commit != "" {
+		file, err := definitionAt(ctx, commit)
+		if err != nil {
+			p.uncompared = append(p.uncompared, "report-agents (the applied file, at commit "+commit+", cannot be read here; what this one says holds once it is committed and applied)")
+			return
+		}
+		applied = file.ReportAgents
+	}
+	if definition.ReportAgents == applied {
+		return
+	}
+	const holds = "it holds once aweb-org.yaml is committed and applied"
+	switch {
+	case applied:
+		p.stopsReports = true
+		p.changes = append(p.changes, "stop telling teams whether the organization's agents work, and when they ran (report-agents); "+holds)
+	case definitionCommit(ctx, definition.source) == nil:
+		p.uncompared = append(p.uncompared, "report-agents: true (nothing is told yet; "+holds+")")
+	default:
+		p.changes = append(p.changes, "let each team see whether its agents work, and when they ran (report-agents); "+holds)
+	}
+}
+
+// definitionAt is the aweb-org.yaml of the working directory as commit has it.
+func definitionAt(ctx context.Context, commit string) (*orgDefinition, error) {
+	source, err := exec.CommandContext(ctx, "git", "--no-replace-objects", "cat-file", "blob", commit+":./"+orgDefinitionFile).Output()
+	if err != nil {
+		return nil, err
+	}
+	framework, err := foregroundFramework()
+	if err != nil {
+		return nil, err
+	}
+	definition, _, err := orgDefinitionOf(ctx, framework, source)
+	if err == nil && definition == nil {
+		err = errors.New("it is not valid here")
+	}
+	return definition, err
 }
 
 func registryHasNo(err error) bool {

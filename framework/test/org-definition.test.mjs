@@ -15,15 +15,26 @@ defaults:
   capabilities: []
 rules:
   every-agent-answers-to-a-person: true
+  # Each computer of the organization tells the service of an agent's team.
+  report-agents: true
 teams:
   admin: {}
 `), {
     valid: true, problems: [],
     definition: {
-      organization: "acme.com", everyAgentAnswersToAPerson: true, repositories: [], packages: [], defaultCapabilities: [],
+      organization: "acme.com", everyAgentAnswersToAPerson: true, reportAgents: true, repositories: [], packages: [], defaultCapabilities: [],
       teams: [{ name: "admin", teamId: "admin:acme.com", repositories: [], souls: [], machines: [], permanentAgents: [], automations: [], operations: [] }],
     },
   });
+});
+
+test("a file that does not say report-agents says no, and nothing but true or false is taken", () => {
+  const file = (rules) => parse(`organization: acme.com\n${rules}teams:\n  admin: {}\n`);
+  assert.equal(file("").definition.reportAgents, false);
+  assert.equal(file("rules:\n  report-agents: false\n").definition.reportAgents, false);
+  const { valid, problems } = file("rules:\n  report-agents: \"yes\"\n");
+  assert.equal(valid, false);
+  assert.equal(problems[0].pointer, "/rules/report-agents");
 });
 
 test("every field is read", () => {

@@ -1,0 +1,223 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/internal/orgcreate"
+)
+
+// The applied file decides, read by the real framework at the commit that the
+// real registry's record names; the file that lies in the directory does not.
+// Where none was applied, the machine's own choice does. What is not known is no.
+func TestTheAppliedFileDecidesWhetherAgentsAreReported(t *testing.T) {
+	o := foundOrg(t)
+	framework, err := foregroundFramework()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock, chosen, logged := time.Now(), false, []string{}
+	rule := func() *agentReports {
+		return &agentReports{resolver: o.stack.TXTResolver(), framework: framework, now: func() time.Time { return clock },
+			chosen: func() (bool, error) { return chosen, nil }, logf: func(format string, args ...any) { logged = append(logged, format) }}
+	}
+	kept := rule()
+	expect := func(what string, want bool) {
+		t.Helper()
+		clock = clock.Add(reportsAsked)
+		for name, r := range map[string]*agentReports{"a rule that ran before": kept, "a new one": rule()} {
+			if got := r.allows(t.Context(), o.domain, []string{o.directory}); got != want {
+				t.Fatalf("%s: %s says %v, want %v; it said %q", what, name, got, want, logged)
+			}
+		}
+	}
+	git := func(args ...string) {
+		t.Helper()
+		run := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		if out, err := run.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	teams := "  admin: {}\n  main: {}\n"
+	apply := func(what string) {
+		t.Helper()
+		if out, err := o.apply(t, ""); err != nil {
+			t.Fatalf("%s: %v %s", what, err, out)
+		}
+	}
+	expect("no file applied, and nothing chosen here", false)
+	chosen = true
+	expect("no file applied, and yes chosen here", true)
+
+	// What org create wrote says yes, and counts once it is applied.
+	written, err := os.ReadFile(orgDefinitionFile)
+	if err != nil || !bytes.Contains(written, []byte("  report-agents: true\n")) {
+		t.Fatalf("a new organization's file: %v\n%s", err, written)
+	}
+	chosen = false
+	git("init", "-q")
+	git("add", orgDefinitionFile)
+	expect("a new file that is not applied", false)
+	git("commit", "-q", "-m", "the organization")
+	says := func(what string, output string, err error, want string) {
+		t.Helper()
+		if err != nil {
+			output += err.Error()
+		}
+		if !strings.Contains(output, want) {
+			t.Fatalf("%s: %q does not say %q", what, output, want)
+		}
+	}
+	planned, err := o.plan(t)
+	says("plan of a yes that is committed", planned, err, "let each team see whether its agents work, and when they ran (report-agents); it holds once")
+	apply("the new file")
+	planned, err = o.plan(t)
+	says("plan of the applied file", planned, err, "There is nothing to apply.")
+	expect("the new file applied", true)
+
+	// Taking the yes back is said, and does not fail in silence.
+	o.define(t, teams)
+	planned, err = o.plan(t)
+	says("plan of a yes taken back", planned, err, "stop telling teams whether the organization's agents work, and when they ran (report-agents); it holds once")
+	said, err := o.apply(t, "")
+	says("apply of one that is not committed", said, err, "Commit aweb-org.yaml, push it, and run aweb org apply again. Nothing was applied")
+	expect("a yes taken back without a commit", true)
+	git("commit", "-qam", "silence")
+	chosen = true
+	expect("a file that is not applied changes nothing", true)
+	apply("a silent file")
+	expect("a silent file is no, whatever is chosen here", false)
+	o.define(t, teams+"rules:\n  report-agents: false\n")
+	git("commit", "-qam", "no")
+	apply("no")
+	expect("a file that says no", false)
+	o.define(t, teams+"rules:\n  report-agents: true\n")
+	planned, err = o.plan(t)
+	says("plan of a yes that is not committed", planned, err, "report-agents: true (nothing is told yet; it holds once")
+	git("commit", "-qam", "yes")
+	apply("yes")
+	expect("a file that says yes", true)
+
+	// A machine without the organisation's directory cannot read the file.
+	if r := rule(); r.allows(t.Context(), o.domain, nil) {
+		t.Error("a file that is not here counts as yes")
+	}
+	// An answer holds for an hour, no longer.
+	kept.resolver = failingTXTResolver{}
+	clock = clock.Add(reportsAsked)
+	if !kept.allows(t.Context(), o.domain, []string{o.directory}) {
+		t.Error("the last answer is dropped at once when the registry is away")
+	}
+	clock = clock.Add(reportsHold)
+	if kept.allows(t.Context(), o.domain, []string{o.directory}) {
+		t.Error("the last answer holds for more than an hour")
+	}
+
+	// A newer file that this machine cannot read ends the answer at once.
+	kept.resolver = o.stack.TXTResolver()
+	clock = clock.Add(reportsAsked)
+	if !kept.allows(t.Context(), o.domain, nil) {
+		t.Fatalf("the file that was read says yes, and the record names it still; it said %q", logged)
+	}
+	o.define(t, teams)
+	git("commit", "-qam", "silence again")
+	apply("silence again")
+	clock = clock.Add(reportsAsked)
+	if kept.allows(t.Context(), o.domain, nil) {
+		t.Error("an older file's yes holds although a newer one was applied")
+	}
+	// What only a person can change is asked for once an hour.
+	o.define(t, teams+"rules:\n  report-agents: true\n")
+	git("commit", "-qam", "yes again")
+	apply("yes again")
+	clock = clock.Add(reportsAskedSeldom - time.Minute)
+	if kept.allows(t.Context(), o.domain, []string{o.directory}) {
+		t.Error("a file that could not be read is asked for again within the hour")
+	}
+	clock = clock.Add(time.Minute)
+	if !kept.allows(t.Context(), o.domain, []string{o.directory}) {
+		t.Errorf("a file that can be read now is not, after an hour; it said %q", logged)
+	}
+	// Nobody signed that a domain has no organisation: that is not known.
+	chosen = true
+	if rule().allows(t.Context(), "nobody."+o.domain, nil) {
+		t.Error("a domain of no organisation counts as one that never applied a file")
+	}
+}
+
+// A record without a commit that holds what only a file can say.
+func TestARecordOfAFileThatWasNotCommitted(t *testing.T) {
+	record := orgcreate.InitialOrganisationRecord("acme.com", "https://registry.example", true)
+	if recordOfAFile(record) {
+		t.Error("a new organization's record is taken for a file's")
+	}
+	record["teams"].([]any)[1].(map[string]any)["machine_ids"] = []any{"laptop"}
+	if !recordOfAFile(record) {
+		t.Error("a record that declares a machine is taken for a new organization's")
+	}
+}
+
+// aweb machine report-agents keeps the choice beside the machine's home.
+func TestAMachineChoosesWhetherItsAgentsAreReported(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
+	answer, asked := true, 0
+	run := func(arg string) (string, error) {
+		command := newMachineReportAgentsCommand(func(question string) (bool, error) {
+			if asked++; !strings.HasPrefix(question, reportsSeen) {
+				t.Errorf("a person is asked %q", question)
+			}
+			return answer, nil
+		})
+		var out bytes.Buffer
+		command.SetOut(&out)
+		command.SetErr(&out)
+		command.SetArgs([]string{arg})
+		err := command.Execute()
+		return out.String(), err
+	}
+	if out, err := run("on"); err == nil || !strings.Contains(err.Error(), "not added") || asked != 0 {
+		t.Fatalf("on a computer that is not added: %v %s", err, out)
+	}
+	root, err := machineHomePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, filepath.Join(root, "id-chain.json"), "{}", 0o600)
+	for _, choice := range []struct {
+		said string
+		want bool
+	}{{"", false}, {"on", true}, {"off", false}} {
+		if choice.said != "" {
+			if out, err := run(choice.said); err != nil {
+				t.Fatalf("%s: %v %s", choice.said, err, out)
+			}
+		}
+		if yes, err := machineReportsAgents(); err != nil || yes != choice.want {
+			t.Errorf("after %q: %v, %v", choice.said, yes, err)
+		}
+	}
+	if out, err := run("maybe"); err == nil {
+		t.Errorf("maybe is taken: %s", out)
+	}
+	// Only a person says yes; anybody may say no.
+	if asked != 1 {
+		t.Errorf("a person was asked %d times, want once, for on", asked)
+	}
+	answer = false
+	_, err = run("on")
+	if yes, readErr := machineReportsAgents(); err == nil || yes || readErr != nil {
+		t.Errorf("a person who said no: %v; the choice is %v, %v", err, yes, readErr)
+	}
+	var stdout, stderr bytes.Buffer
+	if exit := runCLI([]string{"machine", "report-agents", "on"}, &stdout, &stderr); exit == 0 || !strings.Contains(stderr.String(), "must be run by you") {
+		t.Errorf("with no person there: exit %d %s", exit, stderr.String())
+	}
+}
