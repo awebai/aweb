@@ -257,7 +257,7 @@ class Dialogue(unittest.TestCase):
         import tempfile
         import time
 
-        marker = Path(tempfile.mkdtemp()) / "received"
+        marker = Path(self.enterContext(tempfile.TemporaryDirectory())) / "received"
 
         def late(match, remaining):
             time.sleep(remaining + 0.5)
