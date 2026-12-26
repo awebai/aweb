@@ -121,6 +121,7 @@ describe("the refused notice", () => {
       expect(value).toBeTruthy();
       expect(CHANNEL_INSTRUCTIONS).toContain(`${key}="${value}"`);
     }
+    expect(CHANNEL_INSTRUCTIONS).toContain('trust_status="verification_stale", who sent the message could not be checked');
     // The field is not on the wire, so the instructions must not name it.
     expect(CHANNEL_INSTRUCTIONS).not.toContain("responsibility.reason");
   });

@@ -1,0 +1,1 @@
+- When a sender could not be checked, for example because a registry was not reached, an agent in Claude Code or Pi is told just that, and how to check again. The message no longer carries a mismatch that nobody found.
