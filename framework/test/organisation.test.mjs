@@ -1305,6 +1305,16 @@ test("a repository that can't be read or written takes no key, and stops no agen
   for (const path of fx.staged()) assert.doesNotMatch(path, /\.key$|\.aweb-standing-seat/);
 });
 
+test("an error that nobody foresaw is one more warning, and stops no start", () => {
+  const throws = () => { throw new Error("EACCES: no"); };
+  assert.deepEqual(keysAtStart("/org/agents/dev/instances/dev-1", { keep: throws, tracked: throws }), [
+    "whether Git's commits leave out the private keys of dev-1 could not be looked at (EACCES: no). Until then don't commit /org/agents/dev/instances/dev-1",
+    "whether Git has a private key of dev-1 could not be looked at (EACCES: no)",
+  ]);
+  // What one part says stays when the other can't.
+  assert.deepEqual(keysAtStart("/org/agents/dev/instances/dev-1", { keep: throws, tracked: () => "Git has a private key" }).slice(1), ["Git has a private key"]);
+});
+
 test("the key of a permanent agent's run is said as what it is", async (t) => {
   const fx = await besideGit(t);
   fx.git("init", "-q");
