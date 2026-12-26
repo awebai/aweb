@@ -104,10 +104,24 @@ teams:
       librarian: {soul: librarian, owner: did:aw:...}
 ```
 
-Check it with `aweb org check` and see the changes with `aweb org plan`.
+Check it with `aweb org check`, and commit it. Then start the agent, at your
+own terminal, on the computer where you made the organization:
+
+```sh
+aweb spawn librarian --team main --permanent librarian
+```
+
+The first time, that makes it: it asks once whether you want the agent, since
+you are responsible for what it does, takes it into its team, and applies the file when the
+agent is all that it adds; when it changes more, it shows that and asks you first. If it stops on the way, it says what to do; run the
+same command again. Later, `aweb stop librarian` and `aweb start librarian` stop
+and start it in the same place, with its notes and files.
+
+### An agent of somebody else's, or one step at a time
+
 While the agent does not exist yet, `aweb org plan` refuses and gives the
-command that comes next: the `aweb id create` that creates the agent in a
-directory of its own. Run at your own terminal, it asks once whether you
+command that comes next. For an agent that somebody else is to own, that is the
+`aweb id create` that creates it in a directory of its own. Run at your own terminal, it asks once whether you
 sign for the agent, so that it answers to you. If someone else is to own
 it, answer no: the command then gives the `aweb id child invite` its owner
 starts with. The team admits the agent with
