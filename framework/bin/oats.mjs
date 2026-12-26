@@ -3481,7 +3481,7 @@ async function spawnCmd() {
     try { team = JSON.parse(readFileSync(join(r.home, "instance.json"), "utf8")).defaultTeam?.team; } catch { team = undefined; }
     const to = `${typeof team === "string" && team ? `--team ${/^[A-Za-z0-9._:@-]+$/.test(team) ? team : shellQuote(team)} ` : ""}--to ${shellQuote(r.instance)}`;
     const message = `To message it from here, run:\n\n  aweb mail send ${to} --subject Hello --body "What can you do?"`;
-    if (r.launched) console.log(`${r.instance} is running. To talk to it, run:\n\n  ${r.attach}\n\n(To leave it running, press Ctrl-b, then d.)\n${message}\n\nIf it does not answer, aweb status says why.`);
+    if (r.launched) console.log(`${r.instance} is running. To talk to it, run:\n\n  ${r.attach}\n\n(To leave it running, press Ctrl-b, then d.)\n${message}\n${unaskedLine(r)}\nIf it does not answer, aweb status says why.`);
     else console.log(`${r.instance} is ready but not running. To start it, run:\n\n  aweb start ${r.instance}`);
     return;
   }
@@ -3498,6 +3498,12 @@ async function spawnCmd() {
   if (r.attach) console.log(`  attach: ${r.attach}`);
   else if (r.session) console.log(`  open:   ${clientCommand()} session inspect --home ${shellQuote(r.home)} --json (its \`open\` link; ${terminalText(r.backend)} has no terminal to attach to)`);
 }
+
+/** What a person is told once of what an agent does unasked (docs/agent-commands.md), when its program asks at all. */
+const unaskedLine = (r) => {
+  const program = { claude: "Claude Code", codex: "Codex" }[r.harness];
+  return program && r.yolo !== true ? `\nIt reads and sends its aweb messages without asking you. Before any other command, ${program} asks as you have set it.\n` : "";
+};
 
 /** The warnings of a start that its person is told under aweb. A default left out, or in doubt, is one plain sentence, without its code. */
 const personsWarnings = (warnings = []) => warnings.filter((w) => w !== STANDING_CHANNEL_STATEMENT)

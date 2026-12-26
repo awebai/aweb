@@ -23,7 +23,7 @@
 // ignores "mail_event" too: only a reader that asked for it reads it.
 import type { EventStreamState } from "./api/events.js";
 import type { ChannelAwakening, ChannelAwakeningKind, ChannelDeliveryIntent, MailEventNotice } from "./channel.js";
-import { withheldMessageNotice } from "./message_presentation.js";
+import { taughtCommand, withheldMessageNotice } from "./message_presentation.js";
 import { quotedAbsolutePath } from "./terminal.js";
 
 export interface StreamStateLine {
@@ -132,6 +132,6 @@ export function stdioAwakening(awakening: ChannelAwakening, seat: { client: stri
   const client = quotedAbsolutePath(seat.client);
   const home = quotedAbsolutePath(seat.identityHome);
   if (!client || !home) throw new Error("the bound client and the identity home must be absolute paths without control characters");
-  const content = withheldMessageNotice(awakening, `${client} --identity-home ${home}`);
+  const content = withheldMessageNotice(awakening, taughtCommand(client, home));
   return content === undefined ? awakening : { ...awakening, content };
 }

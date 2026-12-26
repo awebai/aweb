@@ -996,12 +996,13 @@ test("spawn and status say nothing that means something only to OATS", async (t)
   assert.equal(run("status"), "  helper\n      helper in souls.\n      • helper-1  idle\n");
   const said = run("spawn", "helper", "--team", "product");
   const home = join(w.dir, "agents", "helper", "instances", "helper-2");
-  const { startId, tmux } = JSON.parse(readFileSync(join(home, "instance.json"), "utf8"));
+  const UNASKED = (program) => `\nIt reads and sends its aweb messages without asking you. Before any other command, ${program} asks as you have set it.\n`;
+  const { startId, tmux, harness } = JSON.parse(readFileSync(join(home, "instance.json"), "utf8"));
   // Spawn returns when the pane is allocated. Let the native recorder and the
   // inert harness finish before the fixture takes down tmux.
   await waitUntil(() => readStartExited(home) !== null, "the spawned fixture harness to exit");
   assert.deepEqual(readStartExited(home), { startId, status: 0 });
-  assert.equal(said, `helper-2 is running. To talk to it, run:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\n(To leave it running, press Ctrl-b, then d.)\nTo message it from here, run:\n\n  aweb mail send --team product:acme.example --to helper-2 --subject Hello --body "What can you do?"\n\nIf it does not answer, aweb status says why.\n`);
+  assert.equal(said, `helper-2 is running. To talk to it, run:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\n(To leave it running, press Ctrl-b, then d.)\nTo message it from here, run:\n\n  aweb mail send --team product:acme.example --to helper-2 --subject Hello --body "What can you do?"\n${{ claude: UNASKED("Claude Code"), codex: UNASKED("Codex") }[harness] ?? ""}\nIf it does not answer, aweb status says why.\n`);
 });
 
 test("a start that loads aweb's channel, as each does, tells its person nothing of it", async (t) => {

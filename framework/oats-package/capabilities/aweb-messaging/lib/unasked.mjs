@@ -13,7 +13,7 @@ export const CLIENT_PLUGIN = fileURLToPath(new URL("../plugin-client", import.me
 export const MESSAGES = ".aweb-messages";
 export const shellQuoted = (word) => `'${word.replaceAll("'", `'\\''`)}'`;
 // A rule is a pattern, so a path with a character that means something in one gets no rule: its commands are asked.
-const plain = (path) => /^[A-Za-z0-9_@%+=:,./-]+$/.test(path);
+export const plain = (path) => /^[A-Za-z0-9_@%+=:,./-]+$/.test(path);
 
 /** Make the folder of `home`, its owner's alone. → why the agent cannot start with what stands there, or null */
 export function makeMessagesFolder(home) {
