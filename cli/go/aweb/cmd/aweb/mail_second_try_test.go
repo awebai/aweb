@@ -202,11 +202,29 @@ func TestALostAnswerNamesTheMailAndNotItsLine(t *testing.T) {
 			proxy.set(func(p *idProxy) { p.lose, p.loseAs, p.failReads, p.before = 0, "", false, nil })
 			saysThatItIsNotKnown(t, body, lost)
 			id, _ := idAnswer(t, lost)["message_id"].(string)
+			// A person reads that ID in the text, and no line's, whose own would
+			// make a second thread.
+			var failed cliErrorEnvelope
+			_ = json.Unmarshal(lost.stdout, &failed)
+			said := failed.Error.Message
+			if id == "" || !strings.Contains(said, id) || strings.Contains(said, parentLineMessageID(id)) || strings.Contains(said, taskLineMessageID(id)) {
+				t.Fatalf("%s: a person is told %q, and the mail is %s", body, said, id)
+			}
+			if nth == 1 {
+				// The rest is run as the text says it, with the ID read there.
+				_, told, found := strings.Cut(said, "Run the whole command again with --message-id ")
+				if id, _, _ = strings.Cut(told, ":"); !found || id == "" {
+					t.Fatalf("%s: a person is told %q", body, said)
+				}
+			}
 			if again := agent(append(command, "--message-id", id)...); again.exit != 0 {
 				t.Fatalf("%s, again under %q: exit %d; %s %s", body, id, again.exit, again.stdout, again.stderr)
 			}
 			if stored := count("SELECT count(*) FROM aweb.messages WHERE body LIKE :'body' || '%' AND message_id::text = :'id';", "body="+body, "id="+id); stored != "1" {
 				t.Errorf("%s: %s mails under the ID that it named", body, stored)
+			}
+			if lines := count("SELECT count(*) FROM aweb.messages WHERE message_id::text IN (:'parent', :'task');", "parent="+parentLineMessageID(id), "task="+taskLineMessageID(id)); lines != "1" {
+				t.Errorf("%s: its line is stored %s times", body, lines)
 			}
 			if all := count("SELECT count(*) FROM aweb.messages WHERE body LIKE :'body' || '%';", "body="+body); all != "1" {
 				t.Errorf("%s: %s mails", body, all)
