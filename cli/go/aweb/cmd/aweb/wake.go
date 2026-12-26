@@ -109,8 +109,23 @@ type retainedResult struct {
 
 func (r *retainedResult) Error() string { return r.message }
 
+// runGrant is the grant by which a permanent agent's run receives, when root
+// is one; ok is false for any other home. A grant that reads for a person is
+// refused: only an agent is woken.
+func runGrant(root string) (seat standinghome.GrantSeat, ok bool, err error) {
+	home, err := standinghome.Resolve("", &root)
+	if err != nil || home.State != standinghome.StateGrantSeat {
+		return seat, false, err
+	}
+	if seat, err = standinghome.LoadGrantSeat(home, ""); err == nil && seatOfPerson(seat) {
+		err = fmt.Errorf("the grant in %s reads for a person; only an agent is woken", root)
+	}
+	return seat, true, err
+}
+
 // resolveStandingIdentityHome runs the standing resolver on a field's
-// unmodified value, before any normalization, and requires a standing home.
+// unmodified value, before any normalization, and requires a standing home, or
+// the grant of a permanent agent's run.
 func resolveStandingIdentityHome(field, raw string) error {
 	if strings.TrimSpace(raw) != raw {
 		return usage("%s %q has leading or trailing space", field, raw)
@@ -124,7 +139,7 @@ func resolveStandingIdentityHome(field, raw string) error {
 		}
 		return usage("%s: %v", field, err)
 	}
-	if home.State != standinghome.StateStanding {
+	if home.State != standinghome.StateStanding && home.State != standinghome.StateGrantSeat {
 		return refuse(codeIdentityHomeNotStanding, "%s: %s is not a standing identity home", field, raw)
 	}
 	return nil
@@ -133,7 +148,8 @@ func resolveStandingIdentityHome(field, raw string) error {
 // verifyIdentityRecords refuses a registration naming an identity home whose
 // completed identity, aw's identity.yaml read the way aw reads it, cannot be
 // loaded: a marker alone is also the state of an unfinished create, so
-// nothing backs a binding of that home.
+// nothing backs a binding of that home. A run's grant holds no identity of its
+// own: the grant has to load.
 func verifyIdentityRecords(reg wake.Registration) error {
 	fields := [][2]string{{"identity_home", reg.IdentityHome}, {"primary_identity_home", reg.PrimaryIdentityHome}}
 	for index, binding := range reg.ReceiveIdentities {
@@ -143,7 +159,11 @@ func verifyIdentityRecords(reg wake.Registration) error {
 		if field[1] == "" {
 			continue
 		}
-		if _, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(field[1], "identity.yaml")); err != nil {
+		_, isGrant, err := runGrant(field[1])
+		if !isGrant {
+			_, err = awconfig.LoadWorktreeIdentityFrom(filepath.Join(field[1], "identity.yaml"))
+		}
+		if err != nil {
 			return refuse(codeWakeBindingUnverified, "%s %s has no completed identity: %v", field[0], field[1], err)
 		}
 	}
@@ -160,6 +180,12 @@ func verifyIdentityRecords(reg wake.Registration) error {
 func verifyBindingTeams(reg wake.Registration) error {
 	for index, binding := range reg.ReceiveIdentities {
 		if binding.TeamID == "" {
+			continue
+		}
+		if grant, isGrant, err := runGrant(binding.IdentityHome); isGrant {
+			if err != nil || grant.Service.Team != binding.TeamID {
+				return refuse(codeWakeBindingUnverified, "receive_identities[%d]: the grant in %s is not for team %s: %v", index, binding.IdentityHome, binding.TeamID, err)
+			}
 			continue
 		}
 		state, err := awconfig.LoadTeamStateFromIdentityHome(binding.IdentityHome)
