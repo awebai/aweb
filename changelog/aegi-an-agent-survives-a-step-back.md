@@ -1,2 +1,1 @@
 - An ordinary agent made by this version keeps its mail and chat when you go back to an earlier version of aweb, and when you update again.
-- **Don't go back to an earlier version on a computer where a permanent agent has run with 0.1.11:** the earlier version can't take over aweb's background service there. If you did, install 0.1.11 again and start the agent.
