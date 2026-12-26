@@ -22,7 +22,7 @@ import { pathToFileURL } from "node:url";
 import { ensureOatsTmuxSession, inputInstanceSession, inspectInstanceSession, parseTmuxShellEnvironment, restartInstanceSession, retireInstance, shellWord, startInstanceSession } from "../lib/core.mjs";
 import { prepareSessionViewer } from "../lib/session-viewer.mjs";
 import { readEvents } from "../lib/instance-events.mjs";
-import { KERNEL_NODE_DIR, isolateSessionEnvironment, oatsSocket, systemExecutable, waitUntil } from "./helpers/host-fixture.mjs";
+import { kernelNodeDir, isolateSessionEnvironment, oatsSocket, systemExecutable, waitUntil } from "./helpers/host-fixture.mjs";
 import { git, v2Deployment } from "./helpers/v2-deployment.mjs";
 
 const CLI = resolve(new URL("../bin/oats.mjs", import.meta.url).pathname);
@@ -740,7 +740,7 @@ test("the environment OATS creates a tmux session and a window with: an instance
   assert.equal(pane.OATS_INSTANCE_HOME, child.home, "its identity is its own, from its launch command");
   assert.equal(pane.PATH.split(":").includes(shimOf(unlaunched.home)), false, "the creator's kernel shim is not on its PATH");
   // Changed in 0.42.0 (awebai/oats#616): the creator's PATH no longer reaches the pane.
-  assert.equal(pane.PATH, `${shimOf(child.home)}:${server.PATH}:${KERNEL_NODE_DIR}`, "its own shim, the server's PATH, the kernel's Node");
+  assert.equal(pane.PATH, `${shimOf(child.home)}:${server.PATH}:${kernelNodeDir()}`, "its own shim, the server's PATH, the kernel's Node");
   assert.equal(pane.PATH.split(":").includes(CALLER_ONLY), false, "a directory only the creator has is not on it");
   // An instance that has to create another SESSION on the running server passes its recorded
   // server's environment for it too, and one that cannot read it is refused there as well.
@@ -757,7 +757,7 @@ test("the environment OATS creates a tmux session and a window with: an instance
   r = fx.cli(["session", "start", "--home", three.home, "--json"], { env: { PATH: `/fixture/starter/bin:${spawnPath}` } });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   await ready(three.home);
-  assert.equal(paneEnv(three.home).PATH, `${shimOf(three.home)}:${server.PATH}:${KERNEL_NODE_DIR}`, "the pane's PATH is the server's, not the starting process's");
+  assert.equal(paneEnv(three.home).PATH, `${shimOf(three.home)}:${server.PATH}:${kernelNodeDir()}`, "the pane's PATH is the server's, not the starting process's");
   assert.equal(paneEnv(three.home).FIXTURE_OPERATOR, "kept");
 
   // The locale names. tmux's client does not start without a UTF-8 locale, so a new-window client
