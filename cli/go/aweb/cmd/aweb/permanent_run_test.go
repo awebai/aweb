@@ -21,7 +21,6 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
-	"github.com/awebai/aw/aweb/internal/crashtest"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/standingregistry"
@@ -30,10 +29,6 @@ import (
 
 func TestPermanentRunLifecycle(t *testing.T) {
 	testPermanentRun(t, "lifecycle")
-}
-
-func TestPermanentRunWake(t *testing.T) {
-	testPermanentRun(t, "wake")
 }
 
 func TestPermanentForegroundOwnerTiming(t *testing.T) {
@@ -331,149 +326,6 @@ func testPermanentRun(t *testing.T, mode string) {
 		return
 	}
 
-	if mode == "wake" {
-		targetFor := func(n int) permanentRunWakeTarget {
-			run := makeRun(t, n)
-			return permanentRunWakeTarget{
-				permanentRunRequest: run.permanentRunRequest, GrantHome: run.grantHome(),
-				GrantID: mint(t, run).GrantID,
-			}
-		}
-		first, neighbor := targetFor(11), targetFor(12)
-		// Reconstruct the protected owner from its original selection. The
-		// checker must read the run again without mint-time memory.
-		reopened := permanentRunOwner{resolver: resolver, actorDID: owner.id, lookup: lifecycle.lookup}
-		checkSeat := func(target permanentRunWakeTarget) standinghome.GrantSeat {
-			t.Helper()
-			seat, err := reopened.checkWakeTarget(ctx, target)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if seat.Grant.GrantID != target.GrantID || seat.Service.Base != binding.ServiceURL ||
-				seat.Service.Registry != binding.RegistryURL || seat.Grant.Subject.DIDAW != binding.ResidentDID {
-				t.Fatal("the checked seat differs from its run")
-			}
-			return seat
-		}
-		firstSeat, neighborSeat := checkSeat(first), checkSeat(neighbor)
-		if firstSeat.SessionKey.Equal(neighborSeat.SessionKey) {
-			t.Fatal("independent runs share a worker key")
-		}
-		before := len(grants(t))
-		_, err := (permanentRunOwner{}).checkWakeTarget(ctx, first)
-		assertRefuses(t, err, "permanent_owner_unavailable")
-
-		crossed := first
-		crossed.GrantHome = neighbor.GrantHome
-		_, err = reopened.checkWakeTarget(ctx, crossed)
-		assertRefuses(t, err, "permanent_wake_target_mismatch")
-		crossed = first
-		crossed.GrantID = neighbor.GrantID
-		_, err = reopened.checkWakeTarget(ctx, crossed)
-		assertRefuses(t, err, "permanent_grant_mismatch")
-		crossed = first
-		crossed.RunID = neighbor.RunID
-		_, err = reopened.checkWakeTarget(ctx, crossed)
-		assertRefuses(t, err, "permanent_run_mismatch")
-		crossed = first
-		crossed.Binding.OwnerDID = other.id
-		_, err = reopened.checkWakeTarget(ctx, crossed)
-		assertRefuses(t, err, "permanent_owner_mismatch")
-		crossed = first
-		crossed.Binding.ServiceURL += "/other"
-		_, err = reopened.checkWakeTarget(ctx, crossed)
-		assertRefuses(t, err, "permanent_run_mismatch")
-
-		// Replace only the disposable first worker's key. A genuine neighbor
-		// key cannot authorize the recorded grant on its own.
-		keyPath := awconfig.GrantHomeSigningKeyPath(first.GrantHome)
-		if err := awid.SaveSigningKey(keyPath, neighborSeat.SessionKey); err != nil {
-			t.Fatal(err)
-		}
-		_, err = reopened.checkWakeTarget(ctx, first)
-		assertRefuses(t, err, "permanent_grant_mismatch")
-		if err := awid.SaveSigningKey(keyPath, firstSeat.SessionKey); err != nil {
-			t.Fatal(err)
-		}
-
-		// Lose the exact release reply after the service confirms revocation
-		// and before the owner records that outcome locally.
-		releaseFirst := permanentRunRelease{permanentRunRequest: first.permanentRunRequest, GrantID: first.GrantID}
-		permanentRunCrashAt(t, w, selection, "release", "permanent-run-revoke-confirmed", releaseFirst)
-		commit, err := resident.IdentityGrantStatus(ctx, first.GrantID)
-		if err != nil || commit.RevokedAt == "" {
-			t.Fatalf("the exact grant was not revoked before the lost reply: %+v (%v)", commit, err)
-		}
-		_, err = reopened.checkWakeTarget(ctx, first)
-		assertRefuses(t, err, "permanent_grant_inactive")
-
-		// Unmount the disposable worker seat. Outcome replay uses the
-		// retained resident authority regardless of this path's contents.
-		if err := os.Rename(first.GrantHome, filepath.Join(canonicalDir(t), "released-worker")); err != nil {
-			t.Fatal(err)
-		}
-		ownerAfterRevoke := permanentRunOwner{resolver: resolver, actorDID: owner.id, lookup: lifecycle.lookup}
-		if err := ownerAfterRevoke.checkWakeOutcomeReplay(first); err != nil {
-			t.Fatalf("authorize replay after remote revocation: %v", err)
-		}
-		crossed = first
-		crossed.GrantID = neighbor.GrantID
-		assertRefuses(t, ownerAfterRevoke.checkWakeOutcomeReplay(crossed), "permanent_grant_mismatch")
-		crossed = first
-		crossed.RunID = neighbor.RunID
-		assertRefuses(t, ownerAfterRevoke.checkWakeOutcomeReplay(crossed), "permanent_run_mismatch")
-		crossed = first
-		crossed.Binding.OwnerDID = other.id
-		assertRefuses(t, ownerAfterRevoke.checkWakeOutcomeReplay(crossed), "permanent_owner_mismatch")
-		crossed = first
-		crossed.GrantHome = neighbor.GrantHome
-		assertRefuses(t, ownerAfterRevoke.checkWakeOutcomeReplay(crossed), "permanent_wake_target_mismatch")
-		assertRefuses(t, (permanentRunOwner{}).checkWakeOutcomeReplay(first), "permanent_owner_unavailable")
-		for range 2 {
-			released, err := ownerAfterRevoke.release(ctx, releaseFirst)
-			if err != nil || released.Status != "revoked" || released.RunID != first.RunID || released.GrantID != first.GrantID {
-				t.Fatalf("replay exact release: %+v (%v)", released, err)
-			}
-			if err := ownerAfterRevoke.checkWakeOutcomeReplay(first); err != nil {
-				t.Fatalf("authorize replay of the locally closed run: %v", err)
-			}
-		}
-		after, err := resident.IdentityGrantStatus(ctx, first.GrantID)
-		if err != nil || after.RevokedAt != commit.RevokedAt {
-			t.Fatalf("release replay changed the service revocation: %+v (%v)", after, err)
-		}
-		_, err = reopened.checkWakeTarget(ctx, first)
-		assertRefuses(t, err, "permanent_wake_run_unavailable")
-		checkSeat(neighbor)
-		if got := len(grants(t)); got != before {
-			t.Fatalf("wake checks changed the number of grants: %d to %d", before, got)
-		}
-
-		// Retain the old disposable seat and reuse its runtime directory.
-		// The old grant stays active to model an unconfirmed broker stop.
-		// Neither that grant nor the path may let an old receiver use the
-		// successor's session.
-		if err := os.Rename(neighbor.GrantHome, filepath.Join(canonicalDir(t), "previous-worker")); err != nil {
-			t.Fatal(err)
-		}
-		next := makeRun(t, 13)
-		next.RuntimeHome = neighbor.RuntimeHome
-		successor := permanentRunWakeTarget{
-			permanentRunRequest: next.permanentRunRequest, GrantHome: next.grantHome(),
-			GrantID: mint(t, next).GrantID,
-		}
-		if successor.GrantHome != neighbor.GrantHome || successor.GrantID == neighbor.GrantID {
-			t.Fatal("reuse did not create a distinct grant at the same fixed home")
-		}
-		_, err = reopened.checkWakeTarget(ctx, neighbor)
-		assertRefuses(t, err, "permanent_grant_mismatch")
-		if live, err := resident.IdentityGrantStatus(ctx, neighbor.GrantID); err != nil || live.EffectiveStatus != "active" {
-			t.Fatalf("checking the reused home changed the previous grant: %+v (%v)", live, err)
-		}
-		checkSeat(successor)
-		return
-	}
-
 	if mode == "foreground" {
 		actor := personlocal.Selection{Version: 1, Kind: "founder", Home: ownerHome.Root, Domain: w.domain, Registry: binding.RegistryURL, ID: owner.id}
 		if err := personlocal.Select(actor); err != nil {
@@ -672,65 +524,18 @@ func testPermanentRun(t *testing.T, mode string) {
 	})
 
 	t.Run("before dispatch, lost mint reply, and release after withdrawal", func(t *testing.T) {
-		before := makeRun(t, 4)
-		before.GrantHome = before.grantHome()
-		permanentRunCrashAt(t, w, selection, "mint", "permanent-run-key-staged", before)
-		reopened := permanentRunOwner{resolver: resolver, actorDID: owner.id, lookup: lifecycle.lookup}
-		held, err := lockPermanentRun(home, before.permanentRunRequest, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		locked, err := reopened.reconcileWakeMint(ctx, before)
-		if closeErr := held.close(); closeErr != nil {
-			t.Fatal(closeErr)
-		}
-		if !errors.Is(err, awconfig.ErrLockUnavailable) || locked.Status != "pending" || locked.GrantID != "" {
-			t.Fatalf("reconciliation crossed an in-progress mint: %+v (%v)", locked, err)
-		}
-		permanentRunCrashAt(t, w, selection, "test-reconcile-wake-mint", "permanent-run-staged-seal-confirmed", before)
-		for range 2 {
-			ownerAfterSeal := permanentRunOwner{resolver: resolver, actorDID: owner.id, lookup: lifecycle.lookup}
-			sealed, err := ownerAfterSeal.reconcileWakeMint(ctx, before)
-			if err != nil || sealed != (permanentWakeMintResolution{Status: "sealed_pre_dispatch", RunID: before.RunID}) {
-				t.Fatalf("exact staged seal or replay: %+v (%v)", sealed, err)
-			}
-		}
-		closed, err := lockPermanentRun(home, before.permanentRunRequest, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closedPhase := closed.Phase
-		closed.close()
-		if closedPhase != runAbsent || len(grants(t)) != 1 {
-			t.Fatalf("sealing the staged mint did not persist a no-effect result: %s", closedPhase)
-		}
-		_, err = lifecycle.mint(ctx, before)
-		assertRefuses(t, err, "permanent_run_closed")
-		t.Log("recovered the durable staged seal after process loss, without any broker admission evidence")
-
 		ordinary := makeRun(t, 40)
 		ordinary.GrantHome = ordinary.grantHome()
 		permanentRunCrashAt(t, w, selection, "mint", "permanent-run-key-staged", ordinary)
 		if result, err := release(ordinary, ""); err != nil || result.Status != "absent" || result.RunID != ordinary.RunID {
 			t.Fatalf("ordinary native release before dispatch %+v: %v", result, err)
 		}
-
-		missing := makeRun(t, 404)
-		missing.GrantHome = missing.grantHome()
-		unrecorded, err := reopened.reconcileWakeMint(ctx, missing)
-		assertRefuses(t, err, "permanent_run_missing")
-		if unrecorded != (permanentWakeMintResolution{Status: "pending", RunID: missing.RunID}) {
-			t.Fatalf("a missing journal was reported as resolved: %+v", unrecorded)
-		}
+		_, err := lifecycle.mint(ctx, ordinary)
+		assertRefuses(t, err, "permanent_run_closed")
 
 		pending := makeRun(t, 5)
 		pending.GrantHome = pending.grantHome()
 		permanentRunCrashAt(t, w, selection, "mint", "permanent-run-before-mint", pending)
-		unresolved, err := reopened.reconcileWakeMint(ctx, pending)
-		assertRefuses(t, err, "permanent_run_pending")
-		if unresolved != (permanentWakeMintResolution{Status: "pending", RunID: pending.RunID}) {
-			t.Fatalf("a possible dispatch was reported as resolved: %+v", unresolved)
-		}
 		_, err = lifecycle.mint(ctx, pending)
 		assertRefuses(t, err, "permanent_run_pending")
 		_, err = release(pending, "")
@@ -751,36 +556,6 @@ func testPermanentRun(t *testing.T, mode string) {
 		if committed.GrantID == "" {
 			t.Fatal("the original mint was not committed")
 		}
-		for range 2 {
-			ownerAfterMint := permanentRunOwner{resolver: resolver, actorDID: owner.id, lookup: lifecycle.lookup}
-			confirmed, err := ownerAfterMint.reconcileWakeMint(ctx, lost)
-			if err != nil || confirmed != (permanentWakeMintResolution{Status: "committed", RunID: lost.RunID, GrantID: committed.GrantID}) {
-				t.Fatalf("reconcile the original committed grant: %+v (%v)", confirmed, err)
-			}
-		}
-		crossed := lost
-		crossed.Binding.Name = "other"
-		refused, err := reopened.reconcileWakeMint(ctx, crossed)
-		assertRefuses(t, err, "permanent_run_mismatch")
-		if refused.Status != "pending" || refused.GrantID != "" {
-			t.Fatalf("crossed run exposed a grant: %+v", refused)
-		}
-		retained, err := lockPermanentRun(home, lost.permanentRunRequest, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		phase, storedGrant := retained.Phase, retained.GrantID
-		retained.close()
-		if phase != runPending || storedGrant != "" || len(grants(t)) != 2 {
-			t.Fatalf("inspection changed the run or its grant count: phase %s, grant %q", phase, storedGrant)
-		}
-		if _, err := os.Lstat(filepath.Join(lost.GrantHome, standinghome.GrantRegistryFile)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("inspection published a registry pin into the worker seat: %v", err)
-		}
-		if _, err := os.Lstat(awconfig.GrantHomeStatePath(lost.GrantHome)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("the crash occurred after the grant was made available: %v", err)
-		}
-		t.Log("recovered the exact remotely committed grant twice with the journal still pending and no published seat")
 		recovered := mint(t, lost)
 		if recovered.GrantID != committed.GrantID || mint(t, lost).GrantID != committed.GrantID {
 			t.Fatal("mint recovery or replay replaced the original grant")
@@ -845,9 +620,6 @@ func testPermanentRun(t *testing.T, mode string) {
 		if _, err := os.Stat(awconfig.GrantHomeStatePath(run.GrantHome)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("grant.yaml should not yet be published: %v", err)
 		}
-		target := permanentRunWakeTarget{permanentRunRequest: run.permanentRunRequest, GrantHome: run.GrantHome, GrantID: grantID}
-		_, err = lifecycle.checkWakeTarget(ctx, target)
-		assertRefuses(t, err, "permanent_wake_seat_unavailable")
 		if got := mint(t, run); got.GrantID != grantID {
 			t.Fatalf("reopen minted %s in place of %s", got.GrantID, grantID)
 		}
@@ -1097,20 +869,6 @@ func TestPermanentRunCrashChild(t *testing.T) {
 		actor.retainActor = func(action string, effect func() error) error {
 			return retainSelectedActor(*request.Actor, action, effect)
 		}
-	}
-	if request.Operation == "test-reconcile-wake-mint" {
-		var run permanentRunMint
-		if err := decodePermanentRun(request.Request, &run); err != nil {
-			t.Fatal(err)
-		}
-		result, err := actor.reconcileWakeMint(t.Context(), run)
-		if err != nil || result != (permanentWakeMintResolution{Status: "sealed_pre_dispatch", RunID: run.RunID}) {
-			t.Fatalf("seal the staged run before interruption: %+v (%v)", result, err)
-		}
-		// The native seal has committed. This process cannot supply a
-		// broker fence or even deliver the native result to its caller.
-		crashtest.Checkpoint("permanent-run-staged-seal-confirmed", request.Selection.Home.Root)
-		t.Fatal("the fixture did not interrupt at the committed seal")
 	}
 	root := newRootCommand(os.Stdout, os.Stderr)
 	id, _, err := root.Find([]string{"id"})

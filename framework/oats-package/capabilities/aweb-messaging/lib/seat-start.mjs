@@ -18,25 +18,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { basename, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { NATIVE, agentEnvOf, channelAnswer } from "./delivery.mjs";
 import { UnsafeArtifacts, ensureArtifactDir, writeDurable } from "./artifacts.mjs";
 import { SEAT_HOME, artifactRefs, initialReceipt, receiptFits, withStep } from "./receipt.mjs";
 import { readHostSettings } from "./settings.mjs";
-import { isStreamBridge } from "./stream-bridge.mjs";
 
-const shellQuoted = (word) => `'${word.replaceAll("'", `'\\''`)}'`;
-// The harnesses that load aweb's own channel, built into this capability (scripts/check-aweb-channel-plugin.sh)
-// and so in every home that has it: the seat's binding names that delivery, and the launch loads it.
-// Claude Code's plugin is packages/channel-standing (Claude names a plugin loaded from a directory
-// `@inline`); pi's extension is packages/pi-standing, and since pi also loads any copy its own
-// settings install, the launch names its copy (AWEB_STANDING_PI_EXTENSION) and only that one serves
-// the seat. Any other harness is woken by the broker.
-const PI_EXTENSION = fileURLToPath(new URL("../pi-extension/index.js", import.meta.url));
-const NATIVE = {
-  __proto__: null,
-  claude: { delivery: "native-channel", launch: `--plugin-dir ${shellQuoted(fileURLToPath(new URL("../plugin", import.meta.url)))} --dangerously-load-development-channels plugin:aweb-channel-standing@inline`, env: {} },
-  pi: { delivery: "native-pi", launch: `--extension ${shellQuoted(PI_EXTENSION)}`, env: { AWEB_STANDING_PI_EXTENSION: PI_EXTENSION } },
-};
 const SURFACE = { name: "standing-seat-binding", version: 1 };
 
 /** The time limit of one native run. */
@@ -560,17 +546,8 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     });
     if (!connected.ok) return connected;
 
-    const agentEnv = { AWEB_STANDING_CLIENT: s.client_path, AWEB_STANDING_IDENTITY_HOME: seatHome };
-    // With these `aweb channel stdio` says in the agent's home that it cannot hear its mail
-    // (packages/channel-core hearing.ts); a kernel older than the variables gives none.
-    const kernelEnv = env.OATS_CLI_BIN && env.OATS_NODE_BIN ? { AWEB_STANDING_KERNEL: env.OATS_CLI_BIN, AWEB_STANDING_NODE: env.OATS_NODE_BIN } : {};
-    // aweb's channel in the harness holds the seat's own stream, so the broker has nothing to
-    // register: two would deliver each message twice. (AWEB_DELIVERY: never another program's session setting.)
-    // Where the launch runs the stream bridge in place of Claude (bin/claude-stream.mjs, as a launch
-    // configuration's executable), the bridge holds that stream: Claude gets no channel, so the
-    // launcher waits for no development-channel prompt.
-    if (harness === "claude" && isStreamBridge(env.OATS_HARNESS_EXECUTABLE)) return { ok: true, env: { ...agentEnv, ...kernelEnv, AWEB_DELIVERY: "stream" } };
-    if (channel) return { ok: true, env: { ...agentEnv, ...kernelEnv, ...channel.env, AWEB_DELIVERY: "channel" }, launch: { [harness]: channel.launch } };
+    const channelled = channelAnswer(env, s.client_path, seatHome);
+    if (channelled) return channelled;
 
     // wake: W names the instance home, the seat as its primary and receiving identity, and the
     // bound delivery; the guarded register registers it with the standing wake broker
@@ -584,7 +561,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       argv: (f) => ["wake", "register", "--registration-json", W, "--expected-binding-file", f, "--json"],
     });
     if (!registered.ok) return registered;
-    return { ok: true, env: agentEnv };
+    return { ok: true, env: agentEnvOf(s.client_path, seatHome) };
   } catch (e) {
     if (e instanceof UnsafeArtifacts) return refuse("seat_artifacts_unsafe", e.message);
     throw e;
