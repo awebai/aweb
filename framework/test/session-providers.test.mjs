@@ -20,7 +20,7 @@ import { setWaiting } from "../lib/instance-events.mjs";
 import { PROVIDER_RESUME_NOTICE, RESUME_LIMIT, RESUME_QUIET_WAIT_MS, resumeQuietWait } from "../lib/provider-resume.mjs";
 import { SESSION_PROVIDER_WIRE, sessionProviderTimeout } from "../lib/session-providers.mjs";
 import { parseRemoteEnvelope, rosterGroups, writeServers } from "../lib/servers.mjs";
-import { stableNode } from "../lib/stable-node.mjs";
+import { KERNEL_NODE_DIR } from "./helpers/host-fixture.mjs";
 import { FAKE_CAPABILITY, FAKE_SERVER, LOST, fakeFiles, fakeManifest, fakeProvider, providerDeployment } from "./helpers/session-provider-fixture.mjs";
 
 const HOST_STOP_CHILD = join(dirname(fileURLToPath(import.meta.url)), "..", "lib", "host-stop-child.mjs");
@@ -75,7 +75,7 @@ test("T1: a spawn with --backend fake launches through the provider and records 
       { name: "OATS_INSTANCE_HOME", value: home, source: "kernel" },
       { name: "ACME_FAKE_TOKEN_FILE", value: "/nowhere/token", source: "capability", capability: FAKE_CAPABILITY },
     ],
-    unset: [], pathPrepend: [join(home, ".oats", "bin")], pathAppend: [dirname(stableNode().node)], args: [], promptFile: join(home, "TASK.md"), previous: null,
+    unset: [], pathPrepend: [join(home, ".oats", "bin")], pathAppend: [KERNEL_NODE_DIR], args: [], promptFile: join(home, "TASK.md"), previous: null,
     // The allowances (test/session-providers-sandbox.test.mjs): no capability here asks for a host.
     sandbox: { domains: [], write: [{ path: join(realpathSync(fx.dep), ".agents", "events"), reason: "oats events" }], missing: [] },
     // The home's trees (test/provider-home-integrity.test.mjs): work/, and no extra tree here.
