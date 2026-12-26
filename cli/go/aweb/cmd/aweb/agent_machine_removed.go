@@ -178,10 +178,15 @@ func machineOfAgents(ctx context.Context, dir, only string) map[string]string {
 // registry does not hold, or an answer that does not name it, is an error:
 // it says nothing of a revocation.
 func idRevokedAt(ctx context.Context, registryURL, domain, id string) (bool, error) {
+	return idRevokedBy(ctx, agentMachineResolver, registryURL, domain, id)
+}
+
+// idRevokedBy is idRevokedAt with the resolver that finds the registry.
+func idRevokedBy(ctx context.Context, resolver awid.TXTResolver, registryURL, domain, id string) (bool, error) {
 	if registryURL == "" || domain == "" {
-		return false, errors.New("the seat names no registry for its machine")
+		return false, errors.New("no registry is named for the machine")
 	}
-	registry, err := registrysel.Client(agentMachineResolver, registryURL)
+	registry, err := registrysel.Client(resolver, registryURL)
 	if err != nil {
 		return false, err
 	}

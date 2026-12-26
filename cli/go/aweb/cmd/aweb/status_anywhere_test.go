@@ -25,6 +25,9 @@ func TestStatusOutsideAnOrganizationSaysWhereYouAreAndWhatIsNext(t *testing.T) {
 	defer cancel()
 	w := newFoundedWorld(t, ctx)
 	resolver := w.stack.TXTResolver()
+	prior := agentMachineResolver
+	agentMachineResolver = resolver
+	t.Cleanup(func() { agentMachineResolver = prior })
 	selection, _ := selectedFounder(t, w)
 	t.Chdir(canonicalDir(t))
 	run := func(args ...string) (int, string, string) {

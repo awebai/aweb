@@ -40,7 +40,14 @@ func executeHeldMachineAdd(ctx context.Context, selection personlocal.Selection,
 		return machineAddOutput{}, err
 	}
 	if _, err := os.Lstat(filepath.Join(root, standinghome.InstalledChainFile)); err == nil {
-		return addedMachine(ctx, root, selection.ID, resolver)
+		out, err := addedMachine(ctx, root, selection.ID, resolver)
+		if err == nil {
+			return out, nil
+		}
+		again := addAgain{PersonID: selection.ID, At: removerHere(), InBrowser: true}
+		if err := clearRemovedMachine(ctx, root, again, resolver, err); err != nil {
+			return machineAddOutput{}, err
+		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return machineAddOutput{}, err
 	}

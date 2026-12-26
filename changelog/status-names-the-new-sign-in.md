@@ -1,0 +1,1 @@
+- `aweb status` gives the command to sign in again when the service has ended your sign-in. It named none.

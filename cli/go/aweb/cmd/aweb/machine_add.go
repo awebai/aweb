@@ -310,7 +310,19 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 		return machineAddOutput{}, err
 	}
 	if _, err := os.Lstat(filepath.Join(root, standinghome.InstalledChainFile)); err == nil {
-		return addedMachine(ctx, root, person.ID, resolver)
+		out, err := addedMachine(ctx, root, person.ID, resolver)
+		if err == nil {
+			return out, nil
+		}
+		again := addAgain{PersonID: person.ID, At: machineRemover{Terminal: person.Terminal, Confirm: person.Confirm},
+			Allows: fmt.Sprintf("Agents on it act for %s. aweb also runs in the background so mail reaches them, and Claude Code will trust their folders.", personAddress(person))}
+		if err := clearRemovedMachine(ctx, root, again, resolver, err); err != nil {
+			return machineAddOutput{}, err
+		}
+		// That yes was to the add too: it is not asked again.
+		confirmed := *person
+		confirmed.Confirm = func(string) (bool, error) { return true, nil }
+		person = &confirmed
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return machineAddOutput{}, err
 	}
@@ -326,10 +338,7 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 	if err != nil {
 		return machineAddOutput{}, err
 	}
-	name := person.Address
-	if name == "" {
-		name = "you"
-	}
+	name := personAddress(person)
 	question := fmt.Sprintf("Add this machine, so the agents on it act for %s? aweb will also run in the background so mail reaches them, and Claude Code will trust their folders. [y/N] ", name)
 	declined, asked := false, *person
 	asked.Confirm = func(question string) (bool, error) {
@@ -339,11 +348,19 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 	}
 	if err := personSignsFor(ctx, machine, machineID, machineKey, &asked, question, resolver); err != nil {
 		if declined {
-			err = withErrorCode("human_approval_required", &plainRefusal{text: "This computer wasn't added. To add it later, run this in your organization's directory:\n\n  aweb machine add", err: err})
+			err = machineNotAdded(err)
 		}
 		return machineAddOutput{}, err
 	}
 	return machineAddOutput{Status: "added", ID: machineID, HumanID: person.ID}, nil
+}
+
+// personAddress is how an add names the person to themselves.
+func personAddress(person *personSelection) string {
+	if person.Address == "" {
+		return "you"
+	}
+	return person.Address
 }
 
 // personSignsFor gives the registered identity id in home, on this machine,

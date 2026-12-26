@@ -55,7 +55,7 @@ func newMachineRemoveCommand() *cobra.Command {
 			if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
 				return usage("machine remove takes no --identity-home: a machine has one identity")
 			}
-			out, err := executeMachineRemove(cmd.Context(), machineRemover{Terminal: humanAtTerminal, Confirm: awid.TerminalConfirmPrompt()}, &awid.NetTXTResolver{})
+			out, err := executeMachineRemove(cmd.Context(), removerHere(), &awid.NetTXTResolver{})
 			if err != nil {
 				return err
 			}
@@ -111,16 +111,8 @@ func executeMachineRemove(ctx context.Context, at machineRemover, resolver awid.
 	} else if err != nil {
 		return machineRemoveOutput{}, err
 	}
-	// The resident custody unit drains through the machine's owner, so it
-	// must go before the machine does.
-	if store, err := wakeStore("", false); err != nil {
+	if err := custodyLetsMachineGo(); err != nil {
 		return machineRemoveOutput{}, err
-	} else if store != nil {
-		if recorded, err := machineCustodyDrainRecorded(store.Dir()); err != nil {
-			return machineRemoveOutput{}, err
-		} else if recorded {
-			return machineRemoveOutput{}, refuse("machine_custody", "This machine's background service holds agents for its owner, so the machine cannot be removed while it runs.\nAs the person who added this machine, run:\n\n  aweb wake service remove\n\nThen remove the machine.")
-		}
 	}
 	if err := at.Terminal(); err != nil {
 		return machineRemoveOutput{}, err
@@ -145,18 +137,16 @@ func executeMachineRemove(ctx context.Context, at machineRemover, resolver awid.
 		return machineRemoveOutput{}, refuse("machine_unverified", "this machine's identity does not match its installed chain; nothing was removed")
 	}
 	out := machineRemoveOutput{Status: "removed", ID: leaf.ID()}
-	owner := "the person who added it"
 	home, err := standinghome.Resolve(root, &root)
 	if err != nil {
 		return machineRemoveOutput{}, err
 	}
+	// A machine that is refused already names its person in its own chain.
+	adder := leaf.Parent().ID()
 	if who, err := executeWho(ctx, home, "", resolver); err == nil && who.HumanID != nil {
-		out.HumanID = *who.HumanID
-		if name := signInName(*who.HumanID); name != "" {
-			owner = name
-		}
+		out.HumanID, adder = *who.HumanID, *who.HumanID
 	}
-	question := fmt.Sprintf("Remove this machine, added by %s? The agents started on it, %s's included, cannot be started again, and those running in this directory are stopped. They stay members of their teams until you remove each of them. [y/N] ", owner, owner)
+	question := machineRemoveQuestion(adder)
 	ok, err := at.Confirm(question)
 	if err != nil {
 		return machineRemoveOutput{}, err
@@ -184,6 +174,41 @@ func executeMachineRemove(ctx context.Context, at machineRemover, resolver awid.
 	}
 	out.Stopped, out.NotStopped = stopAgentsHere(ctx)
 	return out, nil
+}
+
+// machineRemoveQuestion names the person adder, who added this computer, by
+// the sign-in that this computer has of them.
+func machineRemoveQuestion(adder string) string {
+	asked := "Someone else added this computer. Remove it?"
+	if name := signInName(adder); name != "" {
+		asked = fmt.Sprintf("Remove this computer, added by %s?", name)
+	} else if selected, err := personlocal.Selected(); err != nil || selected.ID == adder {
+		asked = "Remove this computer?"
+	}
+	return asked + " Ordinary agents started on it cannot be started again, and those running in this directory are stopped. They stay members of their teams until you remove each of them. [y/N] "
+}
+
+// custodyLetsMachineGo refuses to clear the machine while a change of its
+// background service, which holds permanent agents for the machine's owner,
+// is recorded and not finished: that one drains through the machine.
+func custodyLetsMachineGo() error {
+	store, err := wakeStore("", false)
+	if err != nil || store == nil {
+		return err
+	}
+	recorded, err := machineCustodyDrainRecorded(store.Dir())
+	if err != nil {
+		return err
+	}
+	if recorded {
+		return refuse("machine_custody", "This machine's background service holds agents for its owner, so the machine cannot be removed while it runs.\nAs the person who added this machine, run:\n\n  aweb wake service remove\n\nThen remove the machine.")
+	}
+	return nil
+}
+
+// removerHere is whoever is at this terminal; a test gives its own.
+var removerHere = func() machineRemover {
+	return machineRemover{Terminal: humanAtTerminal, Confirm: awid.TerminalConfirmPrompt()}
 }
 
 // clearMachineHome removes the whole machine home, and what is kept beside

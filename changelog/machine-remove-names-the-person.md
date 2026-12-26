@@ -1,0 +1,1 @@
+- `aweb machine remove` names the person who added the computer also after it was removed elsewhere, and says that only ordinary agents cannot be started again.
