@@ -218,7 +218,10 @@ Do steps 1 to 3 again, which installs the newest release. When this machine
 runs the wake service, the install updates it to the new release too. If it
 cannot (for example, when it runs in an agent's shell rather than yours), it
 says so and prints the one command to run in your own terminal:
-`aweb wake service install`. Keep the old version's directory while any agent
+`aweb wake service install`. From 0.1.11 on, the same step also moves the timer
+that runs your organization's automations to the new version. When you update to
+0.1.10 or an earlier version, do that yourself: run `aweb machine add` again in
+the organization's directory. Keep the old version's directory while any agent
 you started with it is still there.
 
 Upgrading Node.js does not stop the wake service when Node comes from

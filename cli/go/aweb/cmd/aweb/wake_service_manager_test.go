@@ -32,10 +32,10 @@ func TestTheWakeServiceUnderTheRealManager(t *testing.T) {
 	t.Setenv("HOME", testhome.Real)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
-	// The stand-in framework answers only remove's question for the timer of
-	// organisation automations, which this user has none of.
+	// The stand-in framework answers only install's and remove's questions for
+	// the timer of organisation automations, which this user has none of.
 	standIn := filepath.Join(t.TempDir(), "framework")
-	writeFileMode(t, standIn, "#!/bin/sh\n[ \"$1\" = tick-remove ] && { echo '{\"removed\":false,\"directories\":[]}'; exit 0; }\nexit 1\n", 0o755)
+	writeFileMode(t, standIn, "#!/bin/sh\n[ \"$1\" = tick-renew ] && { echo '{\"renewed\":false,\"warnings\":[]}'; exit 0; }\n[ \"$1\" = tick-remove ] && { echo '{\"removed\":false,\"directories\":[]}'; exit 0; }\nexit 1\n", 0o755)
 	bin, framework := releaseLayout(t, ctx, standIn)
 	// The release's own pinned node: a runner's is in a directory any user
 	// can write to, which the proof refuses.
