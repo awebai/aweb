@@ -247,7 +247,7 @@ func TestOneYesAddsAnAgentThatTheFileDoesNotName(t *testing.T) {
 	// and nothing is written.
 	writeFileMode(t, file, strings.Replace(before, "capabilities: []", "capabilities: [tasks]", 1), 0o644)
 	git("commit", "-q", "-m", "a capability", "--", "aweb-org.yaml")
-	if planned, err := org.plan(t); err != nil || !strings.Contains(planned, "give every agent the capability tasks\n1 change") {
+	if planned, err := org.plan(t); err != nil || !strings.Contains(planned, "give every agent the capability tasks\n1 change, not applied yet. Apply it with aweb org apply.") {
 		t.Fatalf("the plan: %q, %v", planned, err)
 	}
 	waiting := read()

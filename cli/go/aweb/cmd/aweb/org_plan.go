@@ -24,6 +24,7 @@ func newOrgPlanCommand() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			asJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
+			sayOrganizationKeysTracked(cmd.ErrOrStderr())
 			return runOrgPlan(cmd.Context(), cmd.OutOrStdout(), &awid.NetTXTResolver{}, asJSON)
 		},
 	}
@@ -46,7 +47,11 @@ func runOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver, a
 	if len(plan.changes) == 1 {
 		them = "it"
 	}
-	return plan.write(out, asJSON, "changes", fmt.Sprintf("%s, not applied yet. Apply %s with aweb org apply.", howMany(len(plan.changes), "change"), them))
+	next := "Apply " + them + " with aweb org apply."
+	if definitionCommit(ctx, definition.source) == nil {
+		next = "Commit aweb-org.yaml, then apply it with aweb org apply."
+	}
+	return plan.write(out, asJSON, "changes", fmt.Sprintf("%s, not applied yet. %s", howMany(len(plan.changes), "change"), next))
 }
 
 const nothingToApply = "aweb-org.yaml changes nothing in the registry. There is nothing to apply."

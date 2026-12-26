@@ -1559,16 +1559,19 @@ delivery comes back). It refuses a home that did not lose its session
 
 No conversation found (never filed, deleted, or no receipt names where it
 went): the ordinary fresh start on `TASK.md`, answered `resumed: false` with
-the reason. **Codex is never resumed yet:** a Codex home takes that fresh
-start, reason `resume-unproven`, until a Codex resume is proven end to end on
-a signed-in host.
+the reason. Codex is resumed with `codex resume <id>`, in the conversation that
+the home opened itself, never in one of its helpers or of `codex exec`.
+That is proven with codex-cli 0.177.1 against a stand-in for its service, and
+not yet end to end on a signed-in host.
+**Antigravity is never resumed yet:** its home takes that fresh start, reason
+`resume-unproven`.
 
 #### Continuing a stopped home (`--continue`)
 
 `oats start <instance> --continue`, or `oats session start --continue --home
 <abs>`, starts a tmux home that does not run in its own last conversation, also
 when an operator stopped it. `--resume` stays for a lost session only
-(`E_RESUME_NOT_LOST`). With no conversation recorded, on Codex or Antigravity, and on a
+(`E_RESUME_NOT_LOST`). With no conversation recorded, on Antigravity, and on a
 session provider, `--continue` is refused `E_CONTINUE_UNAVAILABLE` and starts
 nothing: it never opens a fresh conversation in place of the one that you asked
 for. It runs under the same launch environment check as a resume (below). A

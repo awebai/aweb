@@ -72,8 +72,9 @@ func declarePermanentAgent(t *testing.T, ctx context.Context, w foundedWorld, so
 
 	// The declaration, committed. The plan names the agent's creation.
 	definition := fmt.Sprintf("organization: %s\nteams:\n  admin: {}\n  main: {}\n  %s:\n    souls: [%s]\n    machines: {build-1: {}}\n    permanent-agents:\n      %s: {soul: %s, owner: %s}\n"+
-		"    automations:\n      nightly: {permanent-agent: %s, runs: build-1, schedule: \"0 3 * * *\"}\n",
-		w.domain, d.team, soul, d.name, soul, owner.ID, d.name)
+		"    automations:\n      nightly: {permanent-agent: %s, runs: build-1, schedule: \"0 3 * * *\"}\n"+
+		"      desk: {permanent-agent: %s, runs: build-1}\n",
+		w.domain, d.team, soul, d.name, soul, owner.ID, d.name, d.name)
 	writeFileMode(t, filepath.Join(w.directory, "aweb-org.yaml"), definition, 0o644)
 	git := func(args ...string) string {
 		t.Helper()
