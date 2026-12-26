@@ -1,0 +1,1 @@
+- **A permanent agent that runs hears its mail and chat, as every other agent does.** Nothing woke it before: it found its mail only when it looked. Claude and Pi get aweb's channel, and any other program is woken by the background service (`aweb wake service`). A mail that someone sends with `--e2ee` is announced, but a permanent agent cannot open it yet.

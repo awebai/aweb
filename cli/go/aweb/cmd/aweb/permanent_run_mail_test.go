@@ -1,35 +1,138 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
-// Mail reaches a permanent agent while it runs as it reaches any other agent.
+// A permanent agent hears and answers while it runs as any other agent does.
 // Its run speaks by a grant, in <home>/.aweb-permanent-grant, with no key of
-// the agent's. Both ways are tested on the real service.
+// the agent's: the agent's keeper signs and opens for it. All ways are tested
+// on the real service.
 
-func (s *seatWorld) mailToResident(t *testing.T, body string) string {
+// runScopes are what a permanent agent's run may do.
+var runScopes = []string{"mail.read", "mail.send", "chat.read", "chat.send", "events.read"}
+
+// permanentRunWorld is a permanent agent with its keeper, the grant of a run of
+// its, and bob, who writes to it.
+type permanentRunWorld struct {
+	t               *testing.T
+	ctx             context.Context
+	w               *teamWorld
+	resident, bob   standinghome.Home
+	grant           standinghome.Home
+	grantID, socket string
+	env             []string
+}
+
+func newPermanentRunWorld(t *testing.T) *permanentRunWorld {
 	t.Helper()
-	sent, err := s.bobSDK.SendMessage(s.ctx, &awid.SendMessageRequest{ToAlias: "resident", Subject: "tonight", Body: body})
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	t.Cleanup(cancel)
+	t.Setenv("HOME", canonicalDir(t))
+	w := newServiceTeam(t, ctx).teamWorld
+	p := &permanentRunWorld{t: t, ctx: ctx, w: w, socket: socketPath(t), env: []string{clientZoneEnv + "=" + w.stack.zoneAddress(), "SSL_CERT_FILE=" + w.stack.RegistryCAFile}}
+	resident, key, _ := registeredMember(t, ctx, w, "resident", "agent")
+	publishAtRegistry(t, ctx, w, resident, key)
+	p.resident = resident
+	p.bob, _, _ = keyedMember(t, ctx, w, "bob")
+	startCustodyCompanion(t, ctx, buildCustodyCompanion(t, ctx), resident, w.teamID, p.socket, p.env)
+	p.mint(seatPath(t))
+	return p
+}
+
+// mint makes the grant of the agent's next run in out.
+func (p *permanentRunWorld) mint(out string) {
+	p.t.Helper()
+	minted, err := executeGrantMint(p.ctx, p.resident, p.w.teamID, grantMintRequest{Scopes: runScopes, TTL: grantNeverTTL, Out: out, CustodySocket: p.socket}, p.w.stack.TXTResolver())
 	if err != nil {
-		t.Fatal(err)
+		p.t.Fatal(err)
 	}
-	return sent.MessageID
+	p.grant, p.grantID = resolvedSeat(p.t, out), minted.GrantID
+}
+
+func (p *permanentRunWorld) as(home standinghome.Home, args ...string) awebRun {
+	p.t.Helper()
+	return runAweb(p.t, p.ctx, awebBinary(p.t), canonicalDir(p.t), "http://127.0.0.1:9", p.env, append([]string{"--identity-home", home.Root, "--team", p.w.teamID}, args...)...)
+}
+
+// writes has bob send the agent a mail and a chat in which he waits. The answer
+// of his wait comes on the channel that it returns.
+func (p *permanentRunWorld) writes(round string) (texts []string, waited <-chan awebRun) {
+	p.t.Helper()
+	mail := round + ", a mail"
+	if run := p.as(p.bob, "mail", "send", "--to-address", p.w.domain+"/resident", "--subject", round, "--body-file", bodyFile(p.t, mail)); run.exit != 0 {
+		p.t.Fatalf("%s: exit %d: %s%s", mail, run.exit, run.stdout, run.stderr)
+	}
+	answer, chat := make(chan awebRun, 1), round+", are you there?"
+	question := bodyFile(p.t, chat)
+	go func() {
+		answer <- p.as(p.bob, "chat", "send-and-wait", p.w.domain+"/resident", "--start-conversation", "--wait", "90", "--body-file", question, "--json")
+	}()
+	return []string{mail, chat}, answer
+}
+
+// answers has the running agent reply to the mail and to the chat, by their
+// message IDs in the order of writes, and checks that bob reads each as the
+// agent's own, verified.
+func (p *permanentRunWorld) answers(round string, ids []string, waited <-chan awebRun) {
+	p.t.Helper()
+	reply := round + ", a reply"
+	run := p.as(p.grant, "mail", "reply", ids[0], "--body-file", bodyFile(p.t, reply), "--json")
+	var sent struct {
+		MessageID string `json:"message_id"`
+	}
+	if err := json.Unmarshal(run.stdout, &sent); err != nil || run.exit != 0 {
+		p.t.Fatalf("%s: exit %d: %s%s", reply, run.exit, run.stdout, run.stderr)
+	}
+	if shown := shownMessage(p.t, p.ctx, awebBinary(p.t), p.bob, p.w.teamID, sent.MessageID); shown.Body != reply || shown.VerificationStatus != string(awid.Verified) {
+		p.t.Fatalf("bob reads %+v, want %q, verified", shown, reply)
+	}
+	text := round + ", yes"
+	if run := p.as(p.grant, "chat", "send-and-leave", "bob", "--body-file", bodyFile(p.t, text)); run.exit != 0 {
+		p.t.Fatalf("answer the chat: exit %d: %s%s", run.exit, run.stdout, run.stderr)
+	}
+	if run := <-waited; run.exit != 0 || !strings.Contains(string(run.stdout), text) || !strings.Contains(string(run.stdout), `"verification_status":"verified"`) {
+		p.t.Fatalf("bob waited for the answer: exit %d: %s%s", run.exit, run.stdout, run.stderr)
+	}
 }
 
 // Claude's and pi's way: aweb's own channel.
-func TestTheChannelBringsAPermanentRunItsMail(t *testing.T) {
-	s := newSeatWorld(t, strings.Join(permanentWorkerScopes, ","))
-	id := s.mailToResident(t, "please look at the report")
-	line := readChannel(t, s.ctx, s.w.stack, s.seat, 1, time.Minute)[id]
-	if line.Content != "please look at the report" || line.Meta["trust_status"] != string(awid.Verified) || line.Meta["from"] != "bob" {
-		t.Fatalf("the channel gives the run %+v", line)
+func TestTheChannelBringsAPermanentRunItsMailAndChat(t *testing.T) {
+	p := newPermanentRunWorld(t)
+	texts, waited := p.writes("channel")
+	ids := make([]string, len(texts))
+	for id, line := range readChannel(t, p.ctx, p.w.stack, p.grant, len(texts), time.Minute) {
+		i := slices.Index(texts, line.Content)
+		if i < 0 || line.Meta["trust_status"] != string(awid.Verified) || line.Meta["from"] != "bob" {
+			t.Fatalf("the channel gives the run %+v", line)
+		}
+		ids[i] = id
+	}
+	p.answers("channel", ids, waited)
+	// The run has ended: nothing goes out under its grant.
+	p.end()
+	for _, args := range [][]string{{"mail", "reply", ids[0]}, {"chat", "send-and-leave", "bob"}} {
+		if run := p.as(p.grant, append(args, "--body-file", bodyFile(t, "after the end"))...); run.exit == 0 || !strings.Contains(string(run.stderr), "grant") {
+			t.Errorf("%v after the end: exit %d: %s%s", args, run.exit, run.stdout, run.stderr)
+		}
+	}
+}
+
+// end ends the grant of the run.
+func (p *permanentRunWorld) end() {
+	p.t.Helper()
+	if run := p.as(p.resident, "id", "grant", "revoke", p.grantID); run.exit != 0 {
+		p.t.Fatalf("end the grant: exit %d: %s", run.exit, run.stderr)
 	}
 }
 
@@ -37,54 +140,57 @@ func TestTheChannelBringsAPermanentRunItsMail(t *testing.T) {
 // The agent's next start puts a new grant where the last one was: the start
 // takes the agent off the wake service first and puts it back with the new one,
 // so that nothing goes on with the grant that has ended.
-func TestTheWakeBringsAPermanentRunItsMail(t *testing.T) {
-	s := newSeatWorld(t, strings.Join(permanentWorkerScopes, ","))
+func TestTheWakeBringsAPermanentRunItsMailAndChat(t *testing.T) {
+	p := newPermanentRunWorld(t)
 	userHome, instance := canonicalDir(t), canonicalDir(t)
-	grant := filepath.Join(instance, permanentGrantDir)
-	if err := os.Rename(s.seat.Root, grant); err != nil {
+	home := filepath.Join(instance, permanentGrantDir)
+	if err := os.Rename(p.grant.Root, home); err != nil {
 		t.Fatal(err)
 	}
+	p.grant = resolvedSeat(t, home)
 	typed := filepath.Join(instance, "typed")
-	bin, framework := releaseLayout(t, s.ctx, writeTerminalOATS(t, instance, typed))
+	bin, framework := releaseLayout(t, p.ctx, writeTerminalOATS(t, instance, typed))
 	wake := func(args ...string) {
 		t.Helper()
-		if run := runAweb(t, s.ctx, bin, instance, "http://127.0.0.1:1", []string{"HOME=" + userHome}, append([]string{"wake"}, args...)...); run.exit != 0 {
+		if run := runAweb(t, p.ctx, bin, instance, "http://127.0.0.1:1", []string{"HOME=" + userHome}, append([]string{"wake"}, args...)...); run.exit != 0 {
 			t.Fatalf("wake %v: exit %d; stdout=%s stderr=%s", args, run.exit, run.stdout, run.stderr)
 		}
 	}
-	register := []string{"register", "--home", instance, "--identity-home", grant, "--delivery", "session"}
+	register := []string{"register", "--home", instance, "--identity-home", home, "--delivery", "session"}
 	wake(register...)
-	env := append(callerEnvironment(), "HOME="+userHome, "USERPROFILE="+userHome, "XDG_CONFIG_HOME="+userHome, "XDG_STATE_HOME="+userHome)
-	broker := startWakeRun(t, s.ctx, bin, instance, env, "--framework-node", framework.Node)
-	arrives := func(body string) {
+	env := append(callerEnvironment(), append(p.env, "HOME="+userHome, "USERPROFILE="+userHome, "XDG_CONFIG_HOME="+userHome, "XDG_STATE_HOME="+userHome)...)
+	broker := startWakeRun(t, p.ctx, bin, instance, env, "--framework-node", framework.Node)
+	hearsAndAnswers := func(round string) {
 		t.Helper()
-		s.mailToResident(t, body)
-		for deadline := time.Now().Add(time.Minute); ; time.Sleep(200 * time.Millisecond) {
+		texts, waited := p.writes(round)
+		ids := make([]string, len(texts))
+		for deadline := time.Now().Add(time.Minute); slices.Contains(ids, ""); time.Sleep(200 * time.Millisecond) {
 			data, _ := os.ReadFile(typed)
 			for _, event := range strings.Split(string(data), "\x1e") {
-				if strings.Contains(event, body) {
-					if !strings.Contains(event, "- from: bob\n") || !strings.Contains(event, "- trust_status: verified\n") {
-						t.Fatalf("the wake typed\n%s", event)
+				for i, text := range texts {
+					if _, id, found := strings.Cut(event, "- message_id: "); found && strings.Contains(event, text) {
+						if !strings.Contains(event, "- from: bob\n") || !strings.Contains(event, "- trust_status: verified\n") {
+							t.Fatalf("the wake typed\n%s", event)
+						}
+						ids[i], _, _ = strings.Cut(id, "\n")
 					}
-					return
 				}
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("%q was not typed:\n%s\nbroker stderr:\n%s", body, data, broker.stderr)
+				t.Fatalf("of %q the wake typed\n%s\nbroker stderr:\n%s", texts, data, broker.stderr)
 			}
 		}
+		p.answers(round, ids, waited)
 	}
-	arrives("the first run reads this")
+	hearsAndAnswers("the first run")
 
 	wake("deregister", "--home", instance)
-	if run := s.run(t, s.resident, "revoke", s.grantID); run.exit != 0 {
-		t.Fatalf("end the first grant: %s", run.stderr)
-	}
-	if err := os.RemoveAll(grant); err != nil {
+	p.end()
+	if err := os.RemoveAll(home); err != nil {
 		t.Fatal(err)
 	}
-	s.mint(t, s.resident, grantMintRequest{Scopes: []string{strings.Join(permanentWorkerScopes, ",")}, TTL: grantNeverTTL, Out: grant})
+	p.mint(home)
 	wake(register...)
-	arrives("the second run reads this")
+	hearsAndAnswers("the second run")
 	broker.stop(t)
 }
