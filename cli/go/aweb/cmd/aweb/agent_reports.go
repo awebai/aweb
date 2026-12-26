@@ -223,6 +223,29 @@ func personAllowsReports(confirm awid.ConfirmPrompt) error {
 	return nil
 }
 
+// confirmReports asks the person at the terminal; a test answers in its place.
+var confirmReports awid.ConfirmPrompt = confirmAtTerminal
+
+// askToReport is what --report-agents does at a machine add: the person at the
+// terminal is asked, whoever signed for the machine. With nobody there, or a no,
+// the machine is added and reports nothing. An enrolment has kept its yes
+// itself, or has none to give (executeEnrolledMachineAdd).
+func askToReport(cmd *cobra.Command) error {
+	reports, _ := cmd.Flags().GetBool("report-agents")
+	enrolled, _ := cmd.Flags().GetBool("enrolment-stdin")
+	if !reports || enrolled {
+		return nil
+	}
+	if chosen, err := machineReportsAgents(); err == nil && chosen {
+		return nil
+	}
+	if err := personAllowsReports(confirmReports); err != nil {
+		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "The agents on this computer are not reported, which only a person at its terminal can allow. %v\n", err)
+		return err
+	}
+	return chooseReportAgents(true)
+}
+
 // reportAgentsText says to a person what this machine chose, and what holds
 // before it.
 func reportAgentsText(yes bool) string {
