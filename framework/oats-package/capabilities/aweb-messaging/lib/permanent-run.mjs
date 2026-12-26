@@ -11,7 +11,7 @@ export const PERMANENT_GRANT_HOME = ".aweb-permanent-grant";
 const RUN_KIND = "permanent-run";
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const BINDING_KEYS = ["organization", "team_id", "name", "soul", "owner_did_aw", "address", "did_aw", "definition_commit", "registry_url", "service_url"];
-const WORKER_SCOPES = ["events.read", "mail.read", "mail.send"];
+const WORKER_SCOPES = ["chat.read", "chat.send", "events.read", "mail.read", "mail.send"];
 const timeoutMs = 60_000;
 
 function closed(value, keys) {

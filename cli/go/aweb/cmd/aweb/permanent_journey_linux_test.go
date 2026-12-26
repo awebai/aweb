@@ -223,7 +223,7 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 		scopes := slices.Clone(state.Scopes)
 		slices.Sort(scopes)
 		if state.GrantID != meta.GrantID || state.TeamID != d.teamID || state.Subject.DIDAW != d.identity.StableID ||
-			state.Subject.Address != d.identity.Address || !slices.Equal(scopes, []string{"events.read", "mail.read", "mail.send"}) {
+			state.Subject.Address != d.identity.Address || !slices.Equal(scopes, []string{"chat.read", "chat.send", "events.read", "mail.read", "mail.send"}) {
 			t.Fatalf("the run's grant: %+v", state)
 		}
 		// The run holds a session key of its own, never the agent's.

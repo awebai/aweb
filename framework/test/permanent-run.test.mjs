@@ -52,7 +52,7 @@ test("a permanent run publishes its intent before mint and releases only its exa
         assert.equal(receipts[0].run_id, input.run_id);
         assert.equal(receipts[0].grant_id, undefined);
         return { status: 0, json: { status: "ready", run_id: input.run_id, grant_id: grantId,
-          grant_home: input.grant_home, scopes: ["mail.read", "mail.send", "events.read"] } };
+          grant_home: input.grant_home, scopes: ["mail.read", "mail.send", "chat.read", "chat.send", "events.read"] } };
       },
     };
     const result = startPermanentRun(mint);
