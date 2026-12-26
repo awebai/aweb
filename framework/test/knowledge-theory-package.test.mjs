@@ -105,6 +105,14 @@ test("policy additions and escaping soul compatibility symlinks fail the package
   assert.throws(() => checkKnowledgeTheoryPackage({ packageRoot: copied, parity: false }), /absolute symlink/);
 });
 
+test("every capability of the package is named as its directory is, aweb's own too", (t) => {
+  for (const slug of ["aweb-tasks", "oats-core"]) {
+    const copied = copyPackage(temp(t)), file = join(copied, "capabilities", slug, "oats.json");
+    write(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), capability: "aweb.other" }));
+    assert.throws(() => checkKnowledgeTheoryPackage({ packageRoot: copied, parity: false }), (e) => e.message === `capabilities/${slug}`);
+  }
+});
+
 test("a missing npm-style source alias or a regular compatibility copy fails the source gate", (t) => {
   const copied = copyPackage(temp(t));
   const alias = join(copied, EXPERT_PATH, "CLAUDE.md");

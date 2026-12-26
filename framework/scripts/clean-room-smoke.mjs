@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // Test-driver helpers only. Runtime imports resolve against installed bytes.
 // The optional Git payloads are copied once into isolated fixture repositories;
 // all post-sync reads use installed/materialized bytes after their deletion.
-import { CAPABILITY_PATH, DISTRIBUTION_CAPABILITIES, EXPERT_PATH, SKILL_PATH, checkKnowledgeTheoryPackage, checkReferenceClosure, treeFiles } from "./check-knowledge-theory-package.mjs";
+import { CAPABILITY_PATH, EXPERT_PATH, SKILL_PATH, checkKnowledgeTheoryPackage, checkReferenceClosure, treeFiles } from "./check-knowledge-theory-package.mjs";
 import { checkJavaScript, checkKernelPackFiles } from "./check-package-dry-runs.mjs";
 import { checkMirrors } from "./check-mirrors.mjs";
 import { CAPABILITY_PATHS, capabilityEntries, checkOkfPayload, materializeOkfGitPayload, payloadEntries } from "./check-okf-mirror.mjs";
@@ -192,11 +192,6 @@ try {
   const installedRequire = createRequire(join(app, "package.json"));
   assert.equal(installedRequire.resolve("@awebai/oats/package.json"), join(kernelRoot, "package.json"));
   const core = await import(pathToFileURL(installedRequire.resolve("@awebai/oats")).href);
-  // The package's declared capabilities, as the workspace sync below resolves and the
-  // spawn of the theory's author soul copies them (the v2 path reads them there).
-  // The package check names them, one by one, by their directories.
-  assert.deepEqual(distribution.capabilities, DISTRIBUTION_CAPABILITIES);
-  for (const path of distribution.capabilities) assert.equal(readJson(join(theorySource, path, "oats.json")).capability, basename(path).replace("-", "."));
 
   // ---- The workspace: one host repo that is also its single member, holding
   // the souls. The deployment is a separate directory with only oats-local.yaml.
