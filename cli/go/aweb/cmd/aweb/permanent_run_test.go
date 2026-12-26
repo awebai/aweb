@@ -9,6 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,7 +63,12 @@ func TestAPermanentAgentHasOneRunAtATime(t *testing.T) {
 func testPermanentRun(t *testing.T, mode string) {
 	t.Setenv("HOME", canonicalDir(t))
 	ctx := t.Context()
-	w := newPermanentTestTeam(t)
+	var service leavingService
+	var behind []*leavingService
+	if mode == "agent" {
+		behind = append(behind, &service)
+	}
+	w := newPermanentTestTeam(t, behind...)
 	resolver := w.stack.TXTResolver()
 	ownerHome, ownerKey, _ := registeredMember(t, ctx, w, "owner", "human")
 	ownerSigned, err := standinghome.LoadSignedService(ownerHome, w.teamID)
@@ -208,30 +217,30 @@ func testPermanentRun(t *testing.T, mode string) {
 			t.Fatalf("a start after a killed run: %+v, %v", secondResult, err)
 		}
 		onlyActive(secondResult)
-		if replayed, err := release(first, ""); err != nil || replayed.Status != "revoked" || replayed.GrantID != firstResult.GrantID {
-			t.Fatalf("the killed run's record: %+v, %v", replayed, err)
+		if recorded, err := lockPermanentRun(selection.Home, first.permanentRunRequest, false); err != nil || recorded.Phase != runRevoked || recorded.GrantID != firstResult.GrantID {
+			t.Fatalf("the killed run's record: %+v, %v", recorded, err)
+		} else {
+			recorded.close()
 		}
 
-		// The organization was applied again between two starts: the old run
-		// is ended by its own record, and the new one stands on the new file.
+		// The organization was applied again between two starts: the new run
+		// is under the new file, and says so.
 		publish(true, strings.Repeat("2", 40), row)
-		if _, _, err := start(home, binding); refusalCode(err) != "permanent_declaration_changed" {
-			t.Fatalf("a start on the commit before: %v", err)
-		}
-		if got := active(); len(got) != 0 {
-			t.Fatalf("a start that was refused left a run's grant: %v", got)
-		}
-		var again struct {
-			Binding permanentRunBinding `json:"binding"`
-		}
-		if err := invokePermanentRun(ctx, lifecycle, "prepare", declaration, &again); err != nil {
-			t.Fatal(err)
-		}
-		_, applied, err := start(home, again.Binding)
-		if err != nil {
-			t.Fatal(err)
+		_, applied, err := start(home, binding)
+		if err != nil || applied.Binding == nil || applied.Binding.DefinitionCommit != strings.Repeat("2", 40) {
+			t.Fatalf("a start after an apply: %+v, %v", applied, err)
 		}
 		onlyActive(applied)
+		again := struct{ Binding permanentRunBinding }{*applied.Binding}
+
+		// Taken out of the file, it does not start, and its grant is left for
+		// a stop or a retire to end.
+		publish(true, strings.Repeat("3", 40))
+		if _, _, err := start(home, again.Binding); refusalCode(err) != "permanent_declaration_mismatch" {
+			t.Fatalf("a start of an agent that is not in the file: %v", err)
+		}
+		onlyActive(applied)
+		publish(true, strings.Repeat("2", 40), row)
 
 		// A second working home is another run beside this one.
 		elsewhere := canonicalDir(t)
@@ -251,43 +260,107 @@ func testPermanentRun(t *testing.T, mode string) {
 		lock()
 		onlyActive(applied)
 
-		// A run that died before its request left: there is no grant to end,
-		// and the agent is not stuck behind it.
-		if _, err := release(permanentRunMint{permanentRunRequest: permanentRunRequest{Binding: again.Binding, RunID: applied.RunID, RuntimeHome: home}}, ""); err != nil {
+		// A start that died just before its request left, or as it left: the
+		// next one takes a new key and is not held up, and what the lost
+		// request still makes is ended by the start or the end that sees it.
+		// A grant that somebody made by hand is no run's, and stays.
+		requested := func(n int) permanentRunMint {
+			run := permanentRunMint{permanentRunRequest: permanentRunRequest{Binding: again.Binding, RunID: fmt.Sprintf("95f3eec0-9b4e-4874-ae72-%012d", n), RuntimeHome: home}}
+			run.GrantHome = run.grantHome()
+			return run
+		}
+		phaseOf := func(run permanentRunMint) (string, string) {
+			t.Helper()
+			intent, err := lockPermanentRun(selection.Home, run.permanentRunRequest, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer intent.close()
+			return intent.Phase, intent.SessionDID
+		}
+		if ended, err := endOwnRun(ctx, home); err != nil || ended.Status != "ended" {
+			t.Fatalf("end the run: %+v, %v", ended, err)
+		}
+		died := requested(999)
+		if err := clearPermanentSeat(died.GrantHome); err != nil {
 			t.Fatal(err)
 		}
-		if err := clearPermanentSeat(applied.GrantHome); err != nil {
-			t.Fatal(err)
-		}
-		died := permanentRunMint{permanentRunRequest: permanentRunRequest{Binding: again.Binding, RunID: "95f3eec0-9b4e-4874-ae72-000000000999", RuntimeHome: home}}
-		died.GrantHome = died.grantHome()
 		permanentRunCrashAt(t, w, selection, "mint", "permanent-run-before-mint", died)
 		_, after, err := start(home, again.Binding)
 		if err != nil {
-			t.Fatalf("a start after a run that died before its grant: %v", err)
+			t.Fatalf("a start after one that died before its grant: %v", err)
 		}
 		onlyActive(after)
-		if closed, err := release(died, ""); err != nil || closed.Status != "absent" {
-			t.Fatalf("the record of the run that got no grant: %+v, %v", closed, err)
+		phase, lostKey := phaseOf(died)
+		if phase != runPending {
+			t.Fatalf("the record of a request that may still arrive is %s", phase)
 		}
-
-		// The service does not answer for the old grant: nothing new is
-		// started, and the old key stays where it is.
-		key, err := os.ReadFile(awconfig.GrantHomeSigningKeyPath(after.GrantHome))
+		byHand, err := resident.MintIdentityGrant(ctx, &aweb.IdentityGrantMintRequest{GrantDIDKey: didOf(newKey(t)), Scopes: []string{"mail.read"}, NeverExpires: true, Label: "by hand"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		unanswered, giveUp := context.WithCancel(ctx)
-		giveUp()
-		blocked := permanentRunMint{permanentRunRequest: permanentRunRequest{Binding: again.Binding, RunID: "95f3eec0-9b4e-4874-ae72-000000000998", RuntimeHome: home}}
-		blocked.GrantHome = blocked.grantHome()
-		if _, err := lifecycle.start(unanswered, blocked); refusalCode(err) != "permanent_run_not_ended" {
-			t.Fatalf("a start while the old grant may stand: %v", err)
+		late, err := resident.MintIdentityGrant(ctx, &aweb.IdentityGrantMintRequest{GrantDIDKey: lostKey, Scopes: permanentWorkerScopes, NeverExpires: true, Label: died.RunID})
+		if err != nil {
+			t.Fatalf("the lost request arrives: %v", err)
 		}
-		if kept, err := os.ReadFile(awconfig.GrantHomeSigningKeyPath(after.GrantHome)); err != nil || !bytes.Equal(kept, key) {
-			t.Fatalf("the old run's key: %v", err)
+		_, afterLate, err := start(home, again.Binding)
+		if err != nil {
+			t.Fatal(err)
 		}
-		onlyActive(after)
+		if got := active(); slices.Contains(got, late.GrantID) || slices.Contains(got, after.GrantID) || !slices.Contains(got, byHand.GrantID) || !slices.Contains(got, afterLate.GrantID) || len(got) != 2 {
+			t.Fatalf("the grants that stand: %v; the late one is %s, the one by hand %s", got, late.GrantID, byHand.GrantID)
+		}
+		if phase, _ := phaseOf(died); phase != runRevoked {
+			t.Fatalf("the record of the ended late grant is %s", phase)
+		}
+		if outcome, _, err := requestGrantRevocation(ctx, resident, byHand.GrantID, binding.TeamID); outcome != revocationConfirmed {
+			t.Fatal(err)
+		}
+
+		// A lost request that made nothing is given up after a day.
+		if err := clearPermanentSeat(afterLate.GrantHome); err != nil {
+			t.Fatal(err)
+		}
+		nothing := requested(998)
+		permanentRunCrashAt(t, w, selection, "mint", "permanent-run-before-mint", nothing)
+		record := filepath.Join(permanentRunsDir(selection.Home), nothing.RunID+".json")
+		for _, age := range []time.Duration{requestOutlives - time.Hour, requestOutlives + time.Hour} {
+			then := time.Now().Add(-age)
+			if err := os.Chtimes(record, then, then); err != nil {
+				t.Fatal(err)
+			}
+			_, result, err := start(home, again.Binding)
+			if err != nil {
+				t.Fatal(err)
+			}
+			onlyActive(result)
+			want := runPending
+			if age > requestOutlives {
+				want = runAbsent
+			}
+			if phase, _ := phaseOf(nothing); phase != want {
+				t.Fatalf("the record of a request lost %s ago is %s, not %s", age, phase, want)
+			}
+		}
+
+		// The service does not answer: the run goes on under the grant that
+		// the home holds, and says why. With none left, it does not start.
+		_, held, err := start(home, again.Binding)
+		if err != nil {
+			t.Fatal(err)
+		}
+		service.away.Store(true)
+		_, kept, err := start(home, again.Binding)
+		if err != nil || kept.Status != "kept" || kept.GrantID != held.GrantID || kept.RunID != held.RunID || !strings.Contains(kept.Reason, "503") {
+			t.Fatalf("a start while the service is away: %+v, %v", kept, err)
+		}
+		if err := clearPermanentSeat(held.GrantHome); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := start(home, again.Binding); refusalCode(err) != "permanent_service_unavailable" {
+			t.Fatalf("a start with no grant and no service: %v", err)
+		}
+		service.away.Store(false)
 		_, last, err := start(home, again.Binding)
 		if err != nil {
 			t.Fatal(err)
@@ -306,10 +379,19 @@ func testPermanentRun(t *testing.T, mode string) {
 		if again, err := endOwnRun(ctx, home); err != nil || again.Status != "none" {
 			t.Fatalf("nothing left to end: %+v, %v", again, err)
 		}
-		if _, following, err := start(home, again.Binding); err != nil {
+		_, following, err := start(home, again.Binding)
+		if err != nil {
 			t.Fatal(err)
-		} else {
-			onlyActive(following)
+		}
+		onlyActive(following)
+
+		// The agent is retired with the receipt of an earlier start, whose
+		// answer the framework may have lost: every run of the home ends.
+		if ended, err := release(died, ""); err != nil || ended.Status != "revoked" || len(active()) != 0 {
+			t.Fatalf("retire: %+v, %v", ended, err)
+		}
+		if _, err := os.Lstat(awconfig.GrantHomeSigningKeyPath(following.GrantHome)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the key in the retired home: %v", err)
 		}
 		return
 	}
@@ -890,8 +972,14 @@ func testPermanentRun(t *testing.T, mode string) {
 		}
 		_, err = lifecycle.mint(ctx, pending)
 		assertRefuses(t, err, "permanent_run_pending")
-		_, err = release(pending, "")
-		assertRefuses(t, err, "permanent_run_pending")
+		// The home is not held by a request whose answer was lost. The record
+		// is, for the agent's next start.
+		if result, err := release(pending, ""); err != nil || result.Status != "absent" {
+			t.Fatalf("release with a lost request %+v: %v", result, err)
+		}
+		if open, err := openRuns(home, agent.id); err != nil || !slices.ContainsFunc(open, func(run permanentRunIntent) bool { return run.RunID == pending.RunID }) {
+			t.Fatalf("the record of a lost request was closed: %+v, %v", open, err)
+		}
 		if all := grants(t); len(all) != 1 {
 			t.Fatalf("an inconclusive lookup created an extra grant: %d grants", len(all))
 		}
@@ -1064,6 +1152,29 @@ func testPermanentRun(t *testing.T, mode string) {
 	})
 }
 
+// leavingService is the real service behind an origin that can stop answering.
+type leavingService struct {
+	backend string
+	away    atomic.Bool
+}
+
+func (s *leavingService) serve(t *testing.T) string {
+	origin := eventsProxyServing(t, func(w http.ResponseWriter, r *http.Request) {
+		if s.away.Load() {
+			http.Error(w, "away", http.StatusServiceUnavailable)
+			return
+		}
+		backend, err := url.Parse(s.backend)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		backend.Path = ""
+		httputil.NewSingleHostReverseProxy(backend).ServeHTTP(w, r)
+	})
+	return strings.Replace(origin, "127.0.0.1", "localhost", 1)
+}
+
 func invokePermanentRun(ctx context.Context, owner permanentRunOwner, op string, request, result any) error {
 	raw, err := json.Marshal(request)
 	if err != nil {
@@ -1102,16 +1213,23 @@ func permanentTestResident(t *testing.T, w *teamWorld, agent idHolder, name stri
 	return home
 }
 
-func newPermanentTestTeam(t *testing.T) *teamWorld {
+func newPermanentTestTeam(t *testing.T, behind ...*leavingService) *teamWorld {
 	t.Helper()
 	ctx := t.Context()
 	domain, namespaceKey, teamKey := freshDomain(t), newKey(t), newKey(t)
 	path := filepath.Join(canonicalDir(t), "awid-record.txt")
-	stack := startRealStack(t, ctx, domain, didOf(namespaceKey), "",
+	var env []string
+	for _, service := range behind {
+		env = append(env, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+service.serve(t))
+	}
+	stack := startRealStack(t, ctx, domain, didOf(namespaceKey), "", append(env,
 		"AW_COMMAND_DNS_RECORD_FILE="+path, "AW_COMMAND_STANDING=true",
 		"AW_COMMAND_SERVER_HOST=localhost", "AW_COMMAND_SERVER_MOUNT=/api",
 		"AW_COMMAND_SERVER_REGISTRY=team", "AW_COMMAND_TEAM_REGISTRY_DOMAIN="+freshDomain(t),
-		"AW_COMMAND_TEAM_REGISTRY_CONTROLLER="+didOf(newKey(t)))
+		"AW_COMMAND_TEAM_REGISTRY_CONTROLLER="+didOf(newKey(t)))...)
+	for _, service := range behind {
+		service.backend = stack.ServerListenerURL
+	}
 	stack.RegistryURL = stack.TeamRegistryURL
 	trustStackRegistry(t, stack)
 	published := publishedRecordStack{realStack: stack, domain: domain, file: path}

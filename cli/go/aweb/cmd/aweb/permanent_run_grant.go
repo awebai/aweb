@@ -207,6 +207,25 @@ func (o permanentRunOwner) release(ctx context.Context, req permanentRunRelease)
 		return permanentRunResult{}, err
 	}
 	defer unlock()
+	recorded := func() (phase, grantID string, err error) {
+		named, err := awaitPermanentRun(ctx, selection.Home, req.permanentRunRequest)
+		if err != nil {
+			return "", "", err
+		}
+		defer named.close()
+		if named.Phase == "" {
+			return "", "", missingPermanentRun()
+		}
+		return named.Phase, named.GrantID, nil
+	}
+	// A start that died before it wrote its record left nothing of its own.
+	_, held, err := recorded()
+	if err != nil && (refusalCode(err) != "permanent_run_missing" || req.GrantID != "") {
+		return permanentRunResult{}, err
+	}
+	if req.GrantID != "" && held != "" && req.GrantID != held {
+		return permanentRunResult{}, wrongPermanentGrant()
+	}
 	open, err := openRuns(selection.Home, req.Binding.ResidentDID)
 	if err != nil {
 		return permanentRunResult{}, err
@@ -219,14 +238,12 @@ func (o permanentRunOwner) release(ctx context.Context, req permanentRunRelease)
 		return permanentRunResult{}, permanentRunPending(err)
 	}
 	result := permanentRunResult{Status: "absent", RunID: req.RunID}
-	named, err := lockPermanentRun(selection.Home, req.permanentRunRequest, false)
-	if err == nil {
-		defer named.close()
-		if named.Phase == runRevoked {
-			result.Status, result.GrantID = "revoked", named.GrantID
-		}
-	} else if refusalCode(err) != "permanent_run_missing" {
+	phase, held, err := recorded()
+	if err != nil && refusalCode(err) != "permanent_run_missing" {
 		return permanentRunResult{}, err
+	}
+	if phase == runRevoked {
+		result.Status, result.GrantID = "revoked", held
 	}
 	if req.GrantID != "" && req.GrantID != result.GrantID {
 		return permanentRunResult{}, wrongPermanentGrant()

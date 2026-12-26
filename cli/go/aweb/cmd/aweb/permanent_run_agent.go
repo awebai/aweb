@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/crashtest"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -197,7 +199,7 @@ func (o permanentRunOwner) endRuns(ctx context.Context, selection permanentResid
 }
 
 func (o permanentRunOwner) endRun(ctx context.Context, selection permanentResidentSelection, client *aweb.Client, listed *aweb.IdentityGrantListResponse, run permanentRunRequest) error {
-	intent, err := lockPermanentRun(selection.Home, run, false)
+	intent, err := awaitPermanentRun(ctx, selection.Home, run)
 	if err != nil {
 		return err
 	}
@@ -236,8 +238,28 @@ func (o permanentRunOwner) endRun(ctx context.Context, selection permanentReside
 		if outcome != revocationConfirmed {
 			return permanentRunPending(err)
 		}
+		crashtest.Checkpoint("permanent-run-revoke-confirmed", intent.path)
 	}
 	return intent.save(runRevoked, grant.GrantID)
+}
+
+// awaitPermanentRun is lockPermanentRun of a run already recorded. The
+// machine's custody holds that lock for a moment every few seconds, and longer
+// while it restores the agent's custody, so it is waited for.
+func awaitPermanentRun(ctx context.Context, home standinghome.Home, run permanentRunRequest) (*permanentRunIntent, error) {
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	for {
+		intent, err := lockPermanentRun(home, run, false)
+		if !errors.Is(err, awconfig.ErrLockUnavailable) {
+			return intent, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // heldGrant is the grant that the working home of req still holds, of one of
