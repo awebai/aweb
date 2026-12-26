@@ -122,7 +122,7 @@
     },
     "requiresApp": {
       "type": "string",
-      "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+      "pattern": "^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){0,62}$",
       "description": "The ID of the app that the capability teaches an agent to use. In an organisation (aweb-org.yaml), a default that declares it is left out of an agent whose team does not have the app installed, with the warning default-without-app. A soul that names it keeps it."
     },
     "helperInjection": {"$ref":"#/$defs/HelperInjection","deprecated":true,"description":"Tolerated and ignored (accepted so existing manifests validate; changes nothing). Omit it."},

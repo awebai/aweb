@@ -1164,6 +1164,12 @@ test("aweb.tasks comes to an agent whose team has the app, and is left out, in o
   assert.deepEqual(resolved("helper", undefined), { ...there, warnings: ["default-app-not-asked: helper gets aweb.tasks only if its team has the app tasks, which was not asked here."] });
   assert.deepEqual(resolved("without", { ids: ["tasks"] }), { ...gone, warnings: [] });
   assert.deepEqual(resolved("own", { ids: [] }), there, "what a soul names itself is never left out");
+  // A preview, a permanent agent's too, asks nobody; a start whose question fails says why.
+  const { startApps } = await import("../lib/seat-settings.mjs");
+  const needing = { modules: [{ manifest: { requiresApp: "tasks" } }] };
+  assert.equal(startApps(needing, "product:acme.example", { preview: true }), undefined);
+  assert.equal(startApps({ modules: [{ manifest: {} }] }, "product:acme.example"), undefined);
+  assert.equal(typeof startApps(needing, "product:acme.example", { person: { did_aw: "did:aw:x", domain: "acme.example" } }).why, "string");
   // A start of an agent that joins no team has no list to read, and its person hears the sentence alone.
   const { meta, error } = org.spawn("helper", "--team", "product");
   assert.equal(error, undefined, JSON.stringify(error));

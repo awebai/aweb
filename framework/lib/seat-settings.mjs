@@ -123,6 +123,12 @@ export function appsOf(team, { person, ownerAct } = {}) {
   return team_id === team && Array.isArray(apps) && apps.every((id) => typeof id === "string") ? { ids: apps } : { why: answer.why ?? "aweb gave no list" };
 }
 
+/** What a start of `resolution` in `team` reads of the team's apps (appsOf), for resolveSoul's `spawn.apps`: nothing
+ *  when no capability teaches an app, nor for a preview, which asks nobody and says so. */
+export function startApps(resolution, team, { preview = false, ...caller } = {}) {
+  return preview || !resolution.modules.some((m) => m.manifest.requiresApp !== undefined) ? undefined : appsOf(team, caller);
+}
+
 /** The client's code for a person who holds no membership of the team. */
 const NO_MEMBERSHIP = "team_membership_missing";
 /** What a start that names no team joins, of the teams that offer its soul: the one the person is a member of.

@@ -42,8 +42,8 @@ tasks create --title "<what is to be done>" --body "<why, and how one sees that 
 ```
 
 Optional: `--type` (`task`, `bug`, `feature`, `epic`), `--priority` (0 is the
-most urgent, 4 the least, 2 when you give none), `--parent <n>`, `--labels
-<label>` once for each label, `--assignee <name>`. Look with `tasks list`
+most urgent, 4 the least, 2 when you give none), `--parent <n>`,
+`--labels '["<label>"]'` (a JSON list, also for one), `--assignee <name>`. Look with `tasks list`
 whether it is there already. `tasks dep-add --number <n> --on <m>` makes
 task n wait for task m.
 
