@@ -323,14 +323,14 @@ async def test_a_production_activates_once_its_hook_keys_come_from_the_pinned_by
 ):
     await _install(env.db)
     _, production = await _bindings(env)
-    with pytest.raises(ConflictError, match="hook keys"):
+    with pytest.raises(ConflictError, match="^hook_keys_required: "):
         await _activate(env, production)
     await _hook_keys(env.db, purposes=("app-event",))
-    with pytest.raises(ConflictError, match="hook keys"):
+    with pytest.raises(ConflictError, match="^hook_keys_required: "):
         await _activate(env, production)
     # Consumers verify a production's events with a hook-event key; delivery alone is not enough.
     await _hook_keys(env.db, purposes=("hook-delivery",))
-    with pytest.raises(ConflictError, match="hook keys"):
+    with pytest.raises(ConflictError, match="^hook_keys_required: "):
         await _activate(env, production)
 
     await _hook_keys(env.db)
@@ -343,7 +343,9 @@ async def test_a_production_of_an_install_registered_without_its_bytes_is_refuse
     _, production = await _bindings(env)
     await _hook_keys(env.db)
 
-    with pytest.raises(ConflictError, match="pinned manifest bytes"):
+    with pytest.raises(
+        ConflictError, match="^hook_keys_required: .*pinned manifest bytes"
+    ):
         await _activate(env, production)
 
 
