@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { parseOrgDefinition } from "../lib/org-definition.mjs";
 
 const ownerDID = "did:aw:2CiZ88hVF4JuQim8nnSuyeiV2HF2";
-const parse = (text) => parseOrgDefinition(Buffer.from(text, "utf8"));
+// As `aweb org check` reads a file; one that was applied is read in org-automations.test.mjs.
+const parse = (text) => parseOrgDefinition(Buffer.from(text, "utf8"), { written: true });
 
 test("the file `aweb org create` writes is valid", () => {
   assert.deepEqual(parse(`# Acme

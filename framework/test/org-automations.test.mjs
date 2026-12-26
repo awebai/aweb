@@ -321,3 +321,23 @@ test("a permanent agent's automations are messages to it, never new agents of it
   // Only the organisation's own file may name one.
   await assert.rejects(T.triggerKind().expand({ name: "x", origin: { kind: "workspace" }, source: { definition: review.definition } }), { code: "E_TRIGGER_INVALID" });
 });
+
+test("an applied file whose permanent agent has no owner stops that agent and its automations, and nothing else", async (t) => {
+  const text = orgFile('      nightly: { soul: reviewer, owner: carla, runs: build-1, schedule: "0 6 * * *" }\n      watch: { permanent-agent: librarian, runs: build-1, schedule: "0 7 * * *" }\n')
+    .replace("    automations:\n", "    permanent-agents: { librarian: { soul: reviewer } }\n    automations:\n")
+    .replace("teams:\n", "rules: { every-agent-answers-to-a-person: false }\nteams:\n"); // what 0.1.9 took
+  const o = organisation(t, text);
+  const found = await discover(o.dir, { applied: answered(o.head) });
+  assert.deepEqual(ids(found), ["product/nightly"]);
+  assert.equal(found.problems.length, 1);
+  assert.match(found.problems[0].message, /automation watch of team product does not run: permanent agent librarian has no owner.*Add owner:/);
+  // Every start of the organisation reads its file: another agent starts, and this one is refused with what to add.
+  const { readOrganisation } = await import("../lib/organisation.mjs");
+  assert.deepEqual(readOrganisation(Buffer.from(text), "aweb-org.yaml").teams[1].souls, ["reviewer"]);
+  const { locatePermanentAgent } = await import("../lib/permanent-agent-definition.mjs");
+  assert.throws(() => locatePermanentAgent(join(o.dir, "aweb-org.yaml"), { name: "librarian", team: "product", soul: "reviewer" }),
+    (e) => e.code === "E_PERMANENT_AGENT_UNAVAILABLE" && /librarian has no owner in aweb-org\.yaml.*add owner:/.test(e.message));
+  // Nobody writes it anew: the check, and with it the plan and the apply, refuses the file.
+  const checked = await O.checkOrgDefinition(Buffer.from(text), { kinds: KINDS(o.dir) });
+  assert.deepEqual([checked.valid, checked.problems.map((p) => p.pointer)], [false, ["/teams/product/permanent-agents/librarian"]]);
+});
