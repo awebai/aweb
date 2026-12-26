@@ -148,8 +148,8 @@ aweb org apply
 
 Apply signs the definition only. It shows the verified owner, admits nobody
 and reads no team membership: the agent's and the owner's membership are
-checked when the agent starts. Keep your terminal open to answer a removal
-confirmation.
+checked when the agent starts. It shows what the file changes first, and asks
+once.
 
 If the namespace delivery default needs configuration, the controller
 operator runs the existing delivery command as a separate step:

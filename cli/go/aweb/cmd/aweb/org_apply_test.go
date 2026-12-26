@@ -146,7 +146,7 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 		t.Fatalf("an agent's session changed the record: %v", teams)
 	}
 	t.Setenv(agentRuntimeMarkers[0], "")
-	want := "add team product\nadd machine build-1 to team product\ngive operation teams.rotate to team product\nApplied.\nNot compared: souls, automations. The registry's record does not hold them.\n"
+	want := "add team product\nadd machine build-1 to team product\ngive operation teams.rotate to team product\nNot compared: souls, automations. The registry's record does not hold them.\nApplied.\n"
 	if out, err := o.apply(t, ""); err != nil || out != want {
 		t.Fatalf("apply: %q, %v", out, err)
 	}
@@ -206,17 +206,17 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 		t.Fatal(err)
 	}
 	removed := "remove machine build-1 from team product\ntake operation teams.rotate from team product\nremove team product\n"
-	asks := "Applying aweb-org.yaml to " + o.domain + " will:\n" + removed + "Apply it? [y/N] "
+	asks := removed + "Apply these changes to " + o.domain + "? [y/N] "
 	before := o.published(t)
 	refused := func(what, code, says string, confirm awid.ConfirmPrompt) {
 		t.Helper()
 		out, err := o.applyAsking(t, "", confirm)
-		if confirmationClass(err) != code || !strings.Contains(err.Error(), says) || out != "" {
+		if confirmationClass(err) != code || !strings.Contains(err.Error(), says) || !strings.HasPrefix(out, removed) || strings.Contains(out, "Applied") {
 			t.Fatalf("%s: %q, %v", what, out, err)
 		}
 	}
 	refused("a no", "apply_not_confirmed", "Nothing was applied", func(question string) (bool, error) {
-		if question != asks {
+		if !strings.HasSuffix(question, asks) {
 			t.Errorf("asked %q, want %q", question, asks)
 		}
 		return false, nil
@@ -237,7 +237,7 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 		t.Fatalf("a team was removed from a record nobody was asked about: %v", teams)
 	}
 	yes := func(string) (bool, error) { return true, nil }
-	if out, err := o.applyAsking(t, "", yes); err != nil || !strings.HasSuffix(out, removed+"Applied.\n") || recordTeams(o.published(t))["product:"+o.domain] != nil || o.published(t)["definition_commit"] != nil {
+	if out, err := o.applyAsking(t, "", yes); err != nil || !strings.HasPrefix(out, removed) || !strings.HasSuffix(out, "Applied.\n") || recordTeams(o.published(t))["product:"+o.domain] != nil || o.published(t)["definition_commit"] != nil {
 		t.Fatalf("a file that differs from its commit: %q, %v, %v", out, err, o.published(t))
 	}
 	if _, err := o.applied(t, o.domain); !refusedAs(t, err, "definition_commit_unavailable") {

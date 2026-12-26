@@ -312,7 +312,7 @@ func waitingEffects(definition *orgDefinition, plan *orgPlan, git gitPlace) (eff
 // name anywhere.
 var keysInFolder = []string{"/.aweb-founder/", ".aw/", "/agents/*/instances/", "*.key", "encryption-keys/", "credential-update.json"}
 
-// keepKeysOutOfGit has the repository that was just started here ignore
+// keepKeysOutOfGit has the repository of a first commit here ignore
 // keysInFolder: aweb keeps the keys it writes out of a person's commits. It
 // changes no file of theirs.
 func keepKeysOutOfGit(ctx context.Context) error {
@@ -321,6 +321,10 @@ func keepKeysOutOfGit(ctx context.Context) error {
 		return fmt.Errorf("find Git's list of what it ignores: %w", err)
 	}
 	exclude := strings.TrimSpace(string(path))
+	list := "\n# aweb: private keys\n" + strings.Join(keysInFolder, "\n") + "\n"
+	if held, err := os.ReadFile(exclude); err == nil && strings.Contains(string(held), list) {
+		return nil
+	}
 	if err := os.MkdirAll(filepath.Dir(exclude), 0o755); err != nil {
 		return err
 	}
@@ -328,7 +332,7 @@ func keepKeysOutOfGit(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = file.WriteString("\n# aweb: private keys\n" + strings.Join(keysInFolder, "\n") + "\n")
+	_, err = file.WriteString(list)
 	return errors.Join(err, file.Close())
 }
 
@@ -372,8 +376,10 @@ func commitDefinition(ctx context.Context, held, with []byte, git gitPlace, auth
 		if err := run(nil, "init", "-q"); err != nil {
 			return refuse("definition_not_committed", "Git wasn't started here, and nothing was changed. %v", err)
 		}
+	}
+	if git.first {
 		if err := keepKeysOutOfGit(ctx); err != nil {
-			return refuse("definition_not_committed", "Git was started here, and the folders that hold keys couldn't be kept out of it, so nothing was committed or created. %v", err)
+			return refuse("definition_not_committed", "Nothing was committed or created: Git here couldn't be told to leave private keys out. %v", err)
 		}
 	}
 	var env []string
