@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 )
 
 // A new organization in a folder that is not in Git, as aweb org create leaves
@@ -152,7 +153,7 @@ func TestOneYesAddsAnAgentThatTheFileDoesNotName(t *testing.T) {
 	if err != nil || len(questions) != 1 || !strings.Contains(questions[0], "isn't committed yet") {
 		t.Fatalf("one yes: %q, %v, asked %q", said, err, questions)
 	}
-	for _, line := range []string{"Added librarian to aweb-org.yaml and committed it.", "You created " + org.domain + "/librarian in team main.", "Applied aweb-org.yaml. Starting librarian."} {
+	for _, line := range []string{"Added librarian to aweb-org.yaml and committed it.", "You created " + org.domain + "/librarian in team main.", "Applied aweb-org.yaml.\nDoes your organization have another computer?", "Starting librarian."} {
 		if !strings.Contains(said, line) {
 			t.Fatalf("it doesn't say %q: %q", line, said)
 		}
@@ -184,6 +185,50 @@ func TestOneYesAddsAnAgentThatTheFileDoesNotName(t *testing.T) {
 	}
 	if staged, changed := git("diff", "--cached", "--name-only"), git("show", "--name-only", "--format=", "HEAD"); staged != "draft.txt" || changed != "aweb-org.yaml" {
 		t.Fatalf("staged %q, committed %q", staged, changed)
+	}
+
+	// With a remote the person is told to push, and which branch.
+	remote := canonicalDir(t)
+	git("init", "-q", "--bare", remote)
+	git("remote", "add", "origin", remote)
+	git("push", "-q", "origin", "HEAD")
+	branch := git("symbolic-ref", "--short", "HEAD")
+	if said, err = start("painter"); err != nil || !strings.Contains(questions[0], "just that change on branch "+branch+". The commit stays on this computer until you push it.") || !strings.Contains(said, "Push "+branch+", so that your other computers know painter too. Don't squash it") {
+		t.Fatalf("with a remote: %q, %v, asked %q", said, err, questions)
+	}
+	git("push", "-q", "origin", "HEAD")
+	if note := pushNote(ctx, git("rev-parse", "HEAD"), "this"); note != "" {
+		t.Fatalf("a commit that is pushed: %q", note)
+	}
+
+	// Somebody else applies a file that can't be read here, after the yes and
+	// before the apply: theirs is not replaced unasked.
+	theirs := org.published(t)
+	theirs["definition_commit"] = strings.Repeat("ab", 20)
+	race := writerFunc(func(line []byte) (int, error) {
+		if strings.Contains(string(line), "You created ") {
+			if err := orgcreate.Apply(ctx, org.home, org.domain, org.client(t), theirs, nil); err != nil {
+				t.Error(err)
+			}
+			yes = false
+		}
+		return len(line), nil
+	})
+	raced := maker
+	raced.out = race
+	definition, _, err = readOrgDefinition(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	questions = nil
+	err = raced.start(ctx, definition, "main", orgPermanentAgent{Name: "racer", Address: org.domain + "/racer", Soul: "aweb-agent", Owner: &owner.ID})
+	refused("two applies at one time", "definition_not_applied", err, "racer joined main")
+	if len(questions) != 2 || !strings.Contains(questions[1], "can't be read here") || org.published(t)["definition_commit"] != theirs["definition_commit"] {
+		t.Fatalf("their file was replaced, or nobody was asked: %q, %v", questions, org.published(t)["definition_commit"])
+	}
+	yes = true
+	if said, err = start("racer"); err != nil {
+		t.Fatalf("go on after it: %q, %v", said, err)
 	}
 
 	// Their hook refuses the commit: the file is as it was, and nothing is made.
@@ -222,3 +267,7 @@ func TestOneYesAddsAnAgentThatTheFileDoesNotName(t *testing.T) {
 		t.Fatalf("a change that no record holds: %q, %v, asked %q", said, err, questions)
 	}
 }
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(line []byte) (int, error) { return f(line) }

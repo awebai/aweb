@@ -36,11 +36,17 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 			return refuse("permanent_agent_name_taken", "aweb-org.yaml has a permanent agent %s in team %s. Start that one with --team %s, or give the new agent another name.", agent.Name, other.Name, other.Name)
 		}
 	}
+	if marker := agentRuntimeMarker(); marker != "" {
+		return m.personRuns(marker)
+	}
 	founder, err := orgcreate.FounderHome(".", definition.Organization)
 	if err != nil {
 		return err
 	}
 	if _, err := os.Lstat(founder); errors.Is(err, os.ErrNotExist) {
+		if record, err := readOrgRecord(ctx, m.resolver, definition.Organization); err == nil && record.hosted {
+			return refuse("permanent_agent_not_declared", "aweb-org.yaml doesn't name %s yet. Nothing was changed. Ask an administrator of %s: a permanent agent can't be made from a terminal in this organization yet.", agent.Name, definition.Organization)
+		}
 		return byHand("the organization's key, which applies the file, isn't on this computer")
 	} else if err != nil {
 		return err
@@ -102,7 +108,14 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 	default:
 		question += "I'll commit just that change."
 	}
-	question += " The commit stays on this computer.\n"
+	if branch := gitBranch(ctx); branch != "" {
+		question = strings.TrimSuffix(question, ".") + " on branch " + branch + "."
+	}
+	if hasRemote(ctx) {
+		question += " The commit stays on this computer until you push it.\n"
+	} else {
+		question += " The commit stays on this computer.\n"
+	}
 	author, email := commitAuthor(ctx, person, plan, definition.Organization)
 	if author != "" {
 		question += "I'll use " + email + " as the author of this commit only.\n"
@@ -308,9 +321,10 @@ func waitingEffects(definition *orgDefinition, plan *orgPlan, git gitPlace) (eff
 }
 
 // keysInFolder are what an organisation's directory can hold of private keys: a
-// founding's home, an identity, the homes of the agents here, and a key by its
-// name anywhere.
-var keysInFolder = []string{"/.aweb-founder/", ".aw/", "/agents/*/instances/", "*.key", "encryption-keys/", "credential-update.json"}
+// founding's home, an identity, the homes of the agents here, and a key by the
+// name that aweb gives it, anywhere: a person's own file may end in .key too.
+// The framework writes the same at each start (framework/lib/keys-in-git.mjs).
+var keysInFolder = []string{"/.aweb-founder/", ".aw/", "/agents/*/instances/", "signing.key", "grant-signing.key", "encryption-keys/", "credential-update.json"}
 
 // keepKeysOutOfGit has the repository of a first commit here ignore
 // keysInFolder: aweb keeps the keys it writes out of a person's commits. It

@@ -420,6 +420,7 @@ func runUnaddressedCreate(cmd *cobra.Command, local bool, registry string) error
 	if err != nil {
 		return err
 	}
+	sayHoldsKey(cmd.ErrOrStderr(), home.Root)
 	return printOutput(cmd, result, func(any) string {
 		if local {
 			return fmt.Sprintf("Local identity %s with key %s, registered nowhere, in %s\n", result["status"], result["did_key"], home.Root)
