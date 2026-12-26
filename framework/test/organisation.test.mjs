@@ -1219,16 +1219,17 @@ test("a repository that is there takes nothing of an agent's home, and work in i
   const home = fx.spawn();
   fx.write(home);
   assert.deepEqual(fx.staged().filter((path) => path.startsWith("agents/helper/instances/")), []);
-  const list = ["mine", "/.aweb-founder/", ".aw/", "/agents/*/instances/", "*.key", "encryption-keys/", "credential-update.json", ""].join("\n");
+  const list = ["mine", "/.aweb-founder/", ".aw/", "/agents/*/instances/", "signing.key", "grant-signing.key", "encryption-keys/", "credential-update.json", ""].join("\n");
   assert.equal(readFileSync(join(fx.dir, ".git", "info", "exclude"), "utf8"), list);
   fx.spawn();
   assert.equal(readFileSync(join(fx.dir, ".git", "info", "exclude"), "utf8"), list, "once");
   // What else the person's directory holds of keys.
   for (const key of [".aweb-founder/acme.example/founder.key", ".aw/signing.key", "elsewhere/signing.key", `elsewhere/encryption-keys/${X25519}`]) { mkdirSync(dirname(join(fx.dir, key)), { recursive: true }); writeFileSync(join(fx.dir, key), "a key\n"); }
-  writeFileSync(join(fx.dir, "elsewhere", "theirs.txt"), "oats\n");
+  // A presentation of theirs, as Keynote names it.
+  writeFileSync(join(fx.dir, "elsewhere", "talk.key"), "oats\n");
   const all = fx.staged();
-  assert.ok(all.includes("elsewhere/theirs.txt"));
-  for (const path of all) assert.doesNotMatch(path, /\.key$|\.aweb-founder|\.aw\/|\/instances\//);
+  assert.ok(all.includes("elsewhere/talk.key"));
+  for (const path of all) assert.doesNotMatch(path, /signing\.key$|founder\.key$|encryption-keys|\.aweb-founder|\.aw\/|\/instances\//);
   // A repository in the agent's own work is not this one.
   const work = join(home, "work", "repo");
   mkdirSync(work, { recursive: true });
@@ -1250,9 +1251,9 @@ test("a home below the repository's top, and one with a .gitignore of its own", 
   assert.equal(new Set(lines).size, lines.length, "each line once");
   assert.equal(fx.git("ls-files", "-co", "--exclude-standard", "--", home), "");
   // The rules hold from the organisation's directory on, not beside it.
-  for (const dir of [fx.dir, top]) { mkdirSync(join(dir, "x")); writeFileSync(join(dir, "x", "a.key"), ""); }
+  for (const dir of [fx.dir, top]) { mkdirSync(join(dir, "x")); writeFileSync(join(dir, "x", "signing.key"), ""); }
   const seen = execFileSync("git", ["-C", top, "ls-files", "-co", "--exclude-standard", "--", "x", join(fx.dir, "x")], { encoding: "utf8" });
-  assert.equal(seen, "x/a.key\n");
+  assert.equal(seen, "x/signing.key\n");
   // A link in its place is not written through.
   const other = join(top, "theirs"); writeFileSync(other, "");
   rmSync(join(home, ".gitignore")); symlinkSync(other, join(home, ".gitignore"));

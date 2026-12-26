@@ -43,9 +43,10 @@ export function keepHomeOut(home) {
   catch (e) { return { keys: `${join(home, ".gitignore")} could not be written (${e.message})`, notes: null }; }
   return { keys: null, notes: excludeFolder(home) };
 }
-/** What else the organisation's directory can hold of keys, and the agents' homes: the list that aweb writes into a
+/** What else the organisation's directory can hold of keys, by the names that aweb writes and no other, since a
+ *  person's own file may end in .key too, and the agents' homes: the list that aweb writes into a
  *  history that it starts itself (cli/go/aweb/cmd/aweb/permanent_agent_declare.go keysInFolder). */
-const FOLDER = ["/.aweb-founder/", ".aw/", "/agents/*/instances/", "*.key", "encryption-keys/", "credential-update.json"];
+const FOLDER = ["/.aweb-founder/", ".aw/", "/agents/*/instances/", "signing.key", "grant-signing.key", "encryption-keys/", "credential-update.json"];
 /** Have the repository around the organisation's directory of `home` leave FOLDER out, whoever made it. → why not, or null */
 function excludeFolder(home) {
   const agents = dirname(dirname(dirname(resolve(home)))), organisation = dirname(agents);
