@@ -915,7 +915,11 @@ automations:
 
 The timer looks each minute whether the agent runs, and starts it when it does
 not, in its one home, which is made first when there is none. So it comes up with
-the machine, and again when it falls over.
+the machine, and again when it falls over. On Linux it comes up with the machine
+only after `loginctl enable-linger NAME`, with your login's name: without it
+nothing of yours runs until you sign in. An agent that is not always on does not
+come back by itself after a restart: `aweb status` names the command that starts
+it.
 
 - **It goes on in its last conversation,** which says that it was started again:
   Claude Code, Codex and Pi. Antigravity cannot go back into one yet and gets a
