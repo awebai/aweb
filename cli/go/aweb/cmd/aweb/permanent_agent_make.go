@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -40,24 +42,42 @@ func makeDeclaredPermanentAgent(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	ctx := commandContext(cmd)
+	// A command that the framework would refuse, or answer with its help, makes nothing.
+	if accepted, err := frameworkAccepts(ctx, args); err != nil || !accepted {
+		return err
+	}
 	definition, problems, err := readOrgDefinition(ctx)
 	if err != nil || len(problems) > 0 {
 		return nil
 	}
-	for _, declared := range definition.Teams {
-		for _, agent := range declared.PermanentAgents {
-			if declared.Name != team || agent.Name != name || agent.Soul != soul || agent.Owner == nil {
-				continue
-			}
-			selected, err := personlocal.Selected()
-			if err != nil || selected.ID != *agent.Owner {
-				return nil
-			}
-			maker := permanentAgentMaker{resolver: teamServiceResolver, out: cmd.ErrOrStderr(), person: func() *personSelection { return creatingPerson(cmd) }}
-			return maker.make(ctx, definition, declared, agent)
-		}
+	selected, err := personlocal.Selected()
+	if err != nil || selected.ID == "" {
+		return nil
 	}
-	return nil
+	maker := permanentAgentMaker{resolver: teamServiceResolver, out: cmd.ErrOrStderr(), person: func() *personSelection { return creatingPerson(cmd) }}
+	return maker.start(ctx, definition, team, orgPermanentAgent{Name: name, Address: definition.Organization + "/" + name, Soul: soul, Owner: &selected.ID})
+}
+
+// start makes wanted, an agent that the person in use here answers for, from
+// its entry in the file.
+func (m permanentAgentMaker) start(ctx context.Context, definition *orgDefinition, team string, wanted orgPermanentAgent) error {
+	i := slices.IndexFunc(definition.Teams, func(declared orgTeam) bool { return declared.Name == team })
+	if i < 0 {
+		return nil
+	}
+	declared := definition.Teams[i]
+	at := slices.IndexFunc(declared.PermanentAgents, func(agent orgPermanentAgent) bool { return agent.Name == wanted.Name })
+	if at < 0 {
+		return nil
+	}
+	agent := declared.PermanentAgents[at]
+	if agent.Soul != wanted.Soul || agent.Owner == nil {
+		return nil // The framework says what the file has.
+	}
+	if *agent.Owner != *wanted.Owner {
+		return refuse("permanent_agent_other_owner", "In aweb-org.yaml %s answers to %s, and you are %s. Only its owner can start it.", agent.Name, *agent.Owner, *wanted.Owner)
+	}
+	return m.make(ctx, definition, declared, agent)
 }
 
 func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition, team orgTeam, agent orgPermanentAgent) error {
@@ -75,27 +95,12 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 	if err != nil {
 		return err
 	}
-	root, err := awconfig.PathInUserState("permanent-agents", "homes", domain, agent.Name)
+	root, home, address, err := m.place(ctx, record, team, agent)
 	if err != nil {
 		return err
 	}
-	home, err := standinghome.Resolve("", &root)
-	if err != nil {
-		return err
-	}
-	address, err := namespaceAddress(ctx, record.client, record.registryURL, domain, agent.Name, nil)
-	if err != nil && !registryHasNo(err) {
-		return fmt.Errorf("look for %s: %w", agent.Address, err)
-	}
-	if address != nil {
-		if kept, err := keptResidentHome(address.DIDAW); err == nil {
-			home = kept
-		} else if home.State == standinghome.StateFresh {
-			if !recordNames(record.current, team.TeamID, address.DIDAW) {
-				return refuse("permanent_agent_name_taken", "%s exists already, and it was not made on this computer. Give the new agent another name in aweb-org.yaml, or start this one on the computer that made it.", agent.Address)
-			}
-			return nil // The team has it, from elsewhere: the start says how to tell where it is.
-		}
+	if address != nil && home.State == standinghome.StateFresh {
+		return nil // The team has it, from elsewhere: the start says how to tell where it is.
 	}
 
 	// 1. The agent, signed for by its creator (product spec section 13).
@@ -105,9 +110,9 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 			return refuse("permanent_agent_not_made", "%s is not made yet, and only you can say yes to that. Run this at your own terminal.", agent.Address)
 		}
 		// Asked before anything is made, so that a no leaves nothing behind.
-		question := fmt.Sprintf("Make %s your permanent agent? You are responsible for what it does. [y/N] ", agent.Address)
+		question := asWhom(person.ID) + fmt.Sprintf("Make %s your permanent agent? You are responsible for what it does. [y/N] ", agent.Address)
 		if address != nil {
-			question = takeResponsibility(agent.Address)
+			question = takeResponsibility(agent.Address, person.ID)
 		}
 		yes, err := person.Confirm(question)
 		if err != nil {
@@ -150,6 +155,34 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 		return err
 	}
 	return m.apply(ctx, definition, founder, self.record.StableID, team, agent)
+}
+
+// place is where the agent's own identity is, or goes, on this computer, and
+// its address when it has one. A fresh home beside an address is an agent of
+// the team that was made elsewhere; one that is not the team's is refused.
+func (m permanentAgentMaker) place(ctx context.Context, record *orgPlan, team orgTeam, agent orgPermanentAgent) (root string, home standinghome.Home, address *awid.RegistryAddress, err error) {
+	domain, _, err := awid.ParseTeamID(team.TeamID)
+	if err != nil {
+		return "", home, nil, err
+	}
+	if root, err = awconfig.PathInUserState("permanent-agents", "homes", domain, agent.Name); err != nil {
+		return "", home, nil, err
+	}
+	if home, err = standinghome.Resolve("", &root); err != nil {
+		return "", home, nil, err
+	}
+	address, err = namespaceAddress(ctx, record.client, record.registryURL, domain, agent.Name, nil)
+	if err != nil && !registryHasNo(err) {
+		return "", home, nil, fmt.Errorf("look for %s: %w", agent.Address, err)
+	}
+	if address != nil {
+		if kept, err := keptResidentHome(address.DIDAW); err == nil {
+			home = kept
+		} else if home.State == standinghome.StateFresh && !recordNames(record.current, team.TeamID, address.DIDAW) {
+			return "", home, nil, refuse("permanent_agent_name_taken", "%s exists already, and it was not made on this computer. Give the new agent another name, or start this one on the computer that made it.", agent.Address)
+		}
+	}
+	return root, home, address, nil
 }
 
 // join admits the agent to the team with the key that founder keeps, and
@@ -231,27 +264,27 @@ func certificateIn(ctx context.Context, source teamControllerSource, domain, tea
 	return "", nil
 }
 
-// apply applies the file. When this agent is all that it adds, that was
-// declared, committed and signed for; what else it changes is shown and asked.
+// apply applies the file where the agent is not in the applied one yet. When it
+// is all that the file changes, the person has said yes to that; everything
+// else is shown, and asked, before it holds.
 func (m permanentAgentMaker) apply(ctx context.Context, definition *orgDefinition, founder, did string, team orgTeam, agent orgPermanentAgent) error {
 	plan, err := planOrg(ctx, m.resolver, definition)
 	if err != nil {
 		return err
 	}
-	if len(plan.changes) == 0 {
+	own := fmt.Sprintf("add permanent agent %s to team %s", did, team.Name)
+	if commit, _ := plan.current["definition_commit"].(string); commit != "" && !slices.Contains(plan.changes, own) {
 		return nil
 	}
-	if definitionCommit(ctx, definition.source) == nil {
+	commit := definitionCommit(ctx, definition.source)
+	if commit == nil {
 		return refuse("definition_not_committed", "%s joined %s but hasn't started. Commit aweb-org.yaml, which names it, then run this again.", agent.Name, team.Name)
 	}
-	own := func(change string) bool {
-		return change == fmt.Sprintf("add permanent agent %s to team %s", did, team.Name)
-	}
-	others := slices.DeleteFunc(slices.Clone(plan.changes), own)
-	if len(others) > 0 {
-		more := fmt.Sprintf("aweb-org.yaml changes more than this agent:\n  %s\n", strings.Join(others, "\n  "))
+	others := beyondAgent(slices.DeleteFunc(slices.Clone(plan.changes), func(change string) bool { return change == own }), team, agent)
+	if len(others)+len(plan.uncompared) > 0 {
+		more := "aweb-org.yaml changes more than this agent:\n" + shownChanges(others, *agent.Owner)
 		if len(plan.uncompared) > 0 {
-			more += "Also applied, whether changed or not: its " + strings.Join(plan.uncompared, ", ") + ".\n"
+			more += "The applied file can't be read here, so these can't be compared, and are applied as they are: " + strings.Join(plan.uncompared, ", ") + ".\n"
 		}
 		person := m.person()
 		if person == nil {
@@ -265,15 +298,29 @@ func (m permanentAgentMaker) apply(ctx context.Context, definition *orgDefinitio
 			return refuse("definition_not_applied", "Cancelled. aweb-org.yaml wasn't applied. %s joined %s but hasn't started. Run the same command again when the file says what you want.", agent.Name, team.Name)
 		}
 	}
-	if err := runOrgApply(ctx, io.Discard, m.resolver, orgApply{home: founder}, false); err != nil {
-		return stoppedAfter(fmt.Sprintf("%s joined %s but hasn't started, and aweb-org.yaml wasn't applied", agent.Name, team.Name), err)
+	// The plan that was shown is what is signed; all of it, so nothing asks again.
+	shown := orgApply{home: founder, shown: true}
+	if err := applyOrgPlan(ctx, io.Discard, m.resolver, definition, plan, commit, shown, false); err != nil {
+		return stoppedAfter(fmt.Sprintf("%s joined %s but hasn't started, and aweb-org.yaml wasn't applied; once it is, run this again", agent.Name, team.Name), err)
 	}
-	applied := "Applied aweb-org.yaml."
-	if slices.Contains(plan.uncompared, "automations") {
-		applied = "Applied aweb-org.yaml, its automations too."
-	}
-	fmt.Fprintf(m.out, "%s Starting %s.\n", applied, agent.Name)
+	fmt.Fprintf(m.out, "Applied aweb-org.yaml. Starting %s.\n", agent.Name)
 	return nil
+}
+
+// beyondAgent is changes without the one that agent's own entry implies: that
+// its team offers its soul.
+func beyondAgent(changes []string, team orgTeam, agent orgPermanentAgent) []string {
+	return slices.DeleteFunc(slices.Clone(changes), func(change string) bool { return change == offersSoul(team.Name, agent.Soul) })
+}
+
+// shownChanges is a plan's changes as the person did reads them before their
+// yes, one line each.
+func shownChanges(changes []string, did string) string {
+	lines := ""
+	for _, change := range changes {
+		lines += "  " + strings.ReplaceAll(strings.TrimSuffix(change, holdsOnceApplied), did, "you") + "\n"
+	}
+	return lines
 }
 
 // stoppedAfter is err with what was done before it, and the next act where err
@@ -290,6 +337,30 @@ func stoppedAfter(done string, err error) error {
 func recordNames(record map[string]any, team, did string) bool {
 	declared, ok := recordTeams(record)[team]
 	return ok && slices.ContainsFunc(declared["permanent_agents"].([]any), func(item any) bool { return item.(map[string]any)["did_aw"] == did })
+}
+
+// frameworkAccepts is whether the framework accepts the words args of a spawn
+// of a permanent agent; otherwise it answers them itself, and starts nothing.
+func frameworkAccepts(ctx context.Context, args []string) (bool, error) {
+	framework, err := foregroundFramework()
+	if err != nil {
+		return false, refuse(codeFrameworkRefused, "%v", err)
+	}
+	proof, interpreter, err := framework.Prove()
+	if err != nil {
+		return false, refuse(codeFrameworkRefused, "%v", err)
+	}
+	said, err := exec.CommandContext(ctx, interpreter.Path, append([]string{proof.Launcher, "permanent-spawn-words"}, args...)...).Output()
+	if err != nil {
+		return false, refuse(codeFrameworkRefused, "the framework could not read the command: %v", err)
+	}
+	var answer struct {
+		Accepted *bool `json:"accepted"`
+	}
+	if err := json.Unmarshal(said, &answer); err != nil || answer.Accepted == nil {
+		return false, refuse(codeFrameworkRefused, "the framework's answer about the command is malformed")
+	}
+	return *answer.Accepted, nil
 }
 
 // frameworkFlag is the value of the framework's flag name in args, given as
