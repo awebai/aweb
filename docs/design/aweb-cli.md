@@ -478,7 +478,7 @@ cut.
 | Global resident by setup key, hosted new account | `init --global`, `init --new-account` | typed refusal `standing_owner_unavailable` | reviewed; code proposed |
 | Foreground wake service | `aw wake run` | `wake run`, with `--max-streams` and `--oats-bin`; `--coalesce` and `--rate-limit` dropped | implemented (`5c9e19814d`, install ACK `de05b415`); its service is section 2.8 |
 | Wake pause, resume, register flags, guarded deregister, store selection | `aw wake pause\|resume`, register's flag form, `deregister --require-managed-stop --expect-registration`, `AW_WAKE_STATE_DIR` | the same spellings; `AWEB_STANDING_WAKE_STATE_DIR`, default `~/.config/aweb-standing/wake` | proposed (section 2.7) |
-| Resident custody service | `aw custody serve` | pending. The pair's companion, `framework/aweb-resident-custody` (`scripts/e2e/installed/aegi17-custody/entry.go`), serves resident custody from the frozen sources by overlay; its app signing is native (the grant app calls row) | needs review |
+| Resident custody service | `aw custody serve` | pending. The pair's companion, `framework/aweb-resident-custody` (`scripts/e2e/installed/aegi17-custody/entry.go`), serves resident custody from the frozen sources by overlay, encrypted mail and chat with them; its app signing (the grant app calls row), its reads of the service and the renewal of the encryption key are native | needs review |
 | Wake and custody manager lifecycle | provider-installed units | separately versioned E6.2 surface | reviewed as a separate surface; spellings pending |
 | Agent control | `aw control pause\|resume\|interrupt --agent A` (the provider sends none) | pending | needs review |
 | Roster, team and receive calls beyond v1 (the registration document, the extra wake status keys, `heartbeat`, frozen `team list` and `team invite`) | the provider's current calls (appendix A) | pending | needs review |
@@ -2126,8 +2126,11 @@ written by `aweb id grant seat`.
 and refuse a person's. The seat's own `grant.yaml` names the one team and
 service. The next start puts another grant in the same place: it deregisters the
 agent first, ends the old grant, and registers it again with the new one. The
-agent's custody signs what the run sends; it opens nothing, so an encrypted mail
-is announced and stays closed.
+agent's custody signs what the run sends, and opens and writes encrypted mail and
+chat for it (`docs/identity.md`, `create_e2ee_envelope.v1` and
+`unwrap_e2ee_message.v1`): aw's own handlers, whose reads go through the agent's
+native client, with its standing. Custody renews the agent's encryption key each
+hour that it is due, as nobody else may run a command from that home.
 
 
 `aweb id grant seat --from FILE --out DIR [--json]` writes the seat of a grant
