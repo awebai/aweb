@@ -9,8 +9,8 @@
   "compose.logs.yaml": {
     "repository": "https://github.com/awebai/naapp",
     "path": "naapp/logs/compose.logs.yaml",
-    "commit": "010b2e052f5493eb9b4480913a62e014143ffddc",
+    "commit": "3018500ea6ceadb9cb024145b19dc169557e8ebb",
     "release": null,
-    "blob": "bafc5b3aea06739d0c2a8d698f1ef9bf86e84489"
+    "blob": "c6a739ee27aa24dbca83430bfed2088ae32bc624"
   }
 }
