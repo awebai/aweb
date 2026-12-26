@@ -781,7 +781,9 @@ func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAc
 }
 
 // stopAgent stops the agent the act names with the framework's stop, when
-// this machine started it in that team and it runs.
+// this machine started it in that team. One that is down is not running, and
+// is stopped all the same: the framework records it, so that nothing starts the
+// agent again but a start.
 func (m *machineActs) stopAgent(ctx context.Context, act *awid.MachineAct) (string, string) {
 	name, teamID := act.String("name"), act.String("team_id")
 	if m.directory == "" {
@@ -794,8 +796,7 @@ func (m *machineActs) stopAgent(ctx context.Context, act *awid.MachineAct) (stri
 	if !ok {
 		return awid.MachineActFailed, machineActUnanswered
 	}
-	if existing == nil || existing.CapabilityMeta.Messaging.Binding.Issuer.ID != act.Machine || existing.CapabilityMeta.Messaging.Binding.Team.ID != teamID ||
-		(existing.Running != nil && !*existing.Running) {
+	if existing == nil || existing.CapabilityMeta.Messaging.Binding.Issuer.ID != act.Machine || existing.CapabilityMeta.Messaging.Binding.Team.ID != teamID {
 		return awid.MachineActRefused, awid.MachineActNotRunning
 	}
 	stopped := m.runFramework(ctx, "stop", name, "--json")

@@ -925,7 +925,7 @@ the machine, and again when it falls over.
   a message that says what started it; the notes and files are the same.
 - **Stopped stays stopped.** After `aweb stop NAME` this automation does not start
   it, also not after a restart of the machine, until somebody runs `aweb start
-  NAME`. A schedule or a trigger of the same agent does start it at its time, and
+  NAME`. That holds too where the agent was down already when it was stopped. A schedule or a trigger of the same agent does start it at its time, and
   from then on it is kept on again. One that was retired here is not made
   again until somebody does it with `aweb spawn ... --permanent NAME`.
 - **One that does not stay up is started less and less often.** The first start
