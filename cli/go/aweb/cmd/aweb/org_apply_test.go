@@ -202,11 +202,25 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 		t.Fatalf("the framework's automations of the applied record: %q", found)
 	}
 	git("checkout", "--", "aweb-org.yaml")
+	// A computer added to the file and not committed: applied like that, the
+	// record would name no commit, and nothing would run from it.
+	if err := os.WriteFile("aweb-org.yaml", []byte(strings.Replace(string(committed), "build-1: {}", "build-1: {}, build-2: {}", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := o.apply(t, ""); !refusedAs(t, err, "definition_not_committed") || strings.Contains(out, "Applied") || !strings.Contains(err.Error(), "every automation would stop") {
+		t.Fatalf("a file that isn't committed: %q, %v", out, err)
+	}
+	if found := o.appliedAutomations(t); found != "commit "+head+": product/nightly 0 6 * * * reviewer" {
+		t.Fatalf("the automations after it: %q", found)
+	}
 	if err := os.WriteFile("aweb-org.yaml", []byte("organization: "+o.domain+"\nteams: { admin: {}, main: {} }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	git("commit", "-q", "-m", "less", "--", "aweb-org.yaml")
+	less := git("rev-parse", "HEAD")
 	removed := "remove machine build-1 from team product\ntake operation teams.rotate from team product\nremove team product\n"
-	asks := removed + "Apply these changes to " + o.domain + "? [y/N] "
+	stops := "stop team product from starting agents of soul reviewer\nstop automation nightly of team product\n"
+	asks := removed + stops + "Apply these changes to " + o.domain + "? [y/N] "
 	before := o.published(t)
 	refused := func(what, code, says string, confirm awid.ConfirmPrompt) {
 		t.Helper()
@@ -237,11 +251,11 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 		t.Fatalf("a team was removed from a record nobody was asked about: %v", teams)
 	}
 	yes := func(string) (bool, error) { return true, nil }
-	if out, err := o.applyAsking(t, "", yes); err != nil || !strings.HasSuffix(out, removed+"Applied.\n") || recordTeams(o.published(t))["product:"+o.domain] != nil || o.published(t)["definition_commit"] != nil {
-		t.Fatalf("a file that differs from its commit: %q, %v, %v", out, err, o.published(t))
+	if out, err := o.applyAsking(t, "", yes); err != nil || !strings.HasSuffix(out, removed+stops+"Applied.\n") || recordTeams(o.published(t))["product:"+o.domain] != nil {
+		t.Fatalf("a yes to what is removed: %q, %v, %v", out, err, o.published(t))
 	}
-	if _, err := o.applied(t, o.domain); !refusedAs(t, err, "definition_commit_unavailable") {
-		t.Fatalf("a record applied from a file that differs from its commit: %v", err)
+	if answer, err := o.applied(t, o.domain); err != nil || answer.DefinitionCommit != less {
+		t.Fatalf("applied from %+v, %v, not %s", answer, err, less)
 	}
 }
 
