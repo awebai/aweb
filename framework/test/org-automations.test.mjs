@@ -284,12 +284,16 @@ test("an organisation's automation starts its agent in the team that declared it
 });
 
 test("a permanent agent's automations are messages to it, never new agents of its soul", async (t) => {
-  const o = organisation(t, orgFile('      nightly: { permanent-agent: librarian, runs: build-1, schedule: "0 6 * * *" }\n      review: { permanent-agent: librarian, runs: build-1, on: pull_request.opened }\n')
+  const o = organisation(t, orgFile('      nightly: { permanent-agent: librarian, runs: build-1, schedule: "0 6 * * *" }\n      review: { permanent-agent: librarian, runs: build-1, on: pull_request.opened }\n      desk: { permanent-agent: librarian, runs: build-1 }\n')
     .replace("    automations:\n", "    permanent-agents: { librarian: { soul: reviewer, owner: did:aw:36BhQPTiSs6zPR3yMoBoPQ5zJQXL } }\n    automations:\n"));
   const found = await discover(o.dir, { applied: answered(o.head) });
   assert.deepEqual(found.problems, []);
   const librarian = { name: "librarian", soul: "reviewer", team: "product" };
-  const [nightly] = found.byKind.schedule, [review] = found.byKind.trigger;
+  const [nightly, desk] = found.byKind.schedule, [review] = found.byKind.trigger;
+  // One with neither a time nor an event is always on.
+  assert.deepEqual([desk.definition.kind, desk.definition.alwaysOn, desk.definition.cron, desk.definition.permanentAgent], ["wake", true, "* * * * *", librarian]);
+  assert.equal(nightly.definition.alwaysOn, undefined);
+  assert.match(desk.definition.message, /^Automation desk of team product \(acme\.test\) keeps you on, and has just started you\./);
   assert.deepEqual([nightly.definition.kind, nightly.definition.permanentAgent, nightly.definition.agent], ["wake", librarian, undefined]);
   assert.match(nightly.definition.message, /^Automation nightly of team product \(acme\.test\) started you on its schedule/);
   assert.deepEqual(review.definition.spawn.permanentAgent, librarian);

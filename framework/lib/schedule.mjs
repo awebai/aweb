@@ -38,9 +38,10 @@ import { withDirLock as withSharedDirLock } from "./dir-lock.mjs";
 import { pollSourced, tickTriggers } from "./triggers.mjs";
 import { SCHEDULE_NAME_RE, HOST_NAME_RE, readSnapshot, hostOf, trusted, parseOwner, MODEL_RE, automationError, baseRow, localEntry, localId, soulOriginOf, splitId, validateDescription } from "./automations.mjs";
 import { LAUNCH_HARNESSES, SESSION_PROVIDER_NAME_RE } from "./kernel-features.mjs";
-import { MAX_INSTANCE_NAME, shq, shellWord, findAgent, findInstanceHomes, inspectInstanceSession, inputInstanceSession, sessionServerGone, startInstanceSession, retirePendingMarkerPath } from "./core.mjs";
+import { MAX_INSTANCE_NAME, shq, shellWord, findAgent, findInstanceHomes, inspectInstanceSession, inputInstanceSession, readHomeRecord, sessionServerGone, startInstanceSession, retirePendingMarkerPath } from "./core.mjs";
 import { writeThroughPrivateFile } from "./write-through-private-file.mjs";
-import { readStartExited } from "./session-end.mjs";
+import { readStartExited, sessionEndOf } from "./session-end.mjs";
+import { SESSION_END } from "./session-resume-contract.mjs";
 import { providerHomeStoppedByOats } from "./session-inspect.mjs";
 import { appendEvent, waitingHold } from "./instance-events.mjs";
 import { childEnv, scopeAutomations } from "./automation-scope.mjs";
@@ -584,7 +585,7 @@ export function validateWorkspaceSchedule(dep, a) {
     if (!ID_RE.test(a.name)) throw scheduleError("E_SCHEDULE_INVALID", "id: lowercase letters, digits and dashes, 1 to 100 characters", { field: "id" });
     validateCron(d.cron, d.tz);
     validateMessage(d.message, "message");
-    return { id: a.name, kind: "wake", cron: d.cron.trim(), tz: d.tz.trim(), permanentAgent: d.permanentAgent, message: d.message };
+    return { id: a.name, kind: "wake", cron: d.cron.trim(), tz: d.tz.trim(), permanentAgent: d.permanentAgent, ...(d.alwaysOn ? { alwaysOn: true } : {}), message: d.message };
   }
   const spec = { ...d, id: a.name, enabled: true };
   if (spec.kind === "command") {
@@ -1187,6 +1188,39 @@ function dryHeldReason(ws, id, def, js, io, now) {
   return outcome === "stopped" && ofOrganisation(def) ? undefined : heldSlotReason(js, outcome);
 }
 
+/** The pause before an always-on agent is started again: none at first, then doubled from a minute to an hour. An
+ *  agent that has run for KEPT_ON_STEADY_MS since its last start counts as new. */
+const IT_RUNS = "it runs";
+const KEPT_ON_FIRST_MS = 60_000, KEPT_ON_MOST_MS = 60 * 60_000, KEPT_ON_STEADY_MS = 10 * 60_000;
+/** Why the always-on agent of `def` is not started now, or null when it is to be: it runs, a person stopped or
+ *  retired it, or it fell over a moment ago. `js.keptOn` is `{ home, starts, startedAt }`: the home that it had,
+ *  and the starts in a row that did not last. */
+function staysOff(def, js, io, now) {
+  const kept = (js.keptOn ??= { home: null, starts: 0, startedAt: null });
+  const { name } = def.permanentAgent;
+  if (!def.home || !existsSync(def.home)) {
+    if (kept.home) return `${name} was retired here, and stays so: aweb spawn ${def.permanentAgent.soul} --team ${def.permanentAgent.team} --permanent ${name} makes it again`;
+  } else {
+    kept.home = def.home;
+    const seen = observeHome(def.home, io);
+    if (seen.outcome === "unknown") return `cannot observe the session: ${seen.error}`;
+    if (seen.outcome !== "stopped") {
+      if (kept.starts && now.getTime() - Date.parse(kept.startedAt) >= KEPT_ON_STEADY_MS) kept.starts = 0;
+      return IT_RUNS;
+    }
+    const record = readHomeRecord(def.home);
+    if (seen.stoppedByOats || record.state === "record" && record.meta.launched === true && sessionEndOf(def.home, record.meta) === SESSION_END.STOPPED) return `${name} was stopped, and stays so: aweb start ${name} starts it`;
+  }
+  if (!kept.starts) return null;
+  const again = Date.parse(kept.startedAt) + Math.min(KEPT_ON_FIRST_MS * 2 ** (kept.starts - 1), KEPT_ON_MOST_MS);
+  return now.getTime() < again ? `it did not stay up after ${kept.starts} ${kept.starts === 1 ? "start" : "starts"}; it is started again at ${new Date(again).toISOString()}` : null;
+}
+/** Count a start that the wake `run` of an always-on agent made or tried. */
+function countStart(js, run, now) {
+  if (!run.startedHarness && !run.errorCode) return;
+  js.keptOn = { home: run.home ?? js.keptOn.home, starts: js.keptOn.starts + 1, startedAt: now.toISOString() };
+}
+
 /** Evaluate every enabled job of `ws` for the current minute (or, with
  *  `only`, run that one job now). Caller holds the host lock. `dryRun`
  *  reads only: no lock, state or definition is touched. Due jobs are
@@ -1231,11 +1265,15 @@ export function tickWorkspace(ws, { now = new Date(), firedAt = now, io, reg, ws
     else { try { due = only ? true : dueAt(def, minute); } catch (e) { cronError = e.message; due = false; } }
     const errorCode = herdr ? { errorCode: herdr.code } : {};
     if (cronError) { if (!dryRun) js.lastRun = { ...withoutWarnings(js.lastRun), outcome: "invalid", error: `definition cannot be evaluated: ${cronError}`, ...errorCode }; record(id, "invalid", { error: cronError, ...errorCode }); continue; }
+    // An always-on agent takes none of the machine's slots: they are for runs that end.
+    const off = def.alwaysOn && def.enabled && !dryRun ? staysOff(def, js, io, now) : null;
     if (def.kind === "wake" && js.pendingWake && def.enabled && !dryRun && !only) {
-      const dueNow = due && js.lastAttemptedMinute !== key;
+      const dueNow = due && js.lastAttemptedMinute !== key && !off;
       const held = !!jobLockInfo(ws, id);
       const canStart = held || liveLocks(wsAll) < bound;
-      const run = heldRun(id, def, js, performWake(ws, def, io, { startIfStopped: dueNow, canStart, reserve: () => held || acquireJobLock(ws, id, { scheduledFor: js.pendingWake.scheduledFor, wake: true, home: def.home }), unreserve: () => { if (!held) releaseJobLock(ws, id); } }), now);
+      const run = heldRun(id, def, js, def.alwaysOn ? performWake(ws, def, io, { startIfStopped: dueNow }) : performWake(ws, def, io, { startIfStopped: dueNow, canStart, reserve: () => held || acquireJobLock(ws, id, { scheduledFor: js.pendingWake.scheduledFor, wake: true, home: def.home }), unreserve: () => { if (!held) releaseJobLock(ws, id); } }), now);
+      if (off && off !== IT_RUNS) run.reason = off;
+      if (def.alwaysOn) countStart(js, run, now);
       if (run.startedHarness) js.lastLaunchedAt = now.toISOString();
       if (!def.home || !existsSync(def.home)) releaseJobLock(ws, id);
       js.lastRun = { ...withoutHold(withoutWarnings(js.lastRun)), ...run, outcome: run.action, completedPending: run.action === "delivered", pendingSince: js.pendingWake.scheduledFor, startedAt: js.lastRun?.startedAt || now.toISOString() };
@@ -1267,11 +1305,13 @@ export function tickWorkspace(ws, { now = new Date(), firedAt = now, io, reg, ws
       js.lastRun = { ...(sameRun ? js.lastRun : { kind: def.kind }), outcome: "unknown", error: invalid ? `invalid admitted attempt: ${invalid.message}` : js.attempt.error, ...(invalid ? { errorCode: invalid.code } : {}), scheduledFor: js.attempt.scheduledFor, startedAt: js.attempt.startedAt };
       continue;
     }
+    if (off) { record(id, "skipped", { reason: off }); continue; }
     if (def.kind === "wake") {
       // A delivery to a running session takes no slot; starting a stopped
       // one does, and the slot is held (the job lock) until that home ends.
       const holdsSlot = !!jobLockInfo(ws, id);
-      const run = heldRun(id, def, js, performWake(ws, def, io, { startIfStopped: true, canStart: holdsSlot || liveLocks(wsAll) < bound, reserve: () => holdsSlot || acquireJobLock(ws, id, { scheduledFor: minute.toISOString(), wake: true, home: def.home }), unreserve: () => { if (!holdsSlot) releaseJobLock(ws, id); } }), now);
+      const run = heldRun(id, def, js, def.alwaysOn ? performWake(ws, def, io) : performWake(ws, def, io, { startIfStopped: true, canStart: holdsSlot || liveLocks(wsAll) < bound, reserve: () => holdsSlot || acquireJobLock(ws, id, { scheduledFor: minute.toISOString(), wake: true, home: def.home }), unreserve: () => { if (!holdsSlot) releaseJobLock(ws, id); } }), now);
+      if (def.alwaysOn) countStart(js, run, now);
       if (run.startedHarness) js.lastLaunchedAt = now.toISOString();
       if (!def.home || !existsSync(def.home)) releaseJobLock(ws, id);
       if (run.pending) js.pendingWake = { scheduledFor: minute.toISOString(), ...(run.held ? { heldSince: run.held.since } : {}) }; else delete js.pendingWake;

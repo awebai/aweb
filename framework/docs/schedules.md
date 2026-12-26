@@ -860,8 +860,8 @@ the name they have in the team works too, until somebody else has it. Where it
 names somebody else the start is refused (`E_AUTOMATION_OWNER`), nothing runs,
 and `oats schedule test` and `oats trigger test` say so before. A soul with
 `messaging: none` joins no team, so its owner is not compared. `aweb org check` refuses an automation
-with neither `schedule:` nor `on:` (always on), and one with both: those do not
-run yet. Past runs are the machine's own, as for every schedule and
+with both `schedule:` and `on:`, and one of a soul with neither: that would always
+be on, which only a permanent agent can be (below). Past runs are the machine's own, as for every schedule and
 trigger: `oats schedule show`, `oats trigger status`.
 
 **A run that is over holds nothing.** Nobody watches these runs on the machine,
@@ -894,6 +894,29 @@ automation names none. At its time, or for each pull request:
 
 All automations of one permanent agent name the same machine. `aweb stop NAME`
 stops it until its next time. It is never retired by a run.
+
+**Always on: a permanent agent's automation with neither `schedule:` nor `on:`.**
+
+```yaml
+automations:
+  desk: { permanent-agent: front-desk, runs: office }
+```
+
+The timer looks each minute whether the agent runs, and starts it when it does
+not: in its one home, which is made first when there is none, in a new
+conversation, with a message that says so. So it comes up with the machine, and
+again when it falls over.
+
+- **Stopped stays stopped.** After `aweb stop NAME` nothing starts it, also not
+  after a restart of the machine, until somebody runs `aweb start NAME`. One
+  that was retired here is not made again until somebody does it with
+  `aweb spawn ... --permanent NAME`.
+- **One that does not stay up is started less and less often.** The first start
+  is at once; then the pause grows from one minute to an hour. Ten minutes up,
+  and it counts as new. A start that is refused counts too, and the run's record
+  says why.
+- It takes none of the machine's slots for scheduled runs.
+- To end it, take the automation out of the file, apply it, and stop the agent.
 
 **The timer runs the directories this machine was added in.** The host timer
 ticks only the directories in its registry. `aweb machine add`, run in an

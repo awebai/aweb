@@ -222,7 +222,7 @@ test("after a reboot a wake job starts its instance's session at its next due mi
   const comeBack = leaveEnclosingInstance(fx.base); // this worker starts a tmux server: as no instance
   t.after(comeBack);
   const { home } = startableHome(fx, "woken");
-  await fx.inEnv(() => creatingServer(() => startInstanceSession(home)));
+  await fx.inEnv(() => startInstanceSession(home));
   await waitUntil(() => active(fx, home), "the instance's command runs");
   await reboot(fx, home);
   await fx.inEnv(() => addSchedule(fx.dep, { id: "wake", cron: "*/5 * * * *", tz: "UTC", kind: "wake", home, message: "Fixture only." }));
@@ -364,4 +364,85 @@ test("a permanent agent that cannot be made says why, and is asked for again the
   assert.equal(asked, 1, "not every minute");
   await at("2026-09-08T03:00:00Z");
   assert.equal(asked, 2);
+});
+
+// Always on: the same message to the same home, due only when the agent does not run. What it does then depends on
+// how its session ended: one that fell over is started again, one that a person stopped or retired stays so.
+test("an always-on agent is started again when it falls over, and stays stopped when a person stops it", async (t) => {
+  const fx = await scheduled({ job: false });
+  t.after(leaveEnclosingInstance(fx.base));
+  const permanentAgent = { name: "dev-watcher", soul: "dev", team: "product" };
+  const definition = { kind: "wake", cron: "* * * * *", tz: "UTC", permanentAgent, alwaysOn: true, message: "Count the oats." };
+  const ctx = { triggers: [], schedules: [{ ...organisationsNightly.schedules[0], definition }] };
+  const made = [];
+  const io = { makePermanentHome: () => {
+    const run = startableHome(fx, "watcher", 'exec cat >> "$OATS_INSTANCE_HOME/told"');
+    creatingServer(() => startInstanceSession(run.home));
+    made.push(run);
+    return run;
+  } };
+  let clock = Date.parse("2026-09-07T03:00:00Z");
+  /** `minutes` later, one tick: what it did, and why not. */
+  const after = async (minutes) => {
+    clock += minutes * 60_000;
+    const [c] = await fx.inEnv(() => tickWorkspace(fx.dep, { now: new Date(clock), io, reg: { maxConcurrent: 1 }, wsList: [fx.dep], ctx }));
+    return c;
+  };
+  const told = (home) => (existsSync(join(home, "told")) ? readFileSync(join(home, "told"), "utf8").split("Count the oats.").length - 1 : 0);
+  const up = (home) => existsSync(join(home, "harness-ready")) && fx.inEnv(() => { try { return inspectInstanceSession(home).state === "unknown"; } catch { return false; } });
+  assert.equal((await after(0)).action, "started");
+  const [{ home }] = made;
+  await waitUntil(() => up(home), "its command runs");
+  assert.equal((await after(1)).action, "delivered");
+  await waitUntil(() => told(home) === 1, "it is told that it is on");
+  // While it runs nothing is told or started, and it holds none of the machine's slots.
+  for (const minutes of [1, 5]) assert.deepEqual([(await after(minutes)).reason, jobLockInfo(fx.dep, NIGHTLY_KEY)], ["it runs", null]);
+
+  // It ran for less than ten minutes: a first pause of a minute has passed. It is told again.
+  await reboot(fx, home);
+  assert.equal((await after(1)).action, "started");
+  await waitUntil(() => up(home), "it runs again");
+  assert.equal((await after(1)).action, "delivered");
+  await waitUntil(() => told(home) === 2, "and is told so");
+  // Again at once: now the pause is longer, and it grows.
+  await reboot(fx, home);
+  assert.match((await after(0)).reason, /^it did not stay up after 2 starts; it is started again at 2026-09-07T03:10:00\.000Z$/);
+  assert.equal((await after(1)).action, "started");
+  await waitUntil(() => up(home), "a third time");
+  await after(1);
+  await waitUntil(() => told(home) === 3, "told a third time");
+  // Ten minutes up, and it counts as new: no pause.
+  assert.equal((await after(10)).reason, "it runs");
+  await reboot(fx, home);
+  assert.equal((await after(1)).action, "started");
+  await waitUntil(() => up(home), "at once");
+
+  // Before it was told, a person stops it. It stays so, for as long as they like, also over a restart.
+  await stopSession(fx, home);
+  rmSync(join(home, "harness-ready"));
+  for (const minutes of [1, 60, 60 * 24]) assert.match((await after(minutes)).reason, /^dev-watcher was stopped, and stays so: aweb start dev-watcher starts it$/);
+  // They start it: it is told, and kept on from then.
+  await fx.inEnv(() => startInstanceSession(home));
+  await waitUntil(() => up(home), "started by hand");
+  assert.equal((await after(1)).action, "delivered");
+  await reboot(fx, home);
+  assert.equal((await after(1)).action, "started");
+  await waitUntil(() => up(home), "kept on again");
+  await stopSession(fx, home);
+
+  // Retired: it is not made again behind their back.
+  rmSync(home, { recursive: true, force: true });
+  assert.match((await after(60)).reason, /^dev-watcher was retired here, and stays so: aweb spawn dev --team product --permanent dev-watcher makes it again$/);
+  assert.equal(made.length, 1);
+});
+
+test("an always-on agent that cannot be made is asked for less and less often", async () => {
+  const fx = await scheduled({ job: false });
+  const definition = { kind: "wake", cron: "* * * * *", tz: "UTC", permanentAgent: { name: "keeper", soul: "dev", team: "product" }, alwaysOn: true, message: "Count the oats." };
+  const ctx = { triggers: [], schedules: [{ ...organisationsNightly.schedules[0], definition }] };
+  const asked = [];
+  let minute = 0;
+  const io = { makePermanentHome: () => { asked.push(minute); throw Object.assign(new Error("You are signed out."), { code: "E_PERMANENT_AGENT_UNAVAILABLE" }); } };
+  for (; minute < 200; minute++) await fx.inEnv(() => tickWorkspace(fx.dep, { now: new Date(Date.parse("2026-09-07T03:00:00Z") + minute * 60_000), io, reg: { maxConcurrent: 5 }, wsList: [fx.dep], ctx }));
+  assert.deepEqual(asked, [0, 1, 3, 7, 15, 31, 63, 123, 183]);
 });

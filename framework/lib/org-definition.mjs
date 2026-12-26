@@ -170,9 +170,8 @@ function readDefinition(root, refuse) {
       // An agent has one home, so one machine, whichever automations run it.
       const elsewhere = permanent && runs !== null ? automations.find((row) => row.permanentAgent === permanentAgent && row.runs !== null && row.runs !== runs) : undefined;
       if (elsewhere) refuse(`${where}/runs`, `${who} runs permanent agent ${permanentAgent} on ${runs}, and automation ${elsewhere.id} runs it on ${elsewhere.runs}. A permanent agent lives on one machine: name the same one in both.`);
-      // This version runs an automation on a schedule or a trigger. One that is always on is refused here,
-      // never accepted and left unrun.
-      if ((permanent || agent === undefined) && declared.schedule === undefined && declared.on === undefined) refuse(where, `${who} has no schedule: and no on:, so it would always be on, which this version of aweb cannot run yet. Add schedule: or on:.`);
+      // With neither it is always on, which is one agent in one home: a permanent agent's.
+      if (agent === undefined && declared.schedule === undefined && declared.on === undefined) refuse(where, `${who} has no schedule: and no on:, so it would always be on, and only a permanent agent can be. Name one with permanent-agent: in place of soul:, or add schedule: or on:.`);
       // The scheduler's own check: the zone is the running machine's, so only the cron is checked here.
       if (schedule !== null) { try { validateCron(schedule, "UTC", "schedule"); } catch (e) { refuse(`${where}/schedule`, `${who} has schedule ${JSON.stringify(schedule)}, which the scheduler cannot run (${e.message.replace(/^schedule: /, "")}). Use five cron fields: minute hour day month weekday.`); } }
       if (on !== null && !ON_RE.test(on)) refuse(`${where}/on`, `${who} starts on ${on}, which aweb does not watch. Use pull_request.opened, pull_request.reopened, pull_request.ready_for_review, pull_request.labeled or pull_request.synchronize.`);
