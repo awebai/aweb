@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -47,6 +48,8 @@ type orgApply struct {
 	// named is whether the command names that person.
 	named bool
 	wait  time.Duration
+	// shown is whether the person has read the whole plan and said yes to it.
+	shown bool
 	// confirm asks whether to apply what removes something; nil asks the
 	// person at the terminal.
 	confirm awid.ConfirmPrompt
@@ -64,7 +67,14 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 	if err != nil {
 		return err
 	}
-	commit := definitionCommit(ctx, definition.source)
+	return applyOrgPlan(ctx, out, resolver, definition, plan, definitionCommit(ctx, definition.source), request, asJSON)
+}
+
+// applyOrgPlan signs plan, which compares definition, at commit, with the
+// organisation. What is signed is what plan says: where the file, its commit
+// or the organisation is another by the time the person has answered, nothing
+// is.
+func applyOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver, definition *orgDefinition, plan *orgPlan, commit any, request orgApply, asJSON bool) error {
 	if plan.stopsReports && commit == nil {
 		return refuse("definition_not_committed", "aweb-org.yaml no longer says report-agents: true, and that holds only from a committed file. Commit aweb-org.yaml, push it, and run aweb org apply again. Nothing was applied, so the organization's agents are still reported.")
 	}
@@ -81,7 +91,7 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 		if request.home != "" {
 			return usage("--home is for a domain whose key you hold; the hosted service holds the key of %s", definition.Organization)
 		}
-		if err := confirmRemovals(plan, request.confirm); err != nil {
+		if err := confirmPlan(ctx, resolver, definition, plan, commit, request); err != nil {
 			return err
 		}
 		return applyHostedOrg(ctx, out, resolver, plan, request, asJSON)
@@ -89,7 +99,7 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 	if request.named {
 		return usage("--human is for a hosted organization; the key of %s signs its file", definition.Organization)
 	}
-	home := request.home
+	home, err := request.home, error(nil)
 	if home == "" {
 		if home, err = orgcreate.FounderHome(".", definition.Organization); err != nil {
 			return err
@@ -98,19 +108,8 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 	if home, err = filepath.Abs(home); err != nil {
 		return err
 	}
-	if err := confirmRemovals(plan, request.confirm); err != nil {
+	if err := confirmPlan(ctx, resolver, definition, plan, commit, request); err != nil {
 		return err
-	}
-	if len(plan.removes) > 0 {
-		// Publishing replaces whatever record is there, and what was
-		// confirmed is what it would remove from this one.
-		now, err := readOrgRecord(ctx, resolver, definition.Organization)
-		if err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(now.current, plan.current) {
-			return refuse("organization_changed", "The organization changed meanwhile, so nothing was applied. See how aweb-org.yaml differs now with aweb org plan.")
-		}
 	}
 	check := func() error {
 		return plan.checkPermanentAgents(ctx, resolver, definition.Organization)
@@ -124,6 +123,33 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 	}
 	plan.notePermanentMembership()
 	return plan.write(out, asJSON, "applied", "Applied.")
+}
+
+// confirmPlan has the person confirm what plan removes, unless they have said
+// yes to all of it, and then holds that what they read is still so.
+func confirmPlan(ctx context.Context, resolver awid.TXTResolver, definition *orgDefinition, plan *orgPlan, commit any, request orgApply) error {
+	if !request.shown {
+		if err := confirmRemovals(plan, request.confirm); err != nil {
+			return err
+		}
+	}
+	held, err := os.ReadFile(orgDefinitionFile)
+	if err != nil || !bytes.Equal(held, definition.source) || definitionCommit(ctx, definition.source) != commit {
+		return refuse("definition_changed", "aweb-org.yaml, or its commit, changed meanwhile, so nothing was applied. Run this again to see what it changes now.")
+	}
+	if !request.shown && len(plan.removes) == 0 {
+		return nil
+	}
+	// Publishing replaces whatever record is there, and what was confirmed is
+	// what it would change of this one.
+	now, err := readOrgRecord(ctx, resolver, definition.Organization)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(now.current, plan.current) {
+		return refuse("organization_changed", "The organization changed meanwhile, so nothing was applied. See how aweb-org.yaml differs now with aweb org plan.")
+	}
+	return nil
 }
 
 // confirmRemovals asks, naming everything that plan removes, whether to apply
