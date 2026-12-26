@@ -89,9 +89,9 @@ def world_shape(case: str, built: dict) -> dict:
         "member_standing": spec.get("member_standing", False),
         # The manual ox's world forwards the names it does not serve, so its server reaches the live registry.
         "forward_dns": spec.get("forward_dns", False),
-        # A founding at the default registry has its teams served. w3's is refused first, and m founds nothing.
+        # A founding has its teams served by the world's server. w3's is refused first, and w4's is at its own registry.
         "server_image": built["images"]["server"]["image_id"]
-        if case not in ("w3", "w4", "m")
+        if case not in ("w3", "w4")
         else None,
     }
 
