@@ -678,7 +678,7 @@ func keepsConnections(ctx context.Context, client *aweb.Client, team, name strin
 	if stand == connectionsNone && (hooks == nil || len(hooks.Registrations)+len(hooks.Productions) == 0) {
 		return nil
 	}
-	return refuse("app_update_ends_connections", "Nothing has changed. %s can't be updated for %s yet. It works together with the team's other apps, for example to record what agents do, and an update would turn that off. The team keeps the version that it has.", name, teamInWords(team))
+	return refuse("app_update_ends_connections", "Nothing has changed. %s can't be updated for %s yet. It works together with the team's other apps, for example to record what agents do, and an update would turn that off.\n\nThe app has changed since your team added it, so agents may not be able to use it until this update is possible. Removing it and adding it again brings the new version, but what it does together with other apps is off then.", name, teamInWords(team))
 }
 
 // confirmTeamInstallation makes app the team's installation, with

@@ -103,7 +103,7 @@ func TestAnAppThatWorksWithOthersIsNotUpdatedPlainly(t *testing.T) {
 	stays := func(what string) {
 		t.Helper()
 		before := bindings()
-		if _, refused, exit := person("install", w.appOrigin, "--json"); exit == 0 || refused.Code != "app_update_ends_connections" || !strings.HasPrefix(refused.Message, "Nothing has changed. fixture can't be updated for "+teamInWords(w.teamID)+" yet.") || asked != 0 {
+		if _, refused, exit := person("install", w.appOrigin, "--json"); exit == 0 || refused.Code != "app_update_ends_connections" || !strings.HasPrefix(refused.Message, "Nothing has changed. fixture can't be updated for "+teamInWords(w.teamID)+" yet.") || !strings.Contains(refused.Message, "agents may not be able to use it until this update is possible. Removing it and adding it again") || asked != 0 {
 			t.Fatalf("%s, a person: exit %d %+v, asked %d times", what, exit, refused, asked)
 		}
 		for _, args := range [][]string{{"plugin", "install", w.appOrigin}, {"plugin", "update", "fixture"}} {
