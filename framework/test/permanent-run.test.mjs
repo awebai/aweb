@@ -1,10 +1,11 @@
 import "../scripts/test-file-tmpdir.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { deliverTo, relaunchPermanentRun, retirePermanentRun, startPermanentRun } from "../oats-package/capabilities/aweb-messaging/lib/permanent-run.mjs";
 
 // The hook's side of the exchange with the native owner, whose answers are given here: what it asks, what it
@@ -140,4 +141,21 @@ test("a retire releases the home's runs, and says what the native owner did not 
   // A receipt for another home is never released.
   const crossed = retire({ ...minted, runtime_home: join(home, "..") }, { status: 0, json: revoked });
   assert.deepEqual([crossed.out.meta.retired, crossed.asked.length], [false, 0]);
+});
+
+// The harness starts without the channel that it is given, and the agent runs and hears nothing.
+test("a start whose harness would be given a channel that is not there is refused before anything has begun", async (t) => {
+  const home = runtime(t), { receipts: [, last] } = started(home);
+  const capability = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging", import.meta.url)), copy = join(home, "..", "capability");
+  cpSync(join(capability, "lib"), join(copy, "lib"), { recursive: true });
+  const { relaunchPermanentRun: relaunch } = await import(pathToFileURL(join(copy, "lib/permanent-run.mjs")).href);
+  const preview = (harness) => relaunch({ OATS_INSTANCE_HOME: home, OATS_HARNESS: harness, OATS_LAUNCH_PREVIEW: "1" }, last, () => assert.fail("the native owner was asked"));
+  for (const [harness, file] of [["claude", "plugin/.mcp.json"], ["pi", "pi-extension/index.js"]]) {
+    const refused = preview(harness);
+    assert.deepEqual([refused.ok, refused.code], [false, "channel_missing"], harness);
+    assert.ok(refused.message.includes(join(copy, file)), refused.message);
+    cpSync(join(capability, file.split("/")[0]), join(copy, file.split("/")[0]), { recursive: true });
+    assert.equal(preview(harness).ok, true, harness);
+  }
+  assert.equal(preview("codex").ok, true);
 });
