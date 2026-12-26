@@ -244,6 +244,13 @@ type ownerActWorld struct {
 // http address, which a team's server record may name in development.
 func newOwnerActWorld(t *testing.T, ctx context.Context, version int, https bool, manifest func(origin string) []byte) *ownerActWorld {
 	t.Helper()
+	return newOwnerActWorldIn(t, ctx, version, https, manifest, newTeamWorld)
+}
+
+// newOwnerActWorldIn is newOwnerActWorld in the team that newTeam makes with
+// the stack's settings.
+func newOwnerActWorldIn(t *testing.T, ctx context.Context, version int, https bool, manifest func(origin string) []byte, newTeam func(*testing.T, context.Context, ...string) *teamWorld) *ownerActWorld {
+	t.Helper()
 	// The client is this test binary, whose DNS is the stack's: the owner's
 	// command checks the team key's registry against the domain's _awid record.
 	client, err := os.Executable()
@@ -263,7 +270,7 @@ func newOwnerActWorld(t *testing.T, ctx context.Context, version int, https bool
 	} else {
 		settings = append(settings, "AW_COMMAND_SERVER_HOST=localhost")
 	}
-	world := newTeamWorld(t, ctx, settings...)
+	world := newTeam(t, ctx, settings...)
 	if https {
 		if world.stack.ServerURL != front.origin {
 			t.Fatalf("the server names itself %s, not %s", world.stack.ServerURL, front.origin)
