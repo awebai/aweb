@@ -75,14 +75,14 @@ func refuseHeldPerson(cmd *cobra.Command, person *personSelection) error {
 }
 
 func installForTeam(cmd *cobra.Command, person *personSelection, source string, selectedScopes []string) error {
-	if err := refuseHeldPerson(cmd, person); err != nil {
-		return err
-	}
 	again := []string{"install", source}
 	if selectedScopes != nil {
 		again = append(again, "--grant-scope", strings.Join(selectedScopes, ","))
 	}
 	if err := refuseAgentSession(cmd, again...); err != nil {
+		return err
+	}
+	if err := refuseHeldPerson(cmd, person); err != nil {
 		return err
 	}
 	app, err := fetchInstallableApp(cmd, source)
@@ -233,10 +233,10 @@ func installAdminRefusal(err error, team, doing string) error {
 
 // uninstallForTeam is uninstallTeamApp as person.
 func uninstallForTeam(cmd *cobra.Command, person *personSelection, appID string, expected int64) error {
-	if err := refuseHeldPerson(cmd, person); err != nil {
+	if err := refuseAgentSession(cmd, "uninstall", appID); err != nil {
 		return err
 	}
-	if err := refuseAgentSession(cmd, "uninstall", appID); err != nil {
+	if err := refuseHeldPerson(cmd, person); err != nil {
 		return err
 	}
 	m, err := personMessaging(cmd.Context(), person, selectedTeam(cmd), "uninstall an app of a team")

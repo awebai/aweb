@@ -967,10 +967,12 @@ class SharedPairLayer(unittest.TestCase):
     recheck runs in real bash over real files."""
 
     def setUp(self):
-        self.source = Path(tempfile.mkdtemp()) / "pair"
+        self.source = Path(self.enterContext(tempfile.TemporaryDirectory())) / "pair"
         receipt = write_pair(self.source)
         self.pair = release.admit_pair(self.source, receipt, "linux/amd64")
-        self.guest = Path(tempfile.mkdtemp()) / "guest-pair"
+        self.guest = (
+            Path(self.enterContext(tempfile.TemporaryDirectory())) / "guest-pair"
+        )
         shutil.copytree(self.source, self.guest)
 
     def recheck(self):
