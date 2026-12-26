@@ -1160,7 +1160,8 @@ test("aweb.tasks comes to an agent whose team has the app, and is left out, in o
   const there = { modules: ["aweb.tasks"], skills: ["team-tasks"], slot: "aweb.tasks", warnings: [] }, gone = { modules: [], skills: [], slot: null };
   assert.deepEqual(resolved("helper", { ids: ["secrets", "tasks"] }), there);
   assert.deepEqual(resolved("helper", { ids: ["secrets"] }), { ...gone, warnings: ["default-without-app: helper starts without aweb.tasks: its team does not have the app tasks."] });
-  assert.deepEqual(resolved("helper", { why: "the service did not answer" }), there, "the agent looks for itself");
+  assert.deepEqual(resolved("helper", { why: "the service did not answer" }), { ...there, warnings: ["default-app-unread: helper starts with aweb.tasks, but whether its team has the app tasks could not be read: the service did not answer."] }, "the agent looks for itself, and its person is told");
+  assert.match(resolved("helper", { why: "It is away." }).warnings[0], /could not be read: It is away\.$/, "one full stop");
   assert.deepEqual(resolved("helper", undefined), { ...there, warnings: ["default-app-not-asked: helper gets aweb.tasks only if its team has the app tasks, which was not asked here."] });
   assert.deepEqual(resolved("without", { ids: ["tasks"] }), { ...gone, warnings: [] });
   assert.deepEqual(resolved("own", { ids: [] }), there, "what a soul names itself is never left out");
@@ -1171,6 +1172,7 @@ test("aweb.tasks comes to an agent whose team has the app, and is left out, in o
   assert.equal(startApps({ modules: [{ name: "notes", manifest: {} }], capabilitiesFrom: { notes: "workspace" } }, "product:acme.example"), undefined);
   assert.equal(startApps({ modules, capabilitiesFrom: { "aweb.tasks": "soul" } }, "product:acme.example"), undefined, "what the soul names stays: nobody is asked");
   assert.equal(typeof startApps(needing, "product:acme.example", { person: { did_aw: "did:aw:x", domain: "acme.example" } }).why, "string");
+  assert.deepEqual(startApps(needing, "product:acme.example", { person: { did_aw: "did:aw:x", domain: "acme.example" }, ownerAct: "/act" }), { why: "a start on its owner's signed act may not read them" });
   // A start of an agent that joins no team has no list to read, and its person hears the sentence alone.
   const { meta, error } = org.spawn("helper", "--team", "product");
   assert.equal(error, undefined, JSON.stringify(error));

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 
 	"github.com/awebai/aw/aweb/awid"
 )
@@ -79,6 +80,27 @@ func (p *Profile) HeldMembers(ctx context.Context, teamID string) ([]awid.Regist
 		}
 	}
 	return answer.Members, nil
+}
+
+// HeldTeamApps are the IDs of the apps that teamID has installed and its
+// agents can use, read by the service as the held person. An answer that does
+// not hold the list is refused: a team without apps has an empty one.
+func (p *Profile) HeldTeamApps(ctx context.Context, teamID string) ([]string, error) {
+	path, err := p.teamPath(teamID, "/apps")
+	if err != nil {
+		return nil, err
+	}
+	var answer struct {
+		TeamID string   `json:"team_id"`
+		Apps   []string `json:"apps"`
+	}
+	if err := p.do(ctx, http.MethodGet, path, nil, false, &answer); err != nil {
+		return nil, notAMember(err, teamID)
+	}
+	if answer.TeamID != teamID || answer.Apps == nil || slices.Contains(answer.Apps, "") {
+		return nil, refusal("apps_answer_invalid", "The service's answer is not the apps of "+teamID+".")
+	}
+	return answer.Apps, nil
 }
 
 // AgentInvitation is the service's answer about an invitation the held

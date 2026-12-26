@@ -42,6 +42,11 @@ func newPluginInstalledCommand() *cobra.Command {
 				return err
 			}
 			if person != nil {
+				if out, held, err := heldInstalledApps(cmd.Context(), person, teamID); err != nil {
+					return err
+				} else if held {
+					return printOutput(cmd, out, formatInstalledApps)
+				}
 				m, err := personMessaging(cmd.Context(), person, teamID, "read the apps of a team")
 				if err != nil {
 					return err
