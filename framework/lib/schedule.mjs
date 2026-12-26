@@ -709,8 +709,9 @@ export function workspaceSpawnContext(ws) {
  *  and its previews. (The yolo is the run's own: a session provider's check is asked with the
  *  launch that is planned, and one that launches only in full mode refuses a job by it.)
  *  Every value travels as ONE `--flag=value` token. */
-/** The team an organisation's automation declared, from a job's workspace origin; undefined otherwise. */
+/** The owner an organisation's automation declared; undefined otherwise. */
 const organisationOwner = (def) => (def?.workspace?.origin?.kind === "organisation" ? def.workspace.owner ?? undefined : undefined);
+/** The team an organisation's automation declared, from a job's workspace origin; undefined otherwise. */
 const organisationTeam = (def) => (def?.workspace?.origin?.kind === "organisation" ? def.workspace.origin.team : undefined);
 function spawnSelectorArgs(opts) {
   const argv = [];

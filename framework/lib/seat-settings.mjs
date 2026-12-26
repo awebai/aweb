@@ -138,10 +138,6 @@ export function seatSettings(resolution, member, ownerAct, answersTo) {
   member ??= memberIn(team, ownerAct);
   if (member.why) throw fail("E_TEAM_MEMBERSHIP", `you cannot start an agent in ${team}: ${member.why}`);
   const { person } = member;
-  if (answersTo !== undefined && !namesPerson(answersTo, member)) {
-    throw fail("E_AUTOMATION_OWNER", `this automation answers to ${answersTo}, and an agent started here answers to ${member.alias} (${person.did_aw}). Run it on a machine that ${answersTo} added, or make ${member.alias} its owner in aweb-org.yaml.`);
-  }
-
   // Where: this machine is one that person added.
   const machine = join(state, "machine");
   const enrollment = join(machine, "id-chain.json");
@@ -150,6 +146,10 @@ export function seatSettings(resolution, member, ownerAct, answersTo) {
   if (who.why) throw fail("E_MACHINE_NOT_ADDED", `this machine's id could not be checked: ${who.why}`);
   if (who.json.outcome !== "nearest_human" || who.json.human_id !== person.did_aw) {
     throw fail("E_MACHINE_NOT_ADDED", who.json.human_id ? `this machine was added by ${who.json.human_id}, not by you (${person.did_aw})` : `this machine's id does not answer to a person (${who.json.reason || who.json.outcome})`);
+  }
+  // After the machine: a person who did not add it would otherwise be told to become the owner.
+  if (answersTo !== undefined && !namesPerson(answersTo, member)) {
+    throw fail("E_AUTOMATION_OWNER", `this automation answers to ${answersTo}, and an agent started here answers to ${member.alias} (${person.did_aw}). Run it on a machine that ${answersTo} added, or make ${member.alias} its owner in aweb-org.yaml.`);
   }
   const settings = {
     enrollment_identity_home: machine, enrollment_id: who.json.id, enrollment_domain: who.json.domain,
