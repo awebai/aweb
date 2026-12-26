@@ -105,6 +105,7 @@ _MEMBER_COLUMNS = (
     "inbound_mode",
     "answers_to_did_aw",
     "answers_to_certificate_id",
+    "answers_to_machine_id",
 )
 
 
