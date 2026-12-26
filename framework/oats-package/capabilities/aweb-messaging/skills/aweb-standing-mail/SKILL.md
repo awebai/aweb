@@ -34,6 +34,12 @@ from there.
 
 ## Ask your person to decide
 
+**A permanent agent can't do that yet.** You are one when
+`$AWEB_STANDING_IDENTITY_HOME` ends in `.aweb-permanent-grant`. `mail ask`,
+`mail answered`, `mail withdraw`, `mail resolve` and `mail reopen` are refused
+in your session: ask in an ordinary mail, with your recommendation and the
+choices in words, and say in one when a matter is finished.
+
 When you need a decision from the person you answer to, ask a question with
 one to five choices. Their answer arrives as mail in the same thread:
 

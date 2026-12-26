@@ -408,6 +408,11 @@ func testPermanentRun(t *testing.T, mode string) {
 		lock()
 		onlyActive(applied)
 
+		// It has a copy of the agent's certificate, by which it knows its person.
+		if own, chain, err := ownIdentity(resolvedSeat(t, applied.GrantHome)); err != nil || chain == nil || own.StableID != applied.Binding.ResidentDID {
+			t.Fatalf("whom the run speaks as: %+v, %v", own, err)
+		}
+
 		// A run ends its own grant with nobody signed in, and only then is its
 		// key gone; the next start closes its record.
 		ended, err := endOwnRun(ctx, home)
@@ -416,6 +421,9 @@ func testPermanentRun(t *testing.T, mode string) {
 		}
 		if _, err := os.Lstat(awconfig.GrantHomeSigningKeyPath(applied.GrantHome)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("the key of an ended grant: %v", err)
+		}
+		if _, err := os.Lstat(standinghome.SeatChainPath(applied.GrantHome)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the copy of the certificate of an ended run: %v", err)
 		}
 		if again, err := endOwnRun(ctx, home); err != nil || again.Status != "none" {
 			t.Fatalf("nothing left to end: %+v, %v", again, err)

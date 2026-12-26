@@ -2124,8 +2124,13 @@ the table above, or a member home holding a seat's entry, is refused as mixed.
 | --- | --- | --- |
 | `standing-home.json` | the marker, as above | `aweb id grant mint`, `aweb id grant seat` |
 | `grant-signing.key` | the seat's session key, in `aw`'s format, mode 0600 | `aweb id grant mint`, `aweb id grant seat` |
-| `grant-registry.json` | `{"registry_url": ..., "identity_registry_url": ...}`: the resident's own team and identity registry pins, copied from the same verified reading as `grant.yaml`'s `aweb_url` and `team_did_key`. The seat resolves senders there, as its resident does (Antares f6b7f388) | `aweb id grant mint` |
+| `grant-registry.json` | `{"registry_url": ..., "identity_registry_url": ...}`: the resident's own team and identity registry pins, copied from the same verified reading as `grant.yaml`'s `aweb_url` and `team_did_key`. The seat resolves senders there, as its resident does (Antares f6b7f388). | `aweb id grant mint` |
 | `grant.yaml` | `aw`'s grant home record, unchanged in format: the grant, its team and subject, its scopes and expiry, `aweb_url` and `team_did_key` from the binding mint verified, and the custody socket. Its presence marks the seat | `aweb id grant mint`, written last |
+
+The resident's public ID chain from the same reading is kept beside the seat
+(`standinghome.SeatChainPath`), where a client of an earlier release does not
+look: a client that speaks by the grant knows by it, against the registry's
+current status, which person the resident answers to. It goes with the grant.
 
 `grant.yaml`'s subject has `kind`: `human` when the grant is a person's, and
 absent for an agent. `aweb id grant mint` writes none; a person's seat is
