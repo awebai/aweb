@@ -100,6 +100,12 @@ test("the kernel's spawn of a Codex agent with aweb.messaging runs create, issua
 
   // Its launch gives the agent what its instructions run the client with.
   assert.deepEqual(JSON.parse(readFileSync(join(home, "instance.json"), "utf8")).launch.hooks.env, { AWEB_STANDING_CLIENT: join(host, "aweb"), AWEB_STANDING_IDENTITY_HOME: seatHome });
+
+  // A later launch of it is the recorded one: the hook of every start changes nothing for it.
+  const preview = fx.cli(["launch-config", "preview", "--home", home, "--json"], { env: { AWEB_STANDIN_LOG: log } });
+  assert.equal(preview.status, 0, preview.stdout + preview.stderr);
+  assert.match(preview.stdout, /AWEB_STANDING_IDENTITY_HOME/);
+  assert.equal(readFileSync(log, "utf8").trim().split("\n").length, calls.length, "it asked the client nothing");
 });
 
 test("the kernel's spawn of a pi agent with aweb.messaging ends its start at the connect, and its launch loads aweb's pi extension", (t) => {

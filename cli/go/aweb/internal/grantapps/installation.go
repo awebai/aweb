@@ -57,8 +57,38 @@ func ActiveInstallation(ctx context.Context, client *aweb.Client, teamID, appID 
 		}
 		return current, unavailable
 	}
-	if current.State != "active" || !current.OriginVerified || strings.TrimSpace(current.InstallationID) == "" || current.Generation <= 0 {
+	if !current.active() {
 		return current, fmt.Errorf("app_installation_inactive")
 	}
 	return current, nil
+}
+
+func (i Installation) active() bool {
+	return i.State == "active" && i.OriginVerified && strings.TrimSpace(i.InstallationID) != "" && i.Generation > 0
+}
+
+// ActiveInstallations is every app that the team has installed and that is
+// active now, by its ID, read from the team's service. A failure is no answer,
+// never an empty one.
+func ActiveInstallations(ctx context.Context, client *aweb.Client, teamID string) (map[string]Installation, error) {
+	var listed struct {
+		TeamID string `json:"team_id"`
+		Apps   []struct {
+			AppID string `json:"app_id"`
+			Installation
+		} `json:"apps"`
+	}
+	if err := client.Get(ctx, "/v1/apps/installed?team_id="+url.QueryEscape(teamID), &listed); err != nil {
+		return nil, err
+	}
+	if listed.TeamID != teamID || listed.Apps == nil {
+		return nil, errors.New("the service's answer does not list this team's apps")
+	}
+	active := map[string]Installation{}
+	for _, app := range listed.Apps {
+		if app.active() {
+			active[app.AppID] = app.Installation
+		}
+	}
+	return active, nil
 }

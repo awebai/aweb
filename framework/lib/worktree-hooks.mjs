@@ -299,7 +299,7 @@ export const RECEIPT_FRAME_MAX_BYTES = 16 * 1024;
  *    `stdout` and `stderr` are their last 64 KiB; `receiptFailure` a message, or null; `survived`
  *    true when a group this call ended still had members after SIGTERM and SIGKILL (endOwnGroupSync),
  *    so nothing shows that it stopped. */
-export function runHookGroup(hook, { env, cwd, log, sink, closed, guard, onStart, timeoutMs, label, receipt, ownerFD = null, foregroundHook = null }) {
+export function runHookGroup(hook, { env, cwd, log, sink, closed, guard, onStart, timeoutMs, label, receipt }) {
   return new Promise((resolve) => {
     const warnings = [];
     let fd = null, logBroken = false;
@@ -319,10 +319,7 @@ export function runHookGroup(hook, { env, cwd, log, sink, closed, guard, onStart
     let child;
     try {
       const stdio = receipt ? ["ignore", "pipe", "pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"];
-      if (receipt && ownerFD !== null) stdio.push(ownerFD);
-      child = foregroundHook
-        ? spawnProcess(foregroundHook.file, foregroundHook.args, { cwd, env, detached: true, stdio })
-        : spawnProcess(hookCommandLine(hook.command), { cwd, env, shell: true, detached: true, stdio });
+      child = spawnProcess(hookCommandLine(hook.command), { cwd, env, shell: true, detached: true, stdio });
     } catch (e) {
       if (fd !== null) closeSync(fd);
       resolve({ code: null, signal: null, signalled: null, timedOut: false, spawnError: e, stdout: "", stderr: "", warnings, receiptFailure: null, survived: false });

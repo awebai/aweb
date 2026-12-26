@@ -231,3 +231,79 @@ test("after a reboot a wake job starts its instance's session at its next due mi
   await waitUntil(() => active(fx, home), "the instance's command runs again");
   await stopSession(fx, home);
 });
+
+// An automation of an organisation's file: nobody watches its runs on the machine, so a run that is over
+// holds nothing (lib/schedule.mjs ofOrganisation). Its definition comes from the applied file, here its context.
+const NIGHTLY = "product/nightly", NIGHTLY_KEY = "product~nightly";
+const organisationsNightly = {
+  schedules: [{ id: NIGHTLY, name: "nightly", member: "product", owner: "carla", runsOn: "product/build-1", enabled: true,
+    origin: { kind: "organisation", team: "product" }, placement: { runsHere: true, reason: null, enabledHere: true },
+    definition: { kind: "spawn", cron: "0 3 * * *", tz: "UTC", agent: "dev", task: "Fixture only." } }],
+  triggers: [],
+};
+const night = (fx, iso, io) => fx.inEnv(() => tickWorkspace(fx.dep, { now: new Date(iso), io, reg: { maxConcurrent: 5 }, wsList: [fx.dep], ctx: organisationsNightly }));
+const nightlyState = (fx) => readState(fx.dep).jobs[NIGHTLY_KEY];
+/** What the spawn of an organisation's run records in its home, beside what the fixture's local spawn does. */
+function marked(run, createdAt) {
+  const path = join(run.home, "instance.json");
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), automation: { kind: "schedule", id: NIGHTLY, qualifiedId: NIGHTLY }, ...(createdAt ? { createdAt } : {}) }));
+  return run;
+}
+
+test("the computer restarts in the middle of an organisation's nightly run, and the next night runs", async (t) => {
+  t.diagnostic(execFileSync("tmux", ["-V"], { encoding: "utf8" }).trim());
+  const fx = await scheduled({ job: false });
+  const comeBack = leaveEnclosingInstance(fx.base); // this worker starts a tmux server: as no instance
+  t.after(comeBack);
+  const spawned = [];
+  const io = { spawn: (root, agent, opts) => {
+    const run = startableHome(fx, opts.purpose);
+    creatingServer(() => startInstanceSession(run.home));
+    spawned.push(run);
+    return { ...run, launched: true };
+  } };
+  assert.equal((await night(fx, "2026-09-07T03:00:00Z", io))[0].action, "launched");
+  const [first] = spawned;
+  await waitUntil(() => active(fx, first.home), "the first night's command runs");
+  // While it runs, it holds the next run.
+  assert.deepEqual((await night(fx, "2026-09-08T03:00:00Z", io)).map((c) => [c.action, c.reason]), [["skipped", "still running"]]);
+  await reboot(fx, first.home);
+  await night(fx, "2026-09-08T09:00:00Z", io);
+  assert.deepEqual([nightlyState(fx).lastRun.outcome, jobLockInfo(fx.dep, NIGHTLY_KEY)], ["stopped", null]);
+  // Started again by a person, it holds the next run as any other that runs.
+  await fx.inEnv(() => creatingServer(() => startInstanceSession(first.home)));
+  await waitUntil(() => active(fx, first.home), "the first night's command runs again");
+  assert.deepEqual((await night(fx, "2026-09-09T03:00:00Z", io)).map((c) => [c.action, c.reason]), [["skipped", "still running"]]);
+  await reboot(fx, first.home);
+  assert.deepEqual((await night(fx, "2026-09-10T03:00:00Z", io)).map((c) => c.action), ["launched"]);
+  const [, second] = spawned;
+  await waitUntil(() => active(fx, second.home), "the next night's command runs");
+  assert.notEqual(second.home, first.home);
+  assert.ok(existsSync(join(first.home, "instance.json")), "the agent of the first night stays as it is");
+  await stopSession(fx, second.home);
+});
+
+test("an organisation's start whose outcome is not known is settled by the computer itself", async () => {
+  const fx = await scheduled({ job: false });
+  let made = null;
+  const unclear = { spawn: (root, agent, opts) => {
+    if (made === null) made = startableHome(fx, opts.purpose);
+    throw Object.assign(new Error("the spawn could not be confirmed"), { code: "E_SPAWN_UNCONFIRMED" });
+  } };
+  // Its agent is there, whatever it is called: the run is that agent's.
+  assert.equal((await night(fx, "2026-09-07T03:00:00Z", unclear))[0].action, "unknown");
+  marked(made);
+  await night(fx, "2026-09-07T03:01:00Z", unclear);
+  assert.deepEqual([nightlyState(fx).attempt, nightlyState(fx).lastRun.instance, nightlyState(fx).lastRun.launched], [undefined, made.instance, true]);
+  // No agent is there but the last one's: ten minutes later the start failed, and the next night runs.
+  marked(made, "2026-09-07T03:00:01Z");
+  assert.equal((await night(fx, "2026-09-08T03:00:00Z", unclear))[0].action, "unknown");
+  await night(fx, "2026-09-08T03:09:00Z", unclear);
+  assert.ok(nightlyState(fx).attempt, "it is looked for during ten minutes");
+  await night(fx, "2026-09-08T03:10:00Z", unclear);
+  const { attempt, lastRun: failed } = nightlyState(fx);
+  assert.deepEqual([attempt, failed.outcome, failed.errorCode, failed.error, failed.startedAt], [undefined, "launch-failed", "E_SPAWN_UNCONFIRMED", "the spawn could not be confirmed", "2026-09-08T03:00:00.000Z"]);
+  assert.equal(jobLockInfo(fx.dep, NIGHTLY_KEY), null);
+  const next = { spawn: (root, agent, opts) => ({ instance: `dev-${opts.purpose}`, home: made.home, launched: true }) };
+  assert.equal((await night(fx, "2026-09-09T03:00:00Z", next))[0].action, "launched");
+});

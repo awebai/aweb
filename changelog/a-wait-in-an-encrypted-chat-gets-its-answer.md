@@ -1,0 +1,1 @@
+- **Who waits for an answer in an encrypted chat gets it.** `aweb chat send-and-wait --e2ee` ended with "encrypted chat message is missing its encrypted envelope" when the answer came: the server sent the envelope on the stream as a text and not as an object. Update the server; the client stays as it is.

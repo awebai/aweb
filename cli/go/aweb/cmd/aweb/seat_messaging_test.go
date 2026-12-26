@@ -164,7 +164,7 @@ func TestGrantSeatRefusesWhatItHoldsNoAuthorityFor(t *testing.T) {
 	s := newSeatWorld(t)
 
 	run := s.runSeat(t, "mail", "send", "--to", "bob", "--subject", "s", "--body-file", bodyFile(t, "b"), "--e2ee", "--json")
-	if run.exit == 0 || !strings.Contains(string(run.stdout)+string(run.stderr), "resident's custody") {
+	if run.exit == 0 || !strings.Contains(string(run.stdout)+string(run.stderr), "no custody socket to sign encrypted") {
 		t.Fatalf("an encrypted send from a seat: exit %d\nstdout: %s\nstderr: %s", run.exit, run.stdout, run.stderr)
 	}
 

@@ -8,19 +8,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func permanentForegroundPeer(fd int) (int, error) {
+func socketPeer(fd int) (int, error) {
 	return unix.GetsockoptInt(fd, 0, unix.LOCAL_PEERPID)
 }
 
-func permanentForegroundParent(pid int) (int, error) {
-	process, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
-	if err != nil {
-		return 0, err
-	}
-	return int(process.Eproc.Ppid), nil
-}
-
-func permanentForegroundExecutable(pid int) (string, error) {
+func processExecutable(pid int) (string, error) {
 	// KERN_PROCARGS2 starts with the argument count and the kernel's
 	// executable path, before the separate argv[0].
 	info, err := unix.SysctlRaw("kern.procargs2", pid)
