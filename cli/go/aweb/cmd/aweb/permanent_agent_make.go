@@ -132,6 +132,10 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 // join admits the agent to the team with the key that founder keeps, and
 // connects it to the team's service.
 func (m permanentAgentMaker) join(ctx context.Context, record *orgPlan, home standinghome.Home, founder string, team orgTeam, agent orgPermanentAgent) error {
+	// As id team add-member --founder-home: no agent uses a founder's key.
+	if marker := agentRuntimeMarker(); marker != "" {
+		return refuse("permanent_agent_not_admitted", "%s is not in team %s yet, and an agent cannot take it in (%s is set). Run this at your own terminal.", agent.Address, team.Name, marker)
+	}
 	domain, _, err := awid.ParseTeamID(team.TeamID)
 	if err != nil {
 		return err

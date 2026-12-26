@@ -177,6 +177,12 @@ func TestAPersonMakesAPermanentAgentByStartingIt(t *testing.T) {
 	if err := personSignsFor(ctx, created, identity.StableID, identity.DID, maker.person(), "Sign?", resolver); err != nil {
 		t.Fatal(err)
 	}
+	// An agent's session never takes it in with the founder's key.
+	t.Setenv(agentRuntimeMarkers[0], "1")
+	if _, err := start("scribe"); refusalCode(err) != "permanent_agent_not_admitted" {
+		t.Fatalf("in an agent's session: %v", err)
+	}
+	t.Setenv(agentRuntimeMarkers[0], "")
 	if _, err := addTeamMember(ctx, teamAddMemberRequest{Team: "crew", Namespace: org.domain, Member: org.domain + "/scribe"}, resolver, founderTeamController(org.home, resolver)); err != nil {
 		t.Fatal(err)
 	}
