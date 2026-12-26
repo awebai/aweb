@@ -401,3 +401,47 @@ func TestAgentLeaveIsSignedByTheAgentsOwnKey(t *testing.T) {
 		t.Fatalf("%v, %v", answer, err)
 	}
 }
+
+// A person takes their own agent out of a hosted team, and has a lost
+// computer's invitations taken back, as their ID alone: a certificate of the
+// team would be judged, and they may have left it.
+func TestAPersonsRemovalsAreSignedAsTheirIDAlone(t *testing.T) {
+	for operation, path := range map[AgentInvitationOperation]string{
+		AgentRemoval: "/api/v1/spawn/agent-removals", ComputerRemoval: "/api/v1/spawn/computer-removals",
+	} {
+		t.Run(path, func(t *testing.T) { signedAsTheIDAlone(t, operation, path) })
+	}
+}
+
+func signedAsTheIDAlone(t *testing.T, operation AgentInvitationOperation, path string) {
+	t.Helper()
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	did, id := ComputeDIDKey(pub), ComputeStableID(pub)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != path || r.Header.Get(HeaderIdentityID) != id || r.Header.Get(HeaderTeamCertificate) != "" {
+			t.Errorf("the removal reached %s as %q with certificate %q", r.URL.Path, r.Header.Get(HeaderIdentityID), r.Header.Get(HeaderTeamCertificate))
+		}
+		payload, _ := base64.RawURLEncoding.DecodeString(r.Header.Get(HeaderSignedPayload))
+		if !strings.Contains(string(payload), `"did_aw":"`+id+`"`) {
+			t.Errorf("the envelope does not name the person: %s", payload)
+		}
+		io.WriteString(w, `{"state":"left","certificate_id":"c"}`)
+	}))
+	defer server.Close()
+	sign := func(payload []byte, _ string) (string, []byte, error) { return did, ed25519.Sign(key, payload), nil }
+	client, err := NewWithInteractiveSigner(server.URL+"/api", did, nil, sign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"certificate_id":"c","team_id":"builders:acme.example"}`)
+	if _, err := client.PostAgentInvitation(context.Background(), operation, body); err == nil {
+		t.Fatal("a removal was sent that names nobody's ID")
+	}
+	client.SetStableID(id)
+	if answer, err := client.PostAgentInvitation(context.Background(), operation, body); err != nil || answer.StatusCode() != http.StatusOK {
+		t.Fatalf("%v, %v", answer, err)
+	}
+}

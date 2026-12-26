@@ -2075,11 +2075,9 @@ the service's own; the JSON of each line is this contract.
 
 #### A held person's own computer
 
-Agreed on 25 December 2026. `aweb` reads there once a service gives it the
-mail; until one does, every command that reads there is refused
-`service_custody`. Not built yet: how the computer asks for the reading, and
-the pages in the browser that this section names, where a person allows, sees,
-ends and removes.
+Agreed on 25 December 2026. `aweb` reads there once the person has allowed it
+at a service that gives it the mail. At a service that gives none, every
+command that reads there is refused `service_custody`.
 
 A person whose key a service holds may also sign in on the command line of
 their own computer. Agents run there too, and a request from that session
@@ -2096,12 +2094,18 @@ allow it. It cannot act for them, except to add agents of their own.
 | Add an agent of the person's own to a team | Yes, once the service may give it: within the bounds of the [trust model](trust-model.md#a-person-whose-key-a-service-holds). It is no part of reading. |
 | Connect the person to a team's server | Not needed: the service connects them when they accept or found. The command says whether it has. |
 
-- **The person allows it in their browser.** The computer asks, and prints the
-  way to the page. The page names the computer, by the name recorded when it
+- **The person allows it in their browser.** A command that reads where they
+  have not is the asking: the service refuses it `reading_not_allowed`, with the
+  page's address as `approve_url`. For a person at a terminal the command prints
+  that address, waits for up to 30 minutes and goes on by itself once they have
+  allowed it. A program, or an agent's session, gets the refusal at once, with
+  the address in its words; an app opens the page and runs the command again.
+  `aweb` shows only an address at the service's own origin. The page names the computer, by the name recorded when it
   was signed in and never by one that the request gives, and lists the
-  person's teams. Each team has two ticks: that the computer may read the
-  person's mail there, and that it may add their agents there. Neither brings
-  the other. The page says that the agents on that computer can read the mail
+  person's teams. Each team has a tick: that the computer may read the
+  person's mail there. That it may add their agents is another permission, which
+  the person gives with the code that signs the computer in; neither brings the
+  other. The page says that the agents on that computer can read the mail
   that it may read, encrypted mail included. Nothing is ticked beforehand: a team
   that the computer asked for is shown as asked for, and the tick is the
   person's. A team they join later is not among them until they tick it. The
@@ -2163,7 +2167,8 @@ allow it. It cannot act for them, except to add agents of their own.
   and the computer.
 - **When the sign-in ends,** there or by signing out on the computer, the next read is
   refused, and an open stream gives its `session_ended` line and closes within
-  seconds. What was read before stays on the computer. The person's session
+  seconds. When the person takes the reading back, the same happens with
+  `reading_not_allowed`. A computer that signs in again asks again. What was read before stays on the computer. The person's session
   in their browser is another one: neither ends the other.
 - **In the stream,** an operation that sends a mail is answered with an
   `error` line with the operation's `id`, `code` `not_sent` and `reason`

@@ -667,7 +667,7 @@ test("an organisation's trigger tells its permanent agent each pull request, onc
   const home = join(fx.dep, "agents", "reviewer", "instances", "keeper");
   let made = 0, state = "unknown"; const told = [];
   const io = {
-    makePermanentHome: () => { made += 1; mkdirSync(home, { recursive: true }); writeFileSync(join(home, "instance.json"), JSON.stringify({ instance: "keeper", agent: "reviewer", capabilityMeta: { "aweb.messaging": { kind: "permanent-run" } } })); return { instance: "keeper", home }; },
+    makePermanentHome: () => { made += 1; mkdirSync(home, { recursive: true }); writeFileSync(join(home, "instance.json"), JSON.stringify({ instance: "keeper", agent: "reviewer", capabilityMeta: { "aweb.messaging": { kind: "permanent-run", grant_id: "g-1" } } })); return { instance: "keeper", home }; },
     inspect: () => ({ present: state !== "stopped", state }),
     waitingHold: () => null, // what holds a message is test/wake-hold.test.mjs's
     start: () => { state = "unknown"; return { instance: "keeper" }; },
@@ -688,6 +688,7 @@ test("an organisation's trigger tells its permanent agent each pull request, onc
   assert.deepEqual([await run("2026-09-26T12:06:10Z"), told.length], [["held"], 2]);
   // Of the two that it was told, the record says when the session was over that it was told them in, and how.
   const fired = () => Object.values(T.readTriggerState(fx.dep).triggers["okf/review"].fired).map((f) => [f.number, f.stoppedAt, f.sessionEnd]).sort();
+  assert.deepEqual(Object.values(T.readTriggerState(fx.dep).triggers["okf/review"].fired).map((f) => f.who), [{ grant: "g-1" }, { grant: "g-1" }]);
   assert.deepEqual(fired(), [1, 2].map((number) => [number, "2026-09-26T12:06:10.000Z", "lost"]));
   assert.deepEqual([await run("2026-09-26T12:09:10Z"), told, made], [["fired"], ["1", "2", "3"], 1]);
   assert.deepEqual(fired()[2], [3, undefined, undefined]);
