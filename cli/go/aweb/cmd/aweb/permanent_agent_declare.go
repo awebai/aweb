@@ -22,8 +22,12 @@ import (
 // service, whose key the service holds. It is true for its founder and for a
 // member alike, so it sends nobody to an administrator, and it names no entry
 // to add by hand: one that nothing applies stops the next start.
-func notWithAKeyThatAwebHolds(organization, team, soul string) error {
-	return refuse("permanent_agent_not_declared", "You can't make a permanent agent in %s yet. Nothing was changed.\naweb keeps this organization's key for you, and this version of the command can't use it for that.\nAn ordinary agent works here: aweb spawn %s --team %s", organization, shellQuoteIfNeeded(soul), shellQuoteIfNeeded(team))
+func notWithAKeyThatAwebHolds(organization string, team orgTeam, soul string) error {
+	text := fmt.Sprintf("This version of aweb can't create a permanent agent in %s because aweb holds the organization's key. Nothing changed.", organization)
+	if slices.Contains(team.Souls, soul) {
+		text += fmt.Sprintf("\n\nIf an ordinary agent will do, run:\n\n  aweb spawn %s --team %s", shellQuoteIfNeeded(soul), shellQuoteIfNeeded(team.Name))
+	}
+	return refuse("permanent_agent_not_declared", "%s", text)
 }
 
 // declare adds agent's missing entry to the file, commits that change alone,
@@ -53,7 +57,7 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 	}
 	if _, err := os.Lstat(founder); errors.Is(err, os.ErrNotExist) {
 		if record, err := readOrgRecord(ctx, m.resolver, definition.Organization); err == nil && record.hosted {
-			return notWithAKeyThatAwebHolds(definition.Organization, team.Name, agent.Soul)
+			return notWithAKeyThatAwebHolds(definition.Organization, team, agent.Soul)
 		}
 		return byHand("the organization's key, which applies the file, isn't on this computer")
 	} else if err != nil {

@@ -313,11 +313,14 @@ type writerFunc func([]byte) (int, error)
 func (f writerFunc) Write(line []byte) (int, error) { return f(line) }
 
 func TestAPermanentAgentWhereAwebHoldsTheKeyInWords(t *testing.T) {
-	got := notWithAKeyThatAwebHolds("acme.aweb.ai", "main", "librarian").Error()
-	want := "You can't make a permanent agent in acme.aweb.ai yet. Nothing was changed.\n" +
-		"aweb keeps this organization's key for you, and this version of the command can't use it for that.\n" +
-		"An ordinary agent works here: aweb spawn librarian --team main"
-	if got != want {
-		t.Fatalf("said %q, want %q", got, want)
+	const refused = "This version of aweb can't create a permanent agent in acme.aweb.ai because aweb holds the organization's key. Nothing changed."
+	for soul, want := range map[string]string{
+		"librarian": refused + "\n\nIf an ordinary agent will do, run:\n\n  aweb spawn librarian --team main",
+		// The team doesn't have this one, so an ordinary start is refused too.
+		"archivist": refused,
+	} {
+		if got := notWithAKeyThatAwebHolds("acme.aweb.ai", orgTeam{Name: "main", Souls: []string{"librarian"}}, soul).Error(); got != want {
+			t.Errorf("%s: said %q, want %q", soul, got, want)
+		}
 	}
 }
