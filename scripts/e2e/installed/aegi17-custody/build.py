@@ -15,9 +15,9 @@ NATIVE_OVERLAY_FILES = (
     "member_standing.go",
     "member_standing_binding.go",
     "id_standing.go",
-    "permanent_foreground_peer_darwin.go",
-    "permanent_foreground_peer_linux.go",
-    "permanent_foreground_peer_other.go",
+    "peer_process_darwin.go",
+    "peer_process_linux.go",
+    "peer_process_other.go",
 )
 
 

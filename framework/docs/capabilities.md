@@ -893,7 +893,9 @@ after the start succeeds — the same record the spawn hook wrote and the retire
 hook later reads as `OATS_META` — so a provider that re-issues a credential at
 start (a renewed session grant, for example) leaves the CURRENT one on record. A
 launch hook that answers without `meta` keeps its previous entry; a start whose
-preparation fails changes nothing.
+preparation fails changes nothing. A hook that has nothing to change for this
+home answers `{"unchanged": true}`, with no `launch` and no `env`: what its
+provider contributed before stands.
 
 A launch hook's `brief` is not used. A home's `TASK.md` (which carries the
 spawn hooks' briefs) and `AGENTS.md` are composed once, at spawn, and no start

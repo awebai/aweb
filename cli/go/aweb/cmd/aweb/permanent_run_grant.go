@@ -13,8 +13,12 @@ import (
 	"github.com/awebai/aw/aweb/internal/crashtest"
 )
 
-// A permanent agent does mail and chat like any other agent.
-var permanentWorkerScopes = []string{"mail.read", "mail.send", "chat.read", "chat.send", "events.read"}
+// A permanent agent does in its team what any other agent does: the
+// normal-agent list of docs/identity.md, "Session grants".
+var permanentWorkerScopes = []string{
+	"mail.read", "mail.send", "chat.read", "chat.send", "events.read",
+	"coord.read", "coord.write", "presence.write", "contacts.read", "contacts.write",
+}
 
 type permanentRunRequest struct {
 	Binding     permanentRunBinding `json:"binding"`

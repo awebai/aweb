@@ -1,8 +1,9 @@
-// Private framework caller for the native permanent-run owner. Its durable
-// intent precedes mint, and native owns exact grant reconciliation.
+// A permanent agent's starts and its end. Its working home stays, and each start takes a new grant for it:
+// the native client makes the grant, ends the ones before and keeps the record of both in the agent's own home.
 import { createHash, randomUUID } from "node:crypto";
-import { fstatSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { runNative } from "./native.mjs";
 
 const PERMANENT_SELECTION_SOURCE = "aweb spawn --permanent";
@@ -10,7 +11,7 @@ export const PERMANENT_GRANT_HOME = ".aweb-permanent-grant";
 const RUN_KIND = "permanent-run";
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const BINDING_KEYS = ["organization", "team_id", "name", "soul", "owner_did_aw", "address", "did_aw", "definition_commit", "registry_url", "service_url"];
-const WORKER_SCOPES = ["chat.read", "chat.send", "events.read", "mail.read", "mail.send"];
+const WORKER_SCOPES = ["mail.read", "mail.send", "chat.read", "chat.send", "events.read", "coord.read", "coord.write", "presence.write", "contacts.read", "contacts.write"];
 const timeoutMs = 60_000;
 
 function closed(value, keys) {
@@ -27,23 +28,22 @@ function permanentClient(path) {
   return { path: canonical, sha256: createHash("sha256").update(readFileSync(canonical)).digest("hex") };
 }
 
-function callPinned(client, args, request, run, ownerFD = null) {
-  try {
-    const verified = permanentClient(client.path);
-    if (verified.path !== client.path || verified.sha256 !== client.sha256) return null;
-    const result = run([verified.path, ...args], { timeoutMs, input: JSON.stringify(request) + "\n", ownerFD });
-    return result.status === 0 ? result.json : null;
-  } catch {
-    return null;
-  }
+/** The client of the pair that this file is in, or null in a home's copy of it. */
+function pairClient() {
+  const path = fileURLToPath(new URL("../../../../../aweb", import.meta.url));
+  return lstatSync(path, { throwIfNoEntry: false })?.isFile() ? permanentClient(path) : null;
 }
 
-// The kernel uses FD 3 and 4 for its receipt protocol and passes the
-// foreground's connected native owner to this hook on FD 5.
+/** One request to the native owner → its answer, or `{ refused }`: why there is none. */
 function call(client, verb, request, run) {
-  let ownerFD = null;
-  try { if (fstatSync(5).isSocket()) ownerFD = 5; } catch { /* no owner: the native refusal */ }
-  return callPinned(client, ["id", "permanent-run", verb, "--request-json", "-", "--json"], request, run, ownerFD);
+  try {
+    const verified = permanentClient(client.path);
+    if (verified.path !== client.path || verified.sha256 !== client.sha256) return { refused: `${client.path} is not the client that this agent was started with; it was not run` };
+    const result = run([client.path, "id", "permanent-run", verb, "--request-json", "-", "--json"], { timeoutMs, input: JSON.stringify(request) + "\n" });
+    return result.status === 0 && result.json ? result.json : { refused: result.json?.error?.message ?? "the aweb client gave no answer" };
+  } catch (e) {
+    return { refused: `the aweb client could not be run (${e.code ?? e.message})` };
+  }
 }
 
 export function hasPermanentReceipt(receipt) {
@@ -51,7 +51,7 @@ export function hasPermanentReceipt(receipt) {
 }
 
 export function fitsPermanentRun(receipt, runtimeHome) {
-  return hasPermanentReceipt(receipt) && receipt.v === 1 && receipt.runtime_home === runtimeHome &&
+  return hasPermanentReceipt(receipt) && (receipt.v === 1 || receipt.v === 2) && receipt.runtime_home === runtimeHome &&
     receipt.grant_home === join(runtimeHome, PERMANENT_GRANT_HOME) && hasBinding(receipt.binding) &&
     typeof receipt.run_id === "string" && UUID.test(receipt.run_id) &&
     (receipt.grant_id === undefined || typeof receipt.grant_id === "string" && UUID.test(receipt.grant_id)) &&
@@ -67,6 +67,28 @@ function unavailable(message) {
   return { ok: false, code: "permanent_run_unavailable", message };
 }
 
+const START_KEYS = ["status", "run_id", "grant_id", "grant_home", "scopes", "binding"];
+
+/** Take the grant of a start for the agent whose working home `intent` names. → `{ ok, receipt, warning }`. */
+function start(intent, run) {
+  const { binding, run_id, runtime_home, grant_home, client } = intent;
+  const ack = call(client, "start", { binding, run_id, runtime_home, grant_home }, run);
+  if (ack.refused) return unavailable(ack.refused);
+  const kept = ack.status === "kept";
+  if (!closed(ack, kept ? [...START_KEYS, "reason"] : START_KEYS) || !(kept || ack.status === "ready" && ack.run_id === run_id) ||
+      !UUID.test(ack.run_id ?? "") || !UUID.test(ack.grant_id ?? "") || ack.grant_home !== grant_home || !hasBinding(ack.binding) ||
+      ack.binding.did_aw !== binding.did_aw || !Array.isArray(ack.scopes) ||
+      !(kept || ack.scopes.length === WORKER_SCOPES.length && WORKER_SCOPES.every((scope) => ack.scopes.includes(scope)))) {
+    return unavailable("the native owner did not confirm the exact scoped grant; the next start asks again");
+  }
+  return { ok: true, receipt: { ...intent, binding: ack.binding, run_id: ack.run_id, grant_id: ack.grant_id },
+    ...(kept ? { warning: `aweb.messaging: the agent goes on under the grant of its last run, because its service does not answer: ${ack.reason}` } : {}) };
+}
+
+/** What every launch of the agent has: its client and the home it speaks from. */
+const contribution = (client, grantHome) => ({ env: { AWEB_STANDING_CLIENT: client.path, AWEB_STANDING_IDENTITY_HOME: grantHome } });
+
+/** The first start, in a home that is being made: its receipt is published before the grant is asked for. */
 export function startPermanentRun({ env, settings, origins, publish, run = runNative }) {
   const binding = settings.permanent_run;
   const fromPermanentSelection = (key) => {
@@ -79,18 +101,25 @@ export function startPermanentRun({ env, settings, origins, publish, run = runNa
   const runtime_home = realpathSync(env.OATS_INSTANCE_HOME);
   const grant_home = join(runtime_home, PERMANENT_GRANT_HOME);
   const client = { path: settings.client_path, sha256: settings.client_sha256 };
-  const request = { binding, run_id: randomUUID(), runtime_home, grant_home };
-  const receipt = { kind: RUN_KIND, v: 1, client, ...request };
-  publish(receipt);
-  const ack = call(client, "mint", request, run);
-  if (!closed(ack, ["status", "run_id", "grant_id", "grant_home", "scopes"]) || ack.status !== "ready" ||
-      ack.run_id !== request.run_id || !UUID.test(ack.grant_id ?? "") || ack.grant_home !== grant_home ||
-      !Array.isArray(ack.scopes) || ack.scopes.length !== WORKER_SCOPES.length ||
-      !WORKER_SCOPES.every((scope) => ack.scopes.includes(scope))) {
-    return unavailable("the native owner did not confirm the exact scoped grant; retain the run for reconciliation");
-  }
-  publish({ ...receipt, grant_id: ack.grant_id });
-  return { ok: true, env: { AWEB_STANDING_CLIENT: client.path, AWEB_STANDING_IDENTITY_HOME: grant_home } };
+  const intent = { kind: RUN_KIND, v: 2, client, binding, run_id: randomUUID(), runtime_home, grant_home };
+  publish(intent);
+  const started = start(intent, run);
+  if (!started.ok) return started;
+  publish(started.receipt);
+  return { ok: true, ...contribution(client, grant_home) };
+}
+
+/** Every later start of the home. A preview says what the start will contribute, and does nothing. */
+export function relaunchPermanentRun(env, receipt, run = runNative) {
+  const runtime_home = realpathSync(env.OATS_INSTANCE_HOME);
+  if (!fitsPermanentRun(receipt, runtime_home)) return unavailable("this home's record of its agent cannot be verified");
+  const client = pairClient() ?? receipt.client;
+  const answer = contribution(client, receipt.grant_home);
+  if (env.OATS_LAUNCH_PREVIEW === "1") return { ok: true, ...answer };
+  const { grant_id: _ended, ...last } = receipt;
+  const started = start({ ...last, client, run_id: randomUUID() }, run);
+  if (!started.ok) return started;
+  return { ok: true, ...answer, meta: started.receipt, ...(started.warning ? { warning: started.warning } : {}) };
 }
 
 export function retirePermanentRun(env, receipt, run = runNative) {
@@ -107,7 +136,8 @@ export function retirePermanentRun(env, receipt, run = runNative) {
     return incomplete("the permanent run's receipt cannot be verified; the home is kept");
   }
   const { binding, run_id, grant_id } = receipt;
-  const ack = call(receipt.client, "release", { binding, run_id, runtime_home, ...(grant_id ? { grant_id } : {}) }, run);
+  const ack = call(pairClient() ?? receipt.client, "release", { binding, run_id, runtime_home, ...(grant_id ? { grant_id } : {}) }, run);
+  if (ack.refused) return incomplete(`${ack.refused} The home is kept.`);
   const absent = closed(ack, ["status", "run_id"]) && ack.status === "absent" && grant_id === undefined;
   const revoked = closed(ack, ["status", "run_id", "grant_id"]) && ack.status === "revoked" &&
     UUID.test(ack.grant_id ?? "") && (grant_id === undefined || ack.grant_id === grant_id);

@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
-import { startInstanceSession } from "../lib/core.mjs";
+import { startInstanceSession, stopInstanceSession } from "../lib/core.mjs";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
 import { isolateSessionEnvironment, oatsSocket, waitUntil } from "./helpers/host-fixture.mjs";
 
@@ -198,4 +198,23 @@ test("volatileEnv may name only env the same hook returned, and never a harness'
   home = await volatileHome("volatile-selector", { env: { CLAUDE_CONFIG_DIR: "/tmp/x" }, volatileEnv: ["CLAUDE_CONFIG_DIR"] }, { env: { CLAUDE_CONFIG_DIR: "/tmp/y" } });
   assert.throws(() => startInstanceSession(home, { env: env() }), (e) => e.code === "E_LAUNCH_PREPARATION" && /CLAUDE_CONFIG_DIR volatile/.test(e.message) && /harness package resolution/.test(e.message));
   assert.deepEqual(realRuns(home), [], "refused in preflight: no real run");
+});
+
+test("a launch hook that answers unchanged keeps what the provider contributed before", async () => {
+  const contributed = { env: { TEST_STEADY: "s" }, launch: { claude: "--verbose" } };
+  const home = await volatileHome("volatile-unchanged", contributed, contributed);
+  startInstanceSession(home, { env: env() });
+  assert.ok(await waitUntil(() => existsSync(join(home, "pid.txt")), "harness up"));
+  const before = readJson(join(home, "instance.json"));
+  stopInstanceSession(home, {});
+  rmSync(join(home, "pid.txt"));
+  const answer = (o) => { for (const f of ["preview.json", "real.json"]) write(join(home, f), JSON.stringify(o)); };
+  answer({ unchanged: true, env: {} });
+  assert.throws(() => startInstanceSession(home, { env: env() }), (e) => e.code === "E_LAUNCH_PREPARATION" && /answered unchanged and a contribution/.test(e.message));
+  answer({ unchanged: true });
+  startInstanceSession(home, { env: env() });
+  assert.ok(await waitUntil(() => existsSync(join(home, "pid.txt")), "harness up again"));
+  const after = readJson(join(home, "instance.json"));
+  assert.deepEqual([after.launch.hooks, after.command], [before.launch.hooks, before.command]);
+  assert.match(after.command, /TEST_STEADY='s'.*--verbose/);
 });

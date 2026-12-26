@@ -9,7 +9,6 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { isFrameworkPair } from "./framework-pair.mjs";
 import { MESSAGING } from "./organisation.mjs";
-import { permanentForegroundFD } from "./permanent-run-foreground.mjs";
 import { PKG_ROOT } from "./version.mjs";
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -19,11 +18,10 @@ const SELECTORS = ["AWEB_IDENTITY_HOME", "AWEB_STANDING_IDENTITY_HOME"];
 const digest = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
 /** The client's one JSON answer, or why it gave none and that answer's code. */
-function ask(client, argv, input, ownerFD = null, cwd = undefined) {
+function ask(client, argv, input, cwd = undefined) {
   const env = { ...process.env };
   for (const k of SELECTORS) delete env[k];
   const stdio = [input === undefined ? "ignore" : "pipe", "pipe", "pipe"];
-  if (ownerFD !== null) stdio.push(ownerFD);
   const r = spawnSync(client, argv, { env, encoding: "utf8", timeout: CLIENT_TIMEOUT_MS, input, stdio, cwd });
   let json = null;
   try { json = JSON.parse(r.stdout); } catch { json = null; }
@@ -52,13 +50,24 @@ export function preparePermanentAgent(declaration) {
     owner_did_aw: declaration.owner,
   };
   const { json, why } = ask(path, ["id", "permanent-run", "prepare", "--request-json", "-", "--json"],
-    JSON.stringify(request) + "\n", permanentForegroundFD());
+    JSON.stringify(request) + "\n");
   if (why) return { why };
   const binding = json?.binding;
   if (!binding || Object.keys(json).length !== 1 || Object.keys(binding).length !== PERMANENT_BINDING_FIELDS.length ||
       !PERMANENT_BINDING_FIELDS.every((key) => Object.hasOwn(binding, key) && typeof binding[key] === "string" && binding[key] !== "") ||
       digest(path) !== sha256) return null;
   return { binding, client: { path, sha256 } };
+}
+
+/** End the grant of the permanent agent whose working home `home` was stopped: a stopped agent holds none. The
+ *  grant's own key asks, so nobody has to be signed in. → what the person is told when it still stands, or null. */
+export function endPermanentRun(home) {
+  let meta; try { meta = JSON.parse(readFileSync(join(home, "instance.json"), "utf8")); } catch { return null; }
+  const run = meta?.capabilityMeta?.[MESSAGING];
+  // (A home from before 0.1.11 has no hook that makes a new grant at its start: its retire ends the one it has.)
+  if (!isFrameworkPair() || run?.kind !== "permanent-run" || run.v !== 2) return null;
+  const { why } = ask(nativeClient(), ["id", "permanent-run", "end", "--runtime-home", realpathSync(home), "--json"]);
+  return why ? `${meta.instance}: it is stopped, and its grant still stands: ${why}. Its next start ends that grant, and so does aweb retire ${meta.instance}.` : null;
 }
 
 /** The commit the organisation's signed record, as its registry holds it, was applied from: the pair's own
@@ -68,7 +77,7 @@ export function preparePermanentAgent(declaration) {
 export function appliedRecord(dir) {
   let client;
   try { client = nativeClient(); } catch (e) { return { why: `no aweb client beside the framework (${e.code || e.message})` }; }
-  const { json, why, code } = ask(client, ["org", "applied", "--json"], undefined, null, dir);
+  const { json, why, code } = ask(client, ["org", "applied", "--json"], undefined, dir);
   if (why) return { why, code };
   return json;
 }
