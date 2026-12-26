@@ -85,10 +85,14 @@ The report is checked first, as for the states. Then:
 
 1. The computer's person is an active member of `team`; else `not_a_member`, also
    for a team that this service does not have. When the team's registry does not
-   answer now it is `team_not_read`, and what was kept stays.
+   answer now it is `team_not_read`, and what was kept stays. A no holds until
+   the computer's own ID is checked again, an hour at most; after 50 of them the
+   other teams are `team_not_read` until then.
 2. A run's `agent` is this computer's, by the same rule as its state, and a
    member of `team`; else `agent_not_found` or `not_this_computers`. The
    computer says it again, since it may be reported before it has connected.
+   An agent of this computer that has retired by then counts: its run stands,
+   and only its state is `agent_not_found`.
 3. A run's automation is one that this computer reported; else
    `automation_not_found`.
 
@@ -106,7 +110,8 @@ at most. `event` is one of `opened`, `reopened`, `ready_for_review`, `labeled`
 and `synchronize`. A `failure`, an `event` or a `kind` that the service does not
 know is kept as `other`, and the rest is taken: a computer may be newer than its
 service. A `started_at` more than 30 seconds ahead of the service's
-time is refused. A report that breaks one of these is refused whole, 422. The
+time is refused, and so are an automation that stands twice in a report and
+more than 50 teams in one. A report that breaks one of these is refused whole, 422. The
 title of a pull request is never sent.
 
 An automation belongs to the computer that reported it: computer, team and name
@@ -135,7 +140,7 @@ The first that applies:
 | `stopped` | its thread is resolved as dropped: a normal end |
 | `failed`, `lost` | its agent's state is `failed`, or `lost` |
 | `needs-you` | a question is open in its thread |
-| `stopped` | its agent has stopped, or is gone, or was told its next run in the same session, and nothing says that the work was done |
+| `stopped` | its agent has stopped, has retired from the team, or is gone from its computer, or was told its next run in the same session, and nothing says that the work was done |
 | `running` | else |
 
 Only an open question makes a run `needs-you`, since a person can answer it
@@ -147,7 +152,7 @@ afterwards. What is said of a thread holds once a run has one
 Until that is built no run reads `done`.
 
 `ended_at` is the service's time of what ended it, the thread's resolve or the
-agent's state, or the `started_at` of the next run in the same session, and `null` while it is `running` or `needs-you`. While its
+agent's state, its retirement, or the `started_at` of the next run in the same session, and `null` while it is `running` or `needs-you`. While its
 computer is silent, a run that had not ended has `result: "running"` with
 `machine.offline_since`: nobody knows more.
 

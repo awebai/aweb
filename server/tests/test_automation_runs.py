@@ -169,6 +169,96 @@ async def test_a_permanent_agents_runs_in_one_session(world):  # noqa: F811
     assert (before["result"], now["result"]) == ("stopped", "lost")
 
 
+async def _retire(world, agent):  # noqa: F811
+    await world.env.db.execute(
+        "UPDATE {{tables.agents}} SET deleted_at = now() WHERE did_key = $1", agent.did
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_agent_that_finished_and_retired(world):  # noqa: F811
+    reader, early, late, lost, unseen = [await _connect(world) for _ in range(5)]
+    await _say(
+        world,
+        _said(early, "working"),
+        _said(lost, "lost"),
+        automations=[NIGHTLY],
+        runs=[
+            _run_of(1, ago=9, agent=early.did),
+            _run_of(2, ago=8, agent=lost.did),
+            _run_of(3, ago=7, agent=unseen.did),
+        ],
+    )
+    for agent in (early, late, lost):
+        await _retire(world, agent)
+    # Its state is of no agent here; its run stands, also one told only now.
+    said = await _say(
+        world, _said(early, "stopped"), runs=[_run_of(4, ago=6, agent=late.did)]
+    )
+    assert said == [{"agent": early.did, "code": "agent_not_found"}]
+    read = {one["id"]: one for one in await _runs(world, reader)}
+    assert [
+        (read[_id(n)]["result"], read[_id(n)]["agent_retired"]) for n in range(1, 5)
+    ] == [("stopped", True), ("lost", True), ("running", False), ("stopped", True)]
+    ended = read[_id(1)]["ended_at"]
+    assert ended is not None and read[_id(4)]["ended_at"] is not None
+
+    # The computer says all that it has, without an agent whose state it never
+    # said. What ended a run before is not moved.
+    await _say(world, whole=True)
+    read = {one["id"]: one for one in await _runs(world, reader)}
+    assert read[_id(3)]["result"] == "stopped" and read[_id(3)]["ended_at"]
+    assert read[_id(1)]["ended_at"] == ended
+
+
+@pytest.mark.asyncio
+async def test_what_one_report_can_ask(world, monkeypatch):  # noqa: F811
+    reader = await _connect(world)
+    many = [{**NIGHTLY, "team": f"t{n}:x.example"} for n in range(51)]
+    for broken in ([NIGHTLY, NIGHTLY], many):
+        refused = await _report(
+            world, change=lambda report, said=broken: report.update(automations=said)
+        )
+        assert refused.status_code == 422, refused.text
+
+    # A no is asked for once until the computer is checked again, and only so
+    # many teams are.
+    others = [f"other{n}:{TEAM.split(':')[1]}" for n in range(3)]
+    for team in others:
+        await world.env.db.execute(
+            "INSERT INTO {{tables.teams}} (team_id, namespace, team_name, team_did_key)"
+            " VALUES ($1, $2, $3, 'did:key:z6Mkother')",
+            team,
+            team.split(":")[1],
+            team.split(":")[0],
+        )
+    asked = []
+
+    async def answers(_, *, team_id, did_aw):
+        asked.append(team_id)
+        return answering_person.AnsweringPerson(
+            did_aw, "certificate" if team_id == TEAM else None
+        )
+
+    monkeypatch.setattr(agent_states, "resolve_answering_person", answers)
+    monkeypatch.setattr(agent_states, "MAX_TEAMS", 2)
+    first, second = (
+        [{**NIGHTLY, "team": one} for one in pair] for pair in (others[:2], others[1:])
+    )
+    await _say(world, _said(reader, "idle"))
+    said = await _say(world, automations=first)
+    assert [one["code"] for one in said] == ["not_a_member"] * 2
+    assert asked == others[:2]
+    said = await _say(world, automations=second)
+    assert [one["code"] for one in said] == ["not_a_member", "team_not_read"]
+    assert asked == others[:2]
+    await world.env.db.execute(
+        "UPDATE {{tables.machines}} SET checked_at = now() - interval '2 hours'"
+    )
+    await _say(world, automations=second)
+    assert asked == others[:2] + others[1:]
+
+
 @pytest.mark.asyncio
 async def test_what_is_not_taken_spoils_nothing_else(world, monkeypatch):  # noqa: F811
     reader = await _connect(world)

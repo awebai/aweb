@@ -365,11 +365,12 @@ async def follow_agents(
     *,
     machine_id: str,
     changed: Collection[str],
-    dropped: Collection[str],
+    there: Collection[str] | None,
     now: datetime,
 ) -> set[str]:
     """Carry what the computer said of its agents over to their runs: a run
-    keeps it when the agent is gone. The teams whose runs it changed."""
+    keeps it when the agent is gone. there is all the agents that the computer
+    has, when it said all. The teams whose runs it changed."""
     rows = await tx.fetch_all(
         """
         UPDATE {{tables.automation_runs}} r
@@ -382,16 +383,16 @@ async def follow_agents(
         machine_id,
         list(changed),
     )
-    if dropped:
+    if there is not None:
         rows += await tx.fetch_all(
             """
             UPDATE {{tables.automation_runs}} SET agent_gone_at = $3
-            WHERE machine_id = $1 AND subject = ANY($2::text[])
+            WHERE machine_id = $1 AND subject <> ALL($2::text[])
               AND agent_gone_at IS NULL
             RETURNING team_id
             """,
             machine_id,
-            list(dropped),
+            list(there),
             now,
         )
     return {row["team_id"] for row in rows}
@@ -428,8 +429,8 @@ def _ended(row) -> tuple[Result, datetime | None]:
     state, at = row["state"], row["state_at"]
     if state in ("failed", "lost", "stopped"):
         return state, at
-    if row["agent_gone_at"] is not None:
-        return "stopped", row["agent_gone_at"]
+    if gone := [row[one] for one in ("agent_gone_at", "retired_at") if row[one]]:
+        return "stopped", max(min(gone), row["started_at"])
     if row["machine_forgotten"]:
         return "stopped", at or row["started_at"]
     return "running", None
@@ -448,14 +449,15 @@ def _run(row) -> RunView:
         and RunAgent(
             agent_id=str(row["agent_id"]), did_key=row["did_key"], alias=row["alias"]
         ),
-        agent_retired=row["agent_id"] is not None and not row["agent_current"],
+        agent_retired=row["agent_id"] is not None
+        and (row["did_key"] is None or row["retired_at"] is not None),
     )
 
 
 _RUN_COLUMNS = """
     r.run_id, r.failure, r.cause, r.started_at, r.state, r.state_at,
     r.agent_gone_at, r.agent_id, g.did_key, g.alias,
-    g.agent_id IS NOT NULL AND g.deleted_at IS NULL AS agent_current,
+    g.deleted_at AS retired_at,
     (SELECT min(next.started_at) FROM {{tables.automation_runs}} next
      WHERE next.subject = r.subject AND next.machine_id = r.machine_id
        AND (next.started_at, next.run_id) > (r.started_at, r.run_id)) AS next_at

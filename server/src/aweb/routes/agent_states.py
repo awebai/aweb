@@ -51,6 +51,9 @@ MAX_REPORT_BYTES = 262144
 MAX_AGENTS = 1000
 MAX_AUTOMATIONS = 200
 MAX_RUNS = 1000
+# The teams that the automations and runs of a report may name, and how many of
+# which its person is no member are asked for until the computer is checked again.
+MAX_TEAMS = 50
 # What this service takes in a report beside the states (docs/automation-runs.md).
 TAKES = ["runs"]
 # A computer's clock may be this far from the service's.
@@ -182,7 +185,9 @@ class _Whose:
         self.not_own: dict[str, str] = {}
         # The domains that the chains of its agents name for the computer.
         self.domains: set[str] = set()
-        # The agent's row in each team that it is a member of.
+        # The agents of this computer that have retired, as own: their runs stand.
+        self.retired: dict[str, str] = {}
+        # The agent's row in each team that it is, or for a run was, a member of.
         self.agent_ids: dict[tuple[str, str], str] = {}
 
 
@@ -192,14 +197,18 @@ async def _whose(aweb, report: _Report) -> _Whose:
     for row in await aweb.fetch_all(
         """
         SELECT did_key, team_id, agent_id::text AS agent_id, answers_to_did_aw,
-               answers_to_machine_id, answers_to_machine_domain
-        FROM {{tables.agents}} WHERE did_key = ANY($1::text[]) AND deleted_at IS NULL
+               answers_to_machine_id, answers_to_machine_domain,
+               deleted_at IS NOT NULL AS retired
+        FROM {{tables.agents}} WHERE did_key = ANY($1::text[])
+        ORDER BY deleted_at NULLS LAST
         """,
         agents,
     ):
-        known.add(row["did_key"])
+        if not row["retired"]:
+            known.add(row["did_key"])
         if row["answers_to_machine_id"] == machine:
-            found.own[row["did_key"]] = row["answers_to_did_aw"]
+            of = found.retired if row["retired"] else found.own
+            of[row["did_key"]] = row["answers_to_did_aw"]
             found.domains.add(row["answers_to_machine_domain"])
             found.agent_ids[row["did_key"], row["team_id"]] = row["agent_id"]
     for row in await aweb.fetch_all(
@@ -229,7 +238,7 @@ def _is_agent(subject: str) -> bool:
 
 
 def _judge_runs(
-    report: _Report, member_of: dict[str, bool | None], whose: _Whose
+    report: _Report, member_of: dict[str, bool | None], whose: _Whose, person: str
 ) -> tuple[list[ReportedAutomation], list[ReportedRun], list[NotTaken]]:
     """The automations and runs of the report that may be kept, and the others."""
 
@@ -247,7 +256,8 @@ def _judge_runs(
     for run in report.runs or ():
         code = of_team(run.team)
         if code is None and run.subject is not None:
-            code = whose.not_own.get(run.subject)
+            if whose.retired.get(run.subject) != person:
+                code = whose.not_own.get(run.subject)
             if code is None and (run.subject, run.team) not in whose.agent_ids:
                 code = "agent_not_found"
         if code:
@@ -255,6 +265,28 @@ def _judge_runs(
         else:
             runs.append(run)
     return automations, runs, refused
+
+
+async def _memberships(
+    registry, person: str, teams: set[str], of_grants: set[str], denied: set[str]
+) -> dict[str, bool | None]:
+    """Whether person is a member of each team, None where that is not known now.
+    A no is a fresh read of the team's registry each time, so it is added to
+    denied and holds until the computer is checked again. The team of a grant is
+    asked: the person may have joined since."""
+    member_of: dict[str, bool | None] = {}
+    for team in sorted(teams):
+        if team in denied and team not in of_grants:
+            member_of[team] = False
+        elif len(denied) >= MAX_TEAMS and team not in of_grants:
+            member_of[team] = None
+        else:
+            member_of[team] = await _is_member(registry, team, person)
+            if member_of[team] is False:
+                denied.add(team)
+            elif member_of[team]:
+                denied.discard(team)
+    return member_of
 
 
 async def _teams_here(aweb, teams: set[str]) -> set[str]:
@@ -361,7 +393,15 @@ async def report_states(
     signed = read_closed(_SignedReport, raw, "report")
     report: _Report = read_closed(_Report, signed.report, "report")
     machine = report.machine
-    if len({entry.subject for entry in report.agents}) != len(report.agents):
+    automations_named = {(one.team, one.name) for one in report.automations or ()}
+    teams_named = {team for team, _ in automations_named} | {
+        run.team for run in report.runs or ()
+    }
+    if (
+        len({entry.subject for entry in report.agents}) != len(report.agents)
+        or len(automations_named) != len(report.automations or ())
+        or len(teams_named) > MAX_TEAMS
+    ):
         raise malformed("report")
     verify_signed(
         machine.did_key, REPORT_TYPE, signed.report, signed.signature, "report"
@@ -395,7 +435,7 @@ async def report_states(
             raise _too_soon()
     whose = await _whose(aweb, report) if report.subjects else _Whose()
     own, not_own, domains = whose.own, whose.not_own, whose.domains
-    if kept is None and not own:
+    if kept is None and not (own or whose.retired):
         # No registry is asked, and nothing kept, for a stranger's word.
         raise refuse(
             404, "machine_unknown", "No agent of this computer is known here yet."
@@ -419,20 +459,22 @@ async def report_states(
         person, checked_at = kept["person_id"], kept["checked_at"]
     # Whether that person is a member of the teams of its grants, and of those
     # whose automations it reports, or reported when they are due to be asked again.
-    named = {one.team for one in report.automations or ()} | {
-        run.team for run in report.runs or ()
-    }
+    named, denied = teams_named, set()
     if checked_at == now:
         named |= await reporting_teams(aweb, machine.id)
+    else:
+        denied = set(kept["not_member_of"])
     named = await _teams_here(aweb, named) if named else named
-    named |= {team for subject, team in own.items() if not _is_agent(subject)}
-    member_of = {team: await _is_member(registry, team, person) for team in named}
+    of_grants = {team for subject, team in own.items() if not _is_agent(subject)}
+    member_of = await _memberships(
+        registry, person, named | of_grants, of_grants, denied
+    )
     for subject, answers_to in list(own.items()):
         theirs = answers_to == person if _is_agent(subject) else member_of[answers_to]
         if not theirs:
             del own[subject]
             not_own[subject] = TEAM_NOT_READ if theirs is None else "not_this_computers"
-    automations, runs, refused = _judge_runs(report, member_of, whose)
+    automations, runs, refused = _judge_runs(report, member_of, whose, person)
 
     taken = [entry for entry in report.agents if entry.subject in own]
     async with aweb.transaction() as tx:
@@ -440,13 +482,13 @@ async def report_states(
             """
             INSERT INTO {{tables.machines}} AS m
                 (machine_id, did_key, person_id, checked_at, made_at, heard_at, next_within,
-                 domain)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $9)
+                 domain, not_member_of)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $9, $10)
             ON CONFLICT (machine_id) DO UPDATE
             SET did_key = EXCLUDED.did_key, person_id = EXCLUDED.person_id,
                 checked_at = EXCLUDED.checked_at, made_at = EXCLUDED.made_at,
                 heard_at = EXCLUDED.heard_at, next_within = EXCLUDED.next_within,
-                domain = EXCLUDED.domain
+                domain = EXCLUDED.domain, not_member_of = EXCLUDED.not_member_of
             WHERE m.made_at < EXCLUDED.made_at AND m.heard_at <= $8
             RETURNING machine_id
             """,
@@ -459,12 +501,20 @@ async def report_states(
             NEXT_WITHIN,
             now - REPORTS_APART,
             machine.domain,
+            sorted(denied),
         )
         if first is None:
             # Another report of this computer came in between.
             raise _too_soon()
         run_teams: set[str] = set()
         changed, dropped = [], []
+        # The agents that the computer has, when it said all: what was kept of
+        # a run whose team could not be read stays.
+        there = [
+            entry.subject
+            for entry in report.agents
+            if entry.subject in own or not_own[entry.subject] == TEAM_NOT_READ
+        ]
         if report.whole:
             dropped = await tx.fetch_all(
                 """
@@ -473,12 +523,7 @@ async def report_states(
                 RETURNING subject
                 """,
                 machine.id,
-                # What was kept of a run whose team could not be read stays.
-                [
-                    entry.subject
-                    for entry in report.agents
-                    if entry.subject in own or not_own[entry.subject] == TEAM_NOT_READ
-                ],
+                there,
             )
         if taken:
             changed += await tx.fetch_all(
@@ -511,13 +556,6 @@ async def report_states(
                 machine.id,
             )
             run_teams |= await reporting_teams(tx, machine.id)
-        run_teams |= await follow_agents(
-            tx,
-            machine_id=machine.id,
-            changed=[row["subject"] for row in changed],
-            dropped=[row["subject"] for row in dropped],
-            now=now,
-        )
         run_teams |= await keep_membership(
             tx,
             machine_id=machine.id,
@@ -551,6 +589,13 @@ async def report_states(
                 for run in runs
                 if run.id in unknown
             ]
+        run_teams |= await follow_agents(
+            tx,
+            machine_id=machine.id,
+            changed=[row["subject"] for row in changed],
+            there=there if report.whole else None,
+            now=now,
+        )
     subjects = [row["subject"] for row in changed + dropped]
     await _tell_teams(aweb, redis, subjects, run_teams)
     await _forget_silent(request, aweb, now)

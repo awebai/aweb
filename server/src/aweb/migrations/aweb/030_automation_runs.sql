@@ -19,6 +19,8 @@ CREATE TABLE {{tables.automations}} (
     PRIMARY KEY (machine_id, team_id, name)
 );
 CREATE INDEX idx_automations_team ON {{tables.automations}} (team_id, name);
+-- The teams of which its person was found to be no member since checked_at.
+ALTER TABLE {{tables.machines}} ADD COLUMN not_member_of text[] NOT NULL DEFAULT '{}';
 CREATE TABLE {{tables.automation_runs}} (
     machine_id text NOT NULL,
     team_id text NOT NULL,
