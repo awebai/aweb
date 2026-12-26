@@ -61,6 +61,8 @@ type heldPersonService struct {
 	// rosters is each team's members as the registry lists them to one, by
 	// team ID.
 	rosters map[string][]awid.RegistryCertificate
+	// apps are the IDs of each team's installed apps, by team.
+	apps map[string][]string
 	// minted is the team server's answer to the mint the service signs as
 	// the person, less its token, for the body asked; mintToken is the token
 	// the service draws; mintRefusal, when set, is why the mint is refused.
@@ -269,6 +271,8 @@ func (h *heldPersonService) serveTeam(r *http.Request, raw []byte, sessionPath s
 	switch r.Method + " " + what {
 	case "GET members":
 		reply(http.StatusOK, map[string]any{"members": h.rosters[team]})
+	case "GET apps":
+		reply(http.StatusOK, map[string]any{"team_id": team, "apps": h.apps[team]})
 	case "POST agent-invitations":
 		if len(h.mints) > 0 && !h.mintSettled {
 			reply(http.StatusConflict, map[string]any{"code": "already_asking", "id": "asking-1"})
