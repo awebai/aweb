@@ -211,8 +211,10 @@ function bootstrapUnit(exec, plist) {
 }
 
 /** There while launchd's timer is unloaded only to be loaded again: one that launchd then refused, or
- *  whose installer was killed, was on, and the next install or renewal loads it. */
+ *  whose installer was killed, was on, and the next install or renewal loads it. Loaded again, by a
+ *  login too, it is done: from then on an unloaded timer is the operator's. */
 const reloadMark = () => join(hostScheduleDir(), "timer-reload");
+const reloaded = () => rmSync(reloadMark(), { force: true });
 
 /** Writes hostUnitFiles and loads them; the answer is the status plus their warnings. `plan` is
  *  hostUnitPlan's answer, or the values an installed unit keeps (renewHostUnit). */
@@ -226,16 +228,17 @@ export function installHostUnit({ exec, os = platform(), unitDir, execPath = pro
     const rendered = files[p.plist];
     // Idempotent: registering another scope while the same timer is active
     // must not unload an in-flight tick just to rewrite identical bytes.
+    if (status.active) reloaded();
     if (status.active && existsSync(p.plist) && readFileSync(p.plist, "utf8") === rendered) return { ...status, warnings };
     if (status.active) {
       writeFileSync(reloadMark(), "");
       const r = run(exec, ["launchctl", "bootout", `gui/${userInfo().uid}/${LAUNCHD_LABEL}`]);
-      if (!r.ok) { rmSync(reloadMark(), { force: true }); throw scheduleError("E_SCHEDULE_HOST", `launchctl bootout failed before reinstall: ${r.err}`); }
+      if (!r.ok) { reloaded(); throw scheduleError("E_SCHEDULE_HOST", `launchctl bootout failed before reinstall: ${r.err}`); }
     }
     writeFileSync(p.plist, rendered);
     const r = status.active ? bootstrapUnit(exec, p.plist) : run(exec, ["launchctl", "bootstrap", `gui/${userInfo().uid}`, p.plist]);
     if (!r.ok) throw scheduleError("E_SCHEDULE_HOST", `launchctl bootstrap failed: ${r.err}`);
-    rmSync(reloadMark(), { force: true });
+    reloaded();
     return { ...hostUnitStatus({ exec, os, unitDir }), warnings };
   }
   if (p.kind === "systemd") {
@@ -274,6 +277,7 @@ export function renewHostUnit({ exec, os = platform(), unitDir } = {}) {
   const plan = { node, path: kept ? unit.path : hostPath({ node, envPath: unit.path }), warnings: warning ? [warning] : [] };
   const next = hostUnitFiles({ os, unitDir, plan }).files, changed = files.filter((f) => before[f] !== next[f]);
   const loaded = hostUnitStatus({ exec, os, unitDir }).active, { warnings } = plan;
+  if (loaded) reloaded();
   const active = loaded || (p.kind === "launchd" && existsSync(reloadMark()));
   if (!changed.length && active === loaded) return { renewed: false, active, warnings };
   if (p.kind === "launchd" && active) installHostUnit({ exec, os, unitDir, plan });
@@ -300,7 +304,7 @@ export function uninstallHostUnit({ exec, os = platform(), unitDir } = {}) {
       const r = run(exec, ["launchctl", "bootout", `gui/${userInfo().uid}/${LAUNCHD_LABEL}`]);
       if (!r.ok || hostUnitStatus({ exec, os, unitDir }).active) throw scheduleError("E_SCHEDULE_HOST", `launchctl bootout did not unload ${LAUNCHD_LABEL}: ${r.err || "still loaded"}; the unit file is kept`);
     }
-    rmSync(p.plist, { force: true }); rmSync(reloadMark(), { force: true });
+    rmSync(p.plist, { force: true }); reloaded();
     return hostUnitStatus({ exec, os, unitDir });
   }
   if (p.kind === "systemd") {

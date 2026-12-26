@@ -276,8 +276,18 @@ test("a timer that launchd refused after the update let it go is on again with t
   refuses = false;
   assert.equal(renewHostUnit({ exec, os, unitDir }).active, true);
   assert.equal(m.loaded(), true);
-  // From here on, off is the operator's.
-  m.exec("launchctl", ["bootout"]);
-  assert.deepEqual(renewHostUnit({ exec, os, unitDir }), { renewed: false, active: false, warnings: [] });
-  assert.equal(m.loaded(), false);
+  // From here on, off is the operator's; also where the login after a restart loaded it, and not an install.
+  const operators = () => {
+    m.exec("launchctl", ["bootout"]);
+    assert.deepEqual(renewHostUnit({ exec, os, unitDir }), { renewed: false, active: false, warnings: [] });
+    assert.equal(m.loaded(), false);
+  };
+  operators();
+  writeFileSync(plist, renderLaunchdPlist({ node: process.execPath, oatsBin: EARLIER, path: "/usr/bin:/bin" }));
+  m.exec("launchctl", ["bootstrap"]);
+  refuses = true;
+  assert.throws(() => renewHostUnit({ exec, os, unitDir }), /launchctl bootstrap failed/);
+  m.exec("launchctl", ["bootstrap"]);
+  assert.deepEqual(renewHostUnit({ exec, os, unitDir }), { renewed: false, active: true, warnings: [] });
+  operators();
 });
