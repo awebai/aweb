@@ -41,8 +41,10 @@ reports those of the one that says yes.
 
 **An organization that never applied a file** has nobody to say yes in it, so the
 computer's own choice counts: `aweb machine add --report-agents`, or later
-`aweb machine report-agents on` and `off`. A person says `on`, at their terminal;
-`off` anybody may say. Without that word nothing is sent. A
+`aweb machine report-agents on` and `off`. A person at the terminal says yes to
+either, whoever signs for the computer; with nobody there it is added without
+reports. `off` anybody may say. A computer that a service rents out has the yes of
+the page that rented it, at its first add alone. Without that word nothing is sent. A
 file that is applied later decides from then on, also by its silence. A computer
 that was added before this version reports nothing until it is told to.
 

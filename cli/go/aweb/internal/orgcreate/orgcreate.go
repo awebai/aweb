@@ -518,6 +518,12 @@ func Definition(name, domain string, main bool) []byte {
 	if main {
 		file = TeamDefinition(name, domain, MainTeam)
 	}
+	return WithReports(file)
+}
+
+// WithReports is file, a definition that this package wrote without it, with
+// report-agents.
+func WithReports(file []byte) []byte {
 	return bytes.Replace(file, []byte("\nteams:\n"), []byte("\n"+reportAgentsLine+"teams:\n"), 1)
 }
 
@@ -528,6 +534,12 @@ const reportAgentsLine = `  # Each computer of the organization tells the servic
   # is sent. It holds once this file is applied.
   report-agents: true
 `
+
+// IsDefinition is whether held is definition, or what an aweb before 0.1.11
+// wrote in its place: the same without report-agents.
+func IsDefinition(held, definition []byte) bool {
+	return bytes.Equal(held, definition) || bytes.Equal(held, bytes.Replace(definition, []byte(reportAgentsLine), nil, 1))
+}
 
 // TeamDefinition is the aweb-org.yaml of somebody in an organisation's team:
 // it names the admin team, and theirs, which offers the soul that ships
@@ -786,7 +798,7 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	if err := pathpreflight.PreflightFile(definitionPath, "organisation definition", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
 		return result, err
 	}
-	if raw, err := os.ReadFile(definitionPath); err == nil && !s.Completed && !bytesEqual(raw, definition) {
+	if raw, err := os.ReadFile(definitionPath); err == nil && !s.Completed && !IsDefinition(raw, definition) {
 		return result, refuse("definition_conflict", DefinitionConflict)
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return result, err
@@ -968,7 +980,7 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 		}
 	case err != nil:
 		return result, err
-	case !s.Completed && !bytesEqual(raw, definition):
+	case !s.Completed && !IsDefinition(raw, definition):
 		return result, refuse("definition_conflict", "The target definition changed during founding; it was not overwritten.")
 	}
 	s.Completed = true
@@ -991,7 +1003,6 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	return result, nil
 }
 
-func bytesEqual(a, b []byte) bool { return string(a) == string(b) }
 func absent(err error) bool {
 	var e *awid.RegistryError
 	return errors.As(err, &e) && e.StatusCode == 404

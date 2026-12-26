@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -219,5 +220,43 @@ func TestAMachineChoosesWhetherItsAgentsAreReported(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if exit := runCLI([]string{"machine", "report-agents", "on"}, &stdout, &stderr); exit == 0 || !strings.Contains(stderr.String(), "must be run by you") {
 		t.Errorf("with no person there: exit %d %s", exit, stderr.String())
+	}
+}
+
+// At a machine add only the person at the terminal turns the reports on. With
+// nobody there, or a no, the machine is added all the same.
+func TestAddingAMachineAsksItsPersonAboutReports(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
+	previous := confirmReports
+	t.Cleanup(func() { confirmReports = previous })
+	for _, c := range []struct {
+		flags string
+		yes   bool
+		err   error
+		asks  int
+		want  bool
+	}{
+		{flags: "", yes: true},
+		{flags: "--report-agents", err: errors.New("nobody is at the terminal"), asks: 1},
+		{flags: "--report-agents", asks: 1},
+		{flags: "--report-agents --enrolment-stdin", yes: true},
+		{flags: "--report-agents", yes: true, asks: 1, want: true},
+		{flags: "--report-agents", want: true},
+	} {
+		asked := 0
+		confirmReports = func(string) (bool, error) { asked++; return c.yes, c.err }
+		var stderr bytes.Buffer
+		add, _, err := newMachineCommand().Find([]string{"add"})
+		if err == nil {
+			err = add.ParseFlags(strings.Fields(c.flags))
+		}
+		add.SetErr(&stderr)
+		if err == nil {
+			err = askToReport(add)
+		}
+		yes, readErr := machineReportsAgents()
+		if err != nil || readErr != nil || asked != c.asks || yes != c.want || (c.asks == 1 && !c.want) != strings.Contains(stderr.String(), "only a person at its terminal can allow") {
+			t.Errorf("%+v: asked %d times, reports %v; it said %q; %v, %v", c, asked, yes, stderr.String(), err, readErr)
+		}
 	}
 }
