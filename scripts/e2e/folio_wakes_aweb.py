@@ -1070,8 +1070,14 @@ def dispatch_cases(resident, as_resident, seat_home):
     read: a root command that wins over an app of its name, and a grant seat
     refused."""
 
-    # A root command is never dispatched to an app: with an app installed
-    # under the name mail, `aweb mail --help` is still the mail command.
+    # With an app manifest cached under the name mail, `aweb mail --help`
+    # still lists built-in subcommands without looking up a team app.
+    mail_lookup = "GET /v1/apps/mail/installation?"
+    access_log = compose("logs", "--no-color", "aweb")
+    assert f"GET /v1/apps/{TASKS_APP_ID}/installation?" in access_log, (
+        "The server access log did not record the earlier Tasks installation reads"
+    )
+    before = access_log.count(mail_lookup)
     plugins = Path(resident["home"]) / "plugins"
     shadow = plugins / "mail"
     shadow.mkdir(mode=0o700)
@@ -1081,12 +1087,18 @@ def dispatch_cases(resident, as_resident, seat_home):
         )
         os.chown(shadow, MEMBER_UID, MEMBER_UID)
         os.chown(shadow / "manifest.json", MEMBER_UID, MEMBER_UID)
-        result = aweb("--identity-home", resident["home"], "mail", "--help")
+        result = aweb(
+            "--identity-home", resident["home"], "--team", resident["team_id"], "mail", "--help"
+        )
         assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
         subcommands = set(
             re.findall(r"^  ([a-z][a-z-]*)[ \t]", result.stdout, re.MULTILINE)
         )
         assert {"inbox", "reply", "send", "threads"} <= subcommands, result.stdout
+        after = compose("logs", "--no-color", "aweb").count(mail_lookup)
+        assert after == before, (
+            f"Built-in mail queried its team app installation {after - before} times"
+        )
     finally:
         (shadow / "manifest.json").unlink(missing_ok=True)
         shadow.rmdir()
