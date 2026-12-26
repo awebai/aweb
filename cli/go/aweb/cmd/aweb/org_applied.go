@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/spf13/cobra"
@@ -47,7 +48,7 @@ func newOrgAppliedCommand() *cobra.Command {
 // read, and only to find the record, which alone says what was applied.
 func runOrgApplied(ctx context.Context, out io.Writer, resolver awid.TXTResolver, domain string, asJSON bool) error {
 	if domain == "" {
-		named, err := workingOrganization()
+		named, err := organizationIn(".")
 		if err != nil {
 			return err
 		}
@@ -69,10 +70,10 @@ func runOrgApplied(ctx context.Context, out io.Writer, resolver awid.TXTResolver
 	return err
 }
 
-// workingOrganization is the organization key of the working directory's
-// aweb-org.yaml, read alone: the rest of the file may be mid-edit.
-func workingOrganization() (string, error) {
-	data, err := os.ReadFile(orgDefinitionFile)
+// organizationIn is the organization key of the aweb-org.yaml in dir, read
+// alone: the rest of the file may be mid-edit.
+func organizationIn(dir string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, orgDefinitionFile))
 	if err != nil {
 		return "", usage("aweb org applied needs a domain, or %s in the working directory: %v", orgDefinitionFile, err)
 	}

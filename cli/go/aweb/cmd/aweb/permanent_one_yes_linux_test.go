@@ -42,7 +42,8 @@ func TestInstalledPairMakesAPermanentAgentByOneYes(t *testing.T) {
 		t.Setenv(marker, "")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
+	// Not deferred: that would end it before the clean-up below, which uses it.
+	t.Cleanup(cancel)
 	receipt := map[string]any{"result": "fail"}
 	screens := map[string]string{}
 	t.Cleanup(func() {
@@ -165,7 +166,7 @@ func TestInstalledPairMakesAPermanentAgentByOneYes(t *testing.T) {
 	started := func(name string) run {
 		t.Helper()
 		t.Cleanup(func() {
-			cmd := exec.Command(bin, "retire", name, "--json")
+			cmd := exec.CommandContext(ctx, bin, "retire", name, "--json")
 			cmd.Env, cmd.Dir = env, w.directory
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Errorf("retire %s: %v %s", name, err, out)

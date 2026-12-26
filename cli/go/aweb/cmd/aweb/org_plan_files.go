@@ -34,12 +34,11 @@ func (p *orgPlan) compareFiles(ctx context.Context, definition *orgDefinition) {
 		}
 		applied = file
 	}
-	p.stopsReports = applied.ReportAgents && !definition.ReportAgents
 	if committed {
 		p.changes = append(p.changes, fileChanges(applied, definition)...)
 		return
 	}
-	if p.stopsReports {
+	if applied.ReportAgents && !definition.ReportAgents {
 		p.changes = append(p.changes, stopsReportsChange+holdsOnceApplied)
 	}
 	p.uncompared = definition.uncompared()

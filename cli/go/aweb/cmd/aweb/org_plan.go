@@ -24,6 +24,7 @@ func newOrgPlanCommand() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			asJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
+			sayOrganizationKeysTracked(cmd.ErrOrStderr())
 			return runOrgPlan(cmd.Context(), cmd.OutOrStdout(), &awid.NetTXTResolver{}, asJSON)
 		},
 	}
@@ -172,9 +173,6 @@ type orgPlan struct {
 	// changes are what applying the record would change, one line each, and
 	// removes those of them that remove a team or what a team holds.
 	changes, removes []string
-	// stopsReports is whether the definition takes back the report-agents of
-	// the applied file, which it does only from a commit.
-	stopsReports bool
 	// unread is whether the applied file cannot be read here, so that what this
 	// one changes of it cannot be told.
 	unread bool

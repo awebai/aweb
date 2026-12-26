@@ -109,6 +109,20 @@ func IgnoreState(state string) error {
 	return errors.Join(err, file.Close())
 }
 
+// Tracked is each file below the directory dir that Git tracks, by its path
+// from dir.
+func Tracked(dir string) ([]string, error) {
+	real, err := existing(dir)
+	if err != nil || !hasRepository(real) {
+		return nil, err
+	}
+	listed, err := gitIn(dir, "ls-files", "-z", "--", ".")
+	if err != nil {
+		return nil, err
+	}
+	return strings.FieldsFunc(string(listed), func(r rune) bool { return r == 0 }), nil
+}
+
 // InRepository reports whether path is in the working tree of a repository.
 func InRepository(path string) bool {
 	dir, err := existing(filepath.Dir(path))

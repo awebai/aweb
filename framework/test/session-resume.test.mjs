@@ -105,7 +105,7 @@ test("sessionEnd: the full table, legacy forms included", (t) => {
   assert.equal(sessionEndOf(spawned, { startId: "s2", createdAt: created, restarts: [{ startedAt: restarted }] }), SESSION_END.LOST, "before the last restart");
 });
 
-test("renderLaunchRecipe: the resume selectors, byte for byte, `--` included; Codex has none", () => {
+test("renderLaunchRecipe: the resume selectors, byte for byte, `--` included; Antigravity has none", () => {
   const hooks = { launch: { claude: "--dangerously-load-development-channels plugin:aweb-channel@awebai-marketplace", pi: "--extension '/x/ext.ts'" }, env: { AWEB_DELIVERY: "channel" }, contributions: [] };
   const recipe = (harness) => ({ harness, executable: `/x/${harness}`, args: ["--setting", "a b"], env: { TOKEN: { fromEnv: "SRC" } }, model: "m-1", yolo: true, hooks });
   const resume = { sessionId: "0f8b6a2e-1111-4222-8333-944445555666", prompt: RESUME_NOTICE };
@@ -122,7 +122,12 @@ test("renderLaunchRecipe: the resume selectors, byte for byte, `--` included; Co
   assert.deepEqual(argv(claude).slice(-2), ["--", RESUME_NOTICE]);
   assert.equal(argv(pi)[argv(pi).indexOf("--session") + 2], RESUME_NOTICE);
   for (const cmd of [claude, pi]) assert.equal(renderLaunchCommand(parseLaunchCommand(cmd).tokens), cmd, "the kernel's own parser round-trips it");
-  assert.throws(() => renderLaunchRecipe(recipe("codex"), { home: "/h", instance: "n", resume }), /codex has no resume rendering/);
+  // Codex: its `resume` command, the options of a fresh start, then the id and the notice.
+  const codex = renderLaunchRecipe(recipe("codex"), { home: "/h", instance: "n", resume }), fresh = renderLaunchRecipe(recipe("codex"), { home: "/h", instance: "n" });
+  assert.equal(codex.replace("'/x/codex' resume --cd", "'/x/codex' --cd").replace(` '${resume.sessionId}' -- '${RESUME_NOTICE}'`, ""), fresh.replace(/ -- '[^']*'$/, ""));
+  assert.deepEqual(argv(codex).slice(-3), [resume.sessionId, "--", RESUME_NOTICE]);
+  assert.equal(renderLaunchCommand(parseLaunchCommand(codex).tokens), codex);
+  assert.throws(() => renderLaunchRecipe(recipe("antigravity"), { home: "/h", instance: "n", resume }), /antigravity has no resume rendering/);
 });
 
 test("session start --resume with a launch choice, or as a restart, is refused before anything is read", () => {
