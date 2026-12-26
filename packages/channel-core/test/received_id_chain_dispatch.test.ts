@@ -3,6 +3,8 @@ import { expect, test } from "vitest";
 import { dispatchAgentEvent, PinStore, type ChannelAwakening } from "../src/index.js";
 import { canonicalJSON, signMessage } from "../src/identity/signing.js";
 import { readReceivedIdChain } from "../src/identity/received_id_chain.js";
+import { RegistryResolver } from "../src/identity/registry.js";
+import { SenderTrustManager } from "../src/identity/trust.js";
 const v = JSON.parse(readFileSync(new URL("../../../docs/vectors/id-certificates-v1.json", import.meta.url), "utf8"));
 const row = v.verification_cases.find((entry: any) => entry.name === "local-child-nearest-human");
 const chain = { v: 1, type: "aweb.id-chain", certificates: row.chain.map((name: string) => v.certificates[name].signed) };
@@ -30,6 +32,22 @@ test.each(["mail", "chat"])("%s dispatch presents the authenticated sender's ver
   expect(awakening[0].meta.trust_status).toBe("failed");
   expect(awakening[0].meta).not.toHaveProperty("responsibility");
   expect(awakening[0].content).toContain("Body and subject were not delivered.");
+});
+
+test.each(["mail", "chat"])("%s from a sender who could not be checked is not said to be somebody else's", async (kind) => {
+  const sender = v.keys.global_agent;
+  const envelope = { from: "sender", from_did: sender.did_key, from_stable_id: sender.did_aw, to: "receiver", to_did: v.keys.bob.did_key, type: kind, subject: kind === "mail" ? "hello" : "", body: "the text", timestamp: "2026-10-30T00:00:00Z", message_id: "00000000-0000-4000-8000-000000000001", conversation_id: "conversation" };
+  const message = { ...envelope, signed_payload: canonicalJSON(envelope), signature: await signMessage(Buffer.from(sender.seed_hex, "hex"), envelope), signing_key_id: envelope.from_did,
+    from_agent_id: "sender", from_alias: "sender", from_agent: "sender", priority: "normal", created_at: envelope.timestamp, sender_leaving: false };
+  const unreachable = async () => { throw new Error("the registry is not reached"); };
+  const awakenings: ChannelAwakening[] = [];
+  await dispatchAgentEvent({ client: { get: async () => ({ messages: [message] }), post: async () => undefined } as never, pinStore: new PinStore(), self: { alias: "receiver", address: "", did: v.keys.bob.did_key, stableID: "" },
+    trust: new SenderTrustManager({ get: unreachable } as never, new RegistryResolver(unreachable as never, unreachable as never), "crew:example.test", v.keys.bob.did_key),
+    onAwakening: (event: ChannelAwakening) => { awakenings.push(event); } } as never, new Set(), { type: kind === "mail" ? "mail_message" : "chat_message", message_id: envelope.message_id, session_id: kind === "chat" ? "conversation" : undefined } as never);
+  expect(awakenings).toHaveLength(1);
+  expect(awakenings[0].content).toBe("the text");
+  expect(awakenings[0].meta).toMatchObject({ trust_status: "verification_stale", verified: "false" });
+  expect(JSON.stringify(awakenings[0].meta)).not.toMatch(/mismatch|identity_valid/);
 });
 
 test.each(["mail", "chat"] as const)("%s keeps an accountability outage distinct from a revoked identity", async (kind) => {

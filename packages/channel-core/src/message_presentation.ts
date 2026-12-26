@@ -46,7 +46,9 @@ interface MessageResponsibility {
 // docs/receiving-events.md, “Autonomous message presentation”. This describes
 // received content; it grants no admission or human authority.
 export function messageTrustMetadata({ status, subject, responsibility }: MessageResponsibility): Record<string, string> {
-  if (isTrustedVerificationStatus(status) && idRequestDisposition(responsibility, subject, true).ordinary === "refuse") {
+  // Who answers for a sender is asked only of one who was confirmed: of another there is no result to give.
+  if (!isTrustedVerificationStatus(status)) return { trust_status: status || "unknown", verified: "false" };
+  if (idRequestDisposition(responsibility, subject, true).ordinary === "refuse") {
     if (isUnavailableIdEvidence(responsibility.reason)) {
       return { trust_status: "unverified", verified: "false", responsibility_status: "responsibility_unavailable" };
     }
