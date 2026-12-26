@@ -333,3 +333,34 @@ func TestIDCreateWithTheFoundingsHomeSignsForTheAgent(t *testing.T) {
 		t.Fatalf("admit the agent nobody signed for: %v", err)
 	}
 }
+
+// The person's own ID may be of another domain than the agent's: the agent's
+// chain is then of the domain that issued the person, and its address of the
+// organisation's.
+func TestAPersonOfAnotherDomainSignsForTheAgentTheyCreate(t *testing.T) {
+	for _, marker := range agentRuntimeMarkers {
+		t.Setenv(marker, "")
+	}
+	org := foundOrg(t)
+	ctx, resolver := t.Context(), org.stack.TXTResolver()
+	person := personTerminal(org.person)
+	person.Confirm = func(string) (bool, error) { return true, nil }
+	if person.Domain == org.domain {
+		t.Fatalf("the person's ID is of the agent's own domain, %s", org.domain)
+	}
+	home := freshHome(t)
+	out, err := createAndSign(ctx, home, "librarian", org.domain, func(ctx context.Context) (idCreateOutput, error) {
+		return executeIDCreate(ctx, home, idCreateRequest{Name: "librarian", Domain: org.domain, FounderHome: org.home, Resolver: resolver})
+	}, person, resolver)
+	if err != nil || out.HumanID != person.ID || out.Unsigned != "" {
+		t.Fatalf("create and sign: %+v, %v", out, err)
+	}
+	who, err := executeWho(ctx, resolvedHome(t, home.Root), "", resolver)
+	if err != nil || who.IdentityValid == nil || !*who.IdentityValid || who.HumanID == nil || *who.HumanID != person.ID {
+		t.Fatalf("the agent's owner: %+v, %v", who, err)
+	}
+	if _, err := addTeamMember(ctx, teamAddMemberRequest{Team: "main", Namespace: org.domain, Member: org.domain + "/librarian"},
+		resolver, founderTeamController(org.home, resolver)); err != nil {
+		t.Fatalf("the team admits it: %v", err)
+	}
+}
