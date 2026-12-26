@@ -17,7 +17,8 @@ const (
 
 // compareFiles adds to the plan what definition changes of what an
 // organisation's record does not hold: report-agents, souls, automations,
-// packages, default capabilities and repositories. They are compared with the
+// packages, default capabilities, repositories and the souls of permanent
+// agents. They are compared with the
 // file at the commit that the record names; a record that names none has none
 // of them yet. What cannot be compared is named in uncompared.
 func (p *orgPlan) compareFiles(ctx context.Context, definition *orgDefinition) {
@@ -102,6 +103,13 @@ func fileChanges(applied, next *orgDefinition) []string {
 		for _, soul := range was.Souls {
 			if !slices.Contains(is.Souls, soul) {
 				changes = append(changes, fmt.Sprintf("stop team %s from starting agents of soul %s", is.Name, soul))
+			}
+		}
+		// The record holds which permanent agents there are, and not their souls.
+		for _, agent := range is.PermanentAgents {
+			i := slices.IndexFunc(was.PermanentAgents, func(old orgPermanentAgent) bool { return old.Name == agent.Name })
+			if i >= 0 && was.PermanentAgents[i].Soul != agent.Soul {
+				changes = append(changes, fmt.Sprintf("run permanent agent %s of team %s with soul %s, in place of %s", agent.Name, is.Name, agent.Soul, was.PermanentAgents[i].Soul))
 			}
 		}
 		lists(was.Repositories, is.Repositories, "add repository %s to team %s", "take repository %s from team %s", is.Name)

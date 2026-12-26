@@ -46,7 +46,7 @@ func activeTeamInstallation(ctx context.Context, client *aweb.Client, teamID, ap
 	case errors.As(err, &unavailable):
 		return installation, withErrorCode(err.Error(), fmt.Errorf("%s's installation in team %s could not be read now: %w", appID, teamID, err))
 	case err != nil:
-		return installation, withErrorCode(err.Error(), fmt.Errorf("%s is not installed in team %s. An agent of the team installs it with aweb plugin install", appID, teamID))
+		return installation, withErrorCode(err.Error(), fmt.Errorf("%s is not installed in team %s. An administrator installs it with aweb plugin install", appID, teamID))
 	}
 	return installation, nil
 }
