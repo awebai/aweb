@@ -197,7 +197,7 @@ func TestARentedMachineIsAddedWithNobodyAtItsTerminal(t *testing.T) {
 	s, document := newMachineEnrolmentService(t, w)
 	s.waits = 2
 
-	out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(document), resolver, 10*time.Millisecond, time.Minute)
+	out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(document), resolver, true, 10*time.Millisecond, time.Minute)
 	if err != nil || out.Status != "added" || out.HumanID != w.person.Person.StableID {
 		t.Fatalf("add a rented machine: %+v, %v", out, err)
 	}
@@ -244,12 +244,23 @@ func TestARentedMachineIsAddedWithNobodyAtItsTerminal(t *testing.T) {
 	// was stopped before the record was written writes it then.
 	addedAgain := func(what string) {
 		t.Helper()
-		again, err := executeEnrolledMachineAdd(ctx, strings.NewReader(document), resolver, 10*time.Millisecond, time.Minute)
+		again, err := executeEnrolledMachineAdd(ctx, strings.NewReader(document), resolver, true, 10*time.Millisecond, time.Minute)
 		if err != nil || again.Status != "already_added" || again.ID != out.ID || again.HumanID != out.HumanID || again.ActService != fed.Service || len(s.presented) != 1 {
 			t.Fatalf("%s: add again: %+v, %v (presented %d times)", what, again, err, len(s.presented))
 		}
 	}
+	// The page that rents it asked its person whether it reports its agents. Once
+	// it is added no enrolment says yes again.
+	if yes, err := machineReportsAgents(); err != nil || !yes {
+		t.Fatalf("the choice of the first add: %v, %v", yes, err)
+	}
+	if err := chooseReportAgents(false); err != nil {
+		t.Fatal(err)
+	}
 	addedAgain("with its record")
+	if yes, err := machineReportsAgents(); err != nil || yes {
+		t.Fatalf("an enrolment of a machine that is added said yes: %v, %v", yes, err)
+	}
 	recorded("added again", "")
 
 	// An installed chain says the machine is somebody's, not that this
@@ -259,7 +270,7 @@ func TestARentedMachineIsAddedWithNobodyAtItsTerminal(t *testing.T) {
 	otherwise := func(what, fed, code string) {
 		t.Helper()
 		var not *refusal
-		again, err := executeEnrolledMachineAdd(ctx, strings.NewReader(fed), resolver, 10*time.Millisecond, time.Minute)
+		again, err := executeEnrolledMachineAdd(ctx, strings.NewReader(fed), resolver, false, 10*time.Millisecond, time.Minute)
 		if !errors.As(err, &not) || not.code != code || len(s.presented) != 1 || len(s.requests) != 3 {
 			t.Fatalf("%s: %+v, %v; want the refusal %s and nothing sent (%d, %d)", what, again, err, code, len(s.presented), len(s.requests))
 		}
@@ -310,7 +321,7 @@ func TestARentedMachineIsAddedWithNobodyAtItsTerminal(t *testing.T) {
 			t.Fatal(err)
 		}
 		var not *refusal
-		again, err := executeEnrolledMachineAdd(ctx, strings.NewReader(c.document), resolver, 10*time.Millisecond, time.Minute)
+		again, err := executeEnrolledMachineAdd(ctx, strings.NewReader(c.document), resolver, false, 10*time.Millisecond, time.Minute)
 		if !errors.As(err, &not) || not.code != codeActServiceSet || len(s.presented) != 1 {
 			t.Fatalf("%s: %+v, %v (presented %d times)", c.what, again, err, len(s.presented))
 		}
@@ -368,7 +379,7 @@ func TestAnEnrolmentNamesItsServiceByAnHTTPSOrigin(t *testing.T) {
 			t.Fatal(err)
 		}
 		var not *refusal
-		if out, err := executeEnrolledMachineAdd(ctx, bytes.NewReader(fed), w.stack.TXTResolver(), 10*time.Millisecond, time.Minute); !errors.As(err, &not) || not.code != "enrolment_malformed" {
+		if out, err := executeEnrolledMachineAdd(ctx, bytes.NewReader(fed), w.stack.TXTResolver(), false, 10*time.Millisecond, time.Minute); !errors.As(err, &not) || not.code != "enrolment_malformed" {
 			t.Fatalf("%q: %+v, %v; want enrolment_malformed", service, out, err)
 		}
 		if strings.Contains(not.message, enrolmentSecret) || (service != "" && strings.Contains(not.message, service)) {
@@ -379,7 +390,7 @@ func TestAnEnrolmentNamesItsServiceByAnHTTPSOrigin(t *testing.T) {
 		t.Fatalf("a refused enrolment made the machine's home (%v) or was sent (%d, %d)", err, len(s.presented), len(s.requests))
 	}
 	// The same document with the service's own origin is taken.
-	if out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(document), w.stack.TXTResolver(), 10*time.Millisecond, time.Minute); err != nil || out.Status != "added" {
+	if out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(document), w.stack.TXTResolver(), false, 10*time.Millisecond, time.Minute); err != nil || out.Status != "added" {
 		t.Fatalf("the service's own origin: %+v, %v", out, err)
 	}
 }
@@ -527,7 +538,10 @@ func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
 				life = 2 * time.Second
 			}
 			began := time.Now()
-			out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(fed), w.stack.TXTResolver(), 10*time.Millisecond, life)
+			out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(fed), w.stack.TXTResolver(), true, 10*time.Millisecond, life)
+			if yes, readErr := machineReportsAgents(); yes || readErr != nil {
+				t.Errorf("a failed enrolment left a yes to reports: %v, %v", yes, readErr)
+			}
 			var not *refusal
 			if !errors.As(err, &not) || not.code != c.code {
 				t.Fatalf("got %+v, %v; want the refusal %s", out, err, c.code)

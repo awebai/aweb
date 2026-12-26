@@ -65,6 +65,9 @@ func runOrgApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, 
 		return err
 	}
 	commit := definitionCommit(ctx, definition.source)
+	if plan.stopsReports && commit == nil {
+		return refuse("definition_not_committed", "aweb-org.yaml no longer says report-agents: true, and that holds only from a committed file. Commit aweb-org.yaml, push it, and run aweb org apply again. Nothing was applied, so the organization's agents are still reported.")
+	}
 	plan.record["definition_commit"] = commit
 	if len(plan.changes) == 0 && (commit == nil || commit == plan.current["definition_commit"]) {
 		plan.notePermanentMembership()

@@ -477,3 +477,18 @@ func TestFounderRefusesFrozenRegistryBeforeEffects(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A create that is taken up after an update finds the file that the older aweb
+// wrote. Any other text is somebody's own.
+func TestTheFileOfAnOlderAwebIsThisOrganisations(t *testing.T) {
+	const older = "# acme\norganization: acme.example\nrepositories: []\npackages: {}\ndefaults:\n  capabilities: []\nrules:\n  every-agent-answers-to-a-person: true\nteams:\n  admin: {}\n"
+	now := Definition("acme", "acme.example", false)
+	if string(now) == older || !IsDefinition(now, now) || !IsDefinition([]byte(older), now) {
+		t.Fatalf("the older file is not taken for this organisation's:\n%s", now)
+	}
+	for _, other := range []string{strings.Replace(older, "true", "false", 1), older + "  crew: {}\n", strings.Replace(string(now), "report-agents: true", "report-agents: false", 1)} {
+		if IsDefinition([]byte(other), now) {
+			t.Errorf("taken for the file that org create writes:\n%s", other)
+		}
+	}
+}

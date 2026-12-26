@@ -77,7 +77,7 @@ const { previewLaunchEnvironment, previewPaneEnvironment } = await kernelImport(
 const { PI_BRIDGE, piBridgeFolders, piBridgeSkewWarnings, planPiBridges, piBridgePlanLines, piBridgeStepProblem, piBridgeFailure, kernelLookup, kernelLookupResult, planCliUpdate, desktopFirstLine, bridgeLookup, bridgeLookupProblem } = await kernelImport("pi-bridge", () => import("../lib/pi-bridge.mjs"));
 const { loadLocal, validateWorkspace, validateLocal, discoverPackageSouls, unlockedPackages, workspaceWarnings, memberRowByKey } = await kernelImport("workspace", () => import("../lib/workspace.mjs"));
 const { discoveredTeamKeys, isTeamRefusal, localTeamsClosedProblem, recordedTeams, reportRows, soulKeyOf, soulTeams, teamKeyOf, teamModel } = await kernelImport("teams", () => import("../lib/teams.mjs"));
-const { DEFAULT_WITHOUT_REPOSITORY } = await kernelImport("organisation", () => import("../lib/organisation.mjs"));
+const { DEFAULT_APP_UNREAD, DEFAULT_WITHOUT_APP, DEFAULT_WITHOUT_REPOSITORY } = await kernelImport("organisation", () => import("../lib/organisation.mjs"));
 const { LAUNCH_KEY_UNCHECKED, LAUNCH_PREFERENCE_UNMATCHED, LAUNCH_PROBLEM_TEXT_MAX, launchKeyQuoted, launchKeysUnmatched, launchLayers, soulLaunchCommand, uncheckedSentences, unmatchedKeyMessage } = await kernelImport("launch-preference", () => import("../lib/launch-preference.mjs"));
 const { ORG_FILE, canonicalDeploymentPath, deploymentAbove, isDeployment } = await kernelImport("deployment-path", () => import("../lib/deployment-path.mjs"));
 const { canonicalHomePath } = await kernelImport("real-path", () => import("../lib/real-path.mjs"));
@@ -3177,6 +3177,7 @@ async function spawnCmd() {
           bail("E_PERMANENT_AGENT_UNAVAILABLE", "the resolved soul must use aweb messaging in the permanent agent's exact team");
         }
         const settings = { permanent_run: permanent.binding, client_path: permanent.client.path, client_sha256: permanent.client.sha256 };
+        spawnChoices.apps = (await import("../lib/seat-settings.mjs")).startApps(wsPrepared.resolution, permanent.binding.team_id, { preview: isPreview });
         wsPrepared = await prepareInstance(dirname(localPath), name, {
           spawn: spawnChoices, remoteOptions, discovery, local: { ...local, settings: { ...local.settings, [MESSAGING]: settings } },
         });
@@ -3188,7 +3189,7 @@ async function spawnCmd() {
         const answersTo = valueFlag("answers-to");
         if (answersTo !== undefined) (await import("../lib/seat-settings.mjs")).seatSettings(wsPrepared.resolution, undefined, undefined, answersTo);
       } else if (local.organisation) {
-        const [{ namesIn, ownTeam, seatSettings }, { MESSAGING }] = await Promise.all([import("../lib/seat-settings.mjs"), import("../lib/organisation.mjs")]);
+        const [{ hasAppDefault, namesIn, ownTeam, seatSettings, startApps }, { MESSAGING }] = await Promise.all([import("../lib/seat-settings.mjs"), import("../lib/organisation.mjs")]);
         let member;
         if (spawnChoices.team === undefined && isFrameworkPair() && wsPrepared.resolution.slots.messaging === MESSAGING && wsPrepared.resolution.teams.length > 1) {
           ({ label: spawnChoices.team, member } = ownTeam(wsPrepared.resolution.teams));
@@ -3200,9 +3201,13 @@ async function spawnCmd() {
         // --answers-to <owner> (internal, for an organisation's automations): the owner its file declares.
         const seat = seatSettings(wsPrepared.resolution, member, ownerAct === undefined ? undefined : String(ownerAct), valueFlag("answers-to"));
         if (seat) {
+          spawnChoices.apps = startApps(wsPrepared.resolution, wsPrepared.resolution.defaultTeam.team, { person: seat.person, ownerAct: ownerAct === undefined ? undefined : String(ownerAct) });
           wsPrepared = await prepareInstance(dirname(localPath), name, { spawn: spawnChoices, remoteOptions, discovery, local: { ...local, settings: { ...local.settings, [MESSAGING]: seat.settings } } });
           // An agent is named in its team as it is here: the name chosen for it is one the team has had nobody by.
           if (flag("name") === undefined) teamNames = namesIn(wsPrepared.resolution.defaultTeam.team, seat.person);
+        } else if (hasAppDefault(wsPrepared.resolution)) {
+          spawnChoices.apps = { ids: [] }; // It takes no messaging, so it joins no team, and no app knows it.
+          wsPrepared = await prepareInstance(dirFlag(), name, { spawn: spawnChoices, remoteOptions, discovery });
         }
       }
       // Each package the soul composes is the content the lock records (E_PACKAGE_INTEGRITY), before the
@@ -3494,9 +3499,9 @@ async function spawnCmd() {
   else if (r.session) console.log(`  open:   ${clientCommand()} session inspect --home ${shellQuote(r.home)} --json (its \`open\` link; ${terminalText(r.backend)} has no terminal to attach to)`);
 }
 
-/** The warnings of a start that its person is told under aweb. A default left out is one plain sentence, without its code. */
+/** The warnings of a start that its person is told under aweb. A default left out, or in doubt, is one plain sentence, without its code. */
 const personsWarnings = (warnings = []) => warnings.filter((w) => w !== STANDING_CHANNEL_STATEMENT)
-  .map((w) => (w.startsWith(`${DEFAULT_WITHOUT_REPOSITORY}: `) ? w.slice(DEFAULT_WITHOUT_REPOSITORY.length + 2) : w));
+  .map((w) => { const code = [DEFAULT_WITHOUT_REPOSITORY, DEFAULT_WITHOUT_APP, DEFAULT_APP_UNREAD].find((c) => w.startsWith(`${c}: `)); return code ? w.slice(code.length + 2) : w; });
 
 /** The line naming the branch a FAILED_SPAWN_BRANCH_LEFT item speaks of, on a line of its own: the item names
  *  none. The receipt's `retention.recordedBranch` when the worktree step ran; otherwise the retained home's
@@ -5800,6 +5805,8 @@ Usage:
                                             trigger:<qualifiedId>), recorded as
                                             instance.json.automation when this deployment has it.
                                             A label, never proof or permission
+      --answers-to <owner>                  internal, for an organization's automations: the owner
+                                            that the organization's file declares for the agent
       [--help|-h]                            global help switches: show usage and exit
   oats spawn <agent> ... --server <id>        routed spawn on the server's installed oats;
                                             --server is consumed before the local flag scanner

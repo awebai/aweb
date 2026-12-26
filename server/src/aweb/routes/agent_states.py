@@ -9,7 +9,7 @@ from uuid import UUID
 
 from awid.id_certificates import verify_id_chain
 from awid.utc_timestamps import parse_zoned_timestamp
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
 from redis.exceptions import RedisError
 
@@ -46,6 +46,8 @@ CHECKED_FOR = timedelta(hours=1)
 # A computer silent this long is forgotten.
 FORGOTTEN_AFTER = timedelta(days=30)
 FORGET_EVERY = timedelta(days=1)
+# The registry of a run's team does not say now who is a member.
+TEAM_NOT_READ = "team_not_read"
 FORGET_AT_ONCE = 1000
 
 
@@ -117,6 +119,20 @@ async def _machine_person(machine: _Machine, registry) -> str:
             f"The computer's ID could not be verified: {result['reason']}.",
         )
     return person
+
+
+async def _is_member(registry, team_id: str, person: str) -> bool | None:
+    """Whether the computer's person is an active member of a run's team; None
+    when its registry does not say now, which spoils no other entry."""
+    try:
+        member = await resolve_answering_person(
+            registry, team_id=team_id, did_aw=person
+        )
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        return None
+    return member.certificate_id is not None and not member.revoked
 
 
 async def _whose(
@@ -289,20 +305,22 @@ async def report_states(
         person, checked_at = await _machine_person(machine, registry), now
     else:
         person, checked_at = kept["person_id"], kept["checked_at"]
+    member_of: dict[str, bool | None] = {}
     for entry in report.agents:
         whose = own.get(entry.subject)
         if whose is None:
             continue
         if entry.grant:
-            member = await resolve_answering_person(
-                registry, team_id=whose, did_aw=person
-            )
-            theirs = member.certificate_id is not None and not member.revoked
+            if whose not in member_of:
+                member_of[whose] = await _is_member(registry, whose, person)
+            theirs = member_of[whose]
         else:
             theirs = whose == person
         if not theirs:
             del own[entry.subject]
-            not_own[entry.subject] = "not_this_computers"
+            not_own[entry.subject] = (
+                TEAM_NOT_READ if theirs is None else "not_this_computers"
+            )
 
     taken = [entry for entry in report.agents if entry.subject in own]
     async with aweb.transaction() as tx:
@@ -342,7 +360,12 @@ async def report_states(
                 RETURNING subject
                 """,
                 machine.id,
-                [entry.subject for entry in taken],
+                # What was kept of a run whose team could not be read stays.
+                [
+                    entry.subject
+                    for entry in report.agents
+                    if entry.subject in own or not_own[entry.subject] == TEAM_NOT_READ
+                ],
             )
         if taken:
             changed += await tx.fetch_all(

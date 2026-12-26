@@ -354,7 +354,7 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	if err != nil || !strings.HasPrefix(machine.ID, "did:aw:") {
 		t.Fatalf("the machine added: %+v, %v", machine, err)
 	}
-	added := "This machine is already added: the agents it runs answer to you. aweb runs in the background on it, so mail reaches your agents.\n" +
+	added := "This machine is already added: the agents it runs answer to you. aweb runs in the background on it, so mail reaches your agents.\n" + reportAgentsText(false) +
 		"Run aweb machine add in your organization's directory to run its automations here.\n" +
 		"Next, in your organization's directory, start an agent:\n\n" + foundercli.FirstAgent() + "\nDetail: this machine's ID is " + machine.ID + "\n"
 	service := take("darwin")

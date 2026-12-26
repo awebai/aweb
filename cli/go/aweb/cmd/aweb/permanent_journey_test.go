@@ -89,7 +89,7 @@ func declarePermanentAgent(t *testing.T, ctx context.Context, w foundedWorld, so
 	git("add", "aweb-org.yaml")
 	git("commit", "-q", "-m", "declare the librarian")
 	d.commit = git("rev-parse", "HEAD")
-	if plan, err := o.plan(t); err == nil || !strings.Contains(err.Error(), "id create --name "+d.name+" --domain "+w.domain) {
+	if plan, err := o.plan(t); err == nil || !strings.Contains(err.Error(), "aweb spawn "+soul+" --team "+d.team+" --permanent "+d.name) {
 		t.Fatalf("the plan before the agent exists: %q, %v", plan, err)
 	}
 

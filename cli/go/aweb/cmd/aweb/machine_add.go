@@ -30,6 +30,9 @@ type machineAddOutput struct {
 	ID      string `json:"did_aw"`
 	HumanID string `json:"human_id"`
 
+	// ReportAgents is this machine's own choice (docs/agent-state.md).
+	ReportAgents bool `json:"report_agents"`
+
 	machineActServiceOutput
 	WakeService wakeServiceOutput `json:"wake_service"`
 	Tick        machineTickOutput `json:"tick"`
@@ -60,8 +63,9 @@ func newMachineCommand() *cobra.Command {
 				if readerIsTerminal(in) {
 					return usage("--enrolment-stdin is for a rented machine's first boot: it reads the machine's enrolment from standard input, which is a terminal here. To add a machine of your own, run aweb machine add.")
 				}
+				reports, _ := cmd.Flags().GetBool("report-agents")
 				return runMachineAddWith(cmd, func(ctx context.Context) (machineAddOutput, error) {
-					return executeEnrolledMachineAdd(ctx, in, resolver, heldMachinePoll, machineEnrolmentLife)
+					return executeEnrolledMachineAdd(ctx, in, resolver, reports, heldMachinePoll, machineEnrolmentLife)
 				}, hostWakeService, hostMachineTick)
 			}
 			selection, err := personlocal.Selected()
@@ -99,9 +103,11 @@ func newMachineCommand() *cobra.Command {
 			return runMachineAdd(cmd, person, selection.Registry, resolver, hostWakeService, hostMachineTick)
 		},
 	}
+	add.Flags().Bool("report-agents", false, "Let your team see whether the agents on this computer work, are idle or stopped, and when they ran, where no organization's file says so")
 	add.Flags().BoolVar(&enrolment, "enrolment-stdin", false, "At a rented machine's first boot: read its enrolment from standard input, and add it with nobody at its terminal")
 	machine.AddCommand(add)
 	machine.AddCommand(newMachineActServiceCommand())
+	machine.AddCommand(newMachineReportAgentsCommand(confirmReports))
 	machine.AddCommand(newMachineRemoveCommand())
 	machine.AddCommand(newMachineReparentCommand())
 	return machine
@@ -130,6 +136,12 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 	if err != nil {
 		return err
 	}
+	if err := choiceOfAdd(cmd, out.Status == "added"); err != nil {
+		return err
+	}
+	if out.ReportAgents, err = machineReportsAgents(); err != nil {
+		return err
+	}
 	added := "This machine is added"
 	if out.Status == "already_added" {
 		added = "This machine is already added"
@@ -155,7 +167,7 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 		for _, warning := range started.Warnings {
 			text += "Warning: " + warning + "\n"
 		}
-		text += out.machineActServiceOutput.lines() + ticked.lines()
+		text += reportAgentsText(out.ReportAgents) + out.machineActServiceOutput.lines() + ticked.lines()
 		if unavailable != "" {
 			// A start needs the same framework, so it is not the next step.
 			return text + "When that is fixed, " + finishAdd + machineIDDetail(out.ID) + "\n"

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -41,6 +42,7 @@ func TestTheTeamSeesWhatAnAgentOnThisComputerDoes(t *testing.T) {
 		homes:  func() []string { return []string{home} },
 		report: func(states []wake.AgentStatesStatus) { reported = states },
 		watch:  agentWatch{framework: f.framework, now: time.Now, logf: t.Logf},
+		allows: func(context.Context, string, []string) bool { return true },
 	}
 	framework := func(args ...string) {
 		t.Helper()

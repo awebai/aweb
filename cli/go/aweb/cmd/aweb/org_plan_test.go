@@ -193,7 +193,7 @@ func checkHostedOrgPlan(t *testing.T, hosted hostedOrganization) {
 }
 
 func checkOrgPlan(t *testing.T, o foundedOrg) {
-	if out, err := o.plan(t); err != nil || out != "aweb-org.yaml changes nothing in the registry. There is nothing to apply.\nNot compared: souls. The registry's record does not hold them.\n" {
+	if out, err := o.plan(t); err != nil || out != "aweb-org.yaml changes nothing in the registry. There is nothing to apply.\nNot compared: souls, report-agents: true (nothing is told yet; it holds once aweb-org.yaml is committed and applied). The registry's record does not hold them.\n" {
 		t.Fatalf("the file org create wrote: %q, %v", out, err)
 	}
 
