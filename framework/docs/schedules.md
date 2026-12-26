@@ -912,8 +912,10 @@ not: in its one home, which is made first when there is none, in a new
 conversation, with a message that says so. So it comes up with the machine, and
 again when it falls over.
 
-- **Stopped stays stopped.** After `aweb stop NAME` nothing starts it, also not
-  after a restart of the machine, until somebody runs `aweb start NAME`. One
+- **Stopped stays stopped.** After `aweb stop NAME` this automation does not start
+  it, also not after a restart of the machine, until somebody runs `aweb start
+  NAME`. A schedule or a trigger of the same agent does start it at its time, and
+  from then on it is kept on again. One
   that was retired here is not made again until somebody does it with
   `aweb spawn ... --permanent NAME`.
 - **One that does not stay up is started less and less often.** The first start

@@ -476,3 +476,31 @@ test("an always-on agent that cannot be made is asked for less and less often", 
   for (; minute < 200; minute++) await fx.inEnv(() => tickWorkspace(fx.dep, { now: new Date(Date.parse("2026-09-07T03:00:00Z") + minute * 60_000), io, reg: { maxConcurrent: 5 }, wsList: [fx.dep], ctx }));
   assert.deepEqual(asked, [0, 1, 3, 7, 15, 31, 63, 123, 183]);
 });
+
+test("an always-on agent that runs and refuses a message has not fallen over", async (t) => {
+  const fx = await scheduled({ job: false });
+  t.after(leaveEnclosingInstance(fx.base));
+  const permanentAgent = { name: "dev-shy", soul: "dev", team: "product" };
+  const ctx = { triggers: [], schedules: [{ ...organisationsNightly.schedules[0], definition: { kind: "wake", cron: "* * * * *", tz: "UTC", permanentAgent, alwaysOn: true, message: "Count the oats." } }] };
+  const { home } = startableHome(fx, "shy");
+  permanent(home);
+  // Its home is on a session provider: a lost session is brought back by its message, and a refusal has a code.
+  let state = "stopped", told = 0;
+  const io = { inspect: () => ({ present: state !== "stopped", state, session: "s-1" }), waitingHold: () => null, start: () => assert.fail("no plain start"),
+    input: () => { told += 1; state = "unknown"; throw Object.assign(new Error("not now"), { code: "E_SESSION_INPUT_REFUSED" }); } };
+  let minute = 0;
+  const after = async (minutes) => {
+    minute += minutes;
+    const [c] = await fx.inEnv(() => tickWorkspace(fx.dep, { now: new Date(Date.parse("2026-09-07T03:00:00Z") + minute * 60_000), io, reg: { maxConcurrent: 5 }, wsList: [fx.dep], ctx }));
+    return c;
+  };
+  const starts = () => readState(fx.dep).jobs[NIGHTLY_KEY].keptOn.starts;
+  assert.match((await after(0)).reason, /input refused: not now/);
+  assert.equal(starts(), 1);
+  // It runs now, and goes on refusing: that is no start, and after ten minutes it counts as new.
+  for (let i = 0; i < 12; i++) await after(1);
+  assert.deepEqual([told, starts()], [13, 0]);
+  state = "stopped";
+  await after(1);
+  assert.deepEqual([told, starts()], [14, 1], "it falls over: brought back at once");
+});

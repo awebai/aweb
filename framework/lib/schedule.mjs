@@ -1248,9 +1248,9 @@ function staysOff(def, js, io, now) {
   const again = Date.parse(kept.startedAt) + Math.min(KEPT_ON_FIRST_MS * 2 ** (kept.starts - 1), KEPT_ON_MOST_MS);
   return now.getTime() < again ? `it did not stay up after ${kept.starts} ${kept.starts === 1 ? "start" : "starts"}; it is started again at ${new Date(again).toISOString()}` : null;
 }
-/** Count a start that the wake `run` of an always-on agent made or tried. */
+/** Count what the wake `run` of an always-on agent did when a start was due (staysOff said null): it was started,
+ *  or, on a session provider, brought back by its message, or neither worked. */
 function countStart(js, run, now) {
-  if (!run.startedHarness && !run.errorCode) return;
   js.keptOn = { home: run.home ?? js.keptOn.home, starts: js.keptOn.starts + 1, startedAt: now.toISOString() };
 }
 
@@ -1306,7 +1306,7 @@ export function tickWorkspace(ws, { now = new Date(), firedAt = now, io, reg, ws
       const canStart = held || liveLocks(wsAll) < bound;
       const run = heldRun(id, def, js, def.alwaysOn ? performWake(ws, def, io, { startIfStopped: dueNow }) : performWake(ws, def, io, { startIfStopped: dueNow, canStart, reserve: () => held || acquireJobLock(ws, id, { scheduledFor: js.pendingWake.scheduledFor, wake: true, home: def.home }), unreserve: () => { if (!held) releaseJobLock(ws, id); } }), now);
       if (off && off !== IT_RUNS) run.reason = off;
-      if (def.alwaysOn) countStart(js, run, now);
+      if (def.alwaysOn && !off) countStart(js, run, now);
       if (run.startedHarness) js.lastLaunchedAt = now.toISOString();
       if (!def.home || !existsSync(def.home)) releaseJobLock(ws, id);
       js.lastRun = { ...withoutHold(withoutWarnings(js.lastRun)), ...run, outcome: run.action, completedPending: run.action === "delivered", pendingSince: js.pendingWake.scheduledFor, startedAt: js.lastRun?.startedAt || now.toISOString() };
@@ -1345,7 +1345,7 @@ export function tickWorkspace(ws, { now = new Date(), firedAt = now, io, reg, ws
       // one does, and the slot is held (the job lock) until that home ends.
       const holdsSlot = !!jobLockInfo(ws, id);
       const run = heldRun(id, def, js, def.alwaysOn ? performWake(ws, def, io) : performWake(ws, def, io, { startIfStopped: true, canStart: holdsSlot || liveLocks(wsAll) < bound, reserve: () => holdsSlot || acquireJobLock(ws, id, { scheduledFor: minute.toISOString(), wake: true, home: def.home }), unreserve: () => { if (!holdsSlot) releaseJobLock(ws, id); } }), now);
-      if (def.alwaysOn) countStart(js, run, now);
+      if (def.alwaysOn && !off) countStart(js, run, now);
       if (run.startedHarness) js.lastLaunchedAt = now.toISOString();
       if (!def.home || !existsSync(def.home)) releaseJobLock(ws, id);
       if (run.pending) js.pendingWake = { scheduledFor: minute.toISOString(), ...(run.held ? { heldSince: run.held.since } : {}) }; else delete js.pendingWake;
