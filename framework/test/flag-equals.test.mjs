@@ -67,10 +67,3 @@ test("a capability command reads --soul= for dispatch and forwards its argv to t
   const r = fx.cli(["echoprobe", "show", "--soul=dev", "--mode=x", "--empty=", "--json"], { env: { OATS_INSTANCE_HOME: "", PI_AGENT_HOME: "", OATS_HOME: "" } });
   assert.deepEqual(ok(r), ["--soul=dev", "--mode=x", "--empty=", "--json"], "the provider's flags are its own: nothing split, nothing refused");
 });
-
-test("the record's commands parse their own argv: the kernel refuses nothing there", (t) => {
-  const fx = v2Deployment(); t.after(fx.cleanup);
-  const r = fx.cli(["recall", "--kind=", "anything"], { env: { TURN_RECORD_ROOT: join(fx.base, "turn-record") } });
-  assert.match(r.stderr, /^no matches$/m, "recall ran and answered");
-  assert.doesNotMatch(r.stdout + r.stderr, /needs a value/);
-});

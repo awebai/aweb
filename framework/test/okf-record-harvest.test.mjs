@@ -2,9 +2,7 @@ import "../scripts/test-file-tmpdir.mjs";
 // oats.okf 5.0 and later: checkpoints are explicit proposals, not native-record
 // capture; from 6.0 the instance proposes itself (`oats okf propose`) and no
 // harvester starts. These cross the real public kernel CLI with the verified
-// package mirror, always --no-launch. Native record transport is still covered independently
-// by packages/record/test/home-capture-cli.test.mjs, including its >21 MB / 60
-// turn piped-stdout regression; no record implementation/coverage is removed.
+// package mirror, always --no-launch.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';

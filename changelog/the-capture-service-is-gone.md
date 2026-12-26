@@ -1,0 +1,1 @@
+- The framework no longer carries the session capture service of OATS (`oats capture`, `oats recall`, `oats setup`, `oats experimental`); no `aweb` command reached it. An agent goes on with its last conversation as before.

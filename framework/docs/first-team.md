@@ -32,7 +32,7 @@ stdout and exit 1; without it the message is on stderr. A Node too old to
 parse the entry (for example Node 12) can fail with a SyntaxError first.
 The npm package declares `engines.node: "^22.13.0 || >=23.4.0"` so npm warns
 at install time on Node 22.0–22.12 and 23.0–23.3. The CLI still runs on those
-versions, but the turn record needs `node:sqlite` without an experimental flag.
+versions.
 
 Git 2.45 or later recommended (partial caches); an older Git works, with
 whole-tree fetches. `oats doctor` reports the version and cache support as

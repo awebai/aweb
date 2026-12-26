@@ -117,25 +117,6 @@ if(a.includes('new-window')) console.log('@1');
   return log;
 }
 
-// Exact original native recall reproduction, lifted out of the OKF lifecycle
-// script so it loads only the reviewed framework. Producer expectations fixed.
-function native(f,count,size) {
-  process.env.TURN_RECORD_ROOT=join(f.base,'record');process.env.TURN_RECORD_OWNER='fixture';
-  const home=join(f.base,'native-source');mkdirSync(home);
-  const transcript=join(process.env.HOME,'.claude','projects','-fixture','fixture-session.jsonl');
-  write(transcript,Array.from({length:count},(_,i)=>JSON.stringify({type:'assistant',cwd:home,sessionId:'fixture-session',timestamp:'2026-09-13T12:00:00Z',message:{role:'assistant',content:[{type:'text',text:String(i)+' '+('x'.repeat(size))}]}})).join('\n')+'\n');
-  return home;
-}
-test('original native recall now drains successful >21MB JSON',t=>{
- const f=fixture(t),home=native(f,60,350000);
- const cap=spawnSync(process.execPath,[CLI,'capture','--current-roots','--home',home,'--quiet'],{env:process.env,encoding:'utf8',maxBuffer:32*1024*1024});assert.equal(cap.status,0,cap.stderr);const report=JSON.parse(cap.stdout);
- const r=spawnSync(process.execPath,[CLI,'recall','--thread',report.sessions[0].thread,'--until',report.sessions[0].lastTurnId,'--limit','60','--json'],{env:process.env,encoding:'utf8',maxBuffer:32*1024*1024});
- assert.equal(r.status,0);const out=JSON.parse(r.stdout);assert.equal(out.turns.length,60);assert.equal(out.remaining,0);
- assert.ok(Buffer.byteLength(r.stdout)>21_000_000);
- assert.equal(out.turns.at(-1).text[0].text, '59 '+('x'.repeat(350000)));
- console.log('ORIGINAL NATIVE RECALL: exit '+r.status+', output '+Buffer.byteLength(r.stdout)+' bytes, all 60 records intact');
-});
-
 // Observer environment changes after an inert native executable has emitted
 // evidence. The executable does no model/network work and uses only the
 // source recipe's real shell/environment transport.
@@ -170,11 +151,7 @@ fs.writeFileSync(path.join(dir,'s1.jsonl'),JSON.stringify(header)+String.fromCha
    // Defaults contain no evidence; a changed fromEnv reference points to a real
    // but empty directory, so neither missing-root nor unresolved-ref tests fire.
    delete process.env[variable];process.env.FIXTURE_NATIVE_LOCATION=observer;
-   process.env.TURN_RECORD_ROOT=join(f.base,'record');process.env.TURN_RECORD_OWNER='fixture';
-   const r=spawnSync(process.execPath,[CLI,'capture','--home',result.home,'--no-index'],{env:process.env,encoding:'utf8'});
-   const out=JSON.parse(r.stdout);
-   console.log(JSON.stringify({case:'root-history',harness,kind,exit:r.status,actualSourceExists:existsSync(join(actual,suffix,'s1.jsonl')),recipeEnv:meta.launch.env,complete:out.complete,appended:out.appended,sessions:out.sessions.length}));
-   assert.equal(r.status, 0, r.stderr); assert.equal(out.complete, true); assert.equal(out.sessions.length, 1); assert.equal(out.sessions[0].source, source); assert.ok(out.sessions[0].path.startsWith(actual));
+   const later=sessionsForHome(result.home);assert.equal(later.length,1);assert.equal(later[0].source,source);assert.ok(later[0].path.startsWith(actual));
    assert.equal(historicalSessionRoots(result.home)[source].length, 1);
    const history = readdirSync(nativeHistoryPath(result.home)).map(n => readFileSync(join(nativeHistoryPath(result.home), n), 'utf8')).join('');
    assert.ok(!history.includes('FIXTURE_SECRET_VALUE')); assert.ok(!history.includes('FIXTURE_NATIVE_LOCATION')); 

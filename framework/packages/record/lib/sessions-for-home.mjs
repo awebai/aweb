@@ -1,7 +1,6 @@
 // sessionsForHome — the session transcripts one OATS instance home produced.
 //
-// Nothing in a captured session turn names the instance that ran it: turns
-// carry owner, thread, kind and text. What every harness DOES record is the
+// No transcript names the instance that ran it. What every harness DOES record is the
 // working directory the session started in — Claude Code on each line, pi in
 // its session header, Codex in session_meta — and an OATS instance runs with
 // its home as that directory. So "the instance's own sessions" is exactly
@@ -13,7 +12,7 @@
 // sibling home — is ever swept in.
 
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
-import { basename, resolve, sep } from "node:path";
+import { resolve, sep } from "node:path";
 import { isUtf8 } from "node:buffer";
 
 import { SESSION_FORMATS } from "./formats.mjs";
@@ -43,9 +42,7 @@ function* wholeLines(fd, bound, path, capturedPi) {
     for (let nl = buf.indexOf(10, from); nl >= 0 && nl < n; nl = buf.indexOf(10, from)) {
       const tail = buf.subarray(from, nl);
       const bytes = pieces.length ? Buffer.concat([...pieces, tail], size + tail.length) : tail;
-      // Replacement decoding could fabricate a cwd. Leave corrupt lines
-      // unattributed; capture will report incomplete bytes if a later
-      // valid line supplies the attribution.
+      // Replacement decoding could fabricate a cwd: corrupt lines attribute nothing.
       yield isUtf8(bytes) ? bytes.toString("utf8") : null;
       pieces = []; size = 0; from = nl + 1;
     }
@@ -91,8 +88,6 @@ export function sessionAttribution(source, path, { bound = CWD_SCAN_BOUND_BYTES,
     // Never hash/read the body of an unrelated or unattributable session.
     if (cwd && acceptCwd(cwd)) snapshot.hash = hashPrefix(fd, snapshot.size, path, capturedPi);
     // Never combine attribution read from an old prefix with a new witness.
-    // Discovery requires a stable read; append growth between discovery and
-    // capture is supported by the witness's prefix hash.
     const after = identity(fstatSync(fd));
     if (!sameVersion(after, snapshot)) {
       throw new Error(`session source changed during attribution: ${path}`);
@@ -129,10 +124,8 @@ function within(child, parent) {
  *  `onUnattributed(source, path)` is called for a file that carries no cwd
  *  within the scan bound, so a caller can report it instead of losing it.
  *  Read/scan failures throw; they are not unattributed or empty scans.
- *  `ignore` excludes files BEFORE reading, with optional `onIgnored`.
- *  Each entry includes a descriptor-derived `snapshot` witness; pass the
- *  entries intact as captureSessions({ files }) to retain attribution. */
-export function sessionsForHome(home, { roots, onUnattributed, bound, ignore, onIgnored, env = process.env, fallback } = {}) {
+ *  Each entry includes a descriptor-derived `snapshot` witness. */
+export function sessionsForHome(home, { roots, onUnattributed, bound, env = process.env, fallback } = {}) {
   const target = canonical(home);
   const out = [];
   // Explicit roots are a caller-owned inventory; unspecified formats are
@@ -147,10 +140,6 @@ export function sessionsForHome(home, { roots, onUnattributed, bound, ignore, on
       const path = typeof entry === "string" ? entry : entry.path;
       const capturedPi = typeof entry === "string" ? undefined : entry.capturedPi;
       const sessionId = fmt.sessionId(path);
-      if (ignore?.ignores(path, [basename(path), sessionId, ...(fmt.ignoreKeys?.(path) ?? [])])) {
-        onIgnored?.(fmt.source, path);
-        continue;
-      }
       const { cwd, snapshot } = sessionAttribution(fmt.source, path, { bound, capturedPi, acceptCwd: cwd => within(canonical(cwd), target) });
       if (!cwd) { if (onUnattributed) onUnattributed(fmt.source, path); continue; }
       if (!within(canonical(cwd), target)) continue;
@@ -170,9 +159,7 @@ export function sessionsForHome(home, { roots, onUnattributed, bound, ignore, on
   out.sort((a, b) => a.mtime.localeCompare(b.mtime) || a.path.localeCompare(b.path));
   const protectedRoots = (roots?.pi ?? []).filter(r => typeof r === "object" && r?.capturedPi);
   if (protectedRoots.length) {
-    // Existing CLI iterates this same inventory again after its capture lock,
-    // including when it is empty. Retain root proof without synthetic sessions
-    // or a bin/parser change, and revalidate before certifying its boundaries.
+    // A caller that goes over this inventory later, an empty one included, has the roots checked again.
     const check = () => { for (const r of protectedRoots) guardCapturedPath(r.path, r.capturedPi); };
     check();
     Object.defineProperty(out, Symbol.iterator, { value: function* () { check(); yield* Array.prototype[Symbol.iterator].call(this); check(); } });

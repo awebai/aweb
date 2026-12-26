@@ -10,10 +10,8 @@ import { join, dirname, basename } from 'node:path';
 import { tmpdir } from 'node:os';
 import { CAPTURED_PI_RECORD_VERSION, initializeNativeHistory, nativeHistoryPath, inspectCapturedPiRoot, prepareCapturedPiStart, recordNativeStart, assertCapturedPiStart, historicalSessionRoots, prepareNativeStart } from '../lib/native-history.mjs';
 import { sessionsForHome, sessionAttribution } from '../lib/sessions-for-home.mjs';
-import { captureSessions } from '../lib/capture-cc.mjs';
 import { SESSION_FORMATS } from '../lib/formats.mjs';
-import { readRange, hashPrefix } from '../lib/session-snapshot.mjs';
-import { RecordStore } from '../lib/store.mjs';
+import { hashPrefix } from '../lib/session-snapshot.mjs';
 const inc='11111111-1111-4111-8111-111111111111', ts='2026-09-18T10:00:00.000Z';
 function fixture(t){
  const base=fs.realpathSync(fs.mkdtempSync(join(tmpdir(),'captured-pi-record-')));t.after(()=>fs.rmSync(base,{recursive:true,force:true}));
@@ -21,13 +19,13 @@ function fixture(t){
  const history=nativeHistoryPath(home),sessionDir=join(dirname(history),basename(history)+'.pi');
  const intent={schemaVersion:1,incarnationId:inc,executionId:'original-dispatch',attempt:1};
  const inspect={incarnationId:inc,sessionDir},authority={...inspect,intent,assertAuthority:()=>{}};
- const file=join(sessionDir,'actual.jsonl'),store=new RecordStore(join(base,'journal'),{owner:'fixture'});
+ const file=join(sessionDir,'actual.jsonl');
  const row=id=>JSON.parse(fs.readFileSync(join(history,id+'.json'),'utf8'));
  const env=ref=>({HOME:base,OATS_INSTANCE_HOME:home,OATS_INCARNATION_ID:inc,OATS_EXECUTION_ID:ref.executionId,OATS_EXECUTION_ATTEMPT:String(ref.attempt)});
  const start=(a=authority)=>{const id=prepareCapturedPiStart(home,a);recordNativeStart(home,id,'pi',['--session-dir',sessionDir],env(a.intent));return id;};
  const transcript=()=>{fs.writeFileSync(file,JSON.stringify({type:'session',id:'actual',cwd:home,timestamp:ts})+'\n'+JSON.stringify({type:'message',timestamp:ts,message:{role:'assistant',content:'controlled record fixture'}})+'\n');};
  const replace=(link=false)=>{const old=join(base,'preserved-root');fs.renameSync(sessionDir,old);if(link)fs.symlinkSync(old,sessionDir);else fs.mkdirSync(sessionDir);return old;};
- return {base,home,history,sessionDir,inspect,authority,intent,file,store,row,env,start,transcript,replace};
+ return {base,home,history,sessionDir,inspect,authority,intent,file,row,env,start,transcript,replace};
 }
 function patchFs(name,fn,body){const original=fs[name];fs[name]=fn(original);syncBuiltinESMExports();try{return body();}finally{fs[name]=original;syncBuiltinESMExports();}}
 
@@ -103,13 +101,13 @@ test('durable expected-ID claim survives crash before pending publication withou
  assert.throws(()=>inspectCapturedPiRoot(f.home,f.inspect));assert.throws(()=>prepareCapturedPiStart(f.home,f.authority));assert.throws(()=>sessionsForHome(f.home));assert.deepEqual(JSON.parse(fs.readFileSync(file)),header);
 });
 test('loss of a later pending row remains incomplete with the original witness still present',t=>{
- const f=fixture(t),first=f.start();f.transcript();const files=sessionsForHome(f.home);
+ const f=fixture(t),first=f.start();f.transcript();sessionsForHome(f.home);
  assert.throws(()=>prepareCapturedPiStart(f.home,{...f.authority,intent:{...f.intent,executionId:'later-uncertain'},assertAuthority:()=>{
   for(const name of fs.readdirSync(f.history).filter(n=>/^[a-f0-9-]{36}\.json$/.test(n)))if(f.row(name.slice(0,-5)).state==='pending')throw new Error('injected later pending');
  }}),/later pending/);
  const header=JSON.parse(fs.readFileSync(join(f.history,'history.json'))),later=header.capturedPi.nativeRecordIds.find(id=>id!==first);assert.ok(later);
  fs.renameSync(join(f.history,later+'.json'),join(f.base,'preserved-later-receipt.json'));
- assert.throws(()=>sessionsForHome(f.home));assert.throws(()=>captureSessions(f.store,{owner:'fixture',files,format:'pi',final:true}));assert.deepEqual(f.store.listStreams(),[]);assert.equal(f.row(first).state,'started');
+ assert.throws(()=>sessionsForHome(f.home));assert.equal(f.row(first).state,'started');
 });
 test('missing manifest cannot be reinitialized by captured or legacy paths',t=>{
  for(const started of [false,true]){
@@ -145,22 +143,21 @@ test('#1261: a witness whose dev changed with the same inode (a macOS remount) h
  if(process.platform==='darwin'){
   const files=sessionsForHome(f.home);assert.equal(files.length,1);assertCapturedPiStart(f.home,id,{...f.inspect,intent:f.intent});
   const second=f.start(next);assert.deepEqual(f.row(second).rootWitness,f.row(id).rootWitness);
-  assert.equal(captureSessions(f.store,{owner:'fixture',files,format:'pi',final:true}).complete,true);
  }else{
   assert.throws(()=>sessionsForHome(f.home),/original Pi session directory was replaced/);
   assert.throws(()=>prepareCapturedPiStart(f.home,next),/original Pi session directory was replaced/);
  }
 });
-for(const link of [false,true])test(`replaced ${link?'symlink':'real directory'} refuses fresh discovery and retained capture without append`,t=>{
+for(const link of [false,true])test(`replaced ${link?'symlink':'real directory'} refuses fresh discovery`,t=>{
  const f=fixture(t);f.start();f.transcript();const files=sessionsForHome(f.home);assert.equal(files.length,1);f.replace(link);
- assert.throws(()=>sessionsForHome(f.home));assert.throws(()=>captureSessions(f.store,{owner:'fixture',files,format:'pi',final:true}));assert.deepEqual(f.store.listStreams(),[]);
+ assert.throws(()=>sessionsForHome(f.home));
 });
 test('proof survives home removal; literal v1 remains path-only and v2 path-only downgrade refuses',t=>{
  const f=fixture(t),id=f.start();f.transcript();assert.throws(()=>historicalSessionRoots(f.home),/proof-bearing/);
  const files=sessionsForHome(f.home);assert.deepEqual(files[0].capturedPi,{home:f.home,nativeRecordId:id});assert.deepEqual(files[0].snapshot.capturedPi,files[0].capturedPi);
- assert.throws(()=>sessionAttribution('pi',f.file));assert.throws(()=>captureSessions(f.store,{owner:'fixture',files:[f.file],format:'pi'}));
- assert.throws(()=>SESSION_FORMATS.pi.listFiles([f.sessionDir]));assert.throws(()=>captureSessions(f.store,{owner:'fixture',files,format:'codex'}));
- fs.rmdirSync(f.home);const retired=sessionsForHome(f.home);assert.equal(retired.length,1);assert.equal(captureSessions(f.store,{owner:'fixture',files:retired,format:'pi',final:true}).complete,true);
+ assert.throws(()=>sessionAttribution('pi',f.file));
+ assert.throws(()=>SESSION_FORMATS.pi.listFiles([f.sessionDir]));
+ fs.rmdirSync(f.home);const retired=sessionsForHome(f.home);assert.equal(retired.length,1);
  const legacy=fixture(t),v1=prepareNativeStart(legacy.home,'pi'),root=join(legacy.base,'legacy-pi');fs.mkdirSync(root);recordNativeStart(legacy.home,v1,'pi',['--session-dir',root],{HOME:legacy.base});assert.deepEqual(historicalSessionRoots(legacy.home).pi,[root]);assert.equal(legacy.row(v1).version,1);assert.equal(legacy.row(v1).rootWitness,undefined);
 });
 test('protected traversal refuses child directory/file symlinks before external reads',t=>{
@@ -173,9 +170,9 @@ test('root replaced between native open and first read is held before reading th
  const f=fixture(t);f.start();f.transcript();let nativeFd,reads=0;
  patchFs('openSync',original=>(path,...args)=>{const fd=original(path,...args);if(path===f.file){nativeFd=fd;f.replace();}return fd;},()=>
   patchFs('readSync',original=>(fd,...args)=>{if(fd===nativeFd)reads++;return original(fd,...args);},()=>assert.throws(()=>sessionsForHome(f.home))));
- assert.equal(reads,0);assert.deepEqual(f.store.listStreams(),[]);
+ assert.equal(reads,0);
 });
-for(const boundary of ['attribution','direct capture','readRange','hashPrefix','manifest','receipt'])test(`RV1: ${boundary} refuses ancestor-link open ABA BEFORE foreign descriptor reads`,t=>{
+for(const boundary of ['attribution','hashPrefix','manifest','receipt'])test(`RV1: ${boundary} refuses ancestor-link open ABA BEFORE foreign descriptor reads`,t=>{
  const f=fixture(t),id=f.start(),proof={home:f.home,nativeRecordId:id};
  const authorityFile=['manifest','receipt'].includes(boundary),parent=authorityFile?f.history:join(f.sessionDir,'child');
  if(!authorityFile)fs.mkdirSync(parent);
@@ -186,11 +183,10 @@ for(const boundary of ['attribution','direct capture','readRange','hashPrefix','
  let foreignFd,reads=0,foreignBytes=false,swapped=false;
  const action=()=>{
   if(boundary==='attribution')return sessionAttribution('pi',path,{capturedPi:proof});
-  if(boundary==='direct capture')return captureSessions(f.store,{owner:'fixture',files:[{path,capturedPi:proof}],format:'pi',final:true}); // deliberately NO discovery snapshot
   if(boundary==='manifest')return inspectCapturedPiRoot(f.home,f.inspect);
   if(boundary==='receipt')return assertCapturedPiStart(f.home,id,{...f.inspect,intent:f.intent});
   const fd=fs.openSync(path,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
-  try{return boundary==='readRange'?readRange(fd,0,fs.fstatSync(fd).size,path,proof):hashPrefix(fd,fs.fstatSync(fd).size,path,proof);}finally{fs.closeSync(fd);}
+  try{return hashPrefix(fd,fs.fstatSync(fd).size,path,proof);}finally{fs.closeSync(fd);}
  };
  let error;
  patchFs('openSync',original=>(file,...args)=>{
@@ -200,64 +196,16 @@ for(const boundary of ['attribution','direct capture','readRange','hashPrefix','
  },()=>patchFs('readSync',original=>(fd,buffer,...args)=>{
   const n=original(fd,buffer,...args);if(fd===foreignFd){reads++;if(buffer.includes(Buffer.from('FOREIGN-CONTROLLED-DATA')))foreignBytes=true;}return n;
  },()=>{try{action();}catch(e){error=e;}}));
- assert.ok(swapped);assert.equal(reads,0,'rejecting AFTER a foreign read is not sufficient');assert.equal(foreignBytes,false);assert.ok(error,'the mismatched open descriptor must refuse');assert.deepEqual(f.store.listStreams(),[]);
+ assert.ok(swapped);assert.equal(reads,0,'rejecting AFTER a foreign read is not sufficient');assert.equal(foreignBytes,false);assert.ok(error,'the mismatched open descriptor must refuse');
 });
 test('contained-path validation rechecks the original root after checking the leaf',t=>{
  const f=fixture(t);f.start();f.transcript();let changed=false;
  patchFs('lstatSync',original=>(path,...args)=>{
   const stat=original(path,...args);if(!changed&&path===f.file){changed=true;f.replace();}return stat;
  },()=>assert.throws(()=>sessionsForHome(f.home)));
- assert.ok(changed);assert.deepEqual(f.store.listStreams(),[]);
+ assert.ok(changed);
 });
-test('unchanged capture and empty discovery inventory still validate original root',t=>{
- const f=fixture(t);f.start();const empty=sessionsForHome(f.home);assert.equal(empty.length,0);f.transcript();const files=sessionsForHome(f.home);
- captureSessions(f.store,{owner:'fixture',files,format:'pi',final:true});const size=fs.statSync(f.store.journalPath('fixture~pi.actual')).size;
- f.replace();assert.throws(()=>[...empty]);assert.throws(()=>captureSessions(f.store,{owner:'fixture',files,format:'pi',final:true}));assert.equal(fs.statSync(f.store.journalPath('fixture~pi.actual')).size,size);
-});
-test('each append batch revalidates root; prior committed batch survives a later refusal',t=>{
- const f=fixture(t);f.start();f.transcript();
- const initial=fs.readFileSync(f.file,'utf8'),stream='fixture~pi.actual',limit=8*1024*1024;
- const big=JSON.stringify({type:'message',timestamp:ts,message:{role:'assistant',content:'x'.repeat(1024*1024)}})+'\n';
- // Admission flushes BEFORE the eighth large record would exceed the raw
- // byte allowance. Serialized journal size is not a durability oracle.
- const expectedPrefix=initial+big.repeat(7),expectedLines=expectedPrefix.slice(0,-1).split('\n');
- assert.ok(Buffer.byteLength(expectedPrefix)<limit);
- assert.ok(Buffer.byteLength(expectedPrefix)+Buffer.byteLength(big)>limit);
- assert.equal(expectedLines.length,9,'two initial records and seven large records fit');
- for(let i=0;i<9;i++)fs.appendFileSync(f.file,big);fs.appendFileSync(f.file,JSON.stringify({timestamp:ts,type:'message',message:{role:'assistant',content:'last batch'}})+'\n');
- assert.ok(Buffer.byteLength(expectedPrefix)<fs.statSync(f.file).size,'the accepted prefix leaves a strict unfinished suffix');
- const files=sessionsForHome(f.home);let batches=0,accepted,committed;const append=f.store.appendBatch.bind(f.store);
- f.store.appendBatch=(id,turns,...args)=>{
-  batches++;assert.equal(id,stream);
-  accepted=structuredClone(turns);
-  assert.deepEqual(accepted.map(turn=>turn.body.line),expectedLines,'the batch contains the exact admitted source prefix');
-  const value=append(id,turns,...args);
-  assert.equal(value,expectedLines.length,'the real append committed every admitted turn');
-  committed=fs.readFileSync(f.store.journalPath(stream));
-  f.replace();return value;
- };
- assert.throws(()=>captureSessions(f.store,{owner:'fixture',files,format:'pi',final:true}),{code:'E_CAPTURED_PI_CUSTODY'});
- assert.equal(batches,1,'no append is admitted after source-root replacement');
- const persisted=fs.readFileSync(f.store.journalPath(stream));
- assert.deepEqual(persisted,committed,'the successful append survives refusal byte for byte');
- const turns=persisted.toString('utf8').trimEnd().split('\n').map(line=>JSON.parse(line));
- assert.deepEqual(turns,accepted,'journal identities and content equal the successful append');
- assert.equal(new Set(turns.map(turn=>turn.id)).size,expectedLines.length);
- assert.deepEqual(turns.map(turn=>turn.provenance.origin.line),expectedLines.map((_,n)=>n+1));
- assert.equal(turns.map(turn=>turn.body.line+'\n').join(''),expectedPrefix,'uncaptured source suffix is excluded');
- assert.ok(turns.every(turn=>!turn.body.line.includes('last batch')));
-});
-test('empty protected CLI inventory revalidates after acquiring the capture lock',t=>{
- const f=fixture(t);f.start();const cli=new URL('../bin/capture.mjs',import.meta.url).pathname,preload=join(f.base,'controlled-fault.mjs');
- fs.writeFileSync(preload,`import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module';
- const mkdir=fs.mkdirSync; let changed=false;
- fs.mkdirSync=(path,...args)=>{ if(!changed&&String(path).endsWith('/.capture.lock')){changed=true;fs.renameSync(${JSON.stringify(f.sessionDir)},${JSON.stringify(join(f.base,'preserved-empty-root'))});mkdir(${JSON.stringify(f.sessionDir)});}return mkdir(path,...args);};syncBuiltinESMExports();`);
- const result=spawnSync(process.execPath,['--import',preload,cli,'--home',f.home,'--root',f.store.root,'--owner','fixture','--no-index'],{env:{...process.env,HOME:f.base},encoding:'utf8',timeout:15000});
- assert.equal(result.status,1,result.stdout+result.stderr);assert.equal(JSON.parse(result.stdout).complete,false);assert.deepEqual(f.store.listStreams(),[]);
-});
-test('unchanged capture CLI consumes proof-bearing discovery and rejects replaced roots',t=>{
- const f=fixture(t);f.start();f.transcript();const cli=new URL('../bin/capture.mjs',import.meta.url).pathname;
- const run=()=>spawnSync(process.execPath,[cli,'--home',f.home,'--root',f.store.root,'--owner','fixture','--no-index'],{env:{...process.env,HOME:f.base},encoding:'utf8',timeout:15000});
- const first=run();assert.equal(first.status,0,first.stderr);assert.equal(JSON.parse(first.stdout).complete,true);
- f.replace();const second=run();assert.equal(second.status,1);assert.equal(JSON.parse(second.stdout).complete,false);
+test('an empty discovery inventory still validates the original root',t=>{
+ const f=fixture(t);f.start();const empty=sessionsForHome(f.home);assert.equal(empty.length,0);
+ f.replace();assert.throws(()=>[...empty]);
 });

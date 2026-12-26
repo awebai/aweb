@@ -48,9 +48,6 @@ PREACTIVATION_INPUT_PINS = {
 }
 EXPECTED_VECTOR_ROOTS = {
     PurePosixPath("cli/go/internal/conformance/vectors"),
-    # The framework's turn-record vectors: their canonical home, beside the
-    # spec they pin (framework/packages/record/docs/turn-record-sot.md).
-    PurePosixPath("framework/packages/record/test/vectors"),
     PUBLIC_ROOT,
     PurePosixPath("test-vectors"),
 }
