@@ -85,6 +85,10 @@ type Options struct {
 	// invitation and flags"); empty, a refusal prints this sign-in's exact
 	// login command (aweb-expert-reviewer's return of PR 564).
 	Again string
+	// OwnKey is called once, before this sign-in's own key is first put
+	// forward for a person's ID; an error of it stops there, with nothing
+	// asked of any organisation.
+	OwnKey func(context.Context) error
 }
 type Session struct {
 	ID            string   `json:"session_id"`
@@ -254,6 +258,9 @@ type Error struct {
 	Again string
 	// RetryAfter is the answer's Retry-After header, as sent.
 	RetryAfter string
+	// ApproveURL is the page at the service's own origin where the person
+	// allows what was refused, when the service named one.
+	ApproveURL string
 }
 
 // ErrNoTerminal is what a code reader answers when there is no terminal to
@@ -333,6 +340,12 @@ func (e *Error) Error() string {
 		"request_unauthenticated":       "The service could not verify this exact signed request. Check the device clock, service origin and original key before retrying.",
 		"malformed":                     "The service refused the request shape. Keep the original state and use a client version paired with this service.",
 		"scope_unknown":                 "This version of aweb and the service do not match. Update aweb and sign in again. If aweb is up to date, the service is older than it.",
+	}
+	if e.Code == "reading_not_allowed" {
+		if e.ApproveURL == "" {
+			return "This computer may no longer read your mail there: that was taken back in your browser."
+		}
+		return "This computer may not read your mail there yet. You allow it in your browser, signed in as yourself:\n\n  " + e.ApproveURL + "\n\nThen run the same command again."
 	}
 	if message := advice[e.Code]; message != "" {
 		return message
@@ -689,13 +702,24 @@ func (p *Profile) answered(response *http.Response) ([]byte, error) {
 		return data, nil
 	}
 	var problem struct {
-		Code string `json:"code"`
+		Code       string `json:"code"`
+		ApproveURL string `json:"approve_url"`
 	}
 	_ = json.Unmarshal(data, &problem)
 	if !serviceCode.MatchString(problem.Code) {
 		problem.Code = "request_refused"
 	}
-	return nil, &Error{Status: response.StatusCode, Code: awid.SanitizeErrorText(problem.Code), Login: p.login(), Again: p.options.Again, RetryAfter: response.Header.Get("Retry-After")}
+	return nil, &Error{Status: response.StatusCode, Code: awid.SanitizeErrorText(problem.Code), Login: p.login(), Again: p.options.Again, RetryAfter: response.Header.Get("Retry-After"), ApproveURL: p.ownPage(problem.ApproveURL)}
+}
+
+// ownPage is page when it is one at the service's own origin, as a person can
+// open it from a terminal, and empty for anything else.
+func (p *Profile) ownPage(page string) string {
+	parsed, err := url.Parse(page)
+	if err != nil || parsed.User != nil || !awid.SameRegistryOrigin(parsed.Scheme+"://"+parsed.Host, p.state.Origin) {
+		return ""
+	}
+	return parsed.String()
 }
 
 func (p *Profile) accept(answer sessionAnswer) error {
