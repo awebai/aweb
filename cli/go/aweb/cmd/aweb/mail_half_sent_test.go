@@ -61,17 +61,20 @@ func TestAMailWhoseFirstHalfWentIsNeverCalledUnsent(t *testing.T) {
 		after   int // the mails that go before the rest is stopped
 		missing string
 		holds   []string // the thread, once the missing part is sent
+		// commands is how many send it, when more than one.
+		commands int
 	}{
-		"send --parent":                      {append(slices.Clone(send), "--parent", parent), 1, "the mail", []string{"parent: " + parent, "The mail."}},
-		"send --parent none":                 {append(slices.Clone(send), "--parent", "none"), 1, "the parent line", []string{"The mail.", "parent: none"}},
-		"send --task":                        {append(slices.Clone(send), "--task", "a-task"), 1, "the task line", []string{"The mail.", "task: a-task"}},
-		"send --parent --task":               {append(slices.Clone(send), "--parent", parent, "--task", "a-task"), 1, "the task line, the mail", []string{"parent: " + parent, "task: a-task", "The mail."}},
-		"send --parent --task, two mails in": {append(slices.Clone(send), "--parent", parent, "--task", "a-task"), 2, "the mail", []string{"parent: " + parent, "task: a-task", "The mail."}},
-		"ask --parent":                       {append(slices.Clone(ask), "--parent", parent), 1, "the mail", []string{"parent: " + parent, "The mail."}},
-		"into a thread, --parent":            {append(slices.Clone(into), "--parent", parent, "--body", "The mail."), 1, "the parent line", []string{"Old.", "The mail.", "parent: " + parent}},
-		"into a thread, --task":              {append(slices.Clone(into), "--task", "a-task", "--priority", "high", "--body", "The mail."), 1, "the mail", []string{"Old.", "task: a-task", "The mail."}},
-		"into a thread, lines alone":         {append(slices.Clone(into), "--parent", parent, "--task", "a-task"), 1, "the task line", []string{"Old.", "parent: " + parent, "task: a-task"}},
-		"ask --task":                         {append(slices.Clone(ask), "--task", "a-task"), 1, "the task line", []string{"The mail.", "task: a-task"}},
+		"send --parent":                      {append(slices.Clone(send), "--parent", parent), 1, "the mail", []string{"parent: " + parent, "The mail."}, 0},
+		"send --parent none":                 {append(slices.Clone(send), "--parent", "none"), 1, "the parent line", []string{"The mail.", "parent: none"}, 0},
+		"send --task":                        {append(slices.Clone(send), "--task", "a-task"), 1, "the task line", []string{"The mail.", "task: a-task"}, 0},
+		"send --parent none --task":          {append(slices.Clone(send), "--parent", "none", "--task", "a-task"), 1, "the parent line, the task line", []string{"The mail.", "parent: none", "task: a-task"}, 2},
+		"send --parent --task":               {append(slices.Clone(send), "--parent", parent, "--task", "a-task"), 1, "the task line, the mail", []string{"parent: " + parent, "task: a-task", "The mail."}, 0},
+		"send --parent --task, two mails in": {append(slices.Clone(send), "--parent", parent, "--task", "a-task"), 2, "the mail", []string{"parent: " + parent, "task: a-task", "The mail."}, 0},
+		"ask --parent":                       {append(slices.Clone(ask), "--parent", parent), 1, "the mail", []string{"parent: " + parent, "The mail."}, 0},
+		"into a thread, --parent":            {append(slices.Clone(into), "--parent", parent, "--body", "The mail."), 1, "the parent line", []string{"Old.", "The mail.", "parent: " + parent}, 0},
+		"into a thread, --task":              {append(slices.Clone(into), "--task", "a-task", "--priority", "high", "--body", "The mail."), 1, "the mail", []string{"Old.", "task: a-task", "The mail."}, 0},
+		"into a thread, lines alone":         {append(slices.Clone(into), "--parent", parent, "--task", "a-task"), 1, "the task line", []string{"Old.", "parent: " + parent, "task: a-task"}, 0},
+		"ask --task":                         {append(slices.Clone(ask), "--task", "a-task"), 1, "the task line", []string{"The mail.", "task: a-task"}, 0},
 	} {
 		for stop, stopped := range stops {
 			at := slices.Index(c.args, "THREAD")
@@ -92,6 +95,7 @@ func TestAMailWhoseFirstHalfWentIsNeverCalledUnsent(t *testing.T) {
 						return func() {}
 					}
 				})
+				args = append(args, "--message-id", newMessageID(t))
 				run := agent(args...)
 				proxy.set(func(p *idProxy) { p.hold, p.before, p.refusal, p.refusalStatus = nil, nil, "", 0 })
 				var failed cliErrorEnvelope
@@ -103,23 +107,33 @@ func TestAMailWhoseFirstHalfWentIsNeverCalledUnsent(t *testing.T) {
 				if strings.Contains(lower, "nothing was sent") || strings.Contains(lower, "send it again") || !strings.Contains(said, "not sent: "+c.missing+". ") {
 					t.Fatalf("a person is told %q", said)
 				}
-				found := command.FindStringSubmatch(said)
-				if found == nil {
-					t.Fatalf("no command sends the rest: %q", said)
+				// The commands as printed: one, or one for each line when one
+				// cannot give their IDs.
+				found := command.FindAllStringSubmatch(said, -1)
+				if len(found) != max(c.commands, 1) {
+					t.Fatalf("%d commands send the rest: %q", len(found), said)
 				}
-				words, err := shellWords(strings.Replace(found[1], "--body-file FILE", "--body 'The mail.'", 1))
-				if err != nil {
-					t.Fatal(err)
+				thread := ""
+				for _, line := range found {
+					if strings.Contains(line[1], "--body-file") != strings.HasSuffix(c.missing, "the mail") || strings.Contains(line[1], "--priority high") != slices.Contains(c.args, "high") {
+						t.Fatalf("missing %s: %q", c.missing, line[1])
+					}
+					words, err := shellWords(strings.Replace(line[1], "--body-file FILE", "--body 'The mail.'", 1))
+					if err != nil {
+						t.Fatal(err)
+					}
+					thread = words[slices.Index(words, "--conversation-id")+1]
+					if rest := apart.runs(printed)(words...); rest.exit != 0 {
+						t.Fatalf("%q: exit %d; %s %s", line[1], rest.exit, rest.stdout, rest.stderr)
+					}
 				}
-				thread := words[slices.Index(words, "--conversation-id")+1]
 				if !strings.Contains(strings.SplitN(said, ";", 2)[0], thread) {
 					t.Fatalf("the thread %s is not named first: %q", thread, said)
 				}
-				if strings.Contains(found[1], "--body-file") != strings.HasSuffix(c.missing, "the mail") || strings.Contains(found[1], "--priority high") != slices.Contains(c.args, "high") {
-					t.Fatalf("missing %s: %q", c.missing, found[1])
-				}
-				if rest := apart.runs(printed)(words...); rest.exit != 0 {
-					t.Fatalf("%q: exit %d; %s %s", found[1], rest.exit, rest.stdout, rest.stderr)
+				// The first command again, whose ID names each of its mails,
+				// finds them all there.
+				if again := agent(args...); again.exit != 0 {
+					t.Fatalf("the first command again: exit %d; %s %s", again.exit, again.stdout, again.stderr)
 				}
 				got := w.bodies(t, thread)
 				for i := range got {

@@ -138,6 +138,10 @@ func sendMailAndItsLines(send mailRequestSender, req *awid.SendMessageRequest, p
 		// The mail of a command with no body is its last line.
 		var half *halfSentError
 		if errors.As(err, &half) && bodyless && half.mail {
+			last.messageID = "" // It is the command's own mail, under its ID.
+			if req.SettleByMessageID {
+				last.messageID = req.MessageID
+			}
 			half.missing, half.mail = append(slices.Clone(half.missing), last), false
 		}
 		if req.SettleByMessageID {
@@ -296,12 +300,37 @@ func (e *halfSentError) Error() string {
 }
 
 // rest is the command that sends what is missing as the first command would
-// have: from its mailbox, encrypted when it was, and the mail with its
-// priority and under its chosen ID.
+// have: from its mailbox, encrypted when it was, the mail with its priority,
+// and each under the ID that it had, so that the first command run again
+// writes nothing twice. Lines alone whose IDs one command cannot give have a
+// command each.
 func (e *halfSentError) rest() string {
-	command := "aweb mail send"
+	if e.mail || len(e.missing) == 1 {
+		return e.command(e.missing)
+	}
+	last := e.missing[len(e.missing)-1].messageID
+	for _, line := range e.missing[:len(e.missing)-1] {
+		if last != "" && line.messageID != lineMessageID(last, line.name) {
+			commands := make([]string, len(e.missing))
+			for i := range e.missing {
+				commands[i] = e.command(e.missing[i : i+1])
+			}
+			return strings.Join(commands, "\n  ")
+		}
+	}
+	return e.command(e.missing)
+}
+
+// command sends lines, and the mail or question itself when it is missing. The
+// ID of a command is its mail's, or with no mail its last line's, and gives
+// the other lines theirs (threadLinesOf).
+func (e *halfSentError) command(lines []threadLine) string {
+	command, id := "aweb mail send", ""
 	var choices []string
-	if act := e.req.ThreadAct; e.mail && act != nil && act.Act == awid.ThreadAsk {
+	switch act := e.req.ThreadAct; {
+	case !e.mail:
+		id = lines[len(lines)-1].messageID
+	case act != nil && act.Act == awid.ThreadAsk:
 		command, choices = "aweb mail ask", act.Choices
 	}
 	command += e.again.mailbox + " --conversation-id " + e.conversationID
@@ -311,9 +340,15 @@ func (e *halfSentError) rest() string {
 	case e.again.plaintext:
 		command += " --plaintext"
 	}
-	for _, line := range e.missing {
+	for _, line := range lines {
 		_, value, _ := strings.Cut(line.body, ": ")
 		command += " --" + line.name + " " + shellQuoteIfNeeded(termtext.Line(value))
+	}
+	if e.mail && e.req.SettleByMessageID {
+		id = e.req.MessageID
+	}
+	if id != "" {
+		command += " --message-id " + id
 	}
 	if !e.mail {
 		return command
@@ -323,9 +358,6 @@ func (e *halfSentError) rest() string {
 	}
 	if priority := e.req.Priority; priority != "" && priority != awid.PriorityNormal {
 		command += " --priority " + shellQuoteIfNeeded(termtext.Line(string(priority)))
-	}
-	if e.req.SettleByMessageID {
-		command += " --message-id " + e.req.MessageID
 	}
 	return command + " --body-file FILE"
 }
