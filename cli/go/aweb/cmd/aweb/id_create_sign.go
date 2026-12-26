@@ -64,10 +64,6 @@ func createAndSign(ctx context.Context, home standinghome.Home, name, domain str
 	if person == nil {
 		return unsigned("was created with nobody at a terminal to sign for it")
 	}
-	who := person.Address
-	if who == "" {
-		who = person.ID
-	}
 	declined := false
 	asking := *person
 	asking.Confirm = func(question string) (bool, error) {
@@ -75,9 +71,9 @@ func createAndSign(ctx context.Context, home standinghome.Home, name, domain str
 		declined = err == nil && !yes
 		return yes, err
 	}
-	err = personSignsFor(ctx, home, out.DIDAW, out.DIDKey, &asking, fmt.Sprintf("Sign for %s, so it answers to %s? [y/N] ", out.Address, who), resolver)
+	err = personSignsFor(ctx, home, out.DIDAW, out.DIDKey, &asking, fmt.Sprintf("Make %s your agent? You are responsible for what it does. [y/N] ", out.Address), resolver)
 	if declined {
-		return unsigned("was created, and you did not sign for it")
+		return unsigned("was created, and you did not make it yours")
 	}
 	if err != nil {
 		return idCreateOutput{}, fmt.Errorf("%s is created, and signing for it did not finish: %w. Run the same command again to go on", out.Address, err)

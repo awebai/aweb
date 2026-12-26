@@ -340,8 +340,7 @@ func TestOrgPlanNamesWhatAPermanentAgentNeedsNext(t *testing.T) {
 		}
 	}
 	before := org.published(t)
-	refusedWith(t, "agent_unresolved", fmt.Sprintf(
-		"aweb --identity-home DIR id create --name librarian --domain %s --founder-home %s,", org.domain, shellQuote(org.home)))
+	refusedWith(t, "agent_unresolved", "aweb spawn s --team main --permanent librarian.")
 
 	created, err := executeIDCreate(ctx, freshHome(t), idCreateRequest{Name: "librarian", Domain: org.domain, FounderHome: org.home, Resolver: resolver})
 	if err != nil {
