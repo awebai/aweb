@@ -152,9 +152,6 @@ type orgPlan struct {
 	// stopsReports is whether the definition takes back the report-agents of
 	// the applied file, which it does only from a commit.
 	stopsReports bool
-	// reports is whether the definition changes report-agents, which only
-	// the applied file holds: applying it needs a commit.
-	reports bool
 }
 
 // readOrgRecord is the record domain's registry holds, verified under the

@@ -211,9 +211,11 @@ func chooseReportAgents(yes bool) error {
 	return standinghome.WriteBeside(root, reportAgentsFile, data)
 }
 
+const reportsQuestion = reportsSeen + " Allow that? [y/N] "
+
 // personAllowsReports asks the person at the terminal for this machine's yes.
 func personAllowsReports(confirm awid.ConfirmPrompt) error {
-	yes, err := confirm(reportsSeen + " Allow that? [y/N] ")
+	yes, err := confirm(reportsQuestion)
 	if err != nil {
 		return err
 	}
@@ -221,6 +223,41 @@ func personAllowsReports(confirm awid.ConfirmPrompt) error {
 		return refuse("report_agents_not_confirmed", "Nothing was changed.")
 	}
 	return nil
+}
+
+// confirmReports asks the person at the terminal; a test answers in its place.
+var confirmReports awid.ConfirmPrompt = confirmAtTerminal
+
+// choiceOfAdd keeps the choice that this machine add got: a yes only of the
+// person at the terminal, asked for by --report-agents, whoever signed for the
+// machine. A machine that it adds has nothing of an earlier choice; one that was
+// added before keeps its own, unless a yes is given now. An enrolment keeps its
+// choice itself (executeEnrolledMachineAdd).
+func choiceOfAdd(cmd *cobra.Command, added bool) error {
+	if enrolled, _ := cmd.Flags().GetBool("enrolment-stdin"); enrolled {
+		return nil
+	}
+	if added {
+		if err := chooseReportAgents(false); err != nil {
+			return err
+		}
+	}
+	if asked, _ := cmd.Flags().GetBool("report-agents"); !asked {
+		return nil
+	}
+	if chosen, err := machineReportsAgents(); err == nil && chosen {
+		return nil
+	}
+	yes, err := confirmReports(reportsQuestion)
+	if err == nil && yes {
+		return chooseReportAgents(true)
+	}
+	why := ""
+	if err != nil {
+		why = " Only a person at its terminal can allow that."
+	}
+	_, err = fmt.Fprintln(cmd.ErrOrStderr(), "The computer is added; its agents are not reported."+why)
+	return err
 }
 
 // reportAgentsText says to a person what this machine chose, and what holds

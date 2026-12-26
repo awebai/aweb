@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -219,5 +220,54 @@ func TestAMachineChoosesWhetherItsAgentsAreReported(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if exit := runCLI([]string{"machine", "report-agents", "on"}, &stdout, &stderr); exit == 0 || !strings.Contains(stderr.String(), "must be run by you") {
 		t.Errorf("with no person there: exit %d %s", exit, stderr.String())
+	}
+}
+
+// At a machine add only the person at the terminal turns the reports on. A
+// machine that it adds has the choice of this command alone; one that was added
+// before keeps its own, unless a yes is given now.
+func TestAMachineAddKeepsTheChoiceThatItGot(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
+	previous := confirmReports
+	t.Cleanup(func() { confirmReports = previous })
+	const no, nobody = "The computer is added; its agents are not reported.\n", "The computer is added; its agents are not reported. Only a person at its terminal can allow that.\n"
+	for _, c := range []struct {
+		what          string
+		before, added bool
+		flags         string
+		yes           bool
+		err           error
+		asks          int
+		want          bool
+		says          string
+	}{
+		{what: "added with no word", before: true, added: true},
+		{what: "added, nobody at the terminal", before: true, added: true, flags: "--report-agents", err: errors.New("nobody"), asks: 1, says: nobody},
+		{what: "added, a no", before: true, added: true, flags: "--report-agents", asks: 1, says: no},
+		{what: "added, a yes", added: true, flags: "--report-agents", yes: true, asks: 1, want: true},
+		{what: "added before, no word", before: true, want: true},
+		{what: "added before, yes already", before: true, flags: "--report-agents", want: true},
+		{what: "added before, a no now", flags: "--report-agents", asks: 1, says: no},
+		{what: "added before, a yes now", flags: "--report-agents", yes: true, asks: 1, want: true},
+		{what: "an enrolment", before: true, added: true, flags: "--report-agents --enrolment-stdin", want: true},
+	} {
+		if err := chooseReportAgents(c.before); err != nil {
+			t.Fatal(err)
+		}
+		asked := 0
+		confirmReports = func(string) (bool, error) { asked++; return c.yes, c.err }
+		var stderr bytes.Buffer
+		add, _, err := newMachineCommand().Find([]string{"add"})
+		if err == nil {
+			err = add.ParseFlags(strings.Fields(c.flags))
+		}
+		add.SetErr(&stderr)
+		if err == nil {
+			err = choiceOfAdd(add, c.added)
+		}
+		yes, readErr := machineReportsAgents()
+		if err != nil || readErr != nil || asked != c.asks || yes != c.want || stderr.String() != c.says {
+			t.Errorf("%s: asked %d times, reports %v; it said %q; %v, %v", c.what, asked, yes, stderr.String(), err, readErr)
+		}
 	}
 }
