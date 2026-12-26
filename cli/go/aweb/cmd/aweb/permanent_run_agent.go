@@ -79,7 +79,12 @@ func (o permanentRunOwner) nextGrant(ctx context.Context, selection permanentRes
 	}
 	var away *serviceAwayError
 	if err := o.endRuns(ctx, selection, req.Binding, open); errors.As(err, &away) {
-		if kept := heldGrant(req, open); kept != nil {
+		// Read anew: the service may have ended that grant before it went away.
+		still, err := openRuns(selection.Home, req.Binding.ResidentDID)
+		if err != nil {
+			return permanentRunResult{}, err
+		}
+		if kept := heldGrant(req, still); kept != nil {
 			kept.Reason = away.Error()
 			return *kept, nil
 		}
