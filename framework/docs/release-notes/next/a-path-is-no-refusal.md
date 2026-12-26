@@ -1,5 +1,5 @@
 ## Fixed
 
-- **A repository whose path or name holds `403`, `forbidden` or the like is no
-  longer reported as a refused sign-in.** What git quotes in its message, a path,
-  a repository or a ref, says nothing of why it failed; only its own words do.
+- **A repository, a path or a branch whose name holds `403`, `forbidden` or the
+  like is no longer reported as a refused sign-in.** The names that git repeats in
+  its message say nothing of why it failed; only its own words do.
