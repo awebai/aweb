@@ -13,6 +13,7 @@ from test_team_admission_requests import _code, world  # noqa: F401
 
 from aweb import answering_person, automation_runs
 from aweb.routes import agent_states
+from aweb.team_admission import admit_team
 
 NIGHTLY = {
     "team": TEAM,
@@ -170,9 +171,9 @@ async def test_a_permanent_agents_runs_in_one_session(world):  # noqa: F811
 
 
 async def _retire(world, agent):  # noqa: F811
-    await world.env.db.execute(
-        "UPDATE {{tables.agents}} SET deleted_at = now() WHERE did_key = $1", agent.did
-    )
+    own = (await agent.request("POST", "/v1/connect", b"{}")).json()["workspace_id"]
+    deleted = await agent.request("DELETE", f"/v1/workspaces/{own}")
+    assert deleted.status_code == 200, deleted.text
 
 
 @pytest.mark.asyncio
@@ -230,12 +231,8 @@ async def test_what_one_report_can_ask(world, monkeypatch):  # noqa: F811
     # many teams are.
     others = [f"other{n}:{TEAM.split(':')[1]}" for n in range(3)]
     for team in others:
-        await world.env.db.execute(
-            "INSERT INTO {{tables.teams}} (team_id, namespace, team_name, team_did_key)"
-            " VALUES ($1, $2, $3, 'did:key:z6Mkother')",
-            team,
-            team.split(":")[1],
-            team.split(":")[0],
+        await admit_team(
+            db=world.env.db, team_id=team, team_did_key="did:key:z6Mkother"
         )
     asked = []
 
@@ -257,9 +254,7 @@ async def test_what_one_report_can_ask(world, monkeypatch):  # noqa: F811
     said = await _say(world, automations=second)
     assert [one["code"] for one in said] == ["not_a_member", "team_not_read"]
     assert asked == others[:2]
-    await world.env.db.execute(
-        "UPDATE {{tables.machines}} SET checked_at = now() - interval '2 hours'"
-    )
+    monkeypatch.setattr(agent_states, "CHECKED_FOR", timedelta(0))
     await _say(world, automations=second)
     assert asked == others[:2] + others[1:]
 
