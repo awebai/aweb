@@ -1,1 +1,0 @@
-- A mail or chat that `aweb` could not send because the service or its registry did not answer a lookup says so to a person in every case: "Nothing was sent; send it again later." A reply into a thread, and a send to a teammate's name, showed the service's raw answer, and advised another spelling of the name, which could not help.
