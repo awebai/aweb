@@ -1,0 +1,1 @@
+- The capability `aweb.tasks` teaches an agent to use the tasks of its team, in the app Tasks. As a default of an organization it is left out of an agent whose team does not have the app; the start says so in one sentence.

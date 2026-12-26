@@ -163,6 +163,16 @@ A self-contained package has an `oats.json`:
   the agent reads the sentence alone, and `aweb org check` says which defaults
   wait for a repository. A capability the **soul** names is not left out: it
   says itself what it lacks.
+- `requiresApp` is optional: the ID of the app that the capability teaches an
+  agent to use, as `aweb.tasks` does with `tasks`. It counts only in an
+  organization's directory. A start reads which apps the agent's team has
+  installed, and leaves out a **default** whose app is not among them, with
+  the warning `default-without-app`. When the list cannot be read, the
+  default stays, so its text has to tell the agent to look for itself
+  (`aweb plugin installed`). Preview, `inspect --soul` and `doctor --soul` read no apps:
+  they keep the default and say `default-app-not-asked`. A capability the
+  **soul** names is not left out. An existing instance keeps what it was
+  spawned with.
 - The hooks are `spawn`, `launch`, `retire`, `worktree` and `upgrade`
   ([The worktree event](#the-worktree-event),
   [The upgrade event](#the-upgrade-event)). A hook is a
@@ -905,7 +915,10 @@ start (a renewed session grant, for example) leaves the CURRENT one on record. A
 launch hook that answers without `meta` keeps its previous entry; a start whose
 preparation fails changes nothing. A hook that has nothing to change for this
 home answers `{"unchanged": true}`, with no `launch` and no `env`: what its
-provider contributed before stands.
+provider contributed before stands. It may do so only where the kernel gave it
+`OATS_LAUNCH_UNCHANGED=1`: an older kernel takes that answer for an empty one,
+which removes the provider's contribution. Without the word, answer the whole
+contribution again.
 
 A launch hook's `brief` is not used. A home's `TASK.md` (which carries the
 spawn hooks' briefs) and `AGENTS.md` are composed once, at spawn, and no start

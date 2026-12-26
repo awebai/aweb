@@ -17,6 +17,7 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 )
 
 // The permanent agent's journey (aweb-aegi.2, .3, .13, .16), by the commands
@@ -355,10 +356,52 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 		t.Fatalf("the machine's custody after three starts: %+v, %v", index.Runs, err)
 	}
 
-	// 8. Its owner ends it here: the run, its grant and its files. The agent
+	// 8. The file's automation runs it: stopped, it is started in its own home
+	// with a new grant, and then told its work.
+	must("stop it before its schedule", installed(t, "stop", d.name, "--json"), nil)
+	if out, err := exec.CommandContext(ctx, "git", "-C", w.directory, "remote", "add", "origin", "https://github.com/acme/org.git").CombinedOutput(); err != nil {
+		t.Fatalf("name the organisation's repository: %v %s", err, out)
+	}
+	writeFileMode(t, filepath.Join(w.directory, "aweb-local.yaml"), "organization: github.com/acme/org\nmachine: "+d.team+"/build-1\n", 0o644)
+	framework := func(args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "node", append([]string{filepath.Join(pair, "framework", frameworkbundle.LauncherName)}, args...)...)
+		cmd.Env, cmd.Dir = env, w.directory
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("the pair's %v: %v %s", args, err, out)
+		}
+		return out
+	}
+	framework("automations", "refresh", "--json")
+	scheduled := func(want string) {
+		t.Helper()
+		var ran struct {
+			Result struct {
+				Schedule struct {
+					LastRun struct{ Outcome, Reason, Home string }
+				}
+			}
+		}
+		raw := framework("schedule", "run", d.team+"/nightly", "--json")
+		if err := json.Unmarshal(raw, &ran); err != nil || ran.Result.Schedule.LastRun.Outcome != want || ran.Result.Schedule.LastRun.Home != place {
+			t.Fatalf("the scheduled run, want %s in %s: %s, %v", want, place, raw, err)
+		}
+	}
+	scheduled("started")
+	nightly := current()
+	if nightly.id == three.id || nightly.grant.GrantID == three.grant.GrantID {
+		t.Fatalf("the scheduled run reused the last one: %+v after %+v", nightly, three)
+	}
+	ended("the stop before the schedule", three)
+	received(nightly.grantHome, later, stopped)
+	scheduled("delivered")
+	step("its schedule started it in its own home, with a new grant, and told it its work")
+
+	// 9. Its owner ends it here: the run, its grant and its files. The agent
 	// keeps its identity and its mail, and can be started afresh.
 	must("retire the agent", installed(t, "retire", d.name, "--json"), nil)
-	ended("the retire", three)
+	ended("the retire", nightly)
 	if _, err := os.Stat(place); !os.IsNotExist(err) {
 		t.Fatalf("the retired agent's home is still there: %v", err)
 	}
@@ -371,7 +414,7 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 	receipt["harness_starts"] = len(entries)
 	receipt["runs"] = []map[string]string{
 		{"run": one.id, "grant": one.grant.GrantID}, {"run": two.id, "grant": two.grant.GrantID},
-		{"run": three.id, "grant": three.grant.GrantID}, {"run": four.id, "grant": four.grant.GrantID},
+		{"run": three.id, "grant": three.grant.GrantID}, {"run": nightly.id, "grant": nightly.grant.GrantID}, {"run": four.id, "grant": four.grant.GrantID},
 	}
 	done = true
 }

@@ -165,3 +165,15 @@ test("an unknown hook event: the schema and the contract accept it unless it is 
   // Several unknown events beside a known one: one warning each, the known one runs as before.
   assert.deepEqual(manifestContract({ ...base, hooks: { spawn: "bin/h.mjs", a: "bin/a.mjs", "b/c": "bin/b.mjs" } }).warnings.map((w) => w.pointer), ["/hooks/a", "/hooks/b~1c"]);
 });
+
+test("requiresApp is an app's ID as its registry admits it, by the schema and the contract", async () => {
+  const { default: Ajv2020 } = await import("ajv/dist/2020.js");
+  const schema = JSON.parse(readFileSync(new URL("../docs/capability-manifest.schema.json", import.meta.url), "utf8"));
+  const validate = new Ajv2020({ strict: false, allowUnionTypes: true }).compile(schema);
+  for (const [requiresApp, sound] of [["tasks", true], ["a", true], ["my-app-2", true], ["a".repeat(63), true],
+    ["a".repeat(64), false], ["0tasks", false], ["-tasks", false], ["tasks-", false], ["my--app", false], ["Tasks", false], ["", false], [7, false]]) {
+    const manifest = { capability: "acme.x", version: "1.0.0", compatibility: { oats: ">=0.6.2" }, description: "x", requiresApp };
+    assert.equal(validate(manifest), sound, `schema: ${requiresApp}`);
+    assert.deepEqual(manifestContractProblems(manifest).map((p) => p.pointer), sound ? [] : ["/requiresApp"], `contract: ${requiresApp}`);
+  }
+});
