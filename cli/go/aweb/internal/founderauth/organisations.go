@@ -2,6 +2,7 @@ package founderauth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -103,19 +104,22 @@ func (p *Profile) Organisations(ctx context.Context) ([]Organisation, error) {
 	return answer.Organisations, nil
 }
 
-// StartedHere reports whether this sign-in keeps the instruction that made
-// domain's organisation: CreateOrganisation resumes that one.
+// StartedHere reports whether this sign-in has instructed the service to make
+// domain's organisation: CreateOrganisation resumes that one. A creation that
+// stopped before it asked, or that the service refused, made nothing.
 func (p *Profile) StartedHere(domain string) (bool, error) {
-	path, err := p.organisationStore(domain).Path()
+	raw, err := p.organisationStore(domain).ReadBounded(65536)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	} else if err != nil {
+	var original organisationOriginal
+	if err := json.Unmarshal(raw, &original); err != nil {
 		return false, err
 	}
-	return true, nil
+	return original.InstructionStarted || original.Accepted, nil
 }
 
 // ConnectOrganisation gives o, an organisation the person already has at

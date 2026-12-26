@@ -14,6 +14,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/agentinvitation"
 	"github.com/awebai/aw/aweb/internal/founderauth"
+	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
@@ -34,13 +35,16 @@ type hostedJoinIdentity struct {
 	ID     string `json:"id,omitempty"`
 	DIDKey string `json:"did_key,omitempty"`
 	Domain string `json:"domain,omitempty"`
+	// KeyNotice is what losing the ID's key means, when this join made it
+	// the person's.
+	KeyNotice string `json:"key_notice,omitempty"`
 	// signIn is the sign-in the ID was obtained in, for who is in use here.
 	signIn personlocal.Selection
 }
 
 // identify records profile's person as the registered identity.
 func (out *hostedJoinOutput) identify(profile *founderauth.Profile) {
-	out.Identity = hostedJoinIdentity{Status: "registered", ID: profile.ID(), DIDKey: profile.Key(), Domain: profile.Domain(), signIn: profile.Selection()}
+	out.Identity = hostedJoinIdentity{Status: "registered", ID: profile.ID(), DIDKey: profile.Key(), Domain: profile.Domain(), KeyNotice: out.Identity.KeyNotice, signIn: profile.Selection()}
 }
 
 // anotherSelected is why a person whose ID the join has just obtained cannot
@@ -343,6 +347,11 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 		out.identify(profile)
 	} else {
 		options.Home, options.Registry = signIn.Home, signIn.Registry
+		options.OwnKey = func(ctx context.Context) error {
+			notice := foundercli.AccountKeyNotice(origin)
+			out.Identity.KeyNotice = notice.Loss
+			return notice.Say(ctx, cmd, foundercli.AskAtTerminal(cmd))
+		}
 		if join.Pinned() != nil {
 			// A resume reopens the sign-in it was started with, and never
 			// makes another.
