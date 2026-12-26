@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/termtext"
 )
 
 // A thread's Task line (`task: <slug|none>`, reyero.app-threads, "Three quiet
@@ -151,9 +153,18 @@ func sendMailAndLines(send mailRequestSender, req *awid.SendMessageRequest, line
 	// rest sends the lines and then, when mail, req into conversationID, a
 	// thread that exists; opened says what opened it, for a new one.
 	rest := func(conversationID, opened string, lines []threadLine, mail bool) (*awid.SendMessageResponse, error) {
+		went := ""
+		if opened != "" {
+			went = fmt.Sprintf("thread %s exists (%s opened it)", conversationID, opened)
+		}
 		for i, line := range lines {
 			if _, err := send(lineReq(line, conversationID)); err != nil {
-				return nil, linesNotSent(err, req, conversationID, opened, lineNames(lines[i:]), mail)
+				return nil, linesNotSent(err, req, conversationID, went, lines[i:], mail)
+			}
+			if went == "" {
+				went = fmt.Sprintf("the %s line is in thread %s", line.name, conversationID)
+			} else {
+				went += fmt.Sprintf(", with its %s line", line.name)
 			}
 		}
 		if !mail {
@@ -167,7 +178,7 @@ func sendMailAndLines(send mailRequestSender, req *awid.SendMessageRequest, line
 		}
 		resp, err := send(req)
 		if err != nil {
-			return nil, linesNotSent(err, req, conversationID, opened, nil, true)
+			return nil, linesNotSent(err, req, conversationID, went, nil, true)
 		}
 		if resp.ConversationID == "" {
 			resp.ConversationID = conversationID
@@ -211,24 +222,73 @@ func sendMailAndLines(send mailRequestSender, req *awid.SendMessageRequest, line
 }
 
 // linesNotSent is the error of a send that failed after some of its mails
-// went: it names the thread, and what did not go (lines, then the mail when
-// mail), so that nobody opens the thread again. opened says what opened a new
-// thread, "" for a thread that existed. A chosen ID's conflict or unknown
-// outcome stays the command's result, named by the mail's own ID.
-func linesNotSent(err error, req *awid.SendMessageRequest, conversationID, opened string, lines []string, mail bool) error {
-	missing := make([]string, 0, len(lines)+1)
-	for _, name := range lines {
-		missing = append(missing, "the "+name+" line")
+// went: which went and into which thread, what did not (missing, then the mail
+// when mail), and the command that sends only that. went says what is in the
+// thread by this command, "" for nothing, where err stands as it is when it
+// says that nothing was sent. A chosen ID's conflict or unknown outcome stays
+// the command's result, named by the mail's own ID.
+func linesNotSent(err error, req *awid.SendMessageRequest, conversationID, went string, missing []threadLine, mail bool) error {
+	names := make([]string, 0, len(missing)+1)
+	for _, line := range missing {
+		names = append(names, "the "+line.name+" line")
 	}
 	if mail {
-		missing = append(missing, "the mail")
+		names = append(names, "the mail")
 	}
-	what := strings.Join(missing, ", ")
+	what := strings.Join(names, ", ")
 	if req.SettleByMessageID && isChosenSendOutcome(err) {
 		return chosenSendResultError(err, req.MessageID, conversationID, fmt.Sprintf("thread %s: %s", conversationID, what))
 	}
-	if opened != "" {
-		return fmt.Errorf("thread %s exists (%s opened it); not sent, or not known to be sent: %s. Read it with aweb mail show --conversation-id %s, and send what is missing with --conversation-id %s; never open the thread again: %v", conversationID, opened, what, conversationID, conversationID, err)
+	unsent := awid.RecipientRegistryUnavailable(err)
+	if went == "" {
+		if unsent {
+			return err
+		}
+		return fmt.Errorf("thread %s: not sent, or not known to be sent: %s. Read it with aweb mail show --conversation-id %s before you send again.\nDetail: %s", conversationID, what, conversationID, halfSentCause(err))
 	}
-	return fmt.Errorf("thread %s: not sent, or not known to be sent: %s. Read it with aweb mail show --conversation-id %s before you send again: %v", conversationID, what, conversationID, err)
+	then := "not sent, or not known to be sent: " + what + ". See what the thread holds:\n\n  aweb mail show --conversation-id " + conversationID + "\n\nThen send"
+	if unsent {
+		then = "not sent: " + what + ". Send"
+	}
+	return fmt.Errorf("%s; %s only what is missing, into that thread:\n\n  %s\n\nDetail: %s", went, then, missingCommand(req, conversationID, missing, mail), halfSentCause(err))
+}
+
+// missingCommand sends missing, and with mail the mail or question itself,
+// into conversationID.
+func missingCommand(req *awid.SendMessageRequest, conversationID string, missing []threadLine, mail bool) string {
+	command := "aweb mail send --conversation-id " + conversationID
+	if mail {
+		if act := req.ThreadAct; act != nil && act.Act == awid.ThreadAsk {
+			command = "aweb mail ask --conversation-id " + conversationID
+			for _, choice := range act.Choices {
+				command += " --choice " + shellQuoteIfNeeded(termtext.Line(choice))
+			}
+		}
+		command += " --body-file FILE"
+	}
+	for _, line := range missing {
+		_, value, _ := strings.Cut(line.body, ": ")
+		command += " --" + line.name + " " + shellQuoteIfNeeded(termtext.Line(value))
+	}
+	return command
+}
+
+// halfSentCause is what stopped the rest of a command whose first mail went.
+// What err tells a person to do is of a send of its own, "Nothing was sent;
+// send it again later" among it: here it would make a second thread, so only
+// the cause is said, and nothing of an err that says such a thing.
+func halfSentCause(err error) string {
+	status := ""
+	if code, ok := awid.HTTPStatusCode(err); ok {
+		status = fmt.Sprintf(" (HTTP %d)", code)
+	}
+	if awid.RecipientRegistryUnavailable(err) {
+		return "a check that the rest needs was not answered" + status
+	}
+	text := err.Error()
+	var resolution *awid.RecipientResolutionError
+	if lower := strings.ToLower(text); errors.As(err, &resolution) || strings.Contains(lower, "nothing was sent") || strings.Contains(lower, "send it again") {
+		return "the rest was refused: " + awid.DescribeError(err).Code + status
+	}
+	return text
 }
