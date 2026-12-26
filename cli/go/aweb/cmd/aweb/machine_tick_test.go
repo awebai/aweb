@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/awebai/aw/aweb/internal/wakeservice"
 )
 
 // The host's two managers, as the framework's timer asks them: each logs its
@@ -166,5 +169,76 @@ func TestAddingTheMachineInItsOrganisationRunsTheOrganisationsAutomations(t *tes
 	}
 	if removed, err := removeIdleMachineTick(ctx, c.framework); err != nil || removed {
 		t.Fatalf("remove again: %t, %v", removed, err)
+	}
+}
+
+// An update installs the wake service again, and that has the timer an earlier
+// version installed run this one, by the real framework, from a shell without
+// the tools on the timer's PATH. A timer that stays on the earlier version
+// refuses the organisation's newer file and starts nothing. One that cannot be
+// renewed leaves the service installed and says the command that mends it.
+func TestAnUpdateHasTheTimerRunThisVersion(t *testing.T) {
+	c, _, command := tickerWorld(t)
+	ctx := t.Context()
+	timerHome := os.Getenv("HOME")
+	org := organisationDirectory(t, "organization: github.com/acme/org\nmachine: product/build-1\n")
+	if ticked, err := installMachineTick(ctx, c.framework, org); err != nil || !ticked.Installed {
+		t.Fatalf("add the machine: %+v, %v", ticked, err)
+	}
+	const earlier = "/opt/aweb/0.1.10/framework/aweb-framework"
+	content, err := os.ReadFile(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mended := string(content)
+	asBefore := func() {
+		t.Helper()
+		writeFileMode(t, command, strings.ReplaceAll(mended, c.framework.Launcher, earlier), 0o644)
+	}
+	asBefore()
+
+	take := wakeServiceWorld(t, ctx)
+	service := take(runtime.GOOS)
+	install := func(renew func(context.Context) (machineTickRenewal, error), args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		cmd := newWakeServiceCommand()
+		cmd.Flags().Bool("json", false, "")
+		if err := cmd.ParseFlags(args); err != nil {
+			t.Fatal(err)
+		}
+		cmd.SetContext(ctx)
+		cmd.SetOut(&out)
+		if err := runWakeServiceInstall(cmd, func() (wakeservice.Service, error) { return service, nil }, renew); err != nil {
+			t.Fatalf("install the wake service: %v", err)
+		}
+		return out.String()
+	}
+	renew := func(ctx context.Context) (machineTickRenewal, error) {
+		// The timer's managers are tickerWorld's, not the service's.
+		return renewMachineTick(ctx, c.framework)
+	}
+	if out := install(renew); !strings.HasSuffix(out, "The organization's automations run with this version of aweb too.\n") {
+		t.Fatalf("the update says %q", out)
+	}
+	if content, err := os.ReadFile(command); err != nil || string(content) != mended {
+		t.Fatalf("the timer after the update, in %s: %v\n%s\nwant\n%s", timerHome, err, content, mended)
+	}
+	if out := install(renew); strings.Contains(out, "automations") {
+		t.Fatalf("a second install says %q", out)
+	}
+
+	failed := func(context.Context) (machineTickRenewal, error) {
+		return machineTickRenewal{Failed: "launchctl bootstrap failed", Organisations: []string{org}}, nil
+	}
+	if out := install(failed); !strings.HasSuffix(out, "they still run with the version of aweb you had before: launchctl bootstrap failed. Run this in "+org+":\n\n  aweb machine add\n\n") {
+		t.Fatalf("a timer that is not renewed: %q", out)
+	}
+	unrunnable := func(context.Context) (machineTickRenewal, error) {
+		return machineTickRenewal{}, refuse(codeFrameworkRefused, "no framework.")
+	}
+	var answer wakeServiceInstallOutput
+	if out := install(unrunnable, "--json"); json.Unmarshal([]byte(out), &answer) != nil || answer.TickRenewed || len(answer.Warnings) != 1 || !strings.Contains(answer.Warnings[0], "no framework. Run this in your organization's directory:") {
+		t.Fatalf("no framework, --json: %s", out)
 	}
 }
