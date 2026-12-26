@@ -68,33 +68,62 @@ func executeHeldMachineAdd(ctx context.Context, selection personlocal.Selection,
 	if err != nil {
 		return machineAddOutput{}, machineApprovalEnded(err)
 	}
-	if issue.State == "pending" {
-		// The fingerprint shown is the machine's own; the service's must be
-		// the same, or the person would be asked to approve another key.
-		if issue.KeyFingerprint != fingerprint {
-			return machineAddOutput{}, refuse("machine_fingerprint_mismatch", "The service names key %s for this machine, which is %s: nothing was approved. Run aweb machine add again; if it says the same, the service is not answering for this machine.", issue.KeyFingerprint, fingerprint)
-		}
-		fmt.Fprintf(show, "To add this machine, approve it in your browser:\n  %s\nCheck that the page shows this key: %s\nWaiting for your approval…\n", issue.ApproveURL, fingerprint)
-		for issue.State == "pending" {
-			if !time.Now().Before(issue.ExpiresAt) {
-				return machineAddOutput{}, refuse("request_expired", "%s", machineApprovalEnds["request_expired"])
-			}
-			timer := time.NewTimer(poll)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return machineAddOutput{}, refuse("approval_pending", "Still waiting for your approval in the browser. Approve it there, then run aweb machine add again: it goes on with the same request.")
-			case <-timer.C:
-			}
-			if issue, err = held.MachineIssued(ctx); err != nil {
-				return machineAddOutput{}, machineApprovalEnded(err)
-			}
-		}
+	issue, err = approvedInBrowser(ctx, issue, heldApproval{
+		fingerprint: fingerprint, show: show, poll: poll,
+		asks:    "To add this machine, approve it in your browser",
+		subject: "this machine", again: "aweb machine add", ended: machineApprovalEnds,
+		read: held.MachineIssued,
+	})
+	if err != nil {
+		return machineAddOutput{}, machineApprovalEnded(err)
 	}
 	if _, err := executeIDParentImport(ctx, machine, issue.Response, idParentImportInput{Domain: selection.Domain, Resolver: resolver}); err != nil {
 		return machineAddOutput{}, err
 	}
 	return machineAddOutput{Status: "added", ID: machineID, HumanID: selection.ID}, nil
+}
+
+// heldApproval is a request that a held person approves in their browser: what
+// it is for, how it is read again, and the words for it.
+type heldApproval struct {
+	fingerprint    string
+	show           io.Writer
+	poll           time.Duration
+	asks           string
+	subject, again string
+	ended          map[string]string
+	read           func(context.Context) (founderauth.MachineIssue, error)
+}
+
+// approvedInBrowser shows a held person where to approve the request that has
+// come to issue, with the key to compare, and waits until it is not pending.
+func approvedInBrowser(ctx context.Context, issue founderauth.MachineIssue, a heldApproval) (founderauth.MachineIssue, error) {
+	if issue.State != "pending" {
+		return issue, nil
+	}
+	// The fingerprint shown is the subject's own; the service's must be the
+	// same, or the person would be asked to approve another key.
+	if issue.KeyFingerprint != a.fingerprint {
+		return issue, refuse("machine_fingerprint_mismatch", "The service names key %s for %s, which is %s: nothing was approved. Run %s again; if it says the same, the service is not answering for %s.", issue.KeyFingerprint, a.subject, a.fingerprint, a.again, a.subject)
+	}
+	fmt.Fprintf(a.show, "%s:\n  %s\nCheck that the page shows this key: %s\nWaiting for your approval…\n", a.asks, issue.ApproveURL, a.fingerprint)
+	for issue.State == "pending" {
+		if !time.Now().Before(issue.ExpiresAt) {
+			return issue, refuse("request_expired", "%s", a.ended["request_expired"])
+		}
+		timer := time.NewTimer(a.poll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return issue, refuse("approval_pending", "Still waiting for your approval in the browser. Approve it there, then run %s again: it goes on with the same request.", a.again)
+		case <-timer.C:
+		}
+		var err error
+		if issue, err = a.read(ctx); err != nil {
+			return issue, err
+		}
+	}
+	return issue, nil
 }
 
 // machineApprovalEnds says how a request to add a computer ended without
