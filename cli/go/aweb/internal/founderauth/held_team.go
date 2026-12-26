@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/awebai/aw/aweb/awid"
 )
@@ -86,21 +87,45 @@ func (p *Profile) HeldMembers(ctx context.Context, teamID string) ([]awid.Regist
 // agents can use, read by the service as the held person. An answer that does
 // not hold the list is refused: a team without apps has an empty one.
 func (p *Profile) HeldTeamApps(ctx context.Context, teamID string) ([]string, error) {
+	answer, err := p.teamApps(ctx, teamID)
+	return answer.Apps, err
+}
+
+// HeldTeamAppsPage is the address of the service's page on which the held
+// person adds and removes teamID's apps, "" where the service has none. It is
+// at the service that the person signed in at, with no query, which the caller
+// adds, or refused.
+func (p *Profile) HeldTeamAppsPage(ctx context.Context, teamID string) (string, error) {
+	answer, err := p.teamApps(ctx, teamID)
+	if err != nil || answer.PageURL == "" {
+		return "", err
+	}
+	page, err := url.Parse(answer.PageURL)
+	if err != nil || page.User != nil || page.RawQuery != "" || page.ForceQuery || strings.Contains(answer.PageURL, "#") || page.Scheme+"://"+page.Host != p.state.Origin {
+		return "", refusal("apps_answer_invalid", "The service names a page for the apps of "+teamID+" that is not its own.")
+	}
+	return page.String(), nil
+}
+
+type teamAppsAnswer struct {
+	TeamID  string   `json:"team_id"`
+	Apps    []string `json:"apps"`
+	PageURL string   `json:"page_url"`
+}
+
+func (p *Profile) teamApps(ctx context.Context, teamID string) (teamAppsAnswer, error) {
 	path, err := p.teamPath(teamID, "/apps")
 	if err != nil {
-		return nil, err
+		return teamAppsAnswer{}, err
 	}
-	var answer struct {
-		TeamID string   `json:"team_id"`
-		Apps   []string `json:"apps"`
-	}
+	var answer teamAppsAnswer
 	if err := p.do(ctx, http.MethodGet, path, nil, false, &answer); err != nil {
-		return nil, notAMember(err, teamID)
+		return teamAppsAnswer{}, notAMember(err, teamID)
 	}
 	if answer.TeamID != teamID || answer.Apps == nil || slices.Contains(answer.Apps, "") {
-		return nil, refusal("apps_answer_invalid", "The service's answer is not the apps of "+teamID+".")
+		return teamAppsAnswer{}, refusal("apps_answer_invalid", "The service's answer is not the apps of "+teamID+".")
 	}
-	return answer.Apps, nil
+	return answer, nil
 }
 
 // AgentInvitation is the service's answer about an invitation the held

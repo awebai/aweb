@@ -133,7 +133,23 @@ never leads to more than it names: an app that asks for more is refused with
 `scopes_not_named`. Nothing is stored on the
 machine and no event subscription is made: both are an agent's own. The team's
 agents can use the app at once, a permanent agent from its next start.
-`admin_required` names who can do it. In an agent's session both are refused with
+`admin_required` names who can do it.
+
+A person whose key their service holds can't sign here. The service may name a page
+of its own for a team's apps, as `page_url` beside the team's `apps`: at its own
+origin, with no query. The command gives them `<page_url>?add=<origin>` to review an
+install and `<page_url>/remove?app=<app-id>` to review a removal, and is refused with
+`review_in_browser`. Without a page it is refused with `held_key_unsupported`.
+
+A service may describe apps itself, by `GET /v1/apps/offered`:
+`{"apps":[{"app_id","name","origin","digest","agents_can","app_sees"}]}`. The
+question shows its words in place of the app's own only when app ID, origin and
+digest are exactly those of the fetched manifest and each text has at most 600
+characters; the permissions are always shown. The app's own words are each command's
+whole description, under the permission that it needs.
+A server without that route offers none. A reader takes fields that it doesn't know.
+
+In an agent's session both are refused with
 `person_required` before anything is opened or asked, and the refusal gives the
 command for the person.
 
