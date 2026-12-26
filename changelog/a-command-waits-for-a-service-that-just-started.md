@@ -1,1 +1,0 @@
-- A command waits, up to half a minute, for a service that has just started and cannot check your ID yet, and says so. It gave up at once, and a mail had to be sent again by hand. `aweb` did this already when it connected.
