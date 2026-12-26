@@ -1,0 +1,1 @@
+- `aweb retire --self`, which the task of an agent that starts by itself tells it to end with, works without the agent's name. It was refused, and an agent that stopped there held up its next run.

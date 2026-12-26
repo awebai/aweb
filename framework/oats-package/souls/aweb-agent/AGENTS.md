@@ -91,7 +91,9 @@ request opens. Say this before the person decides:
   until the one before has ended.
 
 So write in the soul's `AGENTS.md` what it does when nobody is there: whom it
-asks by mail, what it sends, and that it ends itself when that is done.
+asks by mail, what it sends, and that it ends itself when that is done. Name
+that person with their full address too, such as `acme.com/ana`: their mail to
+you comes from it, and mail to a first name may not arrive.
 
 1. In `aweb-org.yaml`, under the team, give this computer a name and add the
    automation:
@@ -121,8 +123,10 @@ asks by mail, what it sends, and that it ends itself when that is done.
    `aweb-org.yaml` alone. From then on, commit every change to it before the
    person applies it, or the automations stop.
 4. Ask the person to run, in the organisation's directory, `aweb org apply`,
-   and then `aweb machine add`, which sets the timer on this computer.
-   `aweb schedule list` shows when it starts next.
+   and then `aweb machine add`, which sets the timer on this computer, and to
+   tell you when both are done.
+5. Then run `aweb automations refresh` and `aweb schedule list` in `./work`
+   yourself, and tell the person in words when it starts next.
 
 ## What is the person's
 
