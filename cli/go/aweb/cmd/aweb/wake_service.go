@@ -87,8 +87,8 @@ func newWakeServiceCommand() *cobra.Command {
 type wakeServiceInstallOutput struct {
 	wakeServiceOutput
 	TickRenewed bool `json:"tick_renewed"`
-	// TickActive says of a renewed timer whether it is on, as it was before.
-	TickActive bool `json:"tick_active"`
+	// TickActive says whether the timer is on, as it was before; nil without one.
+	TickActive *bool `json:"tick_active,omitempty"`
 }
 
 // runWakeServiceInstall installs and starts service, then, with tickRenew, has
@@ -106,7 +106,7 @@ func runWakeServiceInstall(cmd *cobra.Command, service func() (wakeservice.Servi
 	if err != nil {
 		renewal.Failed = strings.TrimSuffix(err.Error(), ".")
 	}
-	out.TickRenewed, out.TickActive = renewal.Renewed, renewal.Renewed && renewal.Active
+	out.TickRenewed, out.TickActive = renewal.Renewed, renewal.Active
 	out.Warnings = append(out.Warnings, renewal.Warnings...)
 	if renewal.Failed != "" {
 		out.Warnings = append(out.Warnings, tickNotRenewed(renewal))
@@ -117,10 +117,10 @@ func runWakeServiceInstall(cmd *cobra.Command, service func() (wakeservice.Servi
 			text = "aweb already runs in the background on this machine, so mail reaches your agents.\n" + text
 		}
 		switch {
-		case out.TickRenewed && renewal.Active:
-			text += "The organization's automations run with this version of aweb too.\n"
+		case out.TickActive != nil && !*out.TickActive:
+			text += "The timer of your organization's automations is off on this machine and stays off. To turn it on, run aweb machine add in your organization's directory.\n"
 		case out.TickRenewed:
-			text += "The timer of your organization's automations is off on this machine and stays off. It names this version of aweb now. To turn it on, run aweb machine add in your organization's directory.\n"
+			text += "The organization's automations run with this version of aweb too.\n"
 		}
 		return text
 	})

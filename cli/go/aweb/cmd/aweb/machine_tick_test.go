@@ -239,7 +239,7 @@ func TestAnUpdateHasTheTimerRunThisVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	asBefore()
-	if out := install(renew); !strings.Contains(out, "is off on this machine and stays off. It names this version of aweb now.") {
+	if out := install(renew); !strings.Contains(out, "is off on this machine and stays off.") {
 		t.Fatalf("the update with the timer off says %q", out)
 	}
 	if content, err := os.ReadFile(command); err != nil || string(content) != mended {
@@ -247,6 +247,9 @@ func TestAnUpdateHasTheTimerRunThisVersion(t *testing.T) {
 	}
 	if _, err := os.Stat(loaded); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the update turned the timer on: %v", err)
+	}
+	if out := install(renew); !strings.Contains(out, "is off on this machine and stays off.") {
+		t.Fatalf("an install that has nothing to renew says %q of a timer that is off", out)
 	}
 
 	failed := func(context.Context) (machineTickRenewal, error) {

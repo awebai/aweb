@@ -262,3 +262,22 @@ test("on a Mac the timer is loaded again once launchd has let the running tick g
   assert.equal(renewHostUnit({ exec, os, unitDir }).renewed, true);
   assert.equal(m.loaded(), true);
 });
+
+test("a timer that launchd refused after the update let it go is on again with the next install", () => {
+  const os = "darwin", unitDir = join(base, "refused"), m = manager();
+  mkdirSync(unitDir);
+  const { plist } = hostUnitPaths(os, { unitDir });
+  writeFileSync(plist, renderLaunchdPlist({ node: process.execPath, oatsBin: EARLIER, path: "/usr/bin:/bin" }));
+  m.exec("launchctl", ["bootstrap"]);
+  let refuses = true;
+  const exec = (bin, args) => { if (args[0] === "bootstrap" && refuses) throw Object.assign(new Error("5"), { stderr: "Input/output error" }); return args.at(-1) === "--version" ? "" : m.exec(bin, args); };
+  assert.throws(() => renewHostUnit({ exec, os, unitDir }), /launchctl bootstrap failed/);
+  assert.equal(m.loaded(), false);
+  refuses = false;
+  assert.equal(renewHostUnit({ exec, os, unitDir }).active, true);
+  assert.equal(m.loaded(), true);
+  // From here on, off is the operator's.
+  m.exec("launchctl", ["bootout"]);
+  assert.deepEqual(renewHostUnit({ exec, os, unitDir }), { renewed: false, active: false, warnings: [] });
+  assert.equal(m.loaded(), false);
+});

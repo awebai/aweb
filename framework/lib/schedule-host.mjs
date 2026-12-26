@@ -210,6 +210,10 @@ function bootstrapUnit(exec, plist) {
   }
 }
 
+/** There while launchd's timer is unloaded only to be loaded again: one that launchd then refused, or
+ *  whose installer was killed, was on, and the next install or renewal loads it. */
+const reloadMark = () => join(hostScheduleDir(), "timer-reload");
+
 /** Writes hostUnitFiles and loads them; the answer is the status plus their warnings. `plan` is
  *  hostUnitPlan's answer, or the values an installed unit keeps (renewHostUnit). */
 export function installHostUnit({ exec, os = platform(), unitDir, execPath = process.execPath, envPath = process.env.PATH || "", instanceHome = process.env.OATS_INSTANCE_HOME, plan } = {}) {
@@ -223,10 +227,15 @@ export function installHostUnit({ exec, os = platform(), unitDir, execPath = pro
     // Idempotent: registering another scope while the same timer is active
     // must not unload an in-flight tick just to rewrite identical bytes.
     if (status.active && existsSync(p.plist) && readFileSync(p.plist, "utf8") === rendered) return { ...status, warnings };
-    if (status.active) { const r = run(exec, ["launchctl", "bootout", `gui/${userInfo().uid}/${LAUNCHD_LABEL}`]); if (!r.ok) throw scheduleError("E_SCHEDULE_HOST", `launchctl bootout failed before reinstall: ${r.err}`); }
+    if (status.active) {
+      writeFileSync(reloadMark(), "");
+      const r = run(exec, ["launchctl", "bootout", `gui/${userInfo().uid}/${LAUNCHD_LABEL}`]);
+      if (!r.ok) { rmSync(reloadMark(), { force: true }); throw scheduleError("E_SCHEDULE_HOST", `launchctl bootout failed before reinstall: ${r.err}`); }
+    }
     writeFileSync(p.plist, rendered);
     const r = status.active ? bootstrapUnit(exec, p.plist) : run(exec, ["launchctl", "bootstrap", `gui/${userInfo().uid}`, p.plist]);
     if (!r.ok) throw scheduleError("E_SCHEDULE_HOST", `launchctl bootstrap failed: ${r.err}`);
+    rmSync(reloadMark(), { force: true });
     return { ...hostUnitStatus({ exec, os, unitDir }), warnings };
   }
   if (p.kind === "systemd") {
@@ -250,7 +259,8 @@ const PAIR_LAUNCHER = "aweb-framework";
  *  on that PATH, where an agent that the timer starts finds `node`. No timer, or one that is not aweb's
  *  (`oats schedule host install` writes the same unit), is left as it is. A timer that the operator
  *  turned off stays off, and one that is on stays on.
- *  → `{ renewed, active, warnings }`; it throws when the timer cannot be renewed. */
+ *  → `{ renewed, active, warnings }`, without `active` where there is no timer of aweb's; it throws when
+ *  the timer cannot be renewed. */
 export function renewHostUnit({ exec, os = platform(), unitDir } = {}) {
   const p = hostUnitPaths(os, { unitDir }), none = { renewed: false, warnings: [] };
   const files = p.kind === "launchd" ? [p.plist] : p.kind === "systemd" ? [p.service, p.timer] : [];
@@ -263,8 +273,9 @@ export function renewHostUnit({ exec, os = platform(), unitDir } = {}) {
   const { node, warning } = kept ? unit : stableNode();
   const plan = { node, path: kept ? unit.path : hostPath({ node, envPath: unit.path }), warnings: warning ? [warning] : [] };
   const next = hostUnitFiles({ os, unitDir, plan }).files, changed = files.filter((f) => before[f] !== next[f]);
-  const { active } = hostUnitStatus({ exec, os, unitDir }), { warnings } = plan;
-  if (!changed.length) return { renewed: false, active, warnings };
+  const loaded = hostUnitStatus({ exec, os, unitDir }).active, { warnings } = plan;
+  const active = loaded || (p.kind === "launchd" && existsSync(reloadMark()));
+  if (!changed.length && active === loaded) return { renewed: false, active, warnings };
   if (p.kind === "launchd" && active) installHostUnit({ exec, os, unitDir, plan });
   else for (const f of changed) writeFileSync(f, next[f]);
   // `enable` would turn on what the operator turned off; a changed calendar counts from the timer's next start.
@@ -273,6 +284,7 @@ export function renewHostUnit({ exec, os = platform(), unitDir } = {}) {
     if (r.ok) continue;
     // The files as they were, so that the next install finds the timer to be renewed.
     for (const f of changed) writeFileSync(f, before[f]);
+    run(exec, ["systemctl", "--user", "daemon-reload"]);
     throw scheduleError("E_SCHEDULE_HOST", `systemctl --user ${argv.join(" ")} failed: ${r.err}`);
   }
   return { renewed: true, active, warnings };
@@ -288,7 +300,7 @@ export function uninstallHostUnit({ exec, os = platform(), unitDir } = {}) {
       const r = run(exec, ["launchctl", "bootout", `gui/${userInfo().uid}/${LAUNCHD_LABEL}`]);
       if (!r.ok || hostUnitStatus({ exec, os, unitDir }).active) throw scheduleError("E_SCHEDULE_HOST", `launchctl bootout did not unload ${LAUNCHD_LABEL}: ${r.err || "still loaded"}; the unit file is kept`);
     }
-    rmSync(p.plist, { force: true });
+    rmSync(p.plist, { force: true }); rmSync(reloadMark(), { force: true });
     return hostUnitStatus({ exec, os, unitDir });
   }
   if (p.kind === "systemd") {

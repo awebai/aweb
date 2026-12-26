@@ -121,11 +121,12 @@ func installMachineTick(ctx context.Context, framework frameworkbundle.Framework
 
 // machineTickRenewal is what an update did to the host timer: whether the
 // timer ran an earlier version and now names this one, and whether it is on,
-// which the update leaves as it was; or why it still names the earlier one,
+// which the update leaves as it was (nil without a timer of aweb's); or why it
+// still names the earlier one,
 // with the organisations' directories in which an add installs it again.
 type machineTickRenewal struct {
 	Renewed       bool     `json:"renewed"`
-	Active        bool     `json:"active"`
+	Active        *bool    `json:"active"`
 	Warnings      []string `json:"warnings"`
 	Failed        string   `json:"failed"`
 	Organisations []string `json:"organisations"`
