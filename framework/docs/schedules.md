@@ -896,7 +896,13 @@ automation names none. At its time, or for each pull request:
   next due time, or poll.
 
 All automations of one permanent agent name the same machine. `aweb stop NAME`
-stops it until its next time. It is never retired by a run.
+stops it until its next time. It is never retired by a run. It takes none of the
+host's places for scheduled runs (`maxConcurrent`): those limit the agents that
+automations make anew.
+
+**For pull requests from people outside, name a `soul:`, not a permanent agent.**
+A permanent agent's notes stay from one run to the next, so what a stranger wrote
+in a pull request can stay with it. A `soul:` starts a new agent for each one.
 
 **The timer runs the directories this machine was added in.** The host timer
 ticks only the directories in its registry. `aweb machine add`, run in an

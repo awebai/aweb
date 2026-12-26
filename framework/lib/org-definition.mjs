@@ -54,8 +54,11 @@ function repositoryRef(text) {
  * What `bytes`, the content of an aweb-org.yaml, says: `{valid: true, definition, problems: []}` with every field
  * present, or `{valid: false, problems}`. A problem is `{pointer, line, message}`: where in the file, and what is
  * wrong with what to change. Its line is null when the file could not be decoded.
+ * `written` is the reading of a file that somebody is about to apply (`aweb org check`, `plan`, `apply`). Any other
+ * reads one that may have been applied with an earlier version, and does not refuse the whole organisation for what
+ * that version took: a permanent agent with no owner is then read with `owner: null`, and it alone does not run.
  */
-export function parseOrgDefinition(bytes) {
+export function parseOrgDefinition(bytes, { written = false } = {}) {
   let source, data;
   try {
     source = decodeUtf8(bytes);
@@ -68,11 +71,11 @@ export function parseOrgDefinition(bytes) {
   const definition = readDefinition(data.value, (pointer, message) => {
     const span = data.origins[pointer]?.span;
     problems.push({ pointer, line: span ? lineAt(source, span.start) : null, message });
-  });
+  }, written);
   return problems.length ? { valid: false, problems } : { valid: true, definition, problems };
 }
 
-function readDefinition(root, refuse) {
+function readDefinition(root, refuse, written) {
   /** Whether `value` is a map holding only `fields` (any key when absent). */
   const map = (value, pointer, fields) => {
     if (!isMap(value)) { refuse(pointer, `${pointer || "the file"} must be a map. Write {} for an empty one.`); return false; }
@@ -153,7 +156,7 @@ function readDefinition(root, refuse) {
       return soul;
     };
     const ownerOf = (found, pointer, who, permanent = false) => {
-      if (found === undefined && permanent) refuse(pointer, `${who} has no owner, and only its owner can start it. Add owner:, with that person's did:aw.`);
+      if (found === undefined && permanent && written) refuse(pointer, `${who} has no owner, and only its owner can start it. Add owner:, with that person's did:aw.`);
       else if (found === undefined && everyAgentAnswersToAPerson === true) refuse(pointer, `${who} has no owner, and every agent answers to a person. Add owner:.`);
       return permanent
         ? text(found, `${pointer}/owner`, "a person's registered did:aw", isRegisteredDID)

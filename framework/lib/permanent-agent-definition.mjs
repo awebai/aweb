@@ -26,6 +26,7 @@ export function permanentSelection({ name, team, soul, runtimeName }) {
 function selectDefinition(definition, { name, team, soul }) {
   const selected = definition.teams.find((row) => row.name === team);
   const declaration = selected?.permanentAgents.find((agent) => agent.name === name);
+  if (declaration?.owner === null) throw unavailable(`permanent agent ${name} has no owner in ${ORG_FILE}, and only its owner can start it: add owner:, with that person's did:aw, and apply the file`);
   if (!declaration || !selected.souls.includes(soul) || declaration.soul !== soul || !STABLE_ID.test(declaration.owner ?? "")) {
     throw unavailable("the selected team must declare that permanent agent with the exact offered soul and the owner’s exact did:aw");
   }
