@@ -146,18 +146,17 @@ class LostComputer(Walk):
         mail = self.typed(BOB, f"aweb mail inbox --team main:{DOMAIN} --show-all")
         assert "kept-words" in mail and "Before the loss" in mail, mail
         self.wake_running(BOB)
-        ended = self.typed(
-            BOB, block("aweb id revoke", OWN).strip().replace("did:aw:...", lost)
-        )
-        assert re.search(rf"^Revoked:\s+{lost}\s*$", ended, re.M), ended
         certificate = self.members("main").get(AGENT)
         assert certificate, f"{AGENT} is not in the list"
-        removed = self.typed(
-            BOB,
-            block("aweb id team remove-member", OWN).strip().replace("CERT", certificate),
-        )  # fmt: skip
-        assert re.search(r"^Status:\s+revoked\s*$", removed, re.M), removed
-        assert AGENT not in self.members("admin")
+        ended = self.typed(
+            BOB, block("aweb machine remove", OWN).strip().replace("did:aw:...", lost)
+        )
+        assert re.search(
+            rf"The computer .*{lost}.* is removed: its ID is ended", ended
+        ), ended
+        assert f"{AGENT} in main:{DOMAIN} ({certificate}): removed" in ended, ended
+        for team in ("main", "admin"):
+            assert AGENT not in self.members(team), team
 
         section("Step 5 on the new computer: an agent of the same name")
         # A name aweb chooses is one the team has never had; a removed agent's

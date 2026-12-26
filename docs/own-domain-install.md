@@ -227,26 +227,31 @@ Without a copy, aweb cannot give you the keys back. And the keys on the lost
 computer still work: whoever has it controls your organization. Your own key was
 on it too, so whoever has the computer can also act as you and read your mail.
 
-The lost machine's own ID still works too, and so do its agents. End both from
-the new machine. First the machine's ID, the one `aweb machine add` printed
-there. If you did not keep it, the machine's ID stays valid: whoever has the
-computer can start new agents on it, and your new computer lets them into your
-teams. Take its agents out as below. Then look at the lists again now and then,
-and take out every agent you do not know.
+The lost machine's own ID still works too, and so do its agents. End them all
+from the new machine, with the ID that `aweb machine add` printed on the lost
+one:
 
 ```sh
-aweb id revoke did:aw:... --founder-home ~/.config/aw/founder/acme.com --domain acme.com
+aweb machine remove did:aw:...
 ```
 
-That alone does not stop its agents: whoever has the computer has their keys
-too, and can go on working in your teams with them. So take each of them out.
-List a team's members:
+If you do not have the ID, put the computer's name in its place. aweb looks for
+it among your agents and shows you which computer it found. Do not leave out the
+ID or the name: without one, the command removes the machine you are on.
+
+It shows what it will do and asks first. It takes the machine's agents out of
+your teams, and then ends the machine's ID. If it names an agent that it could
+not remove, run the command that it prints for that agent. Within about two
+minutes, your teams refuse them.
+
+An agent that never showed your teams' server whose it is can be missing. So
+look at each team's members once more:
 
 ```sh
 aweb id team members --team-id main:acme.com
 ```
 
-For each agent that ran on the lost computer, put what the list shows under
+If one there ran on the lost computer, put what the list shows under
 `CERTIFICATE` in place of `CERT`:
 
 ```sh
@@ -254,22 +259,13 @@ aweb id team remove-member --team main --namespace acme.com --cert-id CERT --fou
 ```
 
 Do the same for `admin` and for every other team you have, with its name in
-place of `main`. For a team other than `admin` and `main`, such as `crew`,
-first run the command that made it again, with exactly its name. It keeps the
-team and its members, and lets this computer list them:
+place of `main`.
 
-```sh
-aweb id team create --name crew
-```
-
-This ends the lost machine's agents, and with its ID the machine: within about
-a minute the teams' service refuses them.
-
-It does not end your organization's keys: if they were on the lost computer,
-whoever has it can still let agents in again. Whoever has them can also replace
-the keys of your teams, and so shut your own agents out. To replace your
-domain's own key they need your domain's DNS, so keep that access safe. aweb
-has no command yet that gives you new keys.
+This ends the lost machine and its agents. It does not end your organization's
+keys: if they were on the lost computer, whoever has it can still let agents in
+again. Whoever has them can also replace the keys of your teams, and so shut
+your own agents out. To replace your domain's own key they need your domain's
+DNS, so keep that access safe. aweb has no command yet that gives you new keys.
 
 ## If Git has your organization's keys
 
