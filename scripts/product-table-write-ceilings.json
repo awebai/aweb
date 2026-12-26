@@ -187,7 +187,7 @@
   "marked_nonliteral_files": {
     "awid/tests/test_address_occupancy.py": 3,
     "awid/tests/test_did_address_query_plan.py": 3,
-    "awid/tests/test_revocation_page_plan.py": 2,
+    "awid/tests/test_revocation_page_plan.py": 3,
     "awid/tests/test_revocation_position.py": 1,
     "scripts/vm-gate/tests/test_servers_root.py": 2,
     "server/tests/test_agents_identity_lookup_plans.py": 3,
