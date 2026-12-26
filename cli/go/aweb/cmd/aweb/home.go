@@ -137,7 +137,7 @@ func creatableHome(cmd *cobra.Command) (standinghome.Home, error) {
 		if flag := cmd.Flag("identity-home"); flag == nil || !flag.Changed {
 			return standinghome.Home{}, errors.New("This directory holds no aweb ID. To make one, name a new, empty directory to keep it in, with --identity-home DIR.")
 		}
-		return home, nil
+		return home, newKeyPlace(home.Root, "signing.key")
 	}
 	if home.State != standinghome.StateStanding {
 		return standinghome.Home{}, noIdentity(home)
