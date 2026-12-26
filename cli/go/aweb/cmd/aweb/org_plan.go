@@ -175,6 +175,9 @@ type orgPlan struct {
 	// stopsReports is whether the definition takes back the report-agents of
 	// the applied file, which it does only from a commit.
 	stopsReports bool
+	// unread is whether the applied file cannot be read here, so that what this
+	// one changes of it cannot be told.
+	unread bool
 	// announced is whether the changes are printed already.
 	announced bool
 }

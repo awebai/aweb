@@ -37,6 +37,8 @@ type permanentAgentMaker struct {
 	// effects is what else, beside the agent, they saw that applying it does.
 	agreed  []byte
 	effects []string
+	// command is what the person runs, for an agent's session that ran it.
+	command []string
 }
 
 // makeDeclaredPermanentAgent makes the agent that `aweb spawn SOUL --team TEAM
@@ -82,7 +84,7 @@ func makeDeclaredPermanentAgent(cmd *cobra.Command, args []string) (made error) 
 	if err != nil || selected.ID == "" {
 		return nil
 	}
-	maker := permanentAgentMaker{resolver: teamServiceResolver, out: cmd.ErrOrStderr(), person: func() *personSelection { return creatingPerson(cmd) }}
+	maker := permanentAgentMaker{resolver: teamServiceResolver, out: cmd.ErrOrStderr(), person: func() *personSelection { return creatingPerson(cmd) }, command: append([]string{"aweb", "spawn"}, args...)}
 	return maker.start(ctx, definition, team, orgPermanentAgent{Name: name, Address: definition.Organization + "/" + name, Soul: soul, Owner: &selected.ID})
 }
 
@@ -146,6 +148,9 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 	// 1. The agent, signed for by its creator (product spec section 13).
 	if _, chained := os.Lstat(filepath.Join(root, standinghome.InstalledChainFile)); address == nil || home.Root == root && errors.Is(chained, os.ErrNotExist) {
 		person := m.person()
+		if marker := agentRuntimeMarker(); marker != "" {
+			return m.personRuns(marker)
+		}
 		if person == nil {
 			return refuse("permanent_agent_not_made", "%s is not made yet, and only you can say yes to that. Run this at your own terminal.", agent.Address)
 		}
@@ -323,7 +328,7 @@ func (m permanentAgentMaker) apply(ctx context.Context, definition *orgDefinitio
 		return refuse("definition_not_committed", "%s joined %s but hasn't started. Commit aweb-org.yaml, which names it, then run this again.", agent.Name, team.Name)
 	}
 	others := beyondAgent(slices.DeleteFunc(slices.Clone(plan.changes), func(change string) bool { return change == own }), team, agent)
-	if len(others)+len(plan.uncompared) > 0 && !(bytes.Equal(definition.source, m.agreed) && slices.Equal(others, m.effects)) {
+	if len(others)+len(plan.uncompared) > 0 && !(len(plan.uncompared) == 0 && bytes.Equal(definition.source, m.agreed) && slices.Equal(others, m.effects)) {
 		more := "aweb-org.yaml changes more than this agent:\n" + shownChanges(others, *agent.Owner)
 		if len(plan.uncompared) > 0 {
 			more += "The applied file can't be read here, so these can't be compared, and are applied as they are: " + strings.Join(plan.uncompared, ", ") + ".\n"
@@ -345,8 +350,20 @@ func (m permanentAgentMaker) apply(ctx context.Context, definition *orgDefinitio
 	if err := applyOrgPlan(ctx, io.Discard, m.resolver, definition, plan, commit, shown, false); err != nil {
 		return stoppedAfter(fmt.Sprintf("%s joined %s but hasn't started, and aweb-org.yaml wasn't applied; once it is, run this again", agent.Name, team.Name), err)
 	}
-	fmt.Fprintf(m.out, "Applied aweb-org.yaml. Starting %s.\n", agent.Name)
+	fmt.Fprintln(m.out, "Applied aweb-org.yaml.")
+	if note := pushNote(ctx, commit, agent.Name); note != "" {
+		fmt.Fprintln(m.out, note)
+	} else if !hasRemote(ctx) {
+		fmt.Fprintf(m.out, "Does your organization have another computer? It knows %s once this commit reaches it, through a Git repository that both can read.\n", agent.Name)
+	}
+	fmt.Fprintf(m.out, "Starting %s.\n", agent.Name)
 	return nil
+}
+
+// personRuns refuses an agent's session what its person decides, with the
+// command for them.
+func (m permanentAgentMaker) personRuns(marker string) error {
+	return refuse("person_required", "Nothing was changed: an agent cannot make a permanent agent as its person (%s is set). Your person runs this here, in a terminal of their own:\n  %s", marker, shellCommand(m.command...))
 }
 
 // beyondAgent is changes without the one that agent's own entry implies: that

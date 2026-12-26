@@ -28,6 +28,7 @@ func (p *orgPlan) compareFiles(ctx context.Context, definition *orgDefinition) {
 	if commit, _ := p.current["definition_commit"].(string); commit != "" {
 		file, err := definitionAt(ctx, commit)
 		if err != nil {
+			p.unread = true
 			p.uncompared = append(definition.uncompared(), "report-agents (the applied file, at commit "+commit+", cannot be read here; what this one says holds once it is committed and applied)")
 			return
 		}

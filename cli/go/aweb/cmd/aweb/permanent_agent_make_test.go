@@ -356,6 +356,15 @@ func TestOnlyAStartThatCanBeMakesAPermanentAgent(t *testing.T) {
 			t.Errorf("aweb spawn %s: %v, want %q", args, err, want)
 		}
 	}
+	// An agent's session gets its person's command, for a missing entry too.
+	t.Setenv(agentRuntimeMarkers[0], "1")
+	for _, name := range []string{"librarian", "nobody"} {
+		err := makeDeclaredPermanentAgent(newSpawnTestCommand(t), []string{"reviewer", "--team", "main", "--permanent", name, "count the oats"})
+		if refusalCode(err) != "person_required" || !strings.HasSuffix(err.Error(), "\n  aweb spawn reviewer --team main --permanent "+name+" 'count the oats'") {
+			t.Errorf("in an agent's session: %v", err)
+		}
+	}
+	t.Setenv(agentRuntimeMarkers[0], "")
 	// From a folder below, and back; a mistake in the file is said with its line.
 	below := filepath.Join(org.directory, "docs", "drafts")
 	if err := os.MkdirAll(below, 0o755); err != nil {

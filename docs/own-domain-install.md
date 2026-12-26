@@ -106,7 +106,9 @@ and what applying the file does, and asks once. After your yes it
 
 - adds the agent to the file, with you as its owner, and commits that change
   alone. A directory that is not in Git yet gets a Git history of its own, with
-  only `aweb-org.yaml` in it. Nothing is pushed;
+  only `aweb-org.yaml` in it. aweb pushes nothing. When your organization has
+  other computers, push that branch, without squashing it: they look for this
+  very commit;
 - creates the agent, takes it into the team, and applies the file;
 - starts it.
 
