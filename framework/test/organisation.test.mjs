@@ -1160,7 +1160,7 @@ test("aweb.tasks comes to an agent whose team has the app, and is left out, in o
   const there = { modules: ["aweb.tasks"], skills: ["team-tasks"], slot: "aweb.tasks", warnings: [] }, gone = { modules: [], skills: [], slot: null };
   assert.deepEqual(resolved("helper", { ids: ["secrets", "tasks"] }), there);
   assert.deepEqual(resolved("helper", { ids: ["secrets"] }), { ...gone, warnings: ["default-without-app: helper starts without aweb.tasks: its team does not have the app tasks."] });
-  assert.deepEqual(resolved("helper", { why: "the service did not answer" }), there, "the agent looks for itself");
+  assert.deepEqual(resolved("helper", { why: "the service did not answer" }), { ...there, warnings: ["default-app-unread: helper starts with aweb.tasks, but whether its team has the app tasks could not be read: the service did not answer."] }, "the agent looks for itself, and its person is told");
   assert.deepEqual(resolved("helper", undefined), { ...there, warnings: ["default-app-not-asked: helper gets aweb.tasks only if its team has the app tasks, which was not asked here."] });
   assert.deepEqual(resolved("without", { ids: ["tasks"] }), { ...gone, warnings: [] });
   assert.deepEqual(resolved("own", { ids: [] }), there, "what a soul names itself is never left out");

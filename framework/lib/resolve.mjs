@@ -66,7 +66,7 @@ import { BY_TEAM_REMOVED, chosenTeam, reportRows, soulTeams, teamKeyOf, teamMode
 import { bindRemote, packageProviding, readPackageManifests, validateLock } from "./packages.mjs";
 import { APPROVED_HOOKS, settingValueProblems } from "./capability-contract.mjs";
 import { memberRowByKey } from "./workspace.mjs";
-import { DEFAULT_APP_NOT_ASKED, DEFAULT_WITHOUT_APP, DEFAULT_WITHOUT_REPOSITORY, repositoryOfSoul } from "./organisation.mjs";
+import { DEFAULT_APP_NOT_ASKED, DEFAULT_APP_UNREAD, DEFAULT_WITHOUT_APP, DEFAULT_WITHOUT_REPOSITORY, repositoryOfSoul } from "./organisation.mjs";
 import { currentRepoKey, sameRepo } from "./repo-moves.mjs";
 import { clientCommand } from "./framework-pair.mjs";
 
@@ -761,8 +761,11 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
       warnings.push(warning);
     }
   }
-  if (workspace?.organisation && spawn.apps === undefined) for (const m of modules) if (m.manifest.requiresApp !== undefined && viaOf.get(m.name) !== "soul") {
-    warnings.push({ code: DEFAULT_APP_NOT_ASKED, capability: m.name, app: m.manifest.requiresApp, message: `${soul.name} gets ${m.name} only if its team has the app ${m.manifest.requiresApp}, which was not asked here.` });
+  if (workspace?.organisation && !spawn.apps?.ids) for (const m of modules) if (m.manifest.requiresApp !== undefined && viaOf.get(m.name) !== "soul") {
+    const app = m.manifest.requiresApp;
+    warnings.push(spawn.apps === undefined
+      ? { code: DEFAULT_APP_NOT_ASKED, capability: m.name, app, message: `${soul.name} gets ${m.name} only if its team has the app ${app}, which was not asked here.` }
+      : { code: DEFAULT_APP_UNREAD, capability: m.name, app, message: `${soul.name} starts with ${m.name}, but whether its team has the app ${app} could not be read: ${spawn.apps.why}.` });
   }
   // What the soul names and lacks a layer for: composing refuses it first, with the layer to fill, so its
   // own kernel range (below) is not what a person is told, and a home's start is not refused by it.
