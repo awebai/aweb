@@ -3,7 +3,7 @@ import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { channelAnswer } from "../oats-package/capabilities/aweb-messaging/lib/delivery.mjs";
@@ -37,7 +37,9 @@ test("the start makes the folder, keeps the one that is there, and starts nothin
   assert.equal(start().ok, true);
   assert.equal(lstatSync(join(home, MESSAGES)).mode & 0o777, 0o700);
   writeFileSync(join(home, MESSAGES, "a.md"), "kept");
+  chmodSync(join(home, MESSAGES), 0o777);
   assert.equal(start().ok, true);
+  assert.equal(lstatSync(join(home, MESSAGES)).mode & 0o777, 0o700, "one that others could write is its owner's alone again");
   assert.equal(readFileSync(join(home, MESSAGES, "a.md"), "utf8"), "kept");
   rmSync(join(home, MESSAGES), { recursive: true });
   symlinkSync(tmpdir(), join(home, MESSAGES));

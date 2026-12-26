@@ -2,7 +2,7 @@
 // answer, also when nobody watches it. The commands are those of unasked-commands.json, one by one, by the client's full
 // path; the client itself holds the rest of such a line to the agent (cli/go/aweb/cmd/aweb/session_speaks.go,
 // whose test compares the two lists). Pi asks before no command, so it needs none of this.
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -18,8 +18,12 @@ const plain = (path) => /^[A-Za-z0-9_@%+=:,./-]+$/.test(path);
 /** Make the folder of `home`, its owner's alone. → why the agent cannot start with what stands there, or null */
 export function makeMessagesFolder(home) {
   const path = join(home, MESSAGES);
-  try { mkdirSync(path, { mode: 0o700 }); } catch (e) { if (e.code !== "EEXIST") return `${path} could not be made (${e.message})`; }
-  return lstatSync(path).isDirectory() ? null : `${path} is not a folder: aweb keeps the texts of the agent's messages there. Move it away, then run the same command`;
+  try {
+    try { mkdirSync(path, { mode: 0o700 }); } catch (e) { if (e.code !== "EEXIST") throw e; }
+    if (!lstatSync(path).isDirectory()) return `${path} is not a folder: aweb keeps the texts of the agent's messages there. Move it away, then run the same command`;
+    chmodSync(path, 0o700); // One that others could write, from before.
+    return null;
+  } catch (e) { return `${path} could not be made for the agent alone (${e.message})`; }
 }
 
 /** Claude Code's options for an agent in `home` with the client `client`. An allowed tool adds to what the person's
