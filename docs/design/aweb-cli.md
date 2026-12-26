@@ -1254,7 +1254,15 @@ Hosted sign-in inputs and custody:
   with `newest` (1 to 500) and `before`, the
   answer of `mail show --json`. A stream that is cut, or gives no line for 75
   seconds, is opened again from its last `synced` line, and a program sees one
-  sync. An `error` line `session_ended` or `not_a_member` ends the command.
+  sync. An `error` line `session_ended`, `not_a_member` or
+  `reading_not_allowed` ends the command.
+  - Where the person has not let this computer read, both answer 403
+    `reading_not_allowed` with `approve_url`, a page at the service's origin; an
+    address of another origin is dropped. At a person's terminal
+    (`humanAtTerminal`) the command prints it, asks again every 3 seconds for at
+    most 30 minutes, and goes on. Anywhere else it is refused with the address.
+    `aweb team connect` takes that refusal for its yes: the service gives it only
+    for a team whose mail it reads.
   - Nothing is marked read, so `mail inbox` shows a mail until the person reads
     it in their browser. `--show-all`, `--cursor`, `--rows-only`, `--message-id`,
     `--envelope` and `--limit` of `mail show` are refused: the service answers
@@ -1264,8 +1272,7 @@ Hosted sign-in inputs and custody:
     `code` `not_sent` and `reason` `needs_browser`.
   - `aweb team connect` connects nothing: the service does. It says whether it
     has, or `not_connected_yet`.
-  - A service that has no such route is `service_custody` too. No sign-in asks
-    for the permission yet.
+  - A service that has no such route is `service_custody` too.
 - The organisations the signed-in person has at the service, made on the site
   or on another computer, are read from the session:
   `GET /api/v1/cli/sessions/{session_id}/organizations` answers
