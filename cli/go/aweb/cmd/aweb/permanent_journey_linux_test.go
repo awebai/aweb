@@ -18,6 +18,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 )
 
 // The permanent agent's journey (aweb-aegi.2, .3, .13, .16), by the commands
@@ -77,42 +78,11 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 	bin := filepath.Join(pair, "aweb")
 	receipt["pair"] = map[string]string{"aweb": bin, "aweb_sha256": fileSHA(t, bin)}
 
-	source, err := filepath.Abs("../../../../../framework")
-	if err != nil {
-		t.Fatal(err)
-	}
-	useFramework(t, newOrgClient(t).framework)
-	w, selection, env := installedPairStack(t, ctx, home)
-	t.Chdir(w.directory)
-	// The launch fetches the framework's package from the catalog's
-	// repository, whose tag is cut at a release: git fetches it from a mirror
-	// of this source instead.
-	remote, _, mirror, _ := frameworkMirror(t, ctx, source, filepath.Join(pair, "framework"))
-	env = append(env, "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=url.file://"+mirror+".insteadOf", "GIT_CONFIG_VALUE_0="+remote,
-		"GIT_CONFIG_KEY_1=protocol.file.allow", "GIT_CONFIG_VALUE_1=always")
-	markers := canonicalDir(t)
-	standIn := installStandInClaude(t, home, markers)
-	installed := func(t *testing.T, args ...string) awebRun {
-		t.Helper()
-		cmd := exec.CommandContext(ctx, bin, args...)
-		cmd.Env, cmd.Dir = env, w.directory
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		if err := cmd.Run(); err != nil && cmd.ProcessState == nil {
-			t.Fatalf("installed aweb %v: %v", args, err)
-		}
-		return awebRun{stdout: stdout.Bytes(), stderr: stderr.Bytes(), exit: cmd.ProcessState.ExitCode()}
-	}
+	j := startInstalledJourney(t, ctx, pair, home)
+	w, env, markers, standIn, installed := j.w, j.env, j.markers, j.standIn, j.run
 	must := func(what string, run awebRun, into any) {
 		t.Helper()
-		if run.exit != 0 {
-			t.Fatalf("%s: exit %d\n%s%s", what, run.exit, run.stdout, run.stderr)
-		}
-		if into != nil {
-			if err := json.Unmarshal(run.stdout, into); err != nil {
-				t.Fatalf("%s: %v in %s", what, err, run.stdout)
-			}
-		}
+		j.must(t, what, run, into)
 	}
 
 	// 1. The team declares the agent and the admin applies the definition.
@@ -124,26 +94,7 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 
 	// 2. This machine is the owner's: added, with the wake service that holds
 	// a permanent agent's custody run by the user's systemd.
-	person := noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{})
-	person.Terminal = func() error { return nil }
-	person.Confirm = func(string) (bool, error) { return true, nil }
-	if _, err := executeMachineAdd(ctx, person, selection.Registry, w.stack.TXTResolver()); err != nil {
-		t.Fatalf("add the machine: %v", err)
-	}
-	cmd := exec.CommandContext(ctx, bin, "wake", "service", "install", "--json")
-	cmd.Env, cmd.Dir = env, home
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("install the wake service: %v %s", err, out)
-	}
-	t.Cleanup(func() {
-		removing, stop := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer stop()
-		cmd := exec.CommandContext(removing, bin, "wake", "service", "remove", "--json")
-		cmd.Env, cmd.Dir = env, home
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Errorf("remove the wake service: %v %s", err, out)
-		}
-	})
+	j.addThisMachine(t, ctx)
 	step("machine added, wake service installed")
 
 	// 3. Mail written to the agent's address before it has ever run.
@@ -417,4 +368,94 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 		{"run": three.id, "grant": three.grant.GrantID}, {"run": nightly.id, "grant": nightly.grant.GrantID}, {"run": four.id, "grant": four.grant.GrantID},
 	}
 	done = true
+}
+
+// installedJourney is the installed pair on a disposable machine, beside the
+// real stack of an organisation that this login founded.
+type installedJourney struct {
+	w         foundedWorld
+	selection personlocal.Selection
+	// pair is the installed pair's directory, bin its aweb, and home the login's.
+	pair, bin, home string
+	// env is what a person's shell gives the installed aweb.
+	env []string
+	// standIn is the harness's program, which leaves a file in markers at each start.
+	standIn, markers string
+}
+
+// startInstalledJourney founds the organisation, with settings for its stack,
+// and enters its directory.
+func startInstalledJourney(t *testing.T, ctx context.Context, pair, home string, settings ...string) installedJourney {
+	t.Helper()
+	source, err := filepath.Abs("../../../../../framework")
+	if err != nil {
+		t.Fatal(err)
+	}
+	useFramework(t, newOrgClient(t).framework)
+	w, selection, env := installedPairStack(t, ctx, home, settings...)
+	t.Chdir(w.directory)
+	// The launch fetches the framework's package from the catalog's
+	// repository, whose tag is cut at a release: git fetches it from a mirror
+	// of this source instead.
+	remote, _, mirror, _ := frameworkMirror(t, ctx, source, filepath.Join(pair, "framework"))
+	env = append(env, "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=url.file://"+mirror+".insteadOf", "GIT_CONFIG_VALUE_0="+remote,
+		"GIT_CONFIG_KEY_1=protocol.file.allow", "GIT_CONFIG_VALUE_1=always")
+	markers := canonicalDir(t)
+	return installedJourney{w: w, selection: selection, pair: pair, bin: filepath.Join(pair, "aweb"), home: home, env: env,
+		standIn: installStandInClaude(t, home, markers), markers: markers}
+}
+
+// run runs the installed aweb as the person does, in the organisation's
+// directory. It has a limit of its own, so a cleanup can still run one.
+func (j installedJourney) run(t *testing.T, args ...string) awebRun {
+	t.Helper()
+	ctx, stop := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer stop()
+	cmd := exec.CommandContext(ctx, j.bin, args...)
+	cmd.Env, cmd.Dir = j.env, j.w.directory
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil && cmd.ProcessState == nil {
+		t.Fatalf("installed aweb %v: %v", args, err)
+	}
+	return awebRun{stdout: stdout.Bytes(), stderr: stderr.Bytes(), exit: cmd.ProcessState.ExitCode()}
+}
+
+// must refuses a run that failed, and reads its answer into into.
+func (j installedJourney) must(t *testing.T, what string, run awebRun, into any) {
+	t.Helper()
+	if run.exit != 0 {
+		t.Fatalf("%s: exit %d\n%s%s", what, run.exit, run.stdout, run.stderr)
+	}
+	if into != nil {
+		if err := json.Unmarshal(run.stdout, into); err != nil {
+			t.Fatalf("%s: %v in %s", what, err, run.stdout)
+		}
+	}
+}
+
+// addThisMachine makes this machine the founder's, with the wake service that
+// holds a permanent agent's custody run by the user's systemd.
+func (j installedJourney) addThisMachine(t *testing.T, ctx context.Context) {
+	t.Helper()
+	person := noKeychain(t, j.selection.ID, j.selection.Domain, &bytes.Buffer{})
+	person.Terminal = func() error { return nil }
+	person.Confirm = func(string) (bool, error) { return true, nil }
+	if _, err := executeMachineAdd(ctx, person, j.selection.Registry, j.w.stack.TXTResolver()); err != nil {
+		t.Fatalf("add the machine: %v", err)
+	}
+	cmd := exec.CommandContext(ctx, j.bin, "wake", "service", "install", "--json")
+	cmd.Env, cmd.Dir = j.env, j.home
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("install the wake service: %v %s", err, out)
+	}
+	t.Cleanup(func() {
+		removing, stop := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer stop()
+		cmd := exec.CommandContext(removing, j.bin, "wake", "service", "remove", "--json")
+		cmd.Env, cmd.Dir = j.env, j.home
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("remove the wake service: %v %s", err, out)
+		}
+	})
 }

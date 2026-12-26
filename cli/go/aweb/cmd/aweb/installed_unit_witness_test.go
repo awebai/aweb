@@ -199,6 +199,11 @@ func TestInstalledUnitManagerWitness(t *testing.T) {
 	receipt["result"] = "pass"
 }
 
+// realTasksHost is where the hosted Tasks is served, and the only place but
+// loopback where it may call itself tasks: a journey with the real app serves
+// it there, on its own machine.
+const realTasksHost = "tasks.aweb.ai"
+
 // installedPairStack founds a world whose founder is the login whose home is
 // home, on a disposable Linux machine with passwordless sudo, and makes the
 // machine's own TLS and DNS reach its stack: the stack's CA in system trust,
@@ -206,11 +211,11 @@ func TestInstalledUnitManagerWitness(t *testing.T) {
 // name. The installed pair and the units it installs then reach the stack as a
 // person's would. It returns the world, the founder's selection and the
 // environment the installed pair runs with.
-func installedPairStack(t *testing.T, ctx context.Context, home string) (foundedWorld, personlocal.Selection, []string) {
+func installedPairStack(t *testing.T, ctx context.Context, home string, settings ...string) (foundedWorld, personlocal.Selection, []string) {
 	t.Helper()
 	foundingHome = home
 	t.Cleanup(func() { foundingHome = "" })
-	w := newFoundedWorld(t, ctx)
+	w := newFoundedWorld(t, ctx, settings...)
 	selection, _ := selectedFounder(t, w)
 	sudo := func(args ...string) {
 		t.Helper()
@@ -233,7 +238,7 @@ func installedPairStack(t *testing.T, ctx context.Context, home string) (founded
 	sudo("ip", "address", "add", "192.0.2.53/32", "dev", "aegiw")
 	sudo("ip", "link", "set", "aegiw", "up")
 	sudo("resolvectl", "dns", "aegiw", w.stack.zoneAddress())
-	sudo("resolvectl", "domain", "aegiw", "~test")
+	sudo("resolvectl", "domain", "aegiw", "~test", "~"+realTasksHost)
 	// The stack's registry host, which the test process reaches through its
 	// loopback proxy, is the machine's own name here.
 	registryURL, err := url.Parse(selection.Registry)

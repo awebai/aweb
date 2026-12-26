@@ -274,6 +274,12 @@ LEASED = {
 }
 
 
+def named_hosts(settings: Mapping[str, str]) -> dict[str, str]:
+    """AW_COMMAND_HOSTS, a JSON object of host names and their addresses: the
+    zone answers them, and the certificate made for the stack names them."""
+    return json.loads(settings.get("AW_COMMAND_HOSTS") or "{}")
+
+
 def awid_answers(
     settings: Mapping[str, str], team_registry_url: str, peer_registry_url: str = ""
 ) -> dict:
@@ -302,6 +308,8 @@ def awid_answers(
             record += f" registry={dns_registry};"
         answer = [f'"{record}"']
     answers = {("_awid." + settings["AW_COMMAND_DOMAIN"], "TXT"): answer}
+    for name, address in named_hosts(settings).items():
+        answers[(name, "A")] = [address]
     if peer_domain := settings.get("AW_COMMAND_PEER_DOMAIN"):
         peer_controller = settings["AW_COMMAND_PEER_CONTROLLER"]
         answers[("_awid." + peer_domain, "TXT")] = [
@@ -474,6 +482,7 @@ async def main(stop: asyncio.Event) -> None:
         standing = os.environ.get("AW_COMMAND_STANDING") == "true"
         certificates = None
         if standing:
+            names = ["localhost", TEAM_REGISTRY_HOST, *named_hosts(os.environ)]
             if selected_tls := os.environ.get("AW_COMMAND_TLS_DIR"):
                 directory = Path(selected_tls)
                 certificates = Certificates(
@@ -483,7 +492,7 @@ async def main(stop: asyncio.Event) -> None:
                 )
                 if not certificates.ca_file.exists():
                     certificates = make_certificates(
-                        directory, ["localhost", TEAM_REGISTRY_HOST], [local_address()]
+                        directory, names, [local_address()]
                     )
             else:
                 directory = Path(
@@ -491,9 +500,7 @@ async def main(stop: asyncio.Event) -> None:
                         tempfile.TemporaryDirectory(prefix="aweb-standing-tls-")
                     )
                 )
-                certificates = make_certificates(
-                    directory, ["localhost", TEAM_REGISTRY_HOST], [local_address()]
-                )
+                certificates = make_certificates(directory, names, [local_address()])
         registry_sock, registry_url = bind_loopback_listener()
         resources.callback(registry_sock.close)
         if standing:

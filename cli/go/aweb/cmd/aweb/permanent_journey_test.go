@@ -41,8 +41,9 @@ type declaredPermanentAgent struct {
 
 // declarePermanentAgent walks the person's steps in w, whose directory is the
 // working directory. aweb runs each command that needs no answer at a
-// terminal; signing for the agent is asked of the founder, who says yes.
-func declarePermanentAgent(t *testing.T, ctx context.Context, w foundedWorld, soul string, aweb func(t *testing.T, args ...string) awebRun) declaredPermanentAgent {
+// terminal; signing for the agent is asked of the founder, who says yes. The
+// organisation gives its agents the capabilities defaults.
+func declarePermanentAgent(t *testing.T, ctx context.Context, w foundedWorld, soul string, aweb func(t *testing.T, args ...string) awebRun, defaults ...string) declaredPermanentAgent {
 	t.Helper()
 	o := foundedOrg{w}
 	resolver := w.stack.TXTResolver()
@@ -74,6 +75,9 @@ func declarePermanentAgent(t *testing.T, ctx context.Context, w foundedWorld, so
 	definition := fmt.Sprintf("organization: %s\nteams:\n  admin: {}\n  main: {}\n  %s:\n    souls: [%s]\n    machines: {build-1: {}}\n    permanent-agents:\n      %s: {soul: %s, owner: %s}\n"+
 		"    automations:\n      nightly: {permanent-agent: %s, runs: build-1, schedule: \"0 3 * * *\"}\n",
 		w.domain, d.team, soul, d.name, soul, owner.ID, d.name)
+	if len(defaults) > 0 {
+		definition = strings.Replace(definition, "\nteams:\n", "\ndefaults: { capabilities: ["+strings.Join(defaults, ", ")+"] }\nteams:\n", 1)
+	}
 	writeFileMode(t, filepath.Join(w.directory, "aweb-org.yaml"), definition, 0o644)
 	git := func(args ...string) string {
 		t.Helper()
