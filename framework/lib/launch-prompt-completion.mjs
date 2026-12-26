@@ -26,6 +26,16 @@ export const CLAUDE_QUESTION_MARKERS = Object.freeze([
   'Esc to exit',
 ]);
 
+/** What Claude asks on its first screens, in fixed words for a person: never text of the screen. */
+const FIRST_QUESTIONS = Object.freeze([
+  ['Choose the text style', 'how its text should look, its first question on a new computer'],
+  ['Select login method', 'you to sign in'],
+  ['Trust this folder?', 'whether you trust the folder that the agent runs in'],
+  ['Yes, I trust this folder', 'whether you trust the folder that the agent runs in'],
+  ['custom API key', 'whether to use the API key that is set on this computer'],
+]);
+export const claudeAsks = text => FIRST_QUESTIONS.find(([marker]) => text.includes(marker))?.[1] ?? null;
+
 // Ordinary shortcut/interrupt hints are simply not markers; do not broaden
 // this into a generic '?' or Esc rule.
 export const hasClaudeQuestionMarker = text => CLAUDE_QUESTION_MARKERS.some(marker => text.includes(marker));
