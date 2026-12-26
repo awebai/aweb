@@ -1240,6 +1240,22 @@ Hosted sign-in inputs and custody:
   them here is refused (`service_custody`); `aweb machine add` asks the service
   instead (aweb-aeie). The sign-in requests `cli.machine_add` with the other
   scopes.
+- Before a key of a person's own becomes their ID's, aweb says what losing it
+  means: `aweb org create NAME` and `aweb team join` for an account with no ID,
+  `aweb id enroll` and `aweb id human init`, and `aweb org prepare` for an own
+  domain (`internal/foundercli/own_key.go`). At a terminal the person goes on
+  with Enter or stops with `n` (`own_key_declined`): nothing is made and no
+  organisation is asked. An account is told the other way too: to start in the
+  browser, where the service holds the key. With nobody at the terminal it is
+  said on stderr and the command goes on; with `--json` it is the answer's
+  `key_notice` (in a join, `identity.key_notice`). It is said once: a rerun that
+  finds the request made, or the keys there, does not repeat it. On an own
+  domain it names the directory to copy, which brings back the organisation and
+  the founder's ID ([If you lose this computer](../own-domain-install.md#if-you-lose-this-computer)).
+- An account that had no ID when it signed in here may get its person in the
+  browser: `aweb org create NAME` reads the session again before it takes the
+  account for one with no ID, and then gives the organisation made there its
+  directory. Only an instruction that was sent counts as a creation begun here.
 - A person whose key the service holds reads their mail here through the
   service, which runs their client
   ([a held person's own computer](../mail-and-chat.md#a-held-persons-own-computer)).
