@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -94,7 +95,7 @@ func TestAPersonEndsALostComputer(t *testing.T) {
 	}
 
 	// Only a look that read every team shows that nobody came in.
-	last := machineEndOutput{ID: computerID, elsewhere: map[string]bool{}}
+	last := machineEndOutput{ID: computerID, elsewhere: map[membershipKey]bool{}}
 	if err := last.lookAgain(ctx, person, failingTXTResolver{}); err != nil || len(last.NotRead) != 1 || !last.unfinished() {
 		t.Fatalf("a last look that read nothing: %+v, %v", last, err)
 	}
@@ -127,7 +128,7 @@ func TestAServiceNamesTheAgentsItLetInFromAComputer(t *testing.T) {
 	}))
 	defer service.Close()
 	read := ownAgentsRead{serverOf: map[string]string{"crew:guest.test": service.URL, w.op.teamID: ""}, founded: func(string) bool { return false }}
-	out := machineEndOutput{ID: computerID, Agents: []endedAgent{{TeamID: "crew:guest.test", Name: "known", CertificateID: "c1", Status: "left"}}, elsewhere: map[string]bool{"c8": true}}
+	out := machineEndOutput{ID: computerID, Agents: []endedAgent{{TeamID: "crew:guest.test", Name: "known", CertificateID: "c1", Status: "left"}}, elsewhere: map[membershipKey]bool{{"crew:guest.test", "c8"}: true, {"crew:other.test", "c7"}: true}}
 
 	if err := out.askServices(ctx, person, read); err != nil {
 		t.Fatal(err)
@@ -156,7 +157,7 @@ func TestAServiceNamesTheAgentsItLetInFromAComputer(t *testing.T) {
 
 	// A hosted service without the route has open invitations all the same.
 	hosted := ownAgentsRead{serverOf: map[string]string{"crew:acme.aweb.ai": service.URL}, founded: read.founded}
-	settled := machineEndOutput{ID: computerID, elsewhere: map[string]bool{}}
+	settled := machineEndOutput{ID: computerID, elsewhere: map[membershipKey]bool{}}
 	status, answer = http.StatusServiceUnavailable, `{"code":"evidence_unavailable"}`
 	if err := settled.askServices(ctx, person, read); err != nil || !settled.unfinished() || !strings.Contains(settled.lines(), "evidence_unavailable") {
 		t.Fatalf("a service that cannot answer: %+v, %v", settled, err)
@@ -250,9 +251,33 @@ func TestAComputerIsNotTakenForAPermanentAgent(t *testing.T) {
 		t.Fatalf("offered for their end: %v", on)
 	}
 
+	// Nor is the lost computer itself, which would leave out what its answer
+	// has to say of a computer.
+	read.agents = append(read.agents, readFrom(
+		awid.OwnAgent{TeamID: "crew:acme.com", Alias: "laptop", DIDAW: "did:aw:lost", RanOn: []string{"did:aw:x"}},
+		awid.OwnAgent{TeamID: "crew:acme.com", Alias: "helper", Computer: "did:aw:lost"}).agents...)
+	if read.permanent("did:aw:lost", nil) != nil || read.permanent("did:aw:permanent", nil) == nil {
+		t.Fatal("a computer and an agent are taken for each other")
+	}
+
+	// Two teams' servers can name one certificate ID.
+	twice := machineEndOutput{Unknown: []endedAgent{{TeamID: "crew:acme.com", CertificateID: "c1"}, {TeamID: "crew:other.com", CertificateID: "c1"}, {CertificateID: "c2"}}}
+	if missing := twice.include([]string{"c1"}); len(missing) != 0 || len(twice.Agents) != 2 || len(twice.Unknown) != 1 {
+		t.Fatalf("taken out by one certificate ID: %+v", twice)
+	}
+
+	// Once the ID is ended, an error does not say that it is not.
+	if text := (machineEndOutput{Revoked: "now"}).unfinishedEnd(errors.New("stopped")).Error(); !strings.HasPrefix(text, "its ID is ended") {
+		t.Fatalf("an ended ID: %s", text)
+	}
+
 	// One that is not known to be a computer is asked about by its ID, and by
 	// the address that the registry gives it.
 	agent := permanentAgent{ID: "did:aw:other", Name: "librarian", team: "crew:acme.com"}
+	if text := agent.named(); text != "The agent called librarian in crew:acme.com (did:aw:other)" {
+		t.Fatalf("no address was looked for: %s", text)
+	}
+	agent.looked = true
 	for _, want := range []string{"called librarian in crew:acme.com, which has no address (did:aw:other)", "End did:aw:other for good?", "say no if you do not know this ID"} {
 		if !strings.Contains(agent.question(), want) {
 			t.Fatalf("no %q in %s", want, agent.question())
@@ -384,6 +409,11 @@ func TestAFounderTakesALostComputersAgentsOutOfEveryTeam(t *testing.T) {
 	}
 	librarian, librarianIn := permanent("librarian")
 	clerk, clerkIn := permanent("clerk")
+	// One that only a later look finds was never asked about.
+	unasked := machineEndOutput{ID: computerID, elsewhere: map[membershipKey]bool{}}
+	if err := unasked.lookAgain(ctx, noKeychain(t, founder.ID, founder.Domain, &bytes.Buffer{}), resolver); err != nil || len(unasked.Permanent) != 2 || !strings.Contains(unasked.Permanent[0].Reason, "found only after your answer") {
+		t.Fatalf("found late: %+v, %v", unasked, err)
+	}
 
 	// One more comes in while the question waits for its answer.
 	late := person.seatUnderMachine(t, ctx, computer, computerID)
@@ -437,6 +467,12 @@ func TestAFounderTakesALostComputersAgentsOutOfEveryTeam(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the answer does not say %q:\n%s", want, text)
 		}
+	}
+
+	// A second run still says the address of an agent that is ended.
+	second, err := executeMachineEnd(ctx, noKeychain(t, founder.ID, founder.Domain, &bytes.Buffer{}), func(string) (bool, error) { return true, nil }, librarian, nil, resolver)
+	if err != nil || second.Revoked == "" || !strings.HasPrefix(second.lines(), w.domain+"/librarian is ended for good.") {
+		t.Fatalf("the ended librarian: %+v, %v", second, err)
 	}
 
 	// The command that the answer gives for clerk asks about an agent.
