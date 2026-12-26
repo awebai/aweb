@@ -97,7 +97,7 @@ func TestAPersonWhoStopsBeforeTheirOwnKeyGoesOnFromTheBrowser(t *testing.T) {
 	h.nobodyYet = false
 	h.mu.Unlock()
 	makeOnSiteHeld(t, ctx, w, h, "acme")
-	if exit, out, errOut := runTyping(t, ctx, "", "org", "create", "acme"); exit != 0 || !strings.HasPrefix(out, "acme is ready, at ") || strings.Contains(out+errOut, notice.Loss) {
+	if exit, out, errOut := runTyping(t, ctx, "", "org", "create", "acme"); exit != 0 || !strings.Contains(out, " is in "+directory+".\n") || strings.Contains(out+errOut, notice.Loss) {
 		t.Fatalf("aweb org create after the browser: exit %d\n%s\n%s", exit, out, errOut)
 	}
 	selection, err := personlocal.Selected()
