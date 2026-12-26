@@ -461,6 +461,7 @@ func newIDGrantMintCommand() *cobra.Command {
 					fmt.Fprintf(cmd.ErrOrStderr(), "App %s excluded: %s. Re-approve for this team's installation: %s\n", skipped.AppID, skipped.Code, shellCommand(skipped.RecoveryCommand...))
 				}
 			}
+			sayHoldsKey(cmd.ErrOrStderr(), out)
 			return printOutput(cmd, answer, formatGrantMint)
 		},
 	}
@@ -500,6 +501,9 @@ func executeGrantMint(ctx context.Context, home standinghome.Home, teamSelector 
 	ttl := req.TTL
 	out, err := freshGrantSeat(req.Out)
 	if err != nil {
+		return grantMintOutput{}, err
+	}
+	if err := newKeyPlace(out, standinghome.GrantSigningKeyFile); err != nil {
 		return grantMintOutput{}, err
 	}
 	socket, err := grantCustodySocket(req.CustodySocket)
@@ -601,7 +605,7 @@ func executeGrantMint(ctx context.Context, home standinghome.Home, teamSelector 
 			return grantMintOutput{}, revokeUnrecordedGrant(ctx, client, home.Root, state.GrantID, teamID, err)
 		}
 	}
-	if err := writeGrantSeat(out, sessionKey, signed.Service, state); err != nil {
+	if err := writeGrantSeat(out, sessionKey, signed.Service, signed.Chain, state); err != nil {
 		return grantMintOutput{}, fmt.Errorf("write the grant seat for grant %s: %w; revoke it with `%s` and mint again", state.GrantID, err, grantRevokeRetry(home.Root, state.GrantID, teamID, ""))
 	}
 
@@ -703,7 +707,7 @@ func custodySocketPathLimit() int {
 // resident's own registries, from the reading mint verified), then grant.yaml
 // (docs/design/aweb-cli.md section 3.1, one writer at a time). A refused
 // output keeps whatever another writer put there.
-func writeGrantSeat(out string, sessionKey ed25519.PrivateKey, service standinghome.Service, state *awconfig.GrantHome) error {
+func writeGrantSeat(out string, sessionKey ed25519.PrivateKey, service standinghome.Service, chain map[string]any, state *awconfig.GrantHome) error {
 	if err := standinghome.WriteMarker(out); err != nil {
 		return err
 	}
@@ -722,6 +726,9 @@ func writeGrantSeat(out string, sessionKey ed25519.PrivateKey, service standingh
 		}
 	}
 	if err := awid.SaveSigningKeyExclusive(filepath.Join(out, standinghome.GrantSigningKeyFile), sessionKey); err != nil {
+		return err
+	}
+	if err := standinghome.WriteSeatChain(out, chain); err != nil {
 		return err
 	}
 	if err := standinghome.WriteGrantRegistry(out, service.Registry, service.IdentityRegistry); err != nil {

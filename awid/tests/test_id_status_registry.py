@@ -120,11 +120,12 @@ async def test_the_home_registry_does_not_answer_for_another(world, build, why):
 
 
 @pytest.mark.asyncio
-async def test_a_team_is_still_read_at_the_configured_registry(world, build):
+async def test_a_domains_other_facts_are_read_where_its_id_status_is(world, build):
     world.names = OTHER
     client = build(HOME)
     try:
         assert await client.get_namespace(STATUS["domain"]) is None
     finally:
         await client.aclose()
-    assert world.asked == [("registry.home.example", TOKEN)]
+    # And that registry is not shown what the home one trusts us by.
+    assert world.asked == [("registry.other.example", None)]

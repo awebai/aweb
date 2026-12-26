@@ -2,9 +2,11 @@
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 from dataclasses import asdict, replace
+from pathlib import Path
 
 import pytest
 from aweb_key_holder.keys import KeyStore, Refused
@@ -13,10 +15,14 @@ from awid.controller_signing import (
     parse_controller_object,
     parse_controller_request,
 )
-from awid.did import public_key_from_did, stable_id_from_did_key
+from awid.did import (
+    did_key_from_signing_key,
+    public_key_from_did,
+    stable_id_from_did_key,
+)
 from nacl.exceptions import CryptoError
 from nacl.public import PrivateKey, SealedBox
-from nacl.signing import VerifyKey
+from nacl.signing import SigningKey, VerifyKey
 
 
 @pytest.fixture
@@ -214,3 +220,19 @@ def test_executable_initialization_and_public_descriptor(tmp_path):
         "team",
     }
     assert len(list(directory.iterdir())) == 1
+
+
+def test_the_operator_names_the_founder_with_the_guides_own_words(tmp_path):
+    guide = Path(__file__).parents[2] / "docs" / "own-servers-install.md"
+    (words,) = re.findall(
+        r"^docker compose run --rm -T key-holder (found .*)$", guide.read_text(), re.M
+    )
+    key = did_key_from_signing_key(bytes(SigningKey.generate()))
+    person = stable_id_from_did_key(key)
+    # As the image starts it: its entrypoint gives the state, and nothing more.
+    program = ["aweb-key-holder", "--state", str(tmp_path / "private")]
+    subprocess.run([*program, "init", "--organisation", "acme.com"], check=True)
+    asked = words.replace("YOUR-ID", person).replace("YOUR-KEY", key).split()
+    named = subprocess.run([*program, *asked], capture_output=True, text=True)
+    assert named.returncode == 0, named.stderr
+    assert json.loads(named.stdout)["founder"] == person

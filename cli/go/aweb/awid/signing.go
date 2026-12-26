@@ -52,12 +52,6 @@ func (status VerificationStatus) Trusted() bool {
 	return status == Verified || status == VerifiedLegacy || status == VerifiedCustodial
 }
 
-// WithholdsMessageContent reports whether an autonomous notice may include the
-// durable message's subject and body. Explicit CLI reads keep the original.
-func (status VerificationStatus) WithholdsMessageContent() bool {
-	return status == Failed || status == IdentityMismatch
-}
-
 // SignedPayloadConversationStatus is what a verified signed payload says of
 // the conversation its message is read in: Verified when it names that
 // conversation, or when neither names one; VerifiedLegacy when the payload
@@ -125,6 +119,8 @@ type MessageEnvelope struct {
 	ThreadAct *ThreadAct `json:"-"`
 	// ThreadLine is signed as thread_line, under the same rule.
 	ThreadLine *ThreadLine `json:"-"`
+	// ThreadReaders is signed as thread_readers, under the same rule.
+	ThreadReaders *ThreadReaders `json:"-"`
 
 	RequireRecipientBinding       bool `json:"-"`
 	AllowStoredRouteGlobalBinding bool `json:"-"`
@@ -497,6 +493,11 @@ func CanonicalJSON(env *MessageEnvelope) string {
 	if env.ThreadLine != nil {
 		if line, ok := env.ThreadLine.fields(); ok {
 			fields["thread_line"] = line
+		}
+	}
+	if env.ThreadReaders != nil {
+		if readers, ok := env.ThreadReaders.fields(); ok {
+			fields["thread_readers"] = readers
 		}
 	}
 	return canonicaljson.Object(fields)

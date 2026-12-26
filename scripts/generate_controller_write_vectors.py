@@ -24,6 +24,7 @@ from pathlib import Path
 import httpx
 
 import awid.registry as registry_module
+import awid.registry_auth as registry_auth
 from awid.did import did_key_from_signing_key, stable_id_from_did_key
 from awid.registry import RegistryClient
 from awid.signing import canonical_json_bytes, sign_message
@@ -219,7 +220,9 @@ async def wire(method: str, arguments: dict) -> dict:
 
 
 async def generate() -> dict:
-    registry_module._utc_timestamp = lambda: TIMESTAMP
+    # A rotation or a namespace's delete takes its time from the client, every
+    # other write from the signer.
+    registry_module._utc_timestamp = registry_auth._now = lambda: TIMESTAMP
     cases = []
     for name, method, arguments in CASES:
         cases.append(

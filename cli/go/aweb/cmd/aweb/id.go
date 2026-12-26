@@ -1,6 +1,10 @@
 package main
 
-import "github.com/spf13/cobra"
+import (
+	"context"
+
+	"github.com/spf13/cobra"
+)
 
 // newIDCommand is aweb's identity command group. Every id subcommand is
 // attached here, so there is one id root.
@@ -8,6 +12,9 @@ func newIDCommand() *cobra.Command {
 	id := &cobra.Command{Use: "id", Short: "Manage IDs, of people and agents"}
 	id.AddCommand(newPinStoreCommand())
 	id.AddCommand(newIDTeamCommand())
+	id.AddCommand(newPermanentRunCommand(func(ctx context.Context, operation string) (permanentRunOwner, error) {
+		return openPermanentOwner(ctx, operation, keptResidentHome, installedCustody())
+	}))
 	id.AddCommand(newIDNamespaceCommand())
 	id.AddCommand(newIDCreateCmd())
 	id.AddCommand(newIDRevokeCmd())

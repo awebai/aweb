@@ -20,6 +20,7 @@ from awid.signing import (
     verify_signature,
 )
 from aweb.messaging.signatures import (
+    names_own_sender,
     MessageSignatureShapeError,
     validate_ed25519_message_signature,
 )
@@ -975,9 +976,14 @@ def validate_e2ee_message_envelope(
     conversation_id: str,
     sender_did: str,
     sender_stable_id: str | None,
-    recipients: list[dict[str, str | None]],
+    recipients: list[dict[str, Any]],
     now: datetime | None = None,
 ) -> None:
+    """Check an envelope against the message, its sender and its recipients.
+
+    A recipient's ``address`` must be named. Without one, ``nameable`` lists
+    the addresses that may be, when the caller limits them.
+    """
     if not isinstance(envelope, dict):
         raise E2EEEnvelopeError("encrypted_envelope must be an object")
     kind = _non_empty(kind)
@@ -1004,7 +1010,9 @@ def validate_e2ee_message_envelope(
         raise E2EEEnvelopeError("encrypted envelope sender must be an object")
     if _non_empty(from_ref.get("did")) != sender_did:
         raise E2EEEnvelopeError("encrypted envelope sender did mismatch")
-    if sender_stable_id and _non_empty(from_ref.get("stable_id")) != sender_stable_id:
+    if not names_own_sender(from_ref.get("stable_id"), sender_stable_id) or (
+        sender_stable_id and not _non_empty(from_ref.get("stable_id"))
+    ):
         raise E2EEEnvelopeError("encrypted envelope sender stable id mismatch")
     if _non_empty(envelope.get("signing_key_id")) != sender_did:
         raise E2EEEnvelopeError("encrypted envelope signing key mismatch")
@@ -1079,6 +1087,15 @@ def validate_e2ee_message_envelope(
         if (
             expected_address
             and _non_empty(recipient.get("address")) != expected_address
+        ):
+            raise E2EEEnvelopeError("encrypted envelope recipient address mismatch")
+        named_address = _non_empty(recipient.get("address"))
+        nameable = expected.get("nameable")
+        if (
+            not expected_address
+            and nameable is not None
+            and named_address
+            and named_address not in nameable
         ):
             raise E2EEEnvelopeError("encrypted envelope recipient address mismatch")
         recipient_key_id = _non_empty(recipient.get("encryption_key_id"))
@@ -1165,6 +1182,12 @@ def validate_e2ee_message_envelope(
             expected_address
             and _non_empty(delivery_wrap.get("recipient_address")) != expected_address
         ):
+            raise E2EEEnvelopeError(
+                "encrypted envelope delivery wrap recipient address mismatch"
+            )
+        if expected.get("nameable") is not None and _non_empty(
+            delivery_wrap.get("recipient_address")
+        ) != _non_empty(recipient.get("address")):
             raise E2EEEnvelopeError(
                 "encrypted envelope delivery wrap recipient address mismatch"
             )
@@ -1378,6 +1401,7 @@ def validate_e2ee_mail_envelope(
     recipient_did: str,
     recipient_stable_id: str | None,
     recipient_address: str | None,
+    nameable_addresses: tuple[str, ...] | None = None,
     now: datetime | None = None,
 ) -> None:
     validate_e2ee_message_envelope(
@@ -1392,6 +1416,7 @@ def validate_e2ee_mail_envelope(
                 "did": recipient_did,
                 "stable_id": recipient_stable_id,
                 "address": recipient_address,
+                "nameable": nameable_addresses,
             }
         ],
         now=now,

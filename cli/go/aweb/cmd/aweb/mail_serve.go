@@ -501,15 +501,6 @@ func (r *mailReader) state() (readerState, bool, error) {
 // the person's readers two histories of that sender.
 const registryFork = "registry_fork"
 
-func (r *mailReader) forked(stableID string) bool {
-	if r == nil {
-		return false
-	}
-	r.trust.mu.Lock()
-	defer r.trust.mu.Unlock()
-	return r.trust.current.IdentityForked(stableID)
-}
-
 // readerState is what a reader remembers between connections: the person's
 // trust pins and the registry heads it has seen, as the pin store's document.
 type readerState struct {

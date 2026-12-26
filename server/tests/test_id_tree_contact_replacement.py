@@ -82,7 +82,6 @@ async def test_address_replacement_does_not_transfer_contact_trust(
         # Use the guarded disposable-registry composition, not a fake resolver.
         monkeypatch.setenv("APP_ENV", "development")
         monkeypatch.setenv("AWEB_FEDERATION_TEST", "1")
-        monkeypatch.setenv("AWEB_FEDERATION_TEST_DEFAULT_REGISTRY", "1")
         monkeypatch.setenv("AWID_REGISTRY_URL", registry_origin)
         authority = build_federation_authority_activation(
             env.infra,

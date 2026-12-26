@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -71,6 +72,9 @@ type idProxy struct {
 	mu             sync.Mutex
 	// lose is how many of the next sends are passed on and get no answer.
 	lose int
+	// loseAs is what comes in place of a lost answer: "" for none, "502" for a
+	// proxy's own, or "cut" for the answer's beginning.
+	loseAs string
 	// unanswered sends are not passed on, and get no answer.
 	unanswered bool
 	// failReads answers each read of a message by its ID with a 500.
@@ -79,6 +83,8 @@ type idProxy struct {
 	// refusalStatus (409 when it is 0).
 	refusal       string
 	refusalStatus int
+	// world is the one the proxy stands in (syncBehindIDProxy).
+	world foundedWorld
 	// long answers each read of a conversation as one that holds more mails
 	// than the page has, as the service answers for a thread of more than 500,
 	// from a server that does not say whether the conversation holds an
@@ -98,6 +104,8 @@ type idProxy struct {
 
 var idProxyRead = regexp.MustCompile(`^/v1/messages/[0-9a-f-]{36}$`)
 
+var idProxyChat = regexp.MustCompile(`^/v1/chat/sessions(/[0-9a-f-]{36}/messages)?$`)
+
 func (p *idProxy) set(change func(p *idProxy)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -113,11 +121,11 @@ func (p *idProxy) sent() [][]byte {
 func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	path := strings.TrimPrefix(r.URL.Path, p.mount)
-	send := r.Method == http.MethodPost && path == "/v1/messages"
+	send := r.Method == http.MethodPost && (path == "/v1/messages" || idProxyChat.MatchString(path))
 	read := r.Method == http.MethodGet && idProxyRead.MatchString(path)
 	p.mu.Lock()
 	lose, unanswered, failReads, refusal, refusalStatus := false, p.unanswered, p.failReads, p.refusal, p.refusalStatus
-	hold, before := p.hold, p.before
+	hold, before, loseAs := p.hold, p.before, p.loseAs
 	long := p.long && r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/")
 	if send {
 		p.sends = append(p.sends, plainBody(r, body))
@@ -172,8 +180,16 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if lose {
 		// The service stored the mail; its answer is lost on the way back.
-		_, _ = io.Copy(io.Discard, response.Body)
-		hangUp()
+		stored, _ := io.ReadAll(response.Body)
+		switch loseAs {
+		case "502":
+			http.Error(w, "<html>Bad Gateway</html>", http.StatusBadGateway)
+		case "cut":
+			w.Header().Set("Content-Length", strconv.Itoa(len(stored)))
+			_, _ = w.Write(stored[:len(stored)/2])
+		default:
+			hangUp()
+		}
 		return
 	}
 	if long {
@@ -460,8 +476,9 @@ func TestMailSendUnderAMessageIDWhenTheAnswerIsLost(t *testing.T) {
 	id := newMessageID(t)
 	start := []string{"send", "--to", "bob", "--subject", "Lost answer", "--body", "Are you there?", "--message-id", id}
 
-	w.proxy.set(func(p *idProxy) { p.lose = 1 })
+	w.proxy.set(func(p *idProxy) { p.lose, p.failReads = 1, true })
 	lost := failure(t, w.mail(t, alice, start...), resultUnknown, id)
+	w.proxy.set(func(p *idProxy) { p.failReads = false })
 	if _, named := lost["conversation_id"]; named {
 		t.Fatalf("a new thread's unknown send names a conversation: %v", lost)
 	}
@@ -803,12 +820,12 @@ func TestParentLineUnderAMessageID(t *testing.T) {
 // syncBehindIDProxy is a founded world whose service is behind an idProxy, and
 // a thread of Bob's with its founder. asBob and asFounder are the flags of
 // their commands, and run runs one.
-func syncBehindIDProxy(t *testing.T, ctx context.Context) (proxy *idProxy, thread string, asBob, asFounder []string, run func(args ...string) commandRun) {
+func syncBehindIDProxy(t *testing.T, ctx context.Context, env ...string) (proxy *idProxy, thread string, asBob, asFounder []string, run func(args ...string) commandRun) {
 	t.Helper()
 	proxy = &idProxy{mount: "/api"}
 	origin := eventsProxyServing(t, proxy.serve)
-	w := newFoundedWorld(t, ctx, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))
-	proxy.backend = strings.TrimSuffix(w.stack.ServerListenerURL, "/api")
+	w := newFoundedWorld(t, ctx, append(env, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))...)
+	proxy.backend, proxy.world = strings.TrimSuffix(w.stack.ServerListenerURL, "/api"), w
 	proxy.clientEnv = []string{clientZoneEnv + "=" + w.stack.zoneAddress(), "SSL_CERT_FILE=" + w.stack.RegistryCAFile}
 	founder, teamID, run := w.mailing(t, ctx)
 	resolver, base := w.stack.TXTResolver(), w.stack.ServerURL
@@ -874,9 +891,9 @@ func TestMailSyncSendUnderAMessageID(t *testing.T) {
 	}
 
 	n := newMessageID(t)
-	proxy.set(func(p *idProxy) { p.lose = 100 })
+	proxy.set(func(p *idProxy) { p.lose, p.failReads = 100, true })
 	lost := send("s-4", "Lost on the way back", n)
-	proxy.set(func(p *idProxy) { p.lose = 0 })
+	proxy.set(func(p *idProxy) { p.lose, p.failReads = 0, false })
 	is(lost, "error", resultUnknown, n)
 	if lost["code"] != unknownOutcomeCode {
 		t.Fatalf("the unknown's code: %v", lost)

@@ -23,6 +23,7 @@ import { INSTANCE_BACKGROUND_API, writeInstanceBackground } from "./instance-bac
 import { INSTANCE_PIN_API, writeInstancePin } from "./instance-pin.mjs";
 import { relatedWorkBinding, relatedWorkHeld, writeRelatedWork } from "./instance-related-work.mjs";
 import { clientCommand } from "./framework-pair.mjs";
+import { endPermanentRun } from "./seat-settings.mjs";
 import { resolveInstance } from "./instance-address.mjs";
 export { resolveInstance } from "./instance-address.mjs";
 
@@ -370,6 +371,8 @@ export function applyStop(ctx, root, name, { home, recursive = true, planRevisio
       began = true;
       try {
         const r = stopInstanceSession(t.home, { graceMs, [STOP_UNDER_CLAIM]: true });
+        const stands = endPermanentRun(t.home);
+        if (stands) warnings.push(stands);
         results.push({ instance: t.instance, home: t.home, ok: true, stopped: r.stopped, alreadyIdle: r.alreadyIdle, state: r.state });
       } catch (e) {
         reportDefect(e); // the error becomes a row here: its stack would otherwise be lost

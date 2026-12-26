@@ -1179,10 +1179,16 @@ differs is who mints and what the grant may post.
   person with their own key who mints a grant with `mail.send` and sends from
   the grant home is therefore refused unless their mail is signed through
   their resident custody (above); without it they send from their own home.
+  A mail with no signature is refused with `403` and `reason`
+  `person_signature_required`, a chat send with `403` and `reason`
+  `person_grant_no_chat`, and a draft with `403` and `detail.code`
+  `person_grant_no_drafts`.
 - **The rule comes first.** A server announces that it enforces the rule in
-  its messaging capabilities. A service mints a held person's grant with
-  `mail.send` only against a server that announces it, and otherwise mints
-  the reading scopes alone and takes no act for that person.
+  its messaging capabilities (`GET /v1/messaging/capabilities`):
+  `person-grant-signed-mail-v1` is in `implemented` and `enabled`. A service
+  mints a held person's grant with `mail.send` only against a server that
+  announces it, and otherwise mints the reading scopes alone and takes no act
+  for that person.
 - **Encryption.** No key is published and none is shared with the session:
   the person's key already says `custody: "hosted_custodial"`, and it stays
   in custody. Custody opens each encrypted mail for the person's live session

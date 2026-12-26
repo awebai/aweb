@@ -100,6 +100,52 @@ func TestAMachineMakesTheDirectoryItsOwnersAgentsStartIn(t *testing.T) {
 	}
 }
 
+// The file that org create writes is aweb's too while nobody has touched it: an
+// agent of a second team, started from the browser, has its team added, and what
+// the file says of report-agents stays. So it is with one that an aweb before
+// 0.1.11 wrote. A person who has changed the line has made the file theirs.
+func TestAMachineAddsATeamToTheFileOfOrgCreate(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
+	directory, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory = filepath.Join(directory, "acme")
+	if err := os.Mkdir(directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(directory, orgDefinitionFile)
+	created := orgcreate.Definition("acme", "acme.example", true)
+	older := orgcreate.TeamDefinition("acme", "acme.example", orgcreate.MainTeam)
+	for _, held := range [][]byte{created, older} {
+		if err := os.WriteFile(file, held, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Joining the team that it lists finds it, and leaves it.
+		if err := writeStart(directory, older); err != nil {
+			t.Errorf("a join of its own team: %v", err)
+		}
+		if at, own, err := machineStartDirectory("work:acme.example"); err != nil || !own || at != directory || !machineMadeDefinition(directory) {
+			t.Fatalf("a second team: %q, %v, %v", at, own, err)
+		}
+		want := append(bytes.Clone(held), "  work: {souls: [aweb-agent]}\n"...)
+		if now, err := os.ReadFile(file); err != nil || !bytes.Equal(now, want) {
+			t.Fatalf("the file is\n%s, %v; want\n%s", now, err, want)
+		}
+	}
+	theirs := bytes.Replace(created, []byte("report-agents: true"), []byte("report-agents: false"), 1)
+	if err := os.WriteFile(file, theirs, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var not *refusal
+	if _, _, err := machineStartDirectory("work:acme.example"); !errors.As(err, &not) || not.code != codeDefinitionTeamUnlisted || machineMadeDefinition(directory) {
+		t.Fatalf("a file that a person changed: %v", err)
+	}
+	if now, _ := os.ReadFile(file); !bytes.Equal(now, theirs) {
+		t.Fatalf("it was written: %s", now)
+	}
+}
+
 // The directory is one of its own in the home. A link there leads
 // elsewhere, so nothing is made or written through it; and a definition
 // that is a link is never the machine's to write, whatever it holds.

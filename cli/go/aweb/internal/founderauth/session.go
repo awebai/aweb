@@ -309,13 +309,17 @@ func (e *Error) Error() string {
 		"not_registered":                "The original human identity is not registered. Run the aweb org create that issues it again.",
 		"account_holds_an_id":           keptElsewhere,
 		"already_creating":              "You are making this organization already, under another name of yours in it, or in your browser. Finish it where you began it, or run the same command with the --member-name you gave first.",
-		"founding_another_organisation": "Your ID is being issued by an organization you began on another machine or in the browser. Finish that one before making another.",
+		"founding_another_organisation": "Your ID is being issued by an organization you began on another machine or in the browser. Finish that one first, then run the same command again.",
+		"request_conflict":              "You are already joining another organization or team, which gives you your ID. Finish that first, then run the same command again.",
 		"invitation_unknown":            "This invitation was not sent to the email address you signed in with, or there is no such invitation. Join with the address it was sent to, or ask the person who invited you for another.",
 		"invitation_expired":            closed,
 		"invitation_revoked":            closed,
 		"invitation_already_accepted":   "This invitation was already used. Ask the person who invited you for another.",
+		"invitation_gives_no_id":        "You have no ID yet, and this invitation does not give you one: the person who invited you made it with an older aweb. Ask them to update aweb and invite you again.",
 		"issuer_unavailable":            "The organization that invited you cannot give you your ID now, and waiting will not change that. Tell the person who invited you.",
 		"id_bound_other":                "This ID belongs to another account. Sign in with that account's email address, in place of EMAIL:\n\n  aweb auth login EMAIL",
+		"session_ended":                 ended,
+		"mail_unavailable":              "The service cannot read your mail right now. Run the same command again in a minute.",
 		"evidence_unavailable":          "Current registry evidence is unavailable. Retry with the same original state when the registry is available.",
 		"request_unauthenticated":       "The service could not verify this exact signed request. Check the device clock, service origin and original key before retrying.",
 		"malformed":                     "The service refused the request shape. Keep the original state and use a client version paired with this service.",
@@ -574,23 +578,49 @@ func sameScopes(a, b []string) bool {
 	return strings.Join(x, " ") == strings.Join(y, " ")
 }
 func (p *Profile) do(ctx context.Context, method, path string, body any, withID bool, out any) error {
+	req, err := p.signedRequest(ctx, method, path, body, withID)
+	if err != nil {
+		return err
+	}
+	client := p.options.Client
+	if client == nil {
+		client = awid.NewNoRedirectClient()
+	}
+	response, err := awid.DoNoRedirectWithTimeout(client, req, awid.APITimeout())
+	if err != nil {
+		return p.unanswered(ctx, err)
+	}
+	defer response.Body.Close()
+	data, err := p.answered(response)
+	if err != nil || out == nil {
+		return err
+	}
+	if _, err := awid.DecodeJSONObject(data); err != nil {
+		return fmt.Errorf("invalid hosted founder answer: %w", err)
+	}
+	return json.Unmarshal(data, out)
+}
+
+// signedRequest is the session's request, signed with its key; withID names
+// the person's ID in it.
+func (p *Profile) signedRequest(ctx context.Context, method, path string, body any, withID bool) (*http.Request, error) {
 	if p.unlock == nil {
-		return fmt.Errorf("the hosted-person command has ended")
+		return nil, fmt.Errorf("the hosted-person command has ended")
 	}
 	if !strings.HasPrefix(path, "/api/v1/cli/") || strings.HasPrefix(path, "//") {
-		return fmt.Errorf("invalid hosted founder operation path")
+		return nil, fmt.Errorf("invalid hosted founder operation path")
 	}
 	var raw []byte
 	var err error
 	if body != nil {
 		raw, err = json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	target, err := url.Parse(p.state.Origin + path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	id := ""
 	if withID {
@@ -605,11 +635,11 @@ func (p *Profile) do(ctx context.Context, method, path string, body any, withID 
 		did, sig, payload, err = awid.SignRequestCredential(p.key, method, target, "did_aw", id, stamp, raw, nil)
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target.String(), bytes.NewReader(raw))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Authorization", "DIDKey "+did+" "+sig)
 	req.Header.Set(awid.HeaderRequestTimestamp, stamp)
@@ -619,7 +649,7 @@ func (p *Profile) do(ctx context.Context, method, path string, body any, withID 
 		if p.state.Chain != nil {
 			header, e := awid.EncodeIDChainHeader(p.state.Chain)
 			if e != nil {
-				return e
+				return nil, e
 			}
 			req.Header.Set(awid.HeaderIDChain, header)
 		}
@@ -627,42 +657,38 @@ func (p *Profile) do(ctx context.Context, method, path string, body any, withID 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	client := p.options.Client
-	if client == nil {
-		client = awid.NewNoRedirectClient()
+	return req, nil
+}
+
+// unanswered says why a request got no answer.
+func (p *Profile) unanswered(ctx context.Context, err error) error {
+	// The command's own wait running out is not the connection's fault
+	// (the first-run analysis, T4b).
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return &unreachable{text: "This command stopped waiting before aweb answered (its --timeout ran out), so it did not finish. Run the same command again.", err: err}
 	}
-	response, err := awid.DoNoRedirectWithTimeout(client, req, awid.APITimeout())
-	if err != nil {
-		// The command's own wait running out is not the connection's fault
-		// (the first-run analysis, T4b).
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return &unreachable{text: "This command stopped waiting before aweb answered (its --timeout ran out), so it did not finish. Run the same command again.", err: err}
-		}
-		return &unreachable{text: fmt.Sprintf("aweb could not reach %s. Check your connection, then run the same command again.\nDetail: %v", p.state.Origin, err), err: err}
-	}
-	defer response.Body.Close()
+	return &unreachable{text: fmt.Sprintf("aweb could not reach %s. Check your connection, then run the same command again.\nDetail: %v", p.state.Origin, err), err: err}
+}
+
+// answered reads response whole: what the service answered, or its refusal.
+func (p *Profile) answered(response *http.Response) ([]byte, error) {
 	data, err := awid.ReadAllBounded(response.Body, awid.MaxResponseSize)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		var problem struct {
-			Code string `json:"code"`
-		}
-		_ = json.Unmarshal(data, &problem)
-		if !serviceCode.MatchString(problem.Code) {
-			problem.Code = "request_refused"
-		}
-		return &Error{Status: response.StatusCode, Code: awid.SanitizeErrorText(problem.Code), Login: p.login(), Again: p.options.Again, RetryAfter: response.Header.Get("Retry-After")}
+	if response.StatusCode >= 200 && response.StatusCode < 300 {
+		return data, nil
 	}
-	if out == nil {
-		return nil
+	var problem struct {
+		Code string `json:"code"`
 	}
-	if _, err := awid.DecodeJSONObject(data); err != nil {
-		return fmt.Errorf("invalid hosted founder answer: %w", err)
+	_ = json.Unmarshal(data, &problem)
+	if !serviceCode.MatchString(problem.Code) {
+		problem.Code = "request_refused"
 	}
-	return json.Unmarshal(data, out)
+	return nil, &Error{Status: response.StatusCode, Code: awid.SanitizeErrorText(problem.Code), Login: p.login(), Again: p.options.Again, RetryAfter: response.Header.Get("Retry-After")}
 }
+
 func (p *Profile) accept(answer sessionAnswer) error {
 	s := answer.Session
 	expires, e := time.Parse(time.RFC3339Nano, s.ExpiresAt)

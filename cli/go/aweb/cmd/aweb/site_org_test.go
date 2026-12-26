@@ -17,6 +17,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standingregistry"
@@ -58,7 +59,7 @@ func TestStatusNamesAnOrganizationMadeOnTheSite(t *testing.T) {
 	made := "acme." + w.person.Domain
 
 	said := status()
-	if !strings.Contains(said, "Organizations: "+made+".\nIf acme has no directory on this computer yet, make an empty one and run in it: aweb org create acme\n") || strings.Contains(said, "aweb org create NAME") {
+	if !strings.Contains(said, "Organizations: "+made+".\nIf "+made+" has no directory on this computer yet, run: mkdir -p ~/acme && cd ~/acme && aweb org create acme\n") || strings.Contains(said, "aweb org create NAME") {
 		t.Fatalf("aweb status of a person with an organization made on the site:\n%s", said)
 	}
 	var answer struct {
@@ -66,7 +67,7 @@ func TestStatusNamesAnOrganizationMadeOnTheSite(t *testing.T) {
 		Unread        string   `json:"organizations_unread"`
 		Next          string   `json:"next"`
 	}
-	if err := json.Unmarshal([]byte(status("--json")), &answer); err != nil || !slices.Contains(answer.Organizations, made) || answer.Unread != "" || answer.Next == "aweb org create NAME" {
+	if err := json.Unmarshal([]byte(status("--json")), &answer); err != nil || !slices.Contains(answer.Organizations, made) || answer.Unread != "" || answer.Next != "mkdir -p ~/acme && cd ~/acme && aweb org create acme" {
 		t.Fatalf("aweb status --json: %+v, %v", answer, err)
 	}
 
@@ -235,9 +236,9 @@ func TestOrgCreateGivesAnOrganizationMadeOnTheSiteItsDirectory(t *testing.T) {
 
 	directory := canonicalDir(t)
 	exit, said := create(directory)
-	want := "acme is ready, at " + m.domain + ". Its settings are in aweb-org.yaml, in this directory.\n" +
+	want := m.domain + " is in " + directory + ".\n" +
 		"\nNext, so your agents can run on this computer:\n\n  aweb machine add\n" +
-		"\nThen start your first one:\n\n  aweb spawn " + orgcreate.FirstSoul + "\n"
+		"\nThen start your first one:\n\n" + foundercli.FirstAgent()
 	if exit != 0 || said != want {
 		t.Fatalf("aweb org create acme: exit %d\n%s\nwant\n%s", exit, said, want)
 	}
@@ -535,7 +536,7 @@ func TestOrgCreateGivesAPersonWithTheirOwnKeyTheirOrganizationsDirectory(t *test
 	issuer.organizations = []map[string]any{listed}
 	directory := canonicalDir(t)
 	exit, said := create(directory)
-	if exit != 0 || !strings.HasPrefix(said, "acme is ready, at "+m.domain+". Its settings are in aweb-org.yaml, in this directory.\n") {
+	if exit != 0 || !strings.HasPrefix(said, m.domain+" is in "+directory+".\n") {
 		t.Fatalf("aweb org create acme: exit %d\n%s", exit, said)
 	}
 	if got, err := os.ReadFile(filepath.Join(directory, "aweb-org.yaml")); err != nil || string(got) != string(orgcreate.Definition("acme", m.domain, true)) {

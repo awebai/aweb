@@ -105,3 +105,49 @@ async def test_a_member_change_that_does_not_hold_changes_nothing(
         ) == expected, response.text
     assert await _team_key(env) == old_key
     assert list(await _active(env)) == [old["certificate_id"]]
+
+
+@pytest.mark.asyncio
+async def test_a_reader_pages_through_the_members_of_one_key_change(controller_app):
+    """They share one position in the team's list of revocations, so a page
+    that ends among them goes on with the next of them."""
+    env = controller_app
+
+    async def change_key():
+        old = await env.db.fetch_all(
+            "SELECT certificate_id, member_did_key, alias"
+            " FROM {{tables.team_certificates}} WHERE revoked_at IS NULL"
+        )
+        new = keypair()
+        response = await _rotate(
+            env, new[1], member_certificates=[_replacement(row, new) for row in old]
+        )
+        assert response.status_code == 200, response.text
+        env.team = new
+        return {row["certificate_id"] for row in old}
+
+    async def page(**params):
+        response = await env.client.get(
+            "/v1/namespaces/local/teams/base/revocations", params=params
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    await register_certificate(env)
+    await change_key()
+    position = (await page())["position"]
+    for _ in range(4):
+        await register_certificate(env)
+    replaced = await change_key()
+    assert len(replaced) == 5
+
+    read, cursor = [], {}
+    while True:
+        answer = await page(after=position, limit=2, **cursor)
+        assert answer["after"] == position
+        read += [row["certificate_id"] for row in answer["revocations"]]
+        if not answer["has_more"]:
+            break
+        cursor = {"cursor": answer["next_cursor"]}
+    assert len(read) == 5
+    assert set(read) == replaced

@@ -63,7 +63,13 @@ func formatAnswer(out orgcreate.Result) string {
 		if out.DefinitionMissing {
 			settings = "Its settings have changed since you made it: put your copy of its aweb-org.yaml in this directory."
 		}
-		fmt.Fprintf(&b, "%s is ready, at %s. %s\n", out.Name, out.Domain, settings)
+		if out.Directory != "" {
+			// Made before, on the site or on another computer: only the
+			// directory is new.
+			fmt.Fprintf(&b, "%s is in %s.\n", out.Domain, underHome(out.Directory))
+		} else {
+			fmt.Fprintf(&b, "%s is ready, at %s. %s\n", out.Name, out.Domain, settings)
+		}
 		if out.Selection != nil {
 			fmt.Fprintln(&b, out.Selection.Message)
 		}
@@ -90,7 +96,7 @@ func formatAnswer(out orgcreate.Result) string {
 		}
 		b.WriteString("\nNext, so your agents can run on this computer:\n\n  aweb machine add\n")
 		if out.MainTeamID != "" {
-			fmt.Fprintf(&b, "\nThen start your first one:\n\n  aweb spawn %s\n", orgcreate.FirstSoul)
+			b.WriteString("\nThen start your first one:\n\n" + FirstAgent())
 		}
 	} else if out.Code == "dns_pending" && out.Holder != "" {
 		if out.Name != "" {

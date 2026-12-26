@@ -238,12 +238,25 @@ func (s firstFounderStart) requireUnconnected(t *testing.T, code string) {
 }
 
 func TestFounderHolderSetupDiagnostic(t *testing.T) {
-	for _, cannot := range []error{errors.New("the service could not start"), refuse(wakeservice.CodeUnsupported, "no service manager")} {
+	const byHand = "aweb wake run --framework-node NODE"
+	for _, c := range []struct {
+		cannot      error
+		says, never []string
+	}{
+		{errors.New("the service could not start"), []string{"including yours", "aweb wake service install", "aweb machine add"}, []string{"aweb wake run"}},
+		// No service can be installed: only what the refusal itself says works.
+		{refuse(wakeservice.CodeUnsupported, "no service manager, so run %s", byHand), []string{"including yours", byHand}, []string{"aweb wake service install", "aweb machine add"}},
+	} {
 		var said bytes.Buffer
-		startKeyHolder(context.Background(), func() (wakeservice.Service, error) { return wakeservice.Service{}, cannot }, &said)
-		for _, expected := range []string{"including yours", "aweb wake service install", "aweb machine add", "aweb wake run --framework-node"} {
+		startKeyHolder(context.Background(), func() (wakeservice.Service, error) { return wakeservice.Service{}, c.cannot }, &said)
+		for _, expected := range c.says {
 			if !strings.Contains(said.String(), expected) {
 				t.Fatalf("missing %q in %q", expected, said.String())
+			}
+		}
+		for _, wrong := range c.never {
+			if strings.Contains(said.String(), wrong) {
+				t.Fatalf("%q does not work here: %q", wrong, said.String())
 			}
 		}
 	}

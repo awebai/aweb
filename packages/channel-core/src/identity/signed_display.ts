@@ -31,6 +31,16 @@ export function signedClaimsEqual(signedPayload: string, displayed: DisplayedFie
 }
 
 /**
+ * Whether the message signs a permanent ID for its sender other than the given
+ * one: the row's, or, where the row gives none, the signed ID itself, which the
+ * reader has copied in and which stays a claim for the sender's checks.
+ */
+export function signsAnotherSenderID(signedPayload: string | undefined, stableID: string | undefined): boolean {
+  const signed = signedPayload ? claims(signedPayload)?.from_stable_id : undefined;
+  return !!signed && signed !== stableID;
+}
+
+/**
  * Whether the displayed fields agree with the signed claims of a message that
  * may predate some of them. A displayed field that is a required message claim
  * must be signed; any other field the sender did not sign is not a claim. A

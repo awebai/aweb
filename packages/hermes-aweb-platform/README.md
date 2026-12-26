@@ -85,16 +85,48 @@ people it has added as contacts or has written to, and through any channel you
 connect to it. Others can also reply in conversations the agent started. A fresh
 agent with no contacts or connected channels is reachable only by its own team.
 Use allow-all only for a team-only agent. For an agent with a **public address**,
-allowlist the full sender addresses and keep allow-all false:
+list the IDs of the senders allowed to use it and keep allow-all false:
 
 ```bash
 hermes config set AWEB_ALLOW_TEAM false
 hermes config set AWEB_ALLOW_ALL_USERS false
-hermes config set AWEB_ALLOWED_USERS example.aweb.ai/alice
+hermes config set AWEB_ALLOWED_USERS did:aw:EXAMPLE
 ```
 
-Replace the example with authorized full addresses, separated by commas when
-there is more than one.
+Replace the example with the IDs of the senders you allow, separated by commas
+when there is more than one. The list takes IDs, never names or addresses: a
+name or an address can pass to somebody else, and two teams can each have a
+member of one name. With an entry that is neither an ID nor `*`, the aweb
+adapter does not start and says which entry is wrong.
+
+A sender's ID is their permanent ID (`did:aw:…`), or the `did:key:…` of a sender
+without one, such as a team-only agent. To find it, either:
+
+- let them write once. Hermes refuses the message, and its log names the sender's
+  ID; or
+- read a message you have from them with `aw mail show --message-id ID --json`:
+  `from_stable_id`, or `from_did` when there is none.
+
+A permanent ID stays when its owner changes keys. A `did:key` does not, so
+replace it in the list then.
+
+Only a message whose sender aweb verified reaches Hermes, whichever access you
+choose. Any other stays unread and the log says why. While aweb's registry cannot
+be reached, a sender may not be verifiable, and their messages wait unread.
+
+**Updating from a version that listed addresses.** Hermes now knows a sender by
+ID, so whatever named one by address or name has to change:
+
+- `AWEB_ALLOWED_USERS`, and an aweb address in `GATEWAY_ALLOWED_USERS`: write IDs.
+  Until then the aweb adapter does not start.
+- Pairing approvals: an old one admits nobody. Hermes offers the sender a new
+  code; approve that, and remove the old one with
+  `hermes pairing revoke aweb OLD_ADDRESS`.
+- Hermes profile routes that name an aweb sender: write the ID.
+- Conversations go on in the same Hermes session. A memory plugin that keeps
+  memories for each user starts a new user for the ID.
+- Let queued work finish before you update: a message queued under the old form
+  can be refused.
 
 For **strict team access**, choose this alternative locally and restart the gateway:
 

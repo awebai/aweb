@@ -13,7 +13,7 @@ import (
 
 // TeamInvitationClaim is the service's inspect answer for an address team
 // invitation, returned only to a session whose account verified the invited
-// address. AliasHint is the name the inviter fixed, when they fixed one.
+// address. AliasHint is the name the inviter proposes, when they give one.
 type TeamInvitationClaim struct {
 	InviteID  string  `json:"invite_id"`
 	TeamID    string  `json:"team_id"`
@@ -62,7 +62,7 @@ const IssuerPending = "issuer_pending"
 // invitationIssuesNone are the final refusals of a request for an invited
 // person's ID: the invitation will not issue it, so it is not kept.
 var invitationIssuesNone = []string{"invitation_unknown", "invitation_revoked", "invitation_expired", "invitation_already_accepted",
-	"issuing_team_required", "request_binding_mismatch", "request_conflict", "account_holds_an_id", "founding_another_organisation"}
+	"issuing_team_required", "invitation_gives_no_id", "request_binding_mismatch", "request_conflict", "account_holds_an_id", "founding_another_organisation"}
 
 // TakeInvitedID gives an account with no ID the one its invitation carries:
 // the inviting organisation issues it for the key this sign-in made, and the

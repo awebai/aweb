@@ -28,6 +28,7 @@ import (
 type teamExportCertOutput struct {
 	Status            string `json:"status"`
 	TeamID            string `json:"team_id"`
+	Alias             string `json:"alias,omitempty"`
 	CertificateID     string `json:"certificate_id"`
 	CertificateSHA256 string `json:"certificate_sha256"`
 	ExportPath        string `json:"export_path"`
@@ -176,7 +177,7 @@ func writePersonMembershipHandback(p *personSelection, request membershipRequest
 	if err != nil {
 		return teamExportCertOutput{}, err
 	}
-	return teamExportCertOutput{Status: "exported", TeamID: request.teamID, CertificateID: request.certificateID, CertificateSHA256: handback.CertificateSHA256, ExportPath: path}, nil
+	return teamExportCertOutput{Status: "exported", TeamID: request.teamID, Alias: fetched.cert.Alias, CertificateID: request.certificateID, CertificateSHA256: handback.CertificateSHA256, ExportPath: path}, nil
 }
 
 // membershipRequest is the certificate a person's fetch-cert names, and the

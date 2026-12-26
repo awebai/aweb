@@ -206,19 +206,22 @@ prepare_agents() {
 # the boundary probe.
 derive_egress_policy() {
   local hosts addresses
-  hosts="$(python_in_server - "$deployment" <<'PY'
+  hosts="$(python_in_server - "$deployment" "$TEAM_DIR" <<'PY'
 import json
 import sys
 from urllib.parse import urlsplit
 
 import yaml
 
-config = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+sys.path.insert(0, sys.argv[2])
+import render_env
+
+config = render_env.normalize(yaml.safe_load(open(sys.argv[1], encoding="utf-8")))
 origins = {
     "aweb": config["aweb"]["publicOrigin"],
     "secrets": config["secrets"]["publicOrigin"],
     "logs": config["logs"]["publicOrigin"],
-    "registry": config["team"].get("registryUrl", "https://api.awid.ai"),
+    "registry": config["team"]["registryUrl"],
 }
 print(json.dumps({
     "origins": {role: urlsplit(origin).hostname for role, origin in origins.items()},
@@ -252,7 +255,10 @@ resolved = json.loads(resolved)
 spec = importlib.util.spec_from_file_location("egress_policy", Path(team_dir) / "egress_policy.py")
 egress_policy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(egress_policy)
-config = yaml.safe_load(open(path, encoding="utf-8"))
+sys.path.insert(0, team_dir)
+import render_env
+
+config = render_env.normalize(yaml.safe_load(open(path, encoding="utf-8")))
 try:
     policy = egress_policy.derive(config, resolved["origins"], list(resolved["backends"].values()))
 except egress_policy.Refused as refused:
@@ -470,7 +476,10 @@ path, team_dir, policy, out, services = sys.argv[1:]
 spec = importlib.util.spec_from_file_location("egress_policy", Path(team_dir) / "egress_policy.py")
 egress_policy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(egress_policy)
-config = yaml.safe_load(open(path, encoding="utf-8"))
+sys.path.insert(0, team_dir)
+import render_env
+
+config = render_env.normalize(yaml.safe_load(open(path, encoding="utf-8")))
 try:
     routes = egress_policy.ingress_routes(config, json.loads(Path(policy).read_text(encoding="utf-8")),
                                           services.split())
@@ -852,14 +861,17 @@ sys.exit(status != 200)
 }
 
 connect() {
-  python_in_server - "$deployment" "$project" "$env_file" "$SELF" "$(compose_command)" <<'PY'
+  python_in_server - "$deployment" "$project" "$env_file" "$SELF" "$(compose_command)" "$TEAM_DIR" <<'PY'
 import json
 import sys
 
 import yaml
 
-path, project, env_file, runner, compose = sys.argv[1:]
-config = yaml.safe_load(open(path, encoding="utf-8"))
+path, project, env_file, runner, compose, team_dir = sys.argv[1:]
+sys.path.insert(0, team_dir)
+import render_env
+
+config = render_env.normalize(yaml.safe_load(open(path, encoding="utf-8")))
 origins = {"aweb": config["aweb"]["publicOrigin"]}
 for app in ("secrets", "logs"):
     if app in config:
@@ -869,7 +881,7 @@ print(json.dumps({
     "project": project,
     "envFile": env_file,
     "team": config["team"]["id"],
-    "registry": config["team"].get("registryUrl", "https://api.awid.ai"),
+    "registry": config["team"]["registryUrl"],
     "origins": origins,
     "agent": {"container": f"oats-agent-{agents['compose']['name']}"} if agents else None,
     "compose": compose.split("\n"),

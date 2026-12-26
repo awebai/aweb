@@ -180,13 +180,17 @@ class RedisFixedWindowRateLimiter(RateLimiter):
 
 
 _BUCKET_DEFAULTS: dict[str, tuple[int, int]] = {
-    # bucket_name: (limit, window_seconds) — per-IP fixed-window limits
+    # bucket_name: (limit, window_seconds) — per-IP fixed-window limits.
+    # The reads that starting an agent, joining a team and checking a sender
+    # make allow hundreds a minute: an office's people and agents share one
+    # address, and a dozen agents that look up each other's messages already
+    # pass 60, so mail was refused where nobody had set AWID_RATE_LIMITS.
     "did_register": (10, 3600),
     "did_update": (300, 3600),
-    "did_key": (60, 60),
+    "did_key": (600, 60),
     "did_encryption_key_publish": (300, 3600),
     "did_addresses": (60, 60),
-    "did_log": (30, 60),
+    "did_log": (300, 60),
     "did_head": (120, 60),
     "did_full": (30, 60),
     "namespace_register": (10, 3600),
@@ -197,7 +201,7 @@ _BUCKET_DEFAULTS: dict[str, tuple[int, int]] = {
     "namespace_list": (30, 60),
     "namespace_delete": (300, 3600),
     "address_register": (300, 3600),
-    "address_get": (60, 60),
+    "address_get": (600, 60),
     "address_list": (60, 60),
     "address_occupancy": (60, 60),
     "address_holders": (60, 60),
@@ -211,7 +215,7 @@ _BUCKET_DEFAULTS: dict[str, tuple[int, int]] = {
     "custody_sign": (60, 60),
     "team_create": (300, 3600),
     "team_list": (60, 60),
-    "team_get": (60, 60),
+    "team_get": (600, 60),
     "team_member_get": (60, 60),
     "team_delete": (300, 3600),
     "team_rotate": (300, 3600),
@@ -219,14 +223,14 @@ _BUCKET_DEFAULTS: dict[str, tuple[int, int]] = {
     "certificate_register": (300, 3600),
     "id_certificate_register": (300, 3600),
     "id_certificate_revoke": (300, 3600),
-    "id_certificate_status": (60, 60),
-    "certificate_list": (60, 60),
-    "certificate_fetch": (60, 60),
-    "certificate_status": (60, 60),
+    "id_certificate_status": (600, 60),
+    "certificate_list": (600, 60),
+    "certificate_fetch": (600, 60),
+    "certificate_status": (1200, 60),
     "team_server_publish": (300, 3600),
-    "team_server_get": (120, 60),
+    "team_server_get": (600, 60),
     "certificate_revoke": (1000, 3600),
-    "revocation_list": (60, 60),
+    "revocation_list": (600, 60),
     # Per-signer limits (count_signer). An operation with one counts a write
     # whose signer has proved its authority here, under that signer, and only
     # its other writes in the per-IP bucket above.

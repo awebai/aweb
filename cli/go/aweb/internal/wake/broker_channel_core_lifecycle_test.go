@@ -658,9 +658,6 @@ func TestChannelCoreStatusSnapshotIsRaceSafe(t *testing.T) {
 func mailServer(t *testing.T, body string) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveWakeSender(w, r) {
-			return
-		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/messages/inbox":
 			_ = json.NewEncoder(w).Encode(map[string]any{"messages": []map[string]any{signedWakeMessage(t, "mail", map[string]any{

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -92,6 +93,20 @@ func (a ThreadAct) fields() (map[string]any, bool) {
 func (a ThreadAct) Valid() bool {
 	_, ok := a.fields()
 	return ok
+}
+
+// Words is the body of an act that says no more than the act: an answer, a
+// resolve or a reopen. It is empty for an act whose sender writes the body.
+func (a ThreadAct) Words() string {
+	switch a.Act {
+	case ThreadAnswer:
+		return strconv.Itoa(a.Choice) + ". " + a.Text
+	case ThreadResolve:
+		return "Resolved."
+	case ThreadReopen:
+		return "Reopened."
+	}
+	return ""
 }
 
 // threadChoice reports whether text is one line of plain text.

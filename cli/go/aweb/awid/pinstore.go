@@ -199,6 +199,11 @@ func ParsePinStore(data []byte) (*PinStore, error) {
 			ps.unknown[key.Value] = decoded
 		}
 	}
+	if marks, held := ps.unknown[forkedIdentitiesField]; held {
+		if _, err := decodeForkedIdentities(marks); err != nil {
+			return nil, err
+		}
+	}
 
 	if pinsNode != nil && present(pinsNode) {
 		if err := requireMapping(pinsNode, "'pins'"); err != nil {

@@ -116,7 +116,7 @@ func TestAFirstOrganisationIssuesItsFoundersID(t *testing.T) {
 	if err != nil || selection.ID != p.ID() || selection.Domain != domain || selection.Home != account.Home {
 		t.Fatalf("the person in use: %+v, %v", selection, err)
 	}
-	if organizations, err := organizationsOf(selection); err != nil || !slices.Equal(organizations, []string{domain}) {
+	if organizations, err := personlocal.Organizations(selection); err != nil || !slices.Equal(organizations, []string{domain}) {
 		t.Fatalf("their organizations: %v, %v", organizations, err)
 	}
 	if _, err := os.Stat(filepath.Join(directory, "aweb-org.yaml")); err != nil {

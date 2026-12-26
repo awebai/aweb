@@ -56,7 +56,7 @@ async def roster(env):
 
 
 @pytest.mark.asyncio
-async def test_warm_roster_uses_three_statements_and_one_pool_checkout(
+async def test_warm_roster_uses_four_statements_and_one_pool_checkout(
     roster_stack, shared_test_pool, monkeypatch
 ):
     env = roster_stack
@@ -89,7 +89,8 @@ async def test_warm_roster_uses_three_statements_and_one_pool_checkout(
     agents = await roster(env)
     assert any(agent["alias"] == "alice" for agent in agents)
     print(f"ROSTER_COST statements={len(statements)} checkouts={len(checkouts)}")
-    assert len(statements) == 3, {"count": len(statements), "statements": statements}
+    # The members, their workspaces, their activity, and what their computers say.
+    assert len(statements) == 4, {"count": len(statements), "statements": statements}
     assert len(checkouts) == 1
 
 
