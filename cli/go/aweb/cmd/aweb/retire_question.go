@@ -29,17 +29,25 @@ func retireAnswered(ctx context.Context, before string, args []string) ([]string
 		return args, nil
 	}
 	name := args[0]
-	kind, known := retiredKind(ctx, name, args)
+	home, known := retiredHome(ctx, name, args)
 	if !known {
 		return args, nil
 	}
-	question := fmt.Sprintf("Retire %s? This ends the agent permanently. It will no longer receive mail. To pause it instead, run `aweb stop %s`. [y/N] ", name, name)
-	script := "To retire it permanently in a script"
-	if kind == permanentRunKind {
+	question := fmt.Sprintf("Retire %s? This ends the agent permanently. It will no longer receive mail.", name)
+	pause, script := "To pause it instead", "To retire it permanently in a script"
+	if home.permanent {
 		// The agent itself stays: its ID, its team and its mail.
-		question = fmt.Sprintf("Retire %s? This ends the run of a permanent agent and removes its files here. The agent keeps its name and its mail. To pause it instead, run `aweb stop %s`. [y/N] ", name, name)
-		script = "To retire it in a script"
+		ends := "This stops " + name + " and removes its local notes and files."
+		if home.stopped {
+			ends = "This removes its local notes and files."
+		}
+		question = fmt.Sprintf("Retire %s on this computer? %s It keeps its address, team membership and mail.", name, ends)
+		pause, script = "To pause it and keep its files", "To retire it on this computer in a script"
 	}
+	if !home.stopped {
+		question += fmt.Sprintf(" %s, run `aweb stop %s`.", pause, name)
+	}
+	question += " [y/N] "
 	confirmed, err := confirmRetire(question)
 	if err != nil {
 		return nil, refuse("retire_needs_yes", "%s was not retired. %s, run `aweb%s retire %s --yes`.", name, script, before, name)
@@ -54,17 +62,24 @@ func retireAnswered(ctx context.Context, before string, args []string) ([]string
 // (framework/lib/pair-hook.mjs isPermanentRun).
 const permanentRunKind = "permanent-run"
 
-// retiredKind is what the home named name records of its messaging, from the
-// framework's own status, and false where the framework lists no such home. A
-// status that cannot be read, or one of another computer (--server), is no
-// reason not to ask.
-func retiredKind(ctx context.Context, name string, args []string) (string, bool) {
+// retiredAgent is what the question to retire a home depends on.
+type retiredAgent struct {
+	permanent bool
+	// stopped is said of one that does not run; false also where that is not
+	// known.
+	stopped bool
+}
+
+// retiredHome is the home named name as the framework's own status has it,
+// and false where it lists no such home. A status that cannot be read, or one
+// of another computer (--server), is no reason not to ask.
+func retiredHome(ctx context.Context, name string, args []string) (retiredAgent, bool) {
 	if slices.ContainsFunc(args, func(arg string) bool { return arg == "--server" || strings.HasPrefix(arg, "--server=") }) {
-		return "", true
+		return retiredAgent{}, true
 	}
 	dir, err := os.Getwd()
 	if err != nil {
-		return "", true
+		return retiredAgent{}, true
 	}
 	status := []string{"status", "--json"}
 	if at := frameworkFlag(args, "--dir"); at != "" {
@@ -75,6 +90,7 @@ func retiredKind(ctx context.Context, name string, args []string) (string, bool)
 		Agents []struct {
 			Instances []struct {
 				Instance       string `json:"instance"`
+				Running        *bool  `json:"running"`
 				CapabilityMeta struct {
 					Messaging struct {
 						Kind string `json:"kind"`
@@ -84,14 +100,17 @@ func retiredKind(ctx context.Context, name string, args []string) (string, bool)
 		} `json:"agents"`
 	}
 	if err != nil || exit != 0 || json.Unmarshal(stdout, &answer) != nil {
-		return "", true
+		return retiredAgent{}, true
 	}
 	for _, agent := range answer.Agents {
 		for _, instance := range agent.Instances {
 			if instance.Instance == name {
-				return instance.CapabilityMeta.Messaging.Kind, true
+				return retiredAgent{
+					permanent: instance.CapabilityMeta.Messaging.Kind == permanentRunKind,
+					stopped:   instance.Running != nil && !*instance.Running,
+				}, true
 			}
 		}
 	}
-	return "", false
+	return retiredAgent{}, false
 }

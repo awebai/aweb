@@ -105,6 +105,7 @@ const { planStop, applyStop, planRetire, retireDefaultsLine, stopClosingLine, de
 const { extraWorktreeLines, formatBytes, warningLines, workRecoveryLines } = await kernelImport("retire-output", () => import("../lib/retire-output.mjs"));
 const { livenessWord, wayBackLine, statusWord, waitingLine } = await kernelImport("status-words", () => import("../lib/status-words.mjs"));
 const { retainedRecoveryLines, retainedWorktreeLines, retainedWorktrees } = await kernelImport("retained-after-retire", () => import("../lib/retained-after-retire.mjs"));
+const { isPermanentRun } = await kernelImport("pair-hook", () => import("../lib/pair-hook.mjs"));
 const { retireIncompleteProblems } = await kernelImport("retire-incomplete", () => import("../lib/retire-incomplete.mjs"));
 const await_import_lifecycle = () => ({ resolveInstance: resolveInstanceForCli });
 const { homeTarget, soulTarget, isWorkspaceContext, inspectDocument, withComposition, withSkills, readinessDocument, policyOf, policySoul, manifestMissingRequires, INSPECT_OPERATIONS_API } = await kernelImport("instance-inspect", () => import("../lib/instance-inspect.mjs"));
@@ -3122,7 +3123,6 @@ async function spawnCmd() {
         if (canonicalFile !== found.path) verifyPermanentAgentDefinition(canonicalFile, selection, binding);
       };
       recheck();
-      const { isPermanentRun } = await import("../lib/pair-hook.mjs");
       const has = (home) => { try { return isPermanentRun(JSON.parse(readFileSync(join(home, "instance.json"), "utf8")).capabilityMeta); } catch { return false; } };
       permanent = { binding, client, recheck, withPermanentSelectionOrigins, has };
     } catch (e) {
@@ -3591,6 +3591,9 @@ function retireCmd() {
     revalidate = () => { const recorded = descendantsOf(root, name); return { ...(recorded.length ? { children: recorded } : {}), ...(recorded.ambiguous?.length ? { ambiguous: recorded.ambiguous } : {}) }; };
   }
   let r;
+  // A permanent agent's run ends here, and the agent goes on: the closing line says which it was.
+  let onlyHere = false;
+  try { onlyHere = isPermanentRun(readHomeRecord(resolveInstanceForCli(dirFlag(), root, name, { home: homeFlag }).home).meta?.capabilityMeta); } catch { /* the retire says what is wrong */ }
   try { r = retireInstance(root, name, { home: homeFlag, self: isSelf, discardWorktree: args.includes("--discard-worktree"), keepDir: args.includes("--keep-dir"), force: args.includes("--force"), [RETIRE_UNDER_CLAIM]: revalidate }); }
   catch (e) {
     // The plan could not be read, or its revision is not the one shown: the answers they always had.
@@ -3647,7 +3650,7 @@ function retireCmd() {
     console.error(`Fix the cause and re-run \`${clientCommand()} retire ${r.retired}\`; the home holds the state that cleanup needs.`);
     process.exit(1);
   }
-  console.log(`Retired ${r.retired} (agent ${r.agent})${r.worktreeRemoved ? ", worktree removed" : ""}`);
+  console.log(onlyHere ? `Retired ${r.retired} on this computer.` : `Retired ${r.retired} (agent ${r.agent})${r.worktreeRemoved ? ", worktree removed" : ""}`);
   // An attached child the retire repointed to a retained worktree, work/ (#718) or an extra tree
   // (#964), as its link now reads.
   const retainedAt = [...(r.retention?.worktree === "retained" ? [r.retention.movedTo] : []), ...(r.extraWorktrees || []).filter((t) => t.outcome === "retained").map((t) => t.movedTo)];
