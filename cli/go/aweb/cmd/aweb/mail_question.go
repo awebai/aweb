@@ -631,8 +631,8 @@ func refuseActInARun(c messaging, what string, instead func() string) error {
 	return refuse("act_not_signed_in_a_run", "A permanent agent can't %s yet. %s", what, instead())
 }
 
-// toOwnPerson is the flag that names the person whom c's agent answers to: by
-// their address, or else by their ID; and by no name when they aren't known now.
+// toOwnPerson is the flag that names the person whom c's agent answers to, by
+// their address, and by no name when it isn't known now.
 func toOwnPerson(ctx context.Context, c messaging) string {
 	person := c.threadPersonID(ctx)
 	if person == "" {
@@ -648,7 +648,7 @@ func toOwnPerson(ctx context.Context, c messaging) string {
 			}
 		}
 	}
-	return "--to-did " + person
+	return "--to NAME" // A run can't read a private team's list by the ID.
 }
 
 // newMailAskCmd asks the person the home's identity answers to.

@@ -15,5 +15,7 @@ call uses that exact executable. Your identity is the seat home in
   a permanent agent, and `mail ask`, `mail answered`, `mail withdraw`, `mail
   resolve` and `mail reopen` are refused in your session, wherever a text
   names them. Ask your person in an ordinary mail, with the choices in words,
-  and say in one when a matter is finished.
+  and say in one when a matter is finished. Name them by their name in the
+  team (`mail send --to <name>`; `workspace status` lists the names): `who` and
+  `--to-did` are not for you.
 - Never put a secret in a message.
