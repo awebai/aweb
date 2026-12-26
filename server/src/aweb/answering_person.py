@@ -49,8 +49,8 @@ class AnsweringPerson:
 
     ``certificate_id`` is None when the person holds no certificate there.
     ``revoked`` marks a person whose only certificates in the team are revoked.
-    ``machine_id`` is their computer that started the member, if one did, and
-    ``machine_domain`` the domain whose registry holds its ID.
+    ``machine_id`` is their computer that the member came through, if it came
+    through one, and ``machine_domain`` the domain whose registry holds its ID.
     """
 
     did_aw: str
@@ -99,21 +99,20 @@ def nearest_human(id_chain_result: object, *, member_did_aw: str) -> str | None:
 
 
 def nearest_machine(
-    id_chain: object, *, did_key: str, human_did_aw: str
+    id_chain: object, *, human_did_aw: str | None
 ) -> tuple[str, str] | None:
-    """The computer that a member's verified chain names as its parent, and its
-    domain, when the member is an agent that a computer of theirs started."""
+    """The computer that a member came through, and its domain: the ID directly
+    under the person in the member's verified chain, at whatever depth below it
+    the member stands. None for a member that the person issued themselves, the
+    computer's own ID among them."""
     if not isinstance(id_chain, Mapping):
         return None
-    last = id_chain["certificates"][-1]["certificate"]
-    parent = last["parent"]
-    if (
-        last["id"] != did_key
-        or parent["kind"] != "identity"
-        or parent["id"] == human_did_aw
-    ):
+    chain = [signed["certificate"] for signed in id_chain["certificates"]]
+    ids = [certificate["id"] for certificate in chain]
+    below = chain[ids.index(human_did_aw) + 1 :] if human_did_aw in ids else []
+    if len(below) < 2:
         return None
-    return parent["id"], last["domain"]
+    return below[0]["id"], below[0]["domain"]
 
 
 async def resolve_answering_person(
@@ -208,6 +207,21 @@ async def require_answering_person(
         getattr(request.state, "id_chain_result", None), member_did_aw=member_did_aw
     )
     resolves = human is not None and human != row["answers_to_did_aw"]
+    machine_id, machine_domain = nearest_machine(
+        getattr(request.state, "id_chain", None), human_did_aw=human
+    ) or (None, None)
+    if human and not resolves and machine_id != row["answers_to_machine_id"]:
+        # Connected before the computer was recorded, or moved to another one.
+        await db.execute(
+            """
+            UPDATE {{tables.agents}}
+            SET answers_to_machine_id = $2, answers_to_machine_domain = $3
+            WHERE agent_id = $1
+            """,
+            row["agent_id"],
+            machine_id,
+            machine_domain,
+        )
     if not resolves and not depends_on:
         return
     registry_client = application_registry_client(request.app.state)
@@ -218,12 +232,15 @@ async def require_answering_person(
         await db.execute(
             """
             UPDATE {{tables.agents}}
-            SET answers_to_did_aw = $2, answers_to_certificate_id = $3
+            SET answers_to_did_aw = $2, answers_to_certificate_id = $3,
+                answers_to_machine_id = $4, answers_to_machine_domain = $5
             WHERE agent_id = $1
             """,
             row["agent_id"],
             person.did_aw,
             person.certificate_id,
+            machine_id,
+            machine_domain,
         )
         depends_on = person.certificate_id
     if not depends_on:
