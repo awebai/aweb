@@ -358,6 +358,21 @@ test("an organisation's automation makes, starts and tells its permanent agent, 
   await stopSession(fx, home);
 });
 
+test("a permanent agent takes none of the host's places, and is not kept waiting for one", async () => {
+  const fx = await scheduled({ job: false });
+  const permanentAgent = { name: "dev-keeper", soul: "dev", team: "product" };
+  const [nightly] = organisationsNightly.schedules;
+  const ctx = { triggers: [], schedules: [{ ...nightly, definition: { kind: "wake", cron: "0 3 * * *", tz: "UTC", permanentAgent, message: "Count the oats." } }, { ...nightly, id: "product/other", name: "other" }] };
+  const io = {
+    makePermanentHome: () => { const run = startableHome(fx, "keeper"); permanent(run.home); return run; },
+    spawn: (root, agent, opts) => ({ ...startableHome(fx, opts.purpose), launched: true }), inspect: () => ({ present: true, state: "unknown" }),
+  };
+  const at = (iso) => fx.inEnv(() => tickWorkspace(fx.dep, { now: new Date(iso), io, reg: { maxConcurrent: 1 }, wsList: [fx.dep], ctx }));
+  // One place, which the new agent takes, whichever of them comes first.
+  assert.deepEqual((await at("2026-09-07T03:00:00Z")).map((c) => c.action).sort(), ["launched", "started"]);
+  assert.deepEqual([jobLockInfo(fx.dep, NIGHTLY_KEY), jobLockInfo(fx.dep, "product~other") !== null], [null, true]);
+});
+
 test("an ordinary agent that has the permanent agent's name is told nothing and started for nothing", async () => {
   const fx = await scheduled({ job: false });
   const { home } = startableHome(fx, "keeper"); // stopped, and nobody's permanent agent
