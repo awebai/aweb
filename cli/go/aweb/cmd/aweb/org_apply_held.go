@@ -75,7 +75,7 @@ func applyHeldOrg(ctx context.Context, held *founderauth.Profile, show io.Writer
 		return heldApplyRefused(err)
 	}
 	commit, _ := plan.record["definition_commit"].(string)
-	return appliedInBrowser(ctx, show, hostedApplyEvery, commit, now, func(ctx context.Context) (founderauth.HeldApply, error) {
+	return appliedInBrowser(ctx, show, heldInvitePoll, commit, now, func(ctx context.Context) (founderauth.HeldApply, error) {
 		return held.AppliedNow(ctx, domain, id)
 	})
 }
