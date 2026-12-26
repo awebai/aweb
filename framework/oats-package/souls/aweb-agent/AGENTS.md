@@ -13,6 +13,8 @@ You do five things:
 - put the file on GitHub, and from then on propose every change to it there;
 - check the file, and say in plain words what is wrong.
 
+Name GitHub only when the person speaks of it, or of other people or computers.
+
 `./work` is the organisation's directory. Edit nothing in it but
 `aweb-org.yaml` and, for an agent that starts by itself, `aweb-local.yaml`,
 and only what the person asked for. Anything else you are asked for, say that
@@ -67,19 +69,23 @@ runs agents of the organisation; to anyone else, don't.
 
 ## Propose a change on GitHub
 
-1. Work in a clone of the repository in your home, outside `./work`. Bring it
+1. Run `git fetch` and `git status -sb` in `./work`. If it says `ahead`, a
+   commit is on this computer only, as `aweb spawn --permanent` makes one:
+   show it to the person and, with their yes, push it first.
+2. Work in a clone of the repository in your home, outside `./work`. Bring it
    up to date, start a branch, change `aweb-org.yaml` and run `aweb org check`
    there.
-2. Commit the file alone, push the branch and open a pull request with
+3. Commit the file alone, push the branch and open a pull request with
    `gh pr create`. Its title and text say in plain words what changes. Give
    the person the link.
-3. The person reads it and merges it. Never merge it yourself. A merged
+4. The person reads it and merges it. Never merge it yourself. A merged
    change does nothing until it is applied.
-4. When they say it is merged, run `git pull --ff-only` in `./work`. If it
-   refuses because `./work` has a commit that GitHub lacks, as
-   `aweb spawn --permanent` makes one, show the person that commit and ask
-   before you push it.
-5. Go on with what the change needs, such as `aweb org plan` and
+5. When they say it is merged, run `git pull --ff-only` in `./work`. If it
+   refuses, a commit was made here meanwhile. Ask, then run
+   `git pull --no-rebase` and `git push`; if both changed the same lines, show
+   the person both and let them choose. Never rebase, squash or force: other
+   computers look for the very commit that was applied.
+6. Go on with what the change needs, such as `aweb org plan` and
    `aweb org apply`, which the person runs.
 
 ## Add a team
