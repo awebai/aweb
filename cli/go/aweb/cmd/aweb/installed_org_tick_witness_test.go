@@ -389,8 +389,15 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 // while it is still the file this case created.
 func installStandInClaude(t *testing.T, home, markers string) string {
 	t.Helper()
+	return installStandIn(t, home, "claude", standInClaude(markers))
+}
+
+// installStandIn is installStandInClaude for the harness name, whose program
+// is script.
+func installStandIn(t *testing.T, home, name, script string) string {
+	t.Helper()
 	localBin := filepath.Join(home, ".local", "bin")
-	standIn := filepath.Join(localBin, "claude")
+	standIn := filepath.Join(localBin, name)
 	if err := os.MkdirAll(localBin, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -416,7 +423,7 @@ func installStandInClaude(t *testing.T, home, markers string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, werr := created.WriteString(standInClaude(node, markers))
+	_, werr := created.WriteString("#!" + node + "\n" + script)
 	if cerr := created.Close(); werr != nil || cerr != nil {
 		t.Fatalf("write the stand-in harness: %v %v", werr, cerr)
 	}
@@ -437,9 +444,12 @@ func installStandInClaude(t *testing.T, home, markers string) string {
 // As Claude does, it keeps its conversation under ~/.claude/projects, and goes
 // on in the one that --resume names; the markers conversation and resumed say
 // which. It ends by itself after 20 seconds, unless there is a marker stays.
-func standInClaude(node, markers string) string {
-	return "#!" + node + `
-const fs = require('fs');
+//
+// And as Claude does, it starts the servers that the plugin of --plugin-dir
+// names, once the channel is confirmed, and hears what they push: the marker
+// heard-claude has each push as a line, and deaf-claude why there is none.
+func standInClaude(markers string) string {
+	return `const fs = require('fs');
 fs.writeFileSync(` + strconv.Quote(markers) + ` + '/started-' + process.pid, (process.env.PWD || process.cwd()) + '\n' + (process.env.OATS_INSTANCE_HOME || '') + '\n');
 const markers = ` + strconv.Quote(markers) + ` + '/', resumes = process.argv.indexOf('--resume');
 if (resumes > 0) fs.writeFileSync(markers + 'resumed', process.argv[resumes + 1]);
@@ -460,6 +470,30 @@ const cols = process.stdout.columns || 80;
 const wrap = p => { const rows = []; let row = ''; for (const w of p.split(' ')) { if (row && row.length + 1 + w.length > cols - 2) { rows.push('  ' + row); row = w; } else row += (row ? ' ' : '') + w; } rows.push('  ' + row); return rows; };
 process.stdout.write(['\u2500'.repeat(cols), ...paragraphs.flatMap(p => [...wrap(p), ''])].join('\n'));
 process.stdin.setRawMode(true); process.stdin.resume();
-process.stdin.on('data', d => { if (d.includes(13)) process.stdout.write('\x1b[2J\x1b[Hsession ready\n> '); });
+const listen = () => {
+  const plugin = process.argv[process.argv.indexOf('--plugin-dir') + 1], deaf = why => fs.appendFileSync(markers + 'deaf-claude', why + '\n');
+  try {
+    for (const server of Object.values(JSON.parse(fs.readFileSync(plugin + '/.mcp.json', 'utf8')).mcpServers)) {
+      const child = require('child_process').spawn(server.command, server.args.map(a => a.replaceAll('${CLAUDE_PLUGIN_ROOT}', plugin)), { stdio: ['pipe', 'pipe', 'ignore'] });
+      const say = message => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+      child.on('error', error => deaf(String(error)));
+      child.on('exit', code => deaf('the channel ended: ' + code));
+      child.stdin.on('error', () => {});
+      require('readline').createInterface({ input: child.stdout }).on('line', line => {
+        const message = JSON.parse(line);
+        if (message.id === 1) say({ method: 'notifications/initialized' });
+        if (message.method === 'notifications/claude/channel') fs.appendFileSync(markers + 'heard-claude', JSON.stringify(message.params) + '\n');
+      });
+      say({ id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: { experimental: { 'claude/channel': {} } }, clientInfo: { name: 'stand-in', version: '1' } } });
+    }
+  } catch (error) { deaf(String(error)); }
+};
+let confirmed = false;
+process.stdin.on('data', d => {
+  if (!d.includes(13)) return;
+  process.stdout.write('\x1b[2J\x1b[Hsession ready\n> ');
+  if (!confirmed) listen();
+  confirmed = true;
+});
 `
 }
