@@ -4,9 +4,9 @@ import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { delimiter, dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CLI, git, v2Deployment, writeFixtureExecutable } from "./helpers/v2-deployment.mjs";
 import { waitUntil } from "./helpers/host-fixture.mjs";
@@ -986,6 +986,33 @@ test("each start records with Claude that its agent's own folder is trusted, and
   assert.equal(second.error, undefined, JSON.stringify(second.error));
   assert.deepEqual(trusted(), [first.result.home, second.result.home]);
   assert.equal(second.result.warnings.some((w) => w.includes("trust")), false, JSON.stringify(second.result.warnings));
+});
+
+test("a pi that is older than aweb supports is refused by name before anything is made, and one that cannot be told is not", async (t) => {
+  const w = await beside(t), homes = join(w.dir, "agents", "helper", "instances");
+  /** A pi as npm installs it: a link on PATH to a file of its package. */
+  const install = (name, version) => {
+    const pkg = join(w.fx.base, "pis", `${name.split("/")[0].slice(1)}-${version}`, "node_modules", name), bin = join(w.fx.base, "pis", `${name.split("/")[0].slice(1)}-${version}`, "bin");
+    mkdirSync(join(pkg, "dist"), { recursive: true }); mkdirSync(bin);
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name, version }));
+    writeFileSync(join(pkg, "dist", "cli.js"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    symlinkSync(join(pkg, "dist", "cli.js"), join(bin, "pi"));
+    return bin;
+  };
+  const spawn = (bin) => w.aweb(["spawn", "helper", "--team", "product", "--no-launch", "--harness", "pi"], { env: { PATH: [bin, w.fx.env.PATH].join(delimiter) } });
+  for (const [name, version] of [["@earendil-works/pi-coding-agent", "0.80.3"], ["@earendil-works/pi-coding-agent", "0.85.0"], ["@mariozechner/pi-coding-agent", "0.73.1"]]) {
+    const bin = install(name, version), { error } = spawn(bin);
+    assert.equal(error?.code, "E_LAUNCH_EXECUTABLE", version);
+    assert.equal(error.message, `the pi here is ${version}, and agents need 0.85.1 or newer: update pi (npm install -g @earendil-works/pi-coding-agent), then run the same command. It is ${join(bin, "pi")}`);
+    assert.equal(existsSync(homes) ? readdirSync(homes).length : 0, 0, "nothing was made");
+  }
+  const newest = install("@earendil-works/pi-coding-agent", "1.12.0"), oldest = install("@earendil-works/pi-coding-agent", "0.85.1"), other = install("@acme/pi-wrapper", "0.1.0");
+  for (const bin of [oldest, newest, other]) assert.equal(spawn(bin).error, undefined, bin);
+  // An agent whose own pi went back since is refused at its start too, and nothing of it is started.
+  writeFileSync(join(w.fx.base, "pis", "earendil-works-0.85.1", "node_modules", "@earendil-works", "pi-coding-agent", "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "0.80.3" }));
+  const said = w.aweb(["start", "helper-1"]);
+  assert.equal(said.error?.code, "E_LAUNCH_EXECUTABLE", JSON.stringify(said));
+  assert.match(said.error.message, /the pi here is 0\.80\.3, and agents need 0\.85\.1 or newer/);
 });
 
 test("spawn and status say nothing that means something only to OATS", async (t) => {

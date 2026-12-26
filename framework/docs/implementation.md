@@ -650,6 +650,13 @@ soul from a repository or a package the cache does not hold is not known
 (`topLevelThreads: null`, with what was not read), never `false`. The
 launcher's private `org-souls` command prints its answer as one JSON line.
 
+`lib/spawn-program.mjs` is what `aweb spawn --permanent` asks before it makes
+an agent (`spawnProgramProblem(dir, args)`): why this computer cannot run the
+program that a spawn with those words would start, as the `problem` of its
+`Launch` report, or `null`. It needs neither the lock nor `agents/`, which an
+organisation has only after its first start. The launcher's private
+`permanent-spawn-program` command prints its answer as one JSON line.
+
 `lib/thread-tie.mjs` (feature `thread-tie`) reads `oats spawn`'s
 `--for-thread`, `--thread-title`, `--doing` and `--for-task` into the home's
 `forThread` record (`forThreadOfFlags`, which the CLI calls before anything

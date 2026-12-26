@@ -949,3 +949,42 @@ func TestAStartThatFailedAfterItsSeatWasAdmitted(t *testing.T) {
 	}
 	f.is("a stop of "+name, f.stopAgent(name), awid.MachineActStopped, "")
 }
+
+// A permanent agent is made only where its program can start: one that is
+// missing or too old is said, by the real framework, before the person is
+// asked, and nothing is made. A soul that is not offered is the start's own to
+// refuse.
+func TestAPermanentAgentsProgramIsLookedForBeforeItIsMade(t *testing.T) {
+	f := newFrameworkActs(t)
+	t.Chdir(f.w.directory)
+	useFramework(t, f.framework)
+	said := func(words string) error { return programForPermanentAgents(f.ctx, strings.Fields(words)) }
+	const start = "reviewer --team product --permanent librarian --harness "
+	for _, words := range []string{start + "pi", start + "claude", "nobody --team product --permanent librarian --harness pi"} {
+		if err := said(words); err != nil {
+			t.Errorf("aweb spawn %s: %v", words, err)
+		}
+	}
+	old, name := canonicalDir(t), filepath.Join("node_modules", "@earendil-works", "pi-coding-agent")
+	if err := os.MkdirAll(filepath.Join(old, name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, filepath.Join(old, name, "package.json"), `{"name":"@earendil-works/pi-coding-agent","version":"0.80.3"}`, 0o644)
+	writeFileMode(t, filepath.Join(old, name, "pi"), "#!/bin/sh\nexit 1\n", 0o755)
+	if err := os.Symlink(filepath.Join(old, name, "pi"), filepath.Join(old, "pi")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", old+":"+os.Getenv("PATH"))
+	if err := said(start + "pi"); refusalCode(err) != "permanent_agent_program" || !strings.HasPrefix(err.Error(), "the pi here is 0.80.3, and agents need 0.85.1 or newer") {
+		t.Errorf("an old pi: %v", err)
+	}
+	if err := said(start + "antigravity"); refusalCode(err) != "permanent_agent_program" || !strings.HasPrefix(err.Error(), "antigravity is not installed on this machine") {
+		t.Errorf("a program that is not here: %v", err)
+	}
+	if len(f.agents()) != 0 {
+		t.Errorf("a look at a program made %v", f.agents())
+	}
+	if _, err := os.Lstat(filepath.Join(f.w.directory, "agents")); !os.IsNotExist(err) {
+		t.Errorf("a look at a program made agents/: %v", err)
+	}
+}

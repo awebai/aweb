@@ -4,10 +4,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/personlocal"
@@ -34,6 +36,32 @@ func computerForPermanentAgents(ctx context.Context, resolver awid.TXTResolver) 
 		return err
 	}
 	return backgroundServiceRuns(ctx)
+}
+
+// programForPermanentAgents refuses the start that args, the words of a spawn
+// of a permanent agent, ask for when this computer cannot run its program: it
+// is not here, or it is too old. The framework says which, and makes nothing.
+func programForPermanentAgents(ctx context.Context, args []string) error {
+	framework, err := foregroundFramework()
+	if err != nil {
+		return refuse(codeFrameworkRefused, "%v", err)
+	}
+	stdout, stderr, exit, err := captureFramework(ctx, framework, "", nil, append([]string{"permanent-spawn-program"}, args...)...)
+	if err != nil || exit != 0 {
+		return refuse(codeFrameworkRefused, "the framework could not look for the agent's program (exit %d): %v %s", exit, err, strings.TrimSpace(string(stderr)))
+	}
+	var answer struct {
+		Problem *struct {
+			Message string `json:"message"`
+		} `json:"problem"`
+	}
+	if err := json.Unmarshal(stdout, &answer); err != nil {
+		return refuse(codeFrameworkRefused, "the framework's answer about the agent's program is malformed")
+	}
+	if answer.Problem == nil {
+		return nil
+	}
+	return refuse("permanent_agent_program", "%s.", strings.TrimSuffix(answer.Problem.Message, "."))
 }
 
 // backgroundServiceRuns refuses, in a person's words, a computer whose service

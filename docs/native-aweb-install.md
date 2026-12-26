@@ -29,7 +29,8 @@ git config --global user.name "Your Name"
 git config --global user.email you@example.com
 ```
 
-An agent runs in Claude Code, Codex or Pi: you need one of them. For Claude
+An agent runs in Claude Code, Codex or Pi (0.85.1 or newer): you need one of
+them. For Claude
 Code, install it as
 [its guide says](https://code.claude.com/docs/en/setup), run `claude` once,
 and sign in. For Codex or Pi, install it, run `codex` or `pi` once, and sign
