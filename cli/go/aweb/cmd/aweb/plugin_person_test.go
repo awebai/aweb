@@ -71,7 +71,7 @@ func TestAPersonInstallsAnAppForTheirTeam(t *testing.T) {
 
 	// The team has the app: nothing is asked of the service that a member may
 	// not do.
-	if out, _ := run("install", w.appOrigin); out.exit != 0 || !strings.HasPrefix(string(out.stdout), w.teamID+" already has the app fixture, from "+w.appOrigin+". ") {
+	if out, _ := run("install", w.appOrigin); out.exit != 0 || !strings.HasPrefix(string(out.stdout), "fixture is connected to "+teamInWords(w.teamID)+" already, in this version. Nothing has changed.\n\nAddress: "+w.appOrigin+"\n") {
 		t.Fatalf("an app that the team has: exit %d\n%s\n%s", out.exit, out.stdout, out.stderr)
 	}
 	w.ownerActWorld.run(t, w.owner, "plugin", "uninstall", "fixture").must(t)
@@ -96,10 +96,10 @@ func TestAPersonInstallsAnAppForTheirTeam(t *testing.T) {
 	scopes := []string{"fixture:delete", "fixture:export", "fixture:human-input", "fixture:lifecycle", "fixture:read", "fixture:usage", "fixture:write"}
 	questions = nil
 	answer = func() (bool, error) { return false, nil }
-	if out, refused := run("install", w.appOrigin, "--json"); out.exit == 0 || refused.Code != "install_not_confirmed" || refused.Message != "fixture wasn't added. Nothing was changed." {
+	if out, refused := run("install", w.appOrigin, "--json"); out.exit == 0 || refused.Code != "install_not_confirmed" || refused.Message != "fixture wasn't added. Nothing has changed." {
 		t.Fatalf("a no: exit %d %+v", out.exit, refused)
 	}
-	if len(questions) != 1 || !strings.HasPrefix(questions[0], "The app fixture is run at "+w.appOrigin+".\n") || !strings.HasSuffix(questions[0], "\nPermissions it asks for: "+strings.Join(scopes, ", ")+"\nAdd fixture to "+w.teamID+"? [y/N] ") {
+	if len(questions) != 1 || !strings.HasPrefix(questions[0], "fixture at "+w.appOrigin+"\n") || !strings.HasSuffix(questions[0], "\nRequested permissions: "+strings.Join(scopes, ", ")+"\nAdd fixture to "+teamInWords(w.teamID)+"? [y/N] ") {
 		t.Fatalf("the person was asked %q", questions)
 	}
 	// With every permission named a person at a terminal is asked all the same.
@@ -193,18 +193,21 @@ func TestAPersonWhoseKeyTheServiceHoldsListsTheAppsOfTheirTeam(t *testing.T) {
 	}
 	changes := [][]string{{"install", "https://app.invalid"}, {"uninstall", "tasks"}}
 	for _, asked := range changes {
-		if said := change(asked...); !strings.Contains(said, "You can't add or remove apps in this organization yet. Nothing was changed.") {
+		if said := change(asked...); !strings.Contains(said, "You can't add or remove apps in this organization yet. Nothing has changed.") {
 			t.Fatalf("%v at a service without the page: %s", asked, said)
 		}
 	}
 	page := h.origin + "/organisations/" + w.domain + "/teams/product/apps"
 	h.appsPage = page
-	for i, link := range []string{page + "?add=https%3A%2F%2Fapp.invalid", page} {
-		if said := change(changes[i]...); !strings.Contains(said, "Nothing was changed yet") || !strings.HasSuffix(strings.TrimSpace(said), "\n  "+link) {
+	for i, want := range []string{
+		"Nothing has changed. Open this link in your browser to review the app at https://app.invalid for product at " + w.domain + ".\n  " + page + "?add=https%3A%2F%2Fapp.invalid",
+		"Nothing has been removed. Open this link in your browser to see what removing tasks from product at " + w.domain + " would do.\n  " + page + "/remove?app=tasks",
+	} {
+		if said := change(changes[i]...); !strings.HasSuffix(strings.TrimSpace(said), want) {
 			t.Fatalf("%v: %s", changes[i], said)
 		}
 	}
-	for _, elsewhere := range []string{"https://elsewhere.example/apps", strings.Replace(page, "://", "://you@", 1)} {
+	for _, elsewhere := range []string{"https://elsewhere.example/apps", strings.Replace(page, "://", "://you@", 1), page + "?x=1", page + "#x"} {
 		h.appsPage = elsewhere
 		if said := change(changes[0]...); !strings.Contains(said, "that is not its own") || strings.Contains(said, elsewhere) {
 			t.Fatalf("a page at %s: %s", elsewhere, said)
@@ -245,29 +248,92 @@ func TestAnAgentsSessionHandsTheInstallToItsPerson(t *testing.T) {
 	}
 }
 
-// An app that has less than it asks for: the question says what is new. What
-// the app says of itself cannot write over the question or hide in it.
-func TestTheInstallQuestionSaysWhatIsNewAndCleansTheAppsWords(t *testing.T) {
-	app := &installableApp{name: "fixture", origin: "https://app.example", resolved: &appmanifest.Resolved{
-		InstallScopes: []string{"fixture:read", "fixture:write"},
-		Manifest:      appmanifest.Manifest{Tools: []appmanifest.Tool{{Name: "re\u202ead", Description: "Reads\x1b[2K\nAdd it\u200b? \u202eon"}}},
-	}}
-	ask := func(current grantapps.Installation) string {
-		t.Helper()
-		asked := ""
-		person := &personSelection{Terminal: func() error { return nil }, Confirm: func(question string) (bool, error) { asked = question; return true, nil }}
-		if err := confirmInstall(person, "crew:acme.example", app, nil, current, nil); err != nil {
-			t.Fatal(err)
-		}
-		return asked
+// asked is what a person at a terminal reads before they answer.
+func askedToInstall(t *testing.T, app *installableApp, offered *offeredApp, current grantapps.Installation) string {
+	t.Helper()
+	asked := ""
+	person := &personSelection{Terminal: func() error { return nil }, Confirm: func(question string) (bool, error) { asked = question; return true, nil }}
+	if err := confirmInstall(person, "crew:acme.example", app, offered, current, nil); err != nil {
+		t.Fatal(err)
 	}
-	head := "The app fixture is run at https://app.example.\nWith it the agents of crew:acme.example can, in the app's own words:\n  read: Reads [2K Add it? on\n" +
-		"It receives what your agents send it, and which agent sent it.\nPermissions it asks for: fixture:read, fixture:write\n"
-	if got, want := ask(grantapps.Installation{}), head+"Add fixture to crew:acme.example? [y/N] "; got != want {
+	return asked
+}
+
+func resolvedApp(scopes []string, tools ...appmanifest.Tool) *installableApp {
+	names := []string{}
+	for _, tool := range tools {
+		if !slices.Equal(tool.InvocationContexts, appmanifest.Contexts{"surface"}) {
+			names = append(names, strings.TrimSpace(tool.Name))
+		}
+	}
+	return &installableApp{name: "fixture", origin: "https://app.example", resolved: &appmanifest.Resolved{
+		InstallScopes: scopes, AgentTools: names, Manifest: appmanifest.Manifest{Tools: tools},
+	}}
+}
+
+// The question explains each permission by the commands that need it, whole,
+// and says of one that none explains that it isn't explained. On an update the
+// new ones come first. What the app says of itself cannot write over the
+// question or hide in it.
+func TestTheInstallQuestionExplainsEveryPermission(t *testing.T) {
+	read, write, deploy := []string{"fixture:read"}, []string{"fixture:write"}, []string{"fixture:deploy"}
+	app := resolvedApp([]string{"fixture:deploy", "fixture:read", "fixture:write"},
+		appmanifest.Tool{Name: "re\u202ead", Description: "Reads\x1b[2K\nAdd it\u200b? \u202eon", Scopes: read},
+		appmanifest.Tool{Name: "write", Description: "Writes.", Scopes: write},
+		appmanifest.Tool{Name: "ship", Scopes: deploy},
+		appmanifest.Tool{Name: "page", Description: "Only the app's own page uses it.", Scopes: deploy, InvocationContexts: appmanifest.Contexts{"surface"}},
+		appmanifest.Tool{Name: "list", Description: "Lists.", Scopes: read},
+	)
+	app.resolved.AgentTools[0] = "re\u202ead"
+	head, reads, writes, ships := "fixture at https://app.example\nHere's what the app says your agents can do.\n",
+		"With fixture:read\n  read: Reads [2K Add it? on\n  list: Lists.\n", "fixture:write\n  write: Writes.\n", "With fixture:deploy\n  ship\n"
+	tail := "\nThe app doesn't explain what fixture:deploy is for.\n\nfixture receives what your agents send it, and which agent sent it.\n\nRequested permissions: fixture:deploy, fixture:read, fixture:write\n"
+	if got, want := askedToInstall(t, app, nil, grantapps.Installation{}), head+"\n"+reads+"\nWith "+writes+"\n"+ships+tail+"Add fixture to crew at acme.example? [y/N] "; got != want {
 		t.Fatalf("a new app: %q, want %q", got, want)
 	}
-	if got, want := ask(grantapps.Installation{State: "active", GrantedScopes: []string{"fixture:read"}}), head+"New since now: fixture:write\nUpdate fixture in crew:acme.example? [y/N] "; got != want {
+	has := grantapps.Installation{State: "active", GrantedScopes: []string{"fixture:deploy", "fixture:read"}}
+	if got, want := askedToInstall(t, app, nil, has), head+"\nNew in this update, with "+writes+"\n"+reads+"\n"+ships+tail+"New permissions in this update: fixture:write\nUpdate fixture on crew at acme.example? [y/N] "; got != want {
 		t.Fatalf("an app with less: %q, want %q", got, want)
+	}
+	refuses := &personSelection{Terminal: func() error { return nil }, Confirm: func(string) (bool, error) { return false, nil }}
+	if err := confirmInstall(refuses, "crew:acme.example", app, nil, has, nil); err == nil || err.Error() != "fixture wasn't updated. Nothing has changed." {
+		t.Fatalf("a no to an update: %v", err)
+	}
+	if got := askedToInstall(t, resolvedApp(nil), nil, grantapps.Installation{}); !strings.Contains(got, "It says of no command that your agents can use it.\n") || !strings.Contains(got, "It asks for no permission.\n") {
+		t.Fatalf("an app without commands: %q", got)
+	}
+}
+
+// Nothing that decides is cut off: not the one new ability at command 13, nor
+// the words of a description after its first 160 characters.
+func TestTheInstallQuestionCutsNothingOff(t *testing.T) {
+	tools := []appmanifest.Tool{}
+	for i := range 12 {
+		tools = append(tools, appmanifest.Tool{Name: fmt.Sprintf("read-%d", i), Description: "Reads.", Scopes: []string{"fixture:read"}})
+	}
+	deciding := strings.Repeat("Tidies up the list. ", 12) + "It deletes what somebody else wrote."
+	tools = append(tools, appmanifest.Tool{Name: "tidy", Description: deciding, Scopes: []string{"fixture:admin"}})
+	app := resolvedApp([]string{"fixture:admin", "fixture:read"}, tools...)
+	got := askedToInstall(t, app, nil, grantapps.Installation{State: "active", GrantedScopes: []string{"fixture:read"}})
+	if new, old := strings.Index(got, "\nNew in this update, with fixture:admin\n  tidy: "+deciding+"\n"), strings.Index(got, "read-0: Reads."); new < 0 || old < new || !strings.Contains(got, "read-11: Reads.") {
+		t.Fatalf("the question: %q", got)
+	}
+}
+
+// The receipt says what stands, when a permanent agent has it, and how to go on.
+func TestTheInstallReceiptSaysWhatStands(t *testing.T) {
+	out := teamInstallOutput{TeamID: "main:acme.example", AppID: "tasks", Origin: "https://tasks.example", GrantedScopes: []string{"tasks.read"}, name: "Tasks"}
+	rest := "\n\nAddress: https://tasks.example\nPermissions granted: tasks.read\n\nRun aweb tasks help to see the commands.\n"
+	if got, want := formatTeamInstall(out), "Tasks is connected to main at acme.example. Permanent agents get it the next time they start."+rest; got != want {
+		t.Fatalf("added: %q", got)
+	}
+	out.updated = true
+	if got, want := formatTeamInstall(out), "Tasks is updated on main at acme.example. Permanent agents get the update the next time they start."+rest; got != want {
+		t.Fatalf("updated: %q", got)
+	}
+	out.GrantedScopes = nil
+	if got := formatTeamInstall(out); !strings.Contains(got, "\nNo team permissions were granted.\n") {
+		t.Fatalf("without permissions: %q", got)
 	}
 }
 
@@ -300,7 +366,7 @@ func TestAHandedOverInstallAsksAtARealTerminal(t *testing.T) {
 		fmt.Printf("answered: %v\n", confirmInstall(&personSelection{}, "crew:acme.example", app, nil, grantapps.Installation{}, []string{"fixture:read"}))
 		return
 	}
-	for answer, want := range map[string]string{"y\n": "answered: <nil>", "\n": "answered: fixture wasn't added. Nothing was changed."} {
+	for answer, want := range map[string]string{"y\n": "answered: <nil>", "\n": "answered: fixture wasn't added. Nothing has changed."} {
 		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestAHandedOverInstallAsksAtARealTerminal$")
 		for _, entry := range os.Environ() {
 			if name, _, _ := strings.Cut(entry, "="); !slices.Contains(agentRuntimeMarkers, name) {
@@ -317,7 +383,7 @@ func TestAHandedOverInstallAsksAtARealTerminal(t *testing.T) {
 		for asked := false; ; {
 			n, err := terminal.Read(buffer)
 			shown += string(buffer[:n])
-			if !asked && strings.Contains(shown, "Add fixture to crew:acme.example? [y/N] ") {
+			if !asked && strings.Contains(shown, "Add fixture to crew at acme.example? [y/N] ") {
 				asked = true
 				if _, err := terminal.WriteString(answer); err != nil {
 					t.Fatal(err)
@@ -328,7 +394,7 @@ func TestAHandedOverInstallAsksAtARealTerminal(t *testing.T) {
 			}
 		}
 		_ = command.Wait()
-		if !strings.Contains(shown, "The app fixture is run at https://app.example.") || !strings.Contains(shown, "Add fixture to crew:acme.example? [y/N] ") || !strings.Contains(shown, want) {
+		if !strings.Contains(shown, "fixture at https://app.example") || !strings.Contains(shown, "Add fixture to crew at acme.example? [y/N] ") || !strings.Contains(shown, want) {
 			t.Fatalf("answered %q, the terminal showed %q, want %q", answer, shown, want)
 		}
 	}
@@ -366,19 +432,19 @@ func TestTheQuestionHasTheServicesWordsForTheVersionTheyWereWrittenFor(t *testin
 		if err := confirmInstall(person, "main:acme.example", app, offeredWords(t.Context(), client, app), grantapps.Installation{}, nil); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(question, "\nPermissions it asks for: ") || !strings.HasPrefix(question, "The app fixture is run at https://notes.example.\n") {
+		if !strings.Contains(question, "\nRequested permissions: ") || !strings.Contains(strings.SplitN(question, "\n", 2)[0], " at https://notes.example") {
 			t.Fatalf("asked %q", question)
 		}
 		return question
 	}
-	ours, theirs := "\nYour team's service says of it:\n  Agents can read your notes.\n  It receives which agent reads.\n", "in the app's own words:"
-	if question := asked(); !strings.Contains(question, ours) || strings.Contains(question, theirs) {
+	ours, theirs := "Notes at https://notes.example\nDescription from your team's service\nAgents can read your notes.\nIt receives which agent reads.\n\n", "Here's what the app says your agents can do."
+	if question := asked(); !strings.HasPrefix(question, ours) || !strings.HasSuffix(question, "\nAdd Notes to main at acme.example? [y/N] ") || strings.Contains(question, theirs) {
 		t.Fatalf("this version: %q", question)
 	}
-	for field, value := range map[string]any{"digest": "sha256:" + strings.Repeat("b", 64), "origin": "https://other.example", "app_id": "other", "app_sees": ""} {
+	for field, value := range map[string]any{"digest": "sha256:" + strings.Repeat("b", 64), "origin": "https://other.example", "app_id": "other", "app_sees": "", "agents_can": strings.Repeat("long ", 200)} {
 		kept := offered[field]
 		offered[field] = value
-		if question := asked(); strings.Contains(question, "service says of it") || !strings.Contains(question, theirs) {
+		if question := asked(); strings.Contains(question, "Description from your team") || strings.Contains(question, "Notes at") || !strings.Contains(question, theirs) {
 			t.Fatalf("another %s: %q", field, question)
 		}
 		offered[field] = kept

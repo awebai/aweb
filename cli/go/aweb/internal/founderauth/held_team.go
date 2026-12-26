@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/awebai/aw/aweb/awid"
 )
@@ -92,14 +93,15 @@ func (p *Profile) HeldTeamApps(ctx context.Context, teamID string) ([]string, er
 
 // HeldTeamAppsPage is the address of the service's page on which the held
 // person adds and removes teamID's apps, "" where the service has none. It is
-// at the service that the person signed in at, or refused.
+// at the service that the person signed in at, with no query, which the caller
+// adds, or refused.
 func (p *Profile) HeldTeamAppsPage(ctx context.Context, teamID string) (string, error) {
 	answer, err := p.teamApps(ctx, teamID)
 	if err != nil || answer.PageURL == "" {
 		return "", err
 	}
 	page, err := url.Parse(answer.PageURL)
-	if err != nil || page.User != nil || page.Scheme+"://"+page.Host != p.state.Origin {
+	if err != nil || page.User != nil || page.RawQuery != "" || page.ForceQuery || strings.Contains(answer.PageURL, "#") || page.Scheme+"://"+page.Host != p.state.Origin {
 		return "", refusal("apps_answer_invalid", "The service names a page for the apps of "+teamID+" that is not its own.")
 	}
 	return page.String(), nil

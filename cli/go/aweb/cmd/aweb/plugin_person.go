@@ -30,6 +30,10 @@ type teamInstallOutput struct {
 	Generation       int64    `json:"generation"`
 	GrantedScopes    []string `json:"granted_scopes"`
 	AlreadyInstalled bool     `json:"already_installed,omitempty"`
+	// name is the app as the person was shown it, and updated whether the team
+	// had it before.
+	name    string
+	updated bool
 }
 
 // installingPerson is actingPerson, and in an agent's session with no agent
@@ -70,8 +74,8 @@ func refuseAgentSession(cmd *cobra.Command, again ...string) error {
 
 // sendHeldPerson sends a person whose key their service holds to the service's
 // page for the team's apps: nothing here can sign as them, and there they see
-// what the app at add can do and say their one yes. add is "" for a removal.
-func sendHeldPerson(cmd *cobra.Command, person *personSelection, add string) error {
+// what adding the app at origin, or removing appID, would do, and decide.
+func sendHeldPerson(cmd *cobra.Command, person *personSelection, origin, appID string) error {
 	held, _, err := heldSignIn(cmd.Context(), person.ID, person.Domain, teamServiceResolver)
 	if err != nil || held == nil {
 		return err
@@ -79,20 +83,28 @@ func sendHeldPerson(cmd *cobra.Command, person *personSelection, add string) err
 	defer held.Close()
 	team := selectedTeam(cmd)
 	if team == "" {
-		return refuse("team_required", "Say for which team: add --team NAME:DOMAIN. Nothing was changed.")
+		return refuse("team_required", "Say for which team: add --team NAME:DOMAIN. Nothing has changed.")
 	}
 	page, err := held.HeldTeamAppsPage(cmd.Context(), team)
 	if err != nil {
 		return heldRefusal(err)
 	}
 	if page == "" {
-		return refuse("held_key_unsupported", "You can't add or remove apps in this organization yet. Nothing was changed.")
+		return refuse("held_key_unsupported", "You can't add or remove apps in this organization yet. Nothing has changed.")
 	}
-	does := "remove"
-	if add != "" {
-		does, page = "add", page+"?add="+url.QueryEscape(add)
+	if appID != "" {
+		return refuse("review_in_browser", "Nothing has been removed. Open this link in your browser to see what removing %s from %s would do.\n  %s", appWords(appID), teamInWords(team), page+"/remove?app="+url.QueryEscape(appID))
 	}
-	return refuse("confirm_in_browser", "Nothing was changed yet: you %s apps in your browser, where you see what changes and say yes once. Open:\n  %s", does, page)
+	return refuse("review_in_browser", "Nothing has changed. Open this link in your browser to review the app at %s for %s.\n  %s", appWords(origin), teamInWords(team), page+"?add="+url.QueryEscape(origin))
+}
+
+// teamInWords is teamID, name:domain, as a person reads it.
+func teamInWords(teamID string) string {
+	domain, name, err := awid.ParseTeamID(teamID)
+	if err != nil {
+		return teamID
+	}
+	return name + " at " + domain
 }
 
 // offeredApp is what the team's service says of an app that it offers by name,
@@ -104,6 +116,14 @@ type offeredApp struct {
 	Digest    string `json:"digest"`
 	AgentsCan string `json:"agents_can"`
 	AppSees   string `json:"app_sees"`
+}
+
+// offeredLongest is the service's longest sentence, in characters. A longer one could push the
+// question off the screen, and then the app's own words are shown.
+const offeredLongest = 600
+
+func saysShortly(text string) bool {
+	return text != "" && len([]rune(text)) <= offeredLongest
 }
 
 // offeredWait is how long the question waits for the service's words.
@@ -122,7 +142,7 @@ func offeredWords(ctx context.Context, client *aweb.Client, app *installableApp)
 		return nil
 	}
 	for _, offered := range answer.Apps {
-		if offered.AppID == app.name && offered.Origin == app.origin && offered.Digest == app.variant.Digest && offered.AgentsCan != "" && offered.AppSees != "" {
+		if offered.AppID == app.name && offered.Origin == app.origin && offered.Digest == app.variant.Digest && saysShortly(offered.AgentsCan) && saysShortly(offered.AppSees) {
 			return &offered
 		}
 	}
@@ -142,7 +162,7 @@ func installForTeam(cmd *cobra.Command, person *personSelection, source string, 
 	if err := refuseAgentSession(cmd, again...); err != nil {
 		return err
 	}
-	if err := sendHeldPerson(cmd, person, source); err != nil {
+	if err := sendHeldPerson(cmd, person, source, ""); err != nil {
 		return err
 	}
 	app, err := fetchInstallableApp(cmd, source)
@@ -159,9 +179,10 @@ func installForTeam(cmd *cobra.Command, person *personSelection, source string, 
 	if err != nil {
 		return err
 	}
+	offered := offeredWords(cmd.Context(), m.Client, app)
 	installed, already := current, selectedScopes == nil && app.isInstalled(current)
 	if !already {
-		if err := confirmInstall(person, team, app, offeredWords(cmd.Context(), m.Client, app), current, selectedScopes); err != nil {
+		if err := confirmInstall(person, team, app, offered, current, selectedScopes); err != nil {
 			return err
 		}
 		if installed, err = confirmTeamInstallation(cmd.Context(), m.Client, team, app, app.resolved.InstallScopes, expected); err != nil {
@@ -171,16 +192,10 @@ func installForTeam(cmd *cobra.Command, person *personSelection, source string, 
 	out := teamInstallOutput{
 		TeamID: team, AppID: app.name, Origin: app.origin, InstallationID: installed.InstallationID, Generation: installed.Generation,
 		GrantedScopes: append([]string{}, installed.GrantedScopes...), AlreadyInstalled: already,
+		name: shownName(app, offered), updated: current.State == "active",
 	}
 	return printOutput(cmd, out, formatTeamInstall)
 }
-
-// shownAppTools is how many of an app's commands the question names, and
-// shownAppWords how many characters of what each says of itself.
-const (
-	shownAppTools = 12
-	shownAppWords = 160
-)
 
 // appWords is what an app says of itself, on one line, without the characters
 // that nobody sees and that can turn the writing round (Unicode Cf).
@@ -218,28 +233,31 @@ func confirmInstall(person *personSelection, team string, app *installableApp, o
 	if alone && selectedScopes != nil {
 		return nil
 	}
-	question := "Add " + app.name + " to " + team
-	if current.State == "active" {
-		question = "Update " + app.name + " in " + team
+	name, updates := shownName(app, offered), current.State == "active"
+	question, declined := "Add "+name+" to "+teamInWords(team), "added"
+	var added []string
+	if updates {
+		question, declined = "Update "+name+" on "+teamInWords(team), "updated"
+		added = slices.DeleteFunc(slices.Clone(asks), func(scope string) bool { return slices.Contains(current.GrantedScopes, scope) })
 	}
 	var shown strings.Builder
-	fmt.Fprintf(&shown, "The app %s is run at %s.\n", app.name, app.origin)
+	fmt.Fprintf(&shown, "%s at %s\n", name, app.origin)
 	if offered != nil {
-		fmt.Fprintf(&shown, "Your team's service says of it:\n  %s\n  %s\n", appWords(offered.AgentsCan), appWords(offered.AppSees))
+		fmt.Fprintf(&shown, "Description from your team's service\n%s\n%s\n", appWords(offered.AgentsCan), appWords(offered.AppSees))
 	} else {
-		shown.WriteString(ownWords(app, team))
+		shown.WriteString(ownWords(app, added))
 	}
+	shown.WriteString("\n")
 	if len(asks) > 0 {
-		fmt.Fprintf(&shown, "Permissions it asks for: %s\n", strings.Join(asks, ", "))
+		fmt.Fprintf(&shown, "Requested permissions: %s\n", strings.Join(asks, ", "))
+	} else {
+		shown.WriteString("It asks for no permission.\n")
 	}
-	if current.State == "active" {
-		added := slices.DeleteFunc(slices.Clone(asks), func(scope string) bool { return slices.Contains(current.GrantedScopes, scope) })
-		if len(added) > 0 {
-			fmt.Fprintf(&shown, "New since now: %s\n", strings.Join(added, ", "))
-		}
+	if len(added) > 0 {
+		fmt.Fprintf(&shown, "New permissions in this update: %s\n", strings.Join(added, ", "))
 	}
 	if alone {
-		return refuse("confirmation_required", "%sNothing was changed: this needs your yes at a terminal. To say yes in a script to all that it asks for, add --grant-scope %s", shown.String(), shellCommand(strings.Join(asks, ",")))
+		return refuse("confirmation_required", "%sNothing has changed: this needs your yes at a terminal. To say yes in a script to all that it asks for, add --grant-scope %s", shown.String(), shellCommand(strings.Join(asks, ",")))
 	}
 	confirm := person.Confirm
 	if confirm == nil {
@@ -250,45 +268,101 @@ func confirmInstall(person *personSelection, team string, app *installableApp, o
 		return err
 	}
 	if !yes {
-		return refuse("install_not_confirmed", "%s wasn't added. Nothing was changed.", app.name)
+		return refuse("install_not_confirmed", "%s wasn't %s. Nothing has changed.", name, declined)
 	}
 	return nil
 }
 
-// ownWords are what app says that the agents of team can do with it.
-func ownWords(app *installableApp, team string) string {
-	var shown strings.Builder
-	fmt.Fprintf(&shown, "With it the agents of %s can, in the app's own words:\n", team)
-	tools := app.resolved.Manifest.Tools
-	for i, tool := range tools {
-		if i == shownAppTools {
-			fmt.Fprintf(&shown, "  and %d more\n", len(tools)-i)
-			break
+// shownName is the name that a person reads for app: the one its team's service
+// offers this version by, else the one that the app gives itself.
+func shownName(app *installableApp, offered *offeredApp) string {
+	if offered != nil {
+		if name := appWords(offered.Name); name != "" {
+			return name
 		}
-		line := "  " + appWords(tool.Name)
-		if about := []rune(appWords(tool.Description)); len(about) > shownAppWords {
-			line += ": " + string(about[:shownAppWords]) + "…"
-		} else if len(about) > 0 {
-			line += ": " + string(about)
-		}
-		shown.WriteString(line + "\n")
 	}
-	shown.WriteString("It receives what your agents send it, and which agent sent it.\n")
+	return app.name
+}
+
+// ownWords are what app says that agents can do with it: each command, whole,
+// under the permission that it needs, those with a permission of added first.
+// A permission that no command explains is said to be unexplained.
+func ownWords(app *installableApp, added []string) string {
+	type group struct {
+		needs    string
+		isNew    bool
+		commands []string
+	}
+	var groups []*group
+	explained := map[string]bool{}
+	for _, tool := range app.resolved.Manifest.Tools {
+		if !slices.Contains(app.resolved.AgentTools, strings.TrimSpace(tool.Name)) {
+			continue
+		}
+		scopes := slices.Sorted(slices.Values(tool.Scopes))
+		needs, line := strings.Join(scopes, ", "), "  "+appWords(tool.Name)
+		if about := appWords(tool.Description); about != "" {
+			line += ": " + about
+			for _, scope := range scopes {
+				explained[scope] = true
+			}
+		}
+		at := slices.IndexFunc(groups, func(g *group) bool { return g.needs == needs })
+		if at < 0 {
+			at = len(groups)
+			groups = append(groups, &group{needs: needs, isNew: slices.ContainsFunc(scopes, func(scope string) bool { return slices.Contains(added, scope) })})
+		}
+		groups[at].commands = append(groups[at].commands, line)
+	}
+	slices.SortStableFunc(groups, func(a, b *group) int {
+		switch {
+		case a.isNew == b.isNew:
+			return 0
+		case a.isNew:
+			return -1
+		}
+		return 1
+	})
+	var shown strings.Builder
+	if len(groups) == 0 {
+		shown.WriteString("It says of no command that your agents can use it.\n")
+	} else {
+		shown.WriteString("Here's what the app says your agents can do.\n")
+	}
+	for _, g := range groups {
+		heading := "With no permission"
+		if g.needs != "" {
+			heading = "With " + g.needs
+		}
+		if g.isNew {
+			heading = "New in this update, with " + g.needs
+		}
+		fmt.Fprintf(&shown, "\n%s\n%s\n", heading, strings.Join(g.commands, "\n"))
+	}
+	for _, scope := range app.resolved.InstallScopes {
+		if !explained[scope] {
+			fmt.Fprintf(&shown, "\nThe app doesn't explain what %s is for.\n", scope)
+		}
+	}
+	fmt.Fprintf(&shown, "\n%s receives what your agents send it, and which agent sent it.\n", app.name)
 	return shown.String()
 }
 
 func formatTeamInstall(v any) string {
 	out := v.(teamInstallOutput)
-	now := "has the app " + out.AppID + " now"
-	if out.AlreadyInstalled {
-		now = "already has the app " + out.AppID
+	team := teamInWords(out.TeamID)
+	result := out.name + " is connected to " + team + ". Permanent agents get it the next time they start."
+	switch {
+	case out.AlreadyInstalled:
+		result = out.name + " is connected to " + team + " already, in this version. Nothing has changed."
+	case out.updated:
+		result = out.name + " is updated on " + team + ". Permanent agents get the update the next time they start."
 	}
-	allowed := "It is allowed nothing in the team."
+	granted := "No team permissions were granted."
 	if len(out.GrantedScopes) > 0 {
-		allowed = "It is allowed: " + strings.Join(out.GrantedScopes, ", ") + "."
+		granted = "Permissions granted: " + strings.Join(out.GrantedScopes, ", ")
 	}
-	return fmt.Sprintf("%s %s, from %s. %s\nIts agents can use it at once, a permanent agent from its next start: aweb %s help shows what it does.\n",
-		out.TeamID, now, out.Origin, allowed, out.AppID)
+	return fmt.Sprintf("%s\n\nAddress: %s\n%s\n\nRun aweb %s help to see the commands.\n", result, out.Origin, granted, out.AppID)
 }
 
 // installAdminRefusal says who can do what the team's service refused to this
@@ -314,7 +388,7 @@ func uninstallForTeam(cmd *cobra.Command, person *personSelection, appID string,
 	if err := refuseAgentSession(cmd, again...); err != nil {
 		return err
 	}
-	if err := sendHeldPerson(cmd, person, ""); err != nil {
+	if err := sendHeldPerson(cmd, person, "", appID); err != nil {
 		return err
 	}
 	m, err := personMessaging(cmd.Context(), person, selectedTeam(cmd), "uninstall an app of a team")
