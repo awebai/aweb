@@ -75,6 +75,10 @@ export function orgAutomationEntries({ organization, commit, definition }, { ori
   for (const team of definition.teams) {
     for (const a of team.automations) {
       if (a.soul === null) continue; // refused by the definition's reader; nothing else is run
+      if (a.permanentAgent !== null && a.owner === null) {
+        problems.push({ code: "E_AUTOMATION_SCHEMA", kind: a.on === null ? "schedule" : "trigger", repoKey: origin?.key ?? null, path: `${ORG_FILE}#/teams/${team.name}/automations/${a.id}`, message: `automation ${a.id} of team ${team.name} does not run: permanent agent ${a.permanentAgent} has no owner, and only its owner can start it. Add owner: to it in ${ORG_FILE}, with that person's did:aw, and apply the file` });
+        continue;
+      }
       const permanentAgent = a.permanentAgent === null ? null : { name: a.permanentAgent, soul: a.soul, team: team.name };
       const base = { member: team.name, description: null, owner: a.owner, runsOn: `${team.name}/${a.runs}`, enabled: true,
         origin: { kind: ORGANISATION, repoKey: origin?.key ?? null, path: ORG_FILE, commit, team: team.name, pointer: `/teams/${team.name}/automations/${a.id}` } };
@@ -121,7 +125,7 @@ const TRIGGERED_NAME_MAX = 40 - 9 - 6;
  * the machine. → parseOrgDefinition's answer.
  */
 export async function checkOrgDefinition(bytes, { kinds }) {
-  const read = parseOrgDefinition(bytes);
+  const read = parseOrgDefinition(bytes, { written: true });
   if (!read.valid) return read;
   const { definition } = read;
   const found = orgAutomationEntries({ organization: definition.organization, commit: "0".repeat(40), definition },
@@ -154,7 +158,7 @@ export const machineZone = () => Intl.DateTimeFormat().resolvedOptions().timeZon
 
 /** `git fetch origin`, with the remote's configured refspec and nothing else: no merge, checkout, reset or
  *  force. It can add objects, never change the commit the record names. → `{}` | `{ error }` */
-async function fetchOrigin(dir) {
+export async function fetchOrigin(dir) {
   try { await runGit(["-C", dir, "fetch", "--quiet", "origin"], { timeout: GIT_FETCH_TIMEOUT_MS }); return {}; }
   catch (e) { return { error: scrubGitLine(String(e?.stderr ?? e?.message ?? "").trim().split("\n").pop() || "git fetch failed") }; }
 }

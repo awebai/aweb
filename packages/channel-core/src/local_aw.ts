@@ -9,6 +9,8 @@ import type { PinStoreWriter } from "./identity/pinstore.js";
 import type { DecryptedMessageProof } from "./identity/encrypted.js";
 
 const execFileAsync = promisify(execFile);
+// More than the client itself waits for a service that has just started.
+const LOCAL_AW_TIMEOUT_MS = 60_000;
 
 export interface DecryptedMailContent extends DecryptedMessageProof {
   message_id: string;
@@ -63,7 +65,7 @@ export function createLocalAWDecryptProvider(options: LocalAWDecryptOptions): Lo
   const awCommand = options.awCommand || process.env.AW_BIN || "aw";
   const identityArgs = options.identityHome?.trim() ? ["--identity-home", options.identityHome.trim()] : [];
   const teamArgs = options.teamID?.trim() ? ["--team", options.teamID.trim()] : [];
-  const execOptions = { cwd: options.workdir, timeout: 15_000, maxBuffer: 1024 * 1024 };
+  const execOptions = { cwd: options.workdir, timeout: LOCAL_AW_TIMEOUT_MS, maxBuffer: 1024 * 1024 };
   return {
     async mailMessage(messageID: string): Promise<DecryptedMailContent | null> {
       const id = messageID.trim();
@@ -108,7 +110,7 @@ export function createLocalAWStandingSource(options: LocalAWDecryptOptions): Mem
     const { stdout } = await execFileAsync(
       awCommand,
       [...identityArgs, ...teamArgs, "channel", "standing", ...(renew ? ["--renew"] : [])],
-      { cwd: options.workdir, timeout: 30_000, maxBuffer: 1024 * 1024 },
+      { cwd: options.workdir, timeout: LOCAL_AW_TIMEOUT_MS, maxBuffer: 1024 * 1024 },
     );
     const { statements } = parseJSONOutput<{ statements?: { expires_at?: string }[] }>(stdout);
     const expiry = Math.min(...(statements ?? []).map((statement) => Date.parse(statement.expires_at ?? "")));

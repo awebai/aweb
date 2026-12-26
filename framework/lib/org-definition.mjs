@@ -54,8 +54,11 @@ function repositoryRef(text) {
  * What `bytes`, the content of an aweb-org.yaml, says: `{valid: true, definition, problems: []}` with every field
  * present, or `{valid: false, problems}`. A problem is `{pointer, line, message}`: where in the file, and what is
  * wrong with what to change. Its line is null when the file could not be decoded.
+ * `written` is the reading of a file that somebody is about to apply (`aweb org check`, `plan`, `apply`). Any other
+ * reads one that may have been applied with an earlier version, and does not refuse the whole organisation for what
+ * that version took: a permanent agent with no owner is then read with `owner: null`, and it alone does not run.
  */
-export function parseOrgDefinition(bytes) {
+export function parseOrgDefinition(bytes, { written = false } = {}) {
   let source, data;
   try {
     source = decodeUtf8(bytes);
@@ -68,11 +71,11 @@ export function parseOrgDefinition(bytes) {
   const definition = readDefinition(data.value, (pointer, message) => {
     const span = data.origins[pointer]?.span;
     problems.push({ pointer, line: span ? lineAt(source, span.start) : null, message });
-  });
+  }, written);
   return problems.length ? { valid: false, problems } : { valid: true, definition, problems };
 }
 
-function readDefinition(root, refuse) {
+function readDefinition(root, refuse, written) {
   /** Whether `value` is a map holding only `fields` (any key when absent). */
   const map = (value, pointer, fields) => {
     if (!isMap(value)) { refuse(pointer, `${pointer || "the file"} must be a map. Write {} for an empty one.`); return false; }
@@ -119,11 +122,15 @@ function readDefinition(root, refuse) {
   if (root.organization === undefined) refuse("", "The file does not name the organization. Add organization: with its domain.");
   const organization = text(root.organization, "/organization", "a domain in lower case, like acme.com", isDomain);
 
-  let everyAgentAnswersToAPerson = true;
-  if (root.rules !== undefined && map(root.rules, "/rules", ["every-agent-answers-to-a-person"])) {
+  // Whether the organization's computers tell its teams' services which agents run (docs/agent-state.md of
+  // aweb). A file that says nothing says no.
+  let everyAgentAnswersToAPerson = true, reportAgents = false;
+  if (root.rules !== undefined && map(root.rules, "/rules", ["every-agent-answers-to-a-person", "report-agents"])) {
     const rule = root.rules["every-agent-answers-to-a-person"];
     if (rule !== undefined) everyAgentAnswersToAPerson = rule;
     if (typeof everyAgentAnswersToAPerson !== "boolean") refuse("/rules/every-agent-answers-to-a-person", "every-agent-answers-to-a-person must be true or false.");
+    if (root.rules["report-agents"] !== undefined) reportAgents = root.rules["report-agents"];
+    if (typeof reportAgents !== "boolean") refuse("/rules/report-agents", "report-agents must be true or false.");
   }
   // A tag or a catalog version can move, and the lock that records the commit is each machine's own, so a
   // fresh machine would run whatever it points at then. The file is signed by its commit; its packages are
@@ -153,7 +160,7 @@ function readDefinition(root, refuse) {
       return soul;
     };
     const ownerOf = (found, pointer, who, permanent = false) => {
-      if (found === undefined && permanent) refuse(pointer, `${who} has no owner, and only its owner can start it. Add owner:, with that person's did:aw.`);
+      if (found === undefined && permanent && written) refuse(pointer, `${who} has no owner, and only its owner can start it. Add owner:, with that person's did:aw.`);
       else if (found === undefined && everyAgentAnswersToAPerson === true) refuse(pointer, `${who} has no owner, and every agent answers to a person. Add owner:.`);
       return permanent
         ? text(found, `${pointer}/owner`, "a person's registered did:aw", isRegisteredDID)
@@ -204,5 +211,5 @@ function readDefinition(root, refuse) {
     });
     teams.push({ name, teamId: `${name}:${organization}`, repositories: repositories(value.repositories, `${at}/repositories`), souls, machines, permanentAgents, automations, operations });
   }
-  return { organization, everyAgentAnswersToAPerson, repositories: repositories(root.repositories, "/repositories"), packages, defaultCapabilities, teams };
+  return { organization, everyAgentAnswersToAPerson, reportAgents, repositories: repositories(root.repositories, "/repositories"), packages, defaultCapabilities, teams };
 }
