@@ -634,7 +634,7 @@ process.on('SIGUSR2', () => {
   for (const [instance, args, advice] of [
     ["wrong-workspace", [], /Antigravity.*workspace-trust/s],
     [trailingSpaceInstance, [], /Antigravity.*workspace-trust/s],
-    ["blocked-claude", ["--launch-config", "fixture-claude"], /Claude is not ready.*run claude once and sign in/s],
+    ["blocked-claude", ["--launch-config", "fixture-claude"], /Claude waits for an answer: it asks whether you trust the folder that the agent runs in\. Answer it here: tmux/],
   ]) {
     const blockedLaunch = run("spawn", "helper", "--team", "product", "--name", instance, ...args, "--json");
     assert.notEqual(blockedLaunch.status, 0, blockedLaunch.stdout + blockedLaunch.stderr);

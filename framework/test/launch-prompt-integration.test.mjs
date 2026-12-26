@@ -525,6 +525,16 @@ test('a successful spawn answer carries launchPrompts in the shape a start recor
 test('a start that Claude, not set up yet, holds up tells the person what to do, and doing it works', async t => {
   enterFrameworkPair();
   const { fx, home } = fixture(t);
+  // One of Claude's first screens is named, in fixed words.
+  const question = readFileSync(join(fx.base, 'question-stub'), 'utf8');
+  writeFileSync(join(fx.base, 'question-stub'), question.replace('Unexpected stub question', 'Choose the text style that looks best with your terminal'));
+  await assert.rejects(fx.spawn('dev', { name: 'dev-first', launchConfig: 'question', launch: true }), e => {
+    const { socket, session } = meta(home('dev-first')).tmux;
+    assert.equal(e.message, `dev-first is running, but Claude waits for an answer: it asks how its text should look, its first question on a new computer. Answer it here: tmux -S ${socket} attach -t ${session}. Then start dev-first again: aweb stop dev-first, and aweb start dev-first`);
+    return true;
+  });
+  await stopWhenRunning(fx, home('dev-first'));
+  writeFileSync(join(fx.base, 'question-stub'), question);
   const h = home('dev-new');
   await assert.rejects(fx.spawn('dev', { name: 'dev-new', launchConfig: 'question', launch: true }), e => {
     assert.equal(e.code, 'E_SPAWN_INCOMPLETE');

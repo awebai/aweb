@@ -51,6 +51,9 @@ type heldPersonService struct {
 	// fingerprint, when set, is what the service says the key's fingerprint
 	// is, in place of the request's.
 	fingerprint string
+	// ends, when set, are the codes with which the next requests end without
+	// a certificate, one each; the prepare after it invites anew.
+	ends []string
 	// organizations is what the service answers the session's read of the
 	// person's organizations, and organizationsDown has it answer 503.
 	organizations     []map[string]any
@@ -215,6 +218,12 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 		pending()
 	case "GET " + sessionPath + "/machine/issue":
 		h.reads++
+		if len(h.ends) > 0 {
+			code := h.ends[0]
+			h.ends, h.invitation, h.request, h.reads = h.ends[1:], "", "", 0
+			reply(http.StatusForbidden, map[string]any{"code": code})
+			return
+		}
 		// The person approves in the browser between the first read and
 		// the second.
 		if h.reads < 2 || h.fingerprint != "" {
@@ -382,6 +391,18 @@ func TestAPersonWhoseKeyTheServiceHoldsAddsTheirMachine(t *testing.T) {
 		return out
 	}(), " "), "cli.machine_add") {
 		t.Fatalf("the sign-in asks for scopes %v, without cli.machine_add", h.scopes)
+	}
+
+	// Refused in the browser, or left too long: the terminal says which, and
+	// the same command asks again.
+	h.ends = []string{"approval_refused", "request_expired", "not_added"}
+	for _, code := range slices.Clone(h.ends) {
+		var not *refusal
+		_, err := executeHeldMachineAdd(ctx, selection, resolver, io.Discard, 10*time.Millisecond)
+		if !errors.As(err, &not) || not.code != code || not.message != machineApprovalEnds[code] || !strings.Contains(not.message, "aweb machine add again") {
+			t.Fatalf("a request that ended %s: %v", code, err)
+		}
+		keepsTheStandard(t, not.message)
 	}
 
 	var shown bytes.Buffer
