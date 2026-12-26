@@ -15,6 +15,7 @@ import (
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -57,7 +58,7 @@ func TestAPersonEndsALostComputer(t *testing.T) {
 	resolver := w.op.stack.TXTResolver()
 	asked := ""
 
-	if out, err := executeMachineEnd(ctx, person, answering(false, &asked), computerID, resolver); err == nil || out.Status != "" {
+	if out, err := executeMachineEnd(ctx, person, answering(false, &asked), computerID, nil, resolver); err == nil || out.Status != "" {
 		t.Fatalf("a no removed it: %+v, %v", out, err)
 	}
 	for _, want := range []string{computerID, "laptop in " + w.op.teamID, "helper in " + w.op.teamID, "cannot be undone"} {
@@ -66,7 +67,7 @@ func TestAPersonEndsALostComputer(t *testing.T) {
 		}
 	}
 
-	out, err := executeMachineEnd(ctx, person, answering(true, &asked), computerID, resolver)
+	out, err := executeMachineEnd(ctx, person, answering(true, &asked), computerID, nil, resolver)
 	if err != nil || out.Status != removalPartial || out.Revoked == "" || len(out.Agents) != 2 {
 		t.Fatalf("end the computer: %+v, %v", out, err)
 	}
@@ -75,7 +76,7 @@ func TestAPersonEndsALostComputer(t *testing.T) {
 		if agent.Status != agentNotRemoved || agent.CertificateID == "" {
 			t.Fatalf("an agent this person cannot remove: %+v", agent)
 		}
-		if !strings.Contains(agent.Reason, "whoever holds the key of "+w.op.teamID) {
+		if !strings.Contains(agent.Reason, w.op.teamID+": only whoever holds its key") {
 			t.Fatalf("why it is not removed: %+v", agent)
 		}
 		if want := "aweb id team remove-member --team crew --namespace " + w.op.domain + " --cert-id " + agent.CertificateID; !strings.Contains(text, want) {
@@ -87,9 +88,15 @@ func TestAPersonEndsALostComputer(t *testing.T) {
 	}
 
 	// Another agent that is asked about after the end: nothing changes twice.
-	again, err := executeMachineEnd(ctx, person, answering(true, &asked), computerID, resolver)
-	if err != nil || again.Revoked != out.Revoked {
+	again, err := executeMachineEnd(ctx, person, answering(true, &asked), computerID, nil, resolver)
+	if err != nil || len(again.NotRead) != 0 || again.Revoked != out.Revoked {
 		t.Fatalf("a second run: %+v, %v", again, err)
+	}
+
+	// Only a look that read every team shows that nobody came in.
+	last := machineEndOutput{ID: computerID, elsewhere: map[string]bool{}}
+	if err := last.lookAgain(ctx, person, failingTXTResolver{}); err != nil || len(last.NotRead) != 1 || !last.unfinished() {
+		t.Fatalf("a last look that read nothing: %+v, %v", last, err)
 	}
 }
 
@@ -105,7 +112,11 @@ func TestAServiceNamesTheAgentsItLetInFromAComputer(t *testing.T) {
 		{"team_id":"crew:guest.test","name":"kept back","certificate_id":"c2","state":"admitted"},
 		{"team_id":"crew:guest.test","name":"coming","certificate_id":"c3","state":"pending"},
 		{"team_id":"crew:guest.test","name":"gone","certificate_id":"c4","state":"left"},
-		{"team_id":"`+w.op.teamID+`","name":"not its team","certificate_id":"c5","state":"admitted"}]}`
+		{"team_id":"`+w.op.teamID+`","name":"not its team","certificate_id":"c5","state":"admitted"}],
+		"unrecorded":[
+		{"team_id":"crew:guest.test","name":"older","certificate_id":"c6","state":"admitted"},
+		{"team_id":"crew:guest.test","name":"other old","certificate_id":"c7","state":"admitted"},
+		{"team_id":"crew:guest.test","name":"at another computer","certificate_id":"c8","state":"admitted"}]}`
 	service := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if r.URL.Path != "/api/v1/spawn/computer-removals" || string(body) != `{"computer_id":"`+computerID+`"}` {
@@ -116,7 +127,7 @@ func TestAServiceNamesTheAgentsItLetInFromAComputer(t *testing.T) {
 	}))
 	defer service.Close()
 	read := ownAgentsRead{serverOf: map[string]string{"crew:guest.test": service.URL, w.op.teamID: ""}, founded: func(string) bool { return false }}
-	out := machineEndOutput{ID: computerID, Agents: []endedAgent{{TeamID: "crew:guest.test", Name: "known", CertificateID: "c1", Status: "left"}}}
+	out := machineEndOutput{ID: computerID, Agents: []endedAgent{{TeamID: "crew:guest.test", Name: "known", CertificateID: "c1", Status: "left"}}, elsewhere: map[string]bool{"c8": true}}
 
 	if err := out.askServices(ctx, person, read); err != nil {
 		t.Fatal(err)
@@ -128,7 +139,24 @@ func TestAServiceNamesTheAgentsItLetInFromAComputer(t *testing.T) {
 		t.Fatalf("on its way: %+v", out.arriving)
 	}
 
-	settled := machineEndOutput{ID: computerID}
+	// An agent let in before the service recorded computers is only named; the
+	// person has it taken out by its certificate.
+	if got := statuses(out.Unknown); got != "older=not_removed,other old=not_removed" {
+		t.Fatalf("of unknown computer: %s", got)
+	}
+	if want := "aweb machine remove " + computerID + " --also c6"; !strings.Contains(out.lines(), want) {
+		t.Fatalf("no %q in:\n%s", want, out.lines())
+	}
+	if missing := out.include([]string{"c6", "c8"}); !slices.Equal(missing, []string{"c8"}) {
+		t.Fatalf("not found: %v", missing)
+	}
+	if err := out.askServices(ctx, person, read); err != nil || statuses(out.Unknown) != "other old=not_removed" || statuses(out.Agents) != "known=left,kept back=not_removed,older=not_removed" {
+		t.Fatalf("asked again: %+v, %+v, %v", out.Unknown, out.Agents, err)
+	}
+
+	// A hosted service without the route has open invitations all the same.
+	hosted := ownAgentsRead{serverOf: map[string]string{"crew:acme.aweb.ai": service.URL}, founded: read.founded}
+	settled := machineEndOutput{ID: computerID, elsewhere: map[string]bool{}}
 	status, answer = http.StatusServiceUnavailable, `{"code":"evidence_unavailable"}`
 	if err := settled.askServices(ctx, person, read); err != nil || !settled.unfinished() || !strings.Contains(settled.lines(), "evidence_unavailable") {
 		t.Fatalf("a service that cannot answer: %+v, %v", settled, err)
@@ -137,6 +165,9 @@ func TestAServiceNamesTheAgentsItLetInFromAComputer(t *testing.T) {
 	status, answer = http.StatusNotFound, `{"detail":"Not Found"}`
 	if err := settled.askServices(ctx, person, read); err != nil || settled.unfinished() {
 		t.Fatalf("a server with no such route: %+v, %v", settled, err)
+	}
+	if err := settled.askServices(ctx, person, hosted); err != nil || !settled.unfinished() {
+		t.Fatalf("a hosted service with no such route: %+v, %v", settled, err)
 	}
 }
 
@@ -148,12 +179,12 @@ func TestAPersonEndsOnlyAComputerTheyAdded(t *testing.T) {
 	w, _, person := lostWorld(t, ctx)
 	asked := ""
 	for _, id := range []string{w.person.Person.StableID, "did:aw:2CiZ88hVBMYfqVEaYMrqHnV7fVDs"} {
-		_, err := executeMachineEnd(ctx, person, answering(true, &asked), id, w.op.stack.TXTResolver())
+		_, err := executeMachineEnd(ctx, person, answering(true, &asked), id, nil, w.op.stack.TXTResolver())
 		if err == nil || refusalCode(err) != "not_your_computer" || asked != "" {
 			t.Fatalf("%s: %v (asked %q)", id, err, asked)
 		}
 	}
-	if _, err := executeMachineEnd(ctx, person, answering(true, &asked), "no-such-computer", w.op.stack.TXTResolver()); refusalCode(err) != "computer_not_found" {
+	if _, err := executeMachineEnd(ctx, person, answering(true, &asked), "no-such-computer", nil, w.op.stack.TXTResolver()); refusalCode(err) != "computer_not_found" {
 		t.Fatalf("an unknown name: %v", err)
 	}
 }
@@ -197,6 +228,41 @@ func TestAServerIsBelievedOnlyAboutItsOwnTeams(t *testing.T) {
 	read.add(own, []awid.OwnAgent{victim})
 	if len(read.agents) != 1 || read.agents[0].service != own {
 		t.Fatalf("the team's own server is not believed: %+v", read)
+	}
+}
+
+// Which ID an agent has, and where it ran, is the word of its team's server. It
+// could name a computer that the person still has, to have them end it.
+func TestAComputerIsNotTakenForAPermanentAgent(t *testing.T) {
+	ran := func(alias, id string) awid.OwnAgent {
+		return awid.OwnAgent{TeamID: "crew:acme.com", Alias: alias, DIDAW: id, RanOn: []string{"did:aw:lost"}}
+	}
+	read := readFrom(ran("librarian", "did:aw:permanent"), ran("this one", "did:aw:here"), ran("the desk", "did:aw:desk"),
+		awid.OwnAgent{TeamID: "crew:acme.com", Alias: "builder", Computer: "did:aw:desk"})
+	read.here = "did:aw:here"
+	var on []string
+	for _, agent := range read.agents {
+		if read.on(agent, "did:aw:lost") {
+			on = append(on, agent.Alias)
+		}
+	}
+	if !slices.Equal(on, []string{"librarian"}) {
+		t.Fatalf("offered for their end: %v", on)
+	}
+
+	// One that is not known to be a computer is asked about by its ID, and by
+	// the address that the registry gives it.
+	agent := permanentAgent{ID: "did:aw:other", Name: "librarian", team: "crew:acme.com"}
+	for _, want := range []string{"called librarian in crew:acme.com, which has no address (did:aw:other)", "End did:aw:other for good?", "say no if you do not know this ID"} {
+		if !strings.Contains(agent.question(), want) {
+			t.Fatalf("no %q in %s", want, agent.question())
+		}
+	}
+	agent.Addresses = []string{"acme.com/clerk"}
+	for _, want := range []string{"called librarian in crew:acme.com, whose address is acme.com/clerk (did:aw:other)", "End acme.com/clerk for good?"} {
+		if !strings.Contains(agent.question(), want) {
+			t.Fatalf("no %q in %s", want, agent.question())
+		}
 	}
 }
 
@@ -285,6 +351,19 @@ func TestAFounderTakesALostComputersAgentsOutOfEveryTeam(t *testing.T) {
 		if _, err := executeWorkspaceConnect(ctx, home, base, crew, resolver); err != nil {
 			t.Fatalf("connect %s: %v", name, err)
 		}
+		if name == "librarian" {
+			controller, err := orgcreate.LoadProtectedKey(filepath.Join(w.home, "controller.key"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			registry, err := registrysel.Client(resolver, w.pin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := registry.RegisterAddressAt(ctx, w.pin, w.domain, name, id, didKeyOfHome(t, home), controller); err != nil {
+				t.Fatalf("register %s's address: %v", name, err)
+			}
+		}
 		own, _, err := signedTeamClient(ctx, home, crew, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -315,9 +394,9 @@ func TestAFounderTakesALostComputersAgentsOutOfEveryTeam(t *testing.T) {
 		if len(questions) == 1 {
 			lateCertificate = admitted(late, "crew", "late")
 		}
-		return !strings.Contains(question, "End clerk for good?"), nil
+		return !strings.Contains(question, "End "+clerk+" for good?"), nil
 	}
-	out, err := executeMachineEnd(ctx, noKeychain(t, founder.ID, founder.Domain, &bytes.Buffer{}), answers, computerID, resolver)
+	out, err := executeMachineEnd(ctx, noKeychain(t, founder.ID, founder.Domain, &bytes.Buffer{}), answers, computerID, nil, resolver)
 	if err != nil || out.Revoked == "" || !out.FounderKeys {
 		t.Fatalf("end the computer: %+v, %v", out, err)
 	}
@@ -354,10 +433,27 @@ func TestAFounderTakesALostComputersAgentsOutOfEveryTeam(t *testing.T) {
 		}
 	}
 	text := out.lines()
-	for _, want := range []string{"librarian is ended for good", "clerk is NOT ended", "aweb machine remove " + clerk, "--team-id " + admin, "--team-id " + crew, "may be missing", "your organization's keys"} {
+	for _, want := range []string{"librarian (" + w.domain + "/librarian, " + librarian + ") is ended for good", "called clerk in " + crew + ", which has no address (" + clerk + "), is NOT ended", "aweb machine remove " + clerk, "--team-id " + admin, "--team-id " + crew, "may be missing", "your organization's keys"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the answer does not say %q:\n%s", want, text)
 		}
+	}
+
+	// The command that the answer gives for clerk asks about an agent.
+	asked := ""
+	ended, err := executeMachineEnd(ctx, noKeychain(t, founder.ID, founder.Domain, &bytes.Buffer{}), answering(true, &asked), clerk, nil, resolver)
+	if err != nil || ended.Revoked == "" || !strings.Contains(asked, "End "+clerk+" for good?") || strings.Contains(asked, "computer can be added again") || !strings.HasPrefix(ended.lines(), clerk+" is ended for good.") {
+		t.Fatalf("end the clerk: %q, %+v, %v", asked, ended, err)
+	}
+
+	// --also takes out no member that is not known to be the founder's own,
+	// though their team key is here and could.
+	again, err := executeMachineEnd(ctx, noKeychain(t, founder.ID, founder.Domain, &bytes.Buffer{}), func(string) (bool, error) { return true, nil }, computerID, []string{silent}, resolver)
+	if err != nil || !slices.Equal(again.NotFound, []string{silent}) || again.Status != removalPartial {
+		t.Fatalf("a member nobody showed to be theirs: %+v, %v", again, err)
+	}
+	if status, err := registry.GetTeamCertificateStatus(ctx, w.pin, w.domain, "crew", silent); err != nil || status.Status != "active" {
+		t.Fatalf("it was taken out: %+v, %v", status, err)
 	}
 }
 

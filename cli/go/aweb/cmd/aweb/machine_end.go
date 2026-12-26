@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,10 +50,14 @@ type endedAgent struct {
 type permanentAgent struct {
 	ID   string `json:"did_aw"`
 	Name string `json:"name"`
+	// Addresses is each address that the registry gives the ID.
+	Addresses []string `json:"addresses,omitempty"`
 	// Revoked is when its ID was ended, empty while it is not.
 	Revoked string `json:"revoked_at,omitempty"`
 	Reason  string `json:"reason,omitempty"`
 	head    string
+	// team is where a server called it Name.
+	team string
 }
 
 // unreadTeam is a team whose server could not say which agents are there.
@@ -78,8 +83,12 @@ type machineEndOutput struct {
 	Agents  []endedAgent `json:"agents,omitempty"`
 	// Permanent is each permanent agent of the person's that ran on it.
 	Permanent []permanentAgent `json:"permanent_agents,omitempty"`
-	// Unknown is each agent of the person's whose computer no chain has shown.
+	// Unknown is each agent of the person's whose computer neither a chain nor
+	// the service that let it in has shown.
 	Unknown []endedAgent `json:"computer_unknown,omitempty"`
+	// NotFound is each certificate the person asked to take out as well that is
+	// no agent of theirs, or no longer one.
+	NotFound []string `json:"also_not_found,omitempty"`
 	// Direct is each other ID the person issued themselves, which may have run
 	// on the computer though it is not under it.
 	Direct  []issuedID   `json:"issued_by_you,omitempty"`
@@ -94,6 +103,12 @@ type machineEndOutput struct {
 	// arriving is each agent whose admission its service had not settled at the
 	// last look.
 	arriving []endedAgent
+	// elsewhere has the certificate of each agent known not to be of unknown
+	// computer, at the first look.
+	elsewhere map[string]bool
+	// agent is what was named to be removed, when it is a permanent agent and
+	// no computer.
+	agent *permanentAgent
 }
 
 // issuedID is an ID directly under the person, and what it is called in each
@@ -115,12 +130,6 @@ type ownAgent struct {
 	service string
 }
 
-// ranOn is whether the agent came through the computer id, is that computer,
-// or is a permanent agent that ran there.
-func (a ownAgent) ranOn(id string) bool {
-	return a.Computer == id || a.DIDAW == id || slices.Contains(a.RanOn, id)
-}
-
 // ownAgentsRead is a person's agents at every server of their teams.
 type ownAgentsRead struct {
 	agents  []ownAgent
@@ -131,6 +140,21 @@ type ownAgentsRead struct {
 	// domain's teams.
 	serverOf map[string]string
 	founded  func(domain string) bool
+	// here is this computer's ID, empty when it has none.
+	here string
+}
+
+// on is whether the agent goes with the computer id. That a permanent agent
+// ran there is its server's word, and its ID is too: a computer of the
+// person's, this one above all, is not taken for one.
+func (r ownAgentsRead) on(agent ownAgent, id string) bool {
+	if agent.Computer == id || agent.DIDAW == id {
+		return true
+	}
+	return slices.Contains(agent.RanOn, id) && agent.DIDAW != r.here &&
+		!slices.ContainsFunc(r.agents, func(other ownAgent) bool {
+			return other.Computer == agent.DIDAW || slices.Contains(other.RanOn, agent.DIDAW)
+		})
 }
 
 // add keeps what the server at base says of the teams it serves. Its word on a
@@ -162,6 +186,10 @@ func (r *ownAgentsRead) add(base string, found []awid.OwnAgent) {
 // server once, signing as their ID alone. A team it cannot ask is named.
 func readOwnAgents(ctx context.Context, person *personSelection, request *personRequest, resolver awid.TXTResolver) (ownAgentsRead, error) {
 	read := ownAgentsRead{serverOf: map[string]string{}, founded: func(domain string) bool { return foundingOf(person, domain) != "" }}
+	var err error
+	if read.here, err = thisMachineID(); err != nil {
+		return read, err
+	}
 	record := request.selected.record
 	state, err := awconfig.LoadTeamStateFromIdentityHome(request.selected.dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -348,7 +376,7 @@ func issuedComputer(ctx context.Context, status *awid.IDStatusClient, domain, id
 }
 
 // executeMachineEnd ends the computer named, an ID or a name, as person.
-func executeMachineEnd(ctx context.Context, person *personSelection, confirm awid.ConfirmPrompt, named string, resolver awid.TXTResolver) (machineEndOutput, error) {
+func executeMachineEnd(ctx context.Context, person *personSelection, confirm awid.ConfirmPrompt, named string, also []string, resolver awid.TXTResolver) (machineEndOutput, error) {
 	var none machineEndOutput
 	request, err := openPersonRequest(ctx, person, "read your agents, to remove a computer")
 	if err != nil {
@@ -371,11 +399,7 @@ func executeMachineEnd(ctx context.Context, person *personSelection, confirm awi
 	if err != nil {
 		return none, err
 	}
-	here, err := thisMachineID()
-	if err != nil {
-		return none, err
-	}
-	if id == here {
+	if id == read.here {
 		return none, refuse("this_computer", "%s is the computer you are on. To remove it, run:\n\n  aweb machine remove", id)
 	}
 	pin := strings.TrimSpace(record.RegistryURL)
@@ -388,25 +412,47 @@ func executeMachineEnd(ctx context.Context, person *personSelection, confirm awi
 	if err != nil {
 		return none, err
 	}
-	out := machineEndOutput{Status: "removed", ID: id, Revoked: revokedAt, NotRead: read.notRead, teams: read.teams}
+	out := machineEndOutput{Status: "removed", ID: id, Revoked: revokedAt, NotRead: read.notRead, teams: read.teams, elsewhere: map[string]bool{}}
 	if selection, err := personlocal.Selected(); err == nil && selection.Kind == "founder" && selection.ID == record.StableID {
 		out.FounderKeys = true
 	}
 	for _, agent := range read.agents {
+		out.elsewhere[agent.CertificateID] = true
 		switch {
-		case agent.ranOn(id):
+		case read.on(agent, id):
 			out.list(agent)
 			if out.Name == "" && agent.Computer == id {
 				out.Name = agent.Hostname
 			}
-		case agent.Computer != "" || agent.DIDAW == here && here != "":
+		case agent.Computer != "" || agent.DIDAW == read.here && read.here != "":
 			// Another computer's, or this one.
 		case agent.DIDAW != "":
 			out.Direct = addIssued(out.Direct, agent)
 		default:
-			row := listedAgent(agent)
-			row.Remove = removeMemberCommand(row)
-			out.Unknown = append(out.Unknown, row)
+			out.Unknown = append(out.Unknown, listedAgent(agent))
+		}
+	}
+	out.include(also)
+	// The registry's word on an ID, which no server of a team can change.
+	addressesOf := func(id string) ([]string, error) {
+		listed, err := registry.ListDIDAddressesAt(ctx, pin, id)
+		if err != nil {
+			return nil, fmt.Errorf("the registry could not say which address %s has: %w", id, err)
+		}
+		var addresses []string
+		for _, address := range listed {
+			addresses = append(addresses, address.Domain+"/"+address.Name)
+		}
+		return addresses, nil
+	}
+	addresses, err := addressesOf(id)
+	if err != nil {
+		return none, err
+	}
+	for _, agent := range read.agents {
+		if agent.DIDAW == id && (len(addresses) > 0 || len(agent.RanOn) > 0) {
+			out.agent = &permanentAgent{ID: id, Name: agent.Alias, Addresses: addresses, team: agent.TeamID}
+			break
 		}
 	}
 	// The founder's team key is read by a call that holds their home alone, so
@@ -429,6 +475,10 @@ func executeMachineEnd(ctx context.Context, person *personSelection, confirm awi
 			continue
 		}
 		if agent.Revoked != "" {
+			continue
+		}
+		if agent.Addresses, err = addressesOf(agent.ID); err != nil {
+			agent.Reason = err.Error()
 			continue
 		}
 		yes, err := confirm(agent.question())
@@ -458,30 +508,35 @@ func executeMachineEnd(ctx context.Context, person *personSelection, confirm awi
 			agent.Reason = err.Error()
 		}
 	}
+	endThis := func() (err error) {
+		if out.Revoked == "" {
+			out.Revoked, err = endID(id, head)
+		}
+		return err
+	}
+	// An agent's own ID goes first, a computer's last: its removal is finished
+	// by running it again.
+	if out.agent != nil {
+		if err := endThis(); err != nil {
+			return out, unfinishedEnd(err)
+		}
+	}
 	// The services first: an open invitation could bring in an agent that has
 	// never connected, which no server's list has.
 	if err := out.askServices(ctx, person, read); err != nil {
 		return out, unfinishedEnd(err)
 	}
+	out.NotFound = out.include(also)
 	endAgents(ctx, person, out.Agents, resolver)
-	if revokedAt == "" {
-		if out.Revoked, err = endID(id, head); err != nil {
-			return out, unfinishedEnd(err)
-		}
+	if err := endThis(); err != nil {
+		return out, unfinishedEnd(err)
 	}
 	// An agent may have come in between the list and the end of the ID, which
 	// lets no more in: look again until there is nobody new.
 	for range lateLooks {
 		first := len(out.Agents)
-		late, err := lateAgents(ctx, person, id, out.Agents, resolver)
-		for _, agent := range late.agents {
-			out.list(agent)
-		}
-		if err == nil {
-			err = out.askServices(ctx, person, late)
-		}
-		if err != nil {
-			return out, fmt.Errorf("the computer's ID is ended, but whether an agent of it came in meanwhile could not be read; run the same command again: %w", err)
+		if err := out.lookAgain(ctx, person, resolver); err != nil {
+			return out, fmt.Errorf("the ID is ended, but whether an agent of it came in meanwhile could not be read; run the same command again: %w", err)
 		}
 		if len(out.Agents) == first {
 			if out.unfinished() {
@@ -491,7 +546,7 @@ func executeMachineEnd(ctx context.Context, person *personSelection, confirm awi
 		}
 		endAgents(ctx, person, out.Agents[first:], resolver)
 	}
-	return out, refuse("computer_agents_keep_coming", "The computer's ID is ended, but its teams' servers go on naming new agents of it. Run the same command again, and look at each team's members.")
+	return out, refuse("computer_agents_keep_coming", "The ID is ended, but its teams' servers go on naming new agents of it. Run the same command again, and look at each team's members.")
 }
 
 // listedAgent is agent as the answer names it, not removed yet.
@@ -506,20 +561,40 @@ func (o *machineEndOutput) list(agent ownAgent) {
 		slices.ContainsFunc(o.Permanent, func(known permanentAgent) bool { return known.ID == agent.DIDAW }) {
 		return
 	}
-	o.Permanent = append(o.Permanent, permanentAgent{ID: agent.DIDAW, Name: agent.Alias})
+	o.Permanent = append(o.Permanent, permanentAgent{ID: agent.DIDAW, Name: agent.Alias, team: agent.TeamID})
+}
+
+// include has the agents with these certificates taken out as the computer's
+// are, and returns the certificates that are none of the person's agents'.
+func (o *machineEndOutput) include(certificates []string) (missing []string) {
+	for _, certificate := range certificates {
+		is := func(agent endedAgent) bool { return agent.CertificateID == certificate }
+		if slices.ContainsFunc(o.Agents, is) {
+			continue
+		}
+		at := slices.IndexFunc(o.Unknown, is)
+		if at < 0 {
+			missing = append(missing, certificate)
+			continue
+		}
+		o.Agents = append(o.Agents, o.Unknown[at])
+		o.Unknown = slices.Delete(o.Unknown, at, at+1)
+	}
+	return missing
 }
 
 // unfinished is whether something of the computer may go on that the person
 // did not choose to leave.
 func (o machineEndOutput) unfinished() bool {
-	return len(o.NotRead) > 0 || len(o.NotAsked) > 0 || len(o.arriving) > 0 ||
+	return len(o.NotRead) > 0 || len(o.NotFound) > 0 || len(o.NotAsked) > 0 || len(o.arriving) > 0 ||
 		slices.ContainsFunc(o.Agents, func(agent endedAgent) bool { return agent.Status == agentNotRemoved }) ||
 		slices.ContainsFunc(o.Permanent, func(agent permanentAgent) bool { return agent.Reason != "" })
 }
 
 // askServices has each service of the person's teams take back the computer's
 // open invitations, and lists the agents that it admitted from the computer and
-// that no server named: one that has never connected is known to it alone.
+// that no server named: one that has never connected is known to it alone. One
+// that it let in before it recorded the computer is of unknown computer.
 func (o *machineEndOutput) askServices(ctx context.Context, person *personSelection, read ownAgentsRead) error {
 	o.NotAsked, o.arriving = nil, nil
 	var services []string
@@ -539,11 +614,26 @@ func (o *machineEndOutput) askServices(ctx context.Context, person *personSelect
 	defer request.session.close()
 	for _, base := range services {
 		found, err := computerAgentsAt(ctx, base, request, o.ID)
+		if errors.Is(err, errNoSuchRoute) && !read.hostedAt(base) {
+			// An aweb server makes no invitations.
+			continue
+		}
 		if err != nil {
 			o.NotAsked = append(o.NotAsked, unansweredService{Service: base, Reason: err.Error()})
 			continue
 		}
-		for _, one := range found {
+		for _, one := range found.Unrecorded {
+			if o.elsewhere[one.CertificateID] {
+				continue
+			}
+			o.elsewhere[one.CertificateID] = true
+			said := ownAgentsRead{serverOf: read.serverOf, founded: read.founded}
+			said.add(base, []awid.OwnAgent{{TeamID: one.TeamID, Alias: one.Name, CertificateID: one.CertificateID}})
+			for _, agent := range said.agents {
+				o.Unknown = append(o.Unknown, listedAgent(agent))
+			}
+		}
+		for _, one := range found.Agents {
 			if one.State != "admitted" && one.State != "pending" || slices.ContainsFunc(o.Agents, func(known endedAgent) bool {
 				return known.TeamID == one.TeamID && known.CertificateID == one.CertificateID
 			}) {
@@ -563,6 +653,27 @@ func (o *machineEndOutput) askServices(ctx context.Context, person *personSelect
 	return nil
 }
 
+// errNoSuchRoute is a server that takes back no computer's invitations.
+var errNoSuchRoute = errors.New("it cannot do that yet")
+
+// hostedAt is whether the server at base is known to be a hosted service, which
+// makes invitations: it has a team of an aweb namespace, or the person signs in
+// there.
+func (r ownAgentsRead) hostedAt(base string) bool {
+	for team, server := range r.serverOf {
+		if domain, _, err := awid.ParseTeamID(team); err == nil && server == base && isAwebHostedNamespace(domain) {
+			return true
+		}
+	}
+	selected, err := personlocal.Selected()
+	if err != nil || selected.Origin == "" {
+		return false
+	}
+	at, atErr := url.Parse(base)
+	signedIn, signedInErr := url.Parse(selected.Origin)
+	return atErr == nil && signedInErr == nil && at.Scheme == signedIn.Scheme && at.Host == signedIn.Host
+}
+
 // computerAgent is an agent that a service let in from a computer: admitted,
 // pending (not settled), leaving or left.
 type computerAgent struct {
@@ -572,38 +683,45 @@ type computerAgent struct {
 	State         string `json:"state"`
 }
 
-func computerAgentsAt(ctx context.Context, base string, request *personRequest, computer string) ([]computerAgent, error) {
+// computerAgents is what a service let in: the agents from the computer, and
+// the person's others for which it recorded no computer.
+type computerAgents struct {
+	Agents     []computerAgent `json:"agents"`
+	Unrecorded []computerAgent `json:"unrecorded"`
+}
+
+func computerAgentsAt(ctx context.Context, base string, request *personRequest, computer string) (computerAgents, error) {
+	var none computerAgents
 	record := request.selected.record
 	client, err := personClient(base, record.DIDKey, record.StableID, request.sign)
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 	if err := client.SetIDChain(request.selected.chain); err != nil {
-		return nil, err
+		return none, err
 	}
 	body, err := json.Marshal(map[string]string{"computer_id": computer})
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 	response, err := client.PostAgentInvitation(ctx, awid.ComputerRemoval, body)
 	if err != nil {
-		return nil, fmt.Errorf("it gave no answer")
+		return none, fmt.Errorf("it gave no answer")
 	}
 	var answer struct {
-		Agents []computerAgent `json:"agents"`
-		Code   string          `json:"code"`
+		computerAgents
+		Code string `json:"code"`
 	}
 	err = json.Unmarshal(response.Body(), &answer)
 	switch status := response.StatusCode(); {
-	case status == http.StatusOK && err == nil && answer.Agents != nil:
-		return answer.Agents, nil
+	case status == http.StatusOK && err == nil && answer.Agents != nil && answer.Unrecorded != nil:
+		return answer.computerAgents, nil
 	case status == http.StatusNotFound && answer.Code == "":
-		// An aweb server that makes no invitations has no such route.
-		return nil, nil
+		return none, errNoSuchRoute
 	case status >= 400 && err == nil && serviceCodePattern.MatchString(answer.Code):
-		return nil, refuse(answer.Code, "it refused: %s", answer.Code)
+		return none, refuse(answer.Code, "it refused: %s", answer.Code)
 	default:
-		return nil, fmt.Errorf("it answered with status %d and no answer this client knows", status)
+		return none, fmt.Errorf("it answered with status %d and no answer this client knows", status)
 	}
 }
 
@@ -612,33 +730,45 @@ func endAgents(ctx context.Context, person *personSelection, agents []endedAgent
 	for i := range agents {
 		agent := &agents[i]
 		if err := endAgent(ctx, person, agent, resolver); err != nil {
-			agent.Status, agent.Reason, agent.Remove = agentNotRemoved, err.Error(), removeMemberCommand(*agent)
+			agent.Status, agent.Reason = agentNotRemoved, err.Error()
+			if errors.Is(err, errTeamKeyElsewhere) {
+				agent.Remove = removeMemberCommand(*agent)
+			}
 		}
 	}
 }
 
-// lateAgents reads the person's agents again, and keeps those of the computer
-// id that are not among known.
-func lateAgents(ctx context.Context, person *personSelection, id string, known []endedAgent, resolver awid.TXTResolver) (ownAgentsRead, error) {
-	request, err := openPersonRequest(ctx, person, "look for more agents of "+id)
+// lookAgain lists the agents of the computer that came in since the last look,
+// and says what this one could not read: only a look that read everything
+// shows that nobody came in.
+func (o *machineEndOutput) lookAgain(ctx context.Context, person *personSelection, resolver awid.TXTResolver) error {
+	request, err := openPersonRequest(ctx, person, "look for more agents of "+o.ID)
 	if err != nil {
-		return ownAgentsRead{}, err
+		return err
 	}
-	defer request.session.close()
 	read, err := readOwnAgents(ctx, person, request, resolver)
+	request.session.close()
 	if err != nil {
-		return read, err
+		return err
 	}
-	read.agents = slices.DeleteFunc(read.agents, func(agent ownAgent) bool {
-		return !agent.ranOn(id) || slices.ContainsFunc(known, func(seen endedAgent) bool {
+	o.NotRead = read.notRead
+	for _, agent := range read.agents {
+		if read.on(agent, o.ID) && !slices.ContainsFunc(o.Agents, func(seen endedAgent) bool {
 			return seen.TeamID == agent.TeamID && seen.CertificateID == agent.CertificateID
-		})
-	})
-	return read, nil
+		}) {
+			o.list(agent)
+		}
+	}
+	return o.askServices(ctx, person, read)
 }
 
+// errTeamKeyElsewhere is a removal that only whoever holds the team's key can
+// make, with a command of their own. Any other failure is tried again with the
+// same command.
+var errTeamKeyElsewhere = errors.New("only whoever holds its key can do this")
+
 func unfinishedEnd(err error) error {
-	return fmt.Errorf("the computer's own ID is not ended yet; run the same command again to finish: %w", err)
+	return fmt.Errorf("its own ID is not ended yet; run the same command again to finish: %w", err)
 }
 
 // endAgent takes one agent out of its team: with the team's key where this
@@ -691,7 +821,7 @@ func removeOwnAgent(ctx context.Context, person *personSelection, agent endedAge
 	var refused *refusal
 	if err != nil && !errors.As(err, &refused) && response.StatusCode() == http.StatusNotFound {
 		// An aweb server holds no team's key, and has no such route.
-		return "", fmt.Errorf("only whoever holds the key of %s can remove it", agent.TeamID)
+		return "", fmt.Errorf("%s: %w", agent.TeamID, errTeamKeyElsewhere)
 	}
 	return status, err
 }
@@ -722,6 +852,13 @@ func (o machineEndOutput) computer() string {
 }
 
 func (o machineEndOutput) question() string {
+	if o.agent != nil {
+		text := o.agent.named() + " is taken out of its teams:\n"
+		for _, agent := range o.Agents {
+			text += saidf("  %s in %s\n", agent.Name, agent.TeamID)
+		}
+		return text + o.agent.end()
+	}
 	text := saidf("Remove the computer %s?\n", o.computer())
 	if len(o.Agents) == 0 {
 		text += "No agent is known to be started on it.\n"
@@ -736,20 +873,27 @@ func (o machineEndOutput) question() string {
 
 func (o machineEndOutput) lines() string {
 	var b strings.Builder
-	b.WriteString(saidf("The computer %s is removed: its ID is ended.\n", o.computer()))
+	if o.agent != nil {
+		b.WriteString(o.agent.short() + " is ended for good.\n")
+	} else {
+		b.WriteString(saidf("The computer %s is removed: its ID is ended.\n", o.computer()))
+	}
 	b.WriteString(o.agentLines())
 	b.WriteString(o.permanentLines())
-	if len(o.Unknown) > 0 {
-		b.WriteString("\nThese agents are yours too, and aweb cannot tell which computer they run on. If one ran on that computer, whoever holds its team's key removes it with:\n")
+	if len(o.Unknown) > 0 && o.agent == nil {
+		b.WriteString("\nThese agents are yours too, and aweb cannot tell which computer they run on. If one ran on that computer, take it out too:\n")
 		for _, agent := range o.Unknown {
-			b.WriteString(saidf("  %s in %s\n    %s\n", agent.Name, agent.TeamID, agent.Remove))
+			b.WriteString(saidf("  %s in %s\n    aweb machine remove %s --also %s\n", agent.Name, agent.TeamID, shellQuoteIfNeeded(o.ID), shellQuoteIfNeeded(agent.CertificateID)))
 		}
 	}
-	if len(o.Direct) > 0 {
+	if len(o.Direct) > 0 && o.agent == nil {
 		b.WriteString("\nThese are not under that computer, and aweb cannot tell where they run. If one of these ran on that computer, end it too:\n")
 		for _, issued := range o.Direct {
 			b.WriteString(saidf("  %s\n    aweb machine remove %s\n", strings.Join(issued.Names, ", "), shellQuoteIfNeeded(issued.ID)))
 		}
+	}
+	for _, certificate := range o.NotFound {
+		b.WriteString(saidf("\nNo agent of yours whose computer is unknown has the certificate %s, so nothing was taken out for it.\n", certificate))
 	}
 	for _, team := range o.NotRead {
 		b.WriteString(saidf("\nThe agents in %s could not be read: %s\n", team.TeamID, team.Reason))
@@ -759,6 +903,9 @@ func (o machineEndOutput) lines() string {
 	}
 	for _, agent := range o.arriving {
 		b.WriteString(saidf("\n%s was on its way into %s when that computer's ID ended. Run the same command again, to see that it did not come in.\n", agent.Name, agent.TeamID))
+	}
+	if o.agent != nil {
+		return b.String()
 	}
 	b.WriteString("\nAn agent that never showed whose it is may be missing here. To list all members of a team:\n")
 	for _, team := range o.teams {
@@ -771,8 +918,39 @@ func (o machineEndOutput) lines() string {
 	return b.String()
 }
 
+// named is the agent as the registry knows it. Its name is a server's word, so
+// one that is not its address' is said to be only that.
+func (a permanentAgent) named() string {
+	if slices.ContainsFunc(a.Addresses, func(address string) bool { return strings.HasSuffix(address, "/"+a.Name) }) {
+		return saidf("%s (%s, %s)", a.Name, strings.Join(a.Addresses, ", "), a.ID)
+	}
+	if len(a.Addresses) > 0 {
+		return saidf("The agent called %s in %s, whose address is %s (%s),", a.Name, a.team, strings.Join(a.Addresses, ", "), a.ID)
+	}
+	return saidf("The agent called %s in %s, which has no address (%s),", a.Name, a.team, a.ID)
+}
+
+// short is what the registry says the agent is.
+func (a permanentAgent) short() string {
+	if len(a.Addresses) > 0 {
+		return saidf("%s", a.Addresses[0])
+	}
+	return saidf("%s", a.ID)
+}
+
 func (a permanentAgent) question() string {
-	return saidf("\n%s ran on that computer too, and its key is there. Whoever has the computer can write as %s and read its mail.\nEnd %s for good? Its address stays your organization's. A new agent can't have this address yet. This cannot be undone. [y/N] ", a.Name, a.Name, a.Name)
+	return "\n" + a.named() + " ran on that computer too, and its key is there. Whoever has the computer can write as this agent and read its mail.\n" + a.end()
+}
+
+// end asks whether to end the agent's ID.
+func (a permanentAgent) end() string {
+	text := "End " + a.short() + " for good? "
+	if len(a.Addresses) > 0 {
+		text += "Its address stays your organization's. A new agent can't have this address yet. "
+	} else {
+		text += "A computer of yours has no address either: say no if you do not know this ID. "
+	}
+	return text + "This cannot be undone. [y/N] "
 }
 
 // permanentLines is each permanent agent that ran there, and whether whoever
@@ -781,10 +959,14 @@ func (o machineEndOutput) permanentLines() string {
 	var b strings.Builder
 	for _, agent := range o.Permanent {
 		if agent.Revoked != "" {
-			b.WriteString(saidf("\n%s is ended for good. Its address stays your organization's.\n", agent.Name))
+			b.WriteString("\n" + agent.named() + " is ended for good.")
+			if len(agent.Addresses) > 0 {
+				b.WriteString(" Its address stays your organization's.")
+			}
+			b.WriteString("\n")
 			continue
 		}
-		b.WriteString(saidf("\n%s is NOT ended: whoever has the computer can still write as %s and read its mail.", agent.Name, agent.Name))
+		b.WriteString("\n" + agent.named() + " is NOT ended: whoever has the computer can still write as this agent and read its mail.")
 		if agent.Reason != "" {
 			b.WriteString(saidf(" It could not be ended: %s", agent.Reason))
 		}
@@ -811,7 +993,11 @@ func (o machineEndOutput) agentLines() string {
 		b.WriteString("\nThese are NOT removed, and whoever has the computer can go on working with them:\n")
 		for _, agent := range o.Agents {
 			if agent.Status == agentNotRemoved {
-				b.WriteString(saidf("  %s in %s (%s): %s\n    %s\n", agent.Name, agent.TeamID, agent.CertificateID, agent.Reason, agent.Remove))
+				next := agent.Remove
+				if next == "" {
+					next = "Run the same command again."
+				}
+				b.WriteString(saidf("  %s in %s (%s): %s\n    %s\n", agent.Name, agent.TeamID, agent.CertificateID, agent.Reason, next))
 			}
 		}
 	}

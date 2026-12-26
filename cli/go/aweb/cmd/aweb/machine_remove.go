@@ -39,6 +39,7 @@ type machineRemoveOutput struct {
 
 func newMachineRemoveCommand() *cobra.Command {
 	var human, humanDomain string
+	var also []string
 	cmd := &cobra.Command{
 		Use:   "remove [did:aw | name]",
 		Short: "Remove this machine, or a lost one of yours by its ID or name",
@@ -52,7 +53,8 @@ func newMachineRemoveCommand() *cobra.Command {
 			"  aweb machine remove did:aw:...\n\n" +
 			"It takes the agents started there out of their teams, where you may, and\n" +
 			"then revokes the machine's ID. It names each agent that it could not remove,\n" +
-			"and the command that does.",
+			"and what to do about it. An agent whose machine aweb does not know is only\n" +
+			"named; if it ran there, take it out with --also and its certificate's ID.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
@@ -71,7 +73,7 @@ func newMachineRemoveCommand() *cobra.Command {
 					held.Close()
 					return refuse("held_key_unsupported", "Your service holds your key, so it removes your computers for you: sign in on its site, and remove this one under Computers. Nothing was changed.")
 				}
-				out, err := executeMachineEnd(cmd.Context(), person, awid.TerminalConfirmPrompt(), args[0], &awid.NetTXTResolver{})
+				out, err := executeMachineEnd(cmd.Context(), person, awid.TerminalConfirmPrompt(), args[0], also, &awid.NetTXTResolver{})
 				if err != nil && out.Status != "" {
 					// What is done already is said, whatever stopped the rest.
 					fmt.Fprint(cmd.ErrOrStderr(), out.agentLines()+out.permanentLines())
@@ -87,6 +89,9 @@ func newMachineRemoveCommand() *cobra.Command {
 				}
 				return nil
 			}
+			if len(also) > 0 {
+				return usage("--also is for a machine named by its ID or name")
+			}
 			if personRequested(cmd) {
 				return usage("--human is for a machine named by its ID or name: this machine is removed with its own key")
 			}
@@ -100,6 +105,7 @@ func newMachineRemoveCommand() *cobra.Command {
 			return printOutput(cmd, out, func(any) string { return out.lines() })
 		},
 	}
+	cmd.Flags().StringArrayVar(&also, "also", nil, "Certificate ID of another agent of yours that ran on the lost machine; may be repeated")
 	addPersonFlags(cmd, &human, &humanDomain, "Remove a lost machine")
 	return cmd
 }
