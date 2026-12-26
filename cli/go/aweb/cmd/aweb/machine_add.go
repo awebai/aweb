@@ -135,7 +135,7 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 	if err != nil {
 		return err
 	}
-	if err := askToReport(cmd); err != nil {
+	if err := choiceOfAdd(cmd, out.Status == "added"); err != nil {
 		return err
 	}
 	if out.ReportAgents, err = machineReportsAgents(); err != nil {

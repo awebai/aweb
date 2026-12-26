@@ -44,7 +44,7 @@ func newMachineReparentCommand() *cobra.Command {
 				if out.Status == "already_yours" {
 					return "This machine is already yours.\n"
 				}
-				return "This machine is yours now. " + agentsAfterMove + "\n"
+				return "This machine is yours now. " + agentsAfterMove + "\n" + reportAgentsText(false)
 			})
 		},
 	}
@@ -151,6 +151,11 @@ func reparentMachineAt(ctx context.Context, machine standinghome.Home, person *p
 	}
 	response, read, err := approveIDChild(ctx, issuerSelection{Person: &confirm}, requested.RequestID, resolver, nil)
 	if err != nil {
+		return machineReparentOutput{}, err
+	}
+	// The yes of one person to reports does not hold for the next. It goes first:
+	// a move that then fails has at most taken it back.
+	if err := chooseReportAgents(false); err != nil {
 		return machineReparentOutput{}, err
 	}
 	if _, err := executeIDParentImport(ctx, machine, response, idParentImportInput{Domain: person.Domain, Resolver: resolver, Issuer: read}); err != nil {

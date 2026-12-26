@@ -253,10 +253,8 @@ func executeEnrolledMachineAdd(ctx context.Context, in io.Reader, resolver awid.
 			return machineAddOutput{}, refuse("enrolment_answer_invalid", "The service answered this machine's request with a state that is neither pending nor issued, so the machine was not added.")
 		}
 	}
-	if reports {
-		if err := chooseReportAgents(true); err != nil {
-			return machineAddOutput{}, err
-		}
+	if err := chooseReportAgents(reports); err != nil {
+		return machineAddOutput{}, err
 	}
 	if _, err := executeIDParentImport(ctx, machine, response, idParentImportInput{Domain: invitation.Domain, Resolver: resolver}); err != nil {
 		if reports {
