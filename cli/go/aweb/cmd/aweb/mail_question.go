@@ -628,6 +628,9 @@ func refuseActInARun(c messaging, what string, instead func() string) error {
 	if c.Home.State != standinghome.StateGrantSeat {
 		return nil
 	}
+	if c.readsAsPerson() {
+		return errReadingSeat // A person's own seat sends no mail at all.
+	}
 	return refuse("act_not_signed_in_a_run", "A permanent agent can't %s yet. %s", what, instead())
 }
 
