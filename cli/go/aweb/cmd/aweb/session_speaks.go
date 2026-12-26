@@ -21,10 +21,10 @@ import (
 var unaskedCommands = map[string]bool{
 	"aweb mail inbox": true, "aweb mail show": true, "aweb mail threads": true, "aweb mail send": true, "aweb mail reply": true,
 	"aweb mail ack": true, "aweb mail draft": true, "aweb mail ask": true, "aweb mail answered": true, "aweb mail withdraw": true,
-	"aweb mail resolve": true, "aweb mail reopen": true,
+	"aweb mail state": true, "aweb mail resolve": true, "aweb mail reopen": true,
 	"aweb chat pending": true, "aweb chat history": true, "aweb chat send": true, "aweb chat send-and-wait": true,
 	"aweb chat send-and-leave": true, "aweb chat extend-wait": true,
-	"aweb workspace status": true, "aweb contacts list": true, "aweb version": true,
+	"aweb workspace status": true, "aweb who": true, "aweb contacts list": true, "aweb version": true,
 }
 
 // seatHome is the identity home of the agent in whose session this runs, as

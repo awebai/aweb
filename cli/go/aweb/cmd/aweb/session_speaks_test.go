@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -84,7 +85,7 @@ func TestInItsSessionAnAgentsMessagesAreItsOwn(t *testing.T) {
 		t.Error("an agent reads a person's mail unasked")
 	}
 	// What the harness asks for, the framework among its callers.
-	for _, asked := range [][]string{{"who"}, {"id", "show"}, {"id", "grant", "mint"}, {"wake", "register"}, {"mail", "serve"}} {
+	for _, asked := range [][]string{{"id", "show"}, {"id", "grant", "mint"}, {"wake", "register"}, {"mail", "serve"}} {
 		if refused(append(asked, "--identity-home", other)...) {
 			t.Errorf("%v with another home is refused", asked)
 		}
@@ -187,7 +188,7 @@ func TestInItsSessionAnAgentSendsOnlyItsOwnFiles(t *testing.T) {
 // Nothing on the line of an unasked command chooses for the agent but what is
 // known here; a new flag has to be looked at before it is added.
 func TestTheUnaskedCommandsHaveNoOtherChoice(t *testing.T) {
-	known := strings.Fields("before body body-file by choice conversation-id count-only cursor domains draft-message-id dropped e2ee envelope final help human human-domain identity-home in-reply-to json kind leave limit message-id newest offset on parent plaintext priority reason rows-only seq session-id show-all start-conversation state status stdin subject task team text title to to-address to-did unread unread-only wait")
+	known := strings.Fields("before body body-file by choice conversation-id count-only cursor domains draft-message-id dropped e2ee envelope final help human human-domain identity-home in-reply-to json kind leave limit message-id newest offset on parent plaintext priority reason registry rows-only seq session session-id show-all start-conversation state status stdin subject task team text title to to-address to-did unread unread-only wait")
 	for command := range unaskedCommands {
 		cmd, _, err := newRootCommand(io.Discard, io.Discard).Find(strings.Fields(command)[1:])
 		if err != nil {
@@ -257,5 +258,26 @@ func TestInItsSessionADraftComesFromNoFile(t *testing.T) {
 	t.Setenv(standinghome.EnvVar, "/an/agent")
 	if !fileInSession(file) || fileInSession(reader) {
 		t.Fatal("a session takes a file, or refuses a program")
+	}
+}
+
+// The commands that the start lets an agent run unasked are those that the
+// client holds to the agent.
+func TestTheUnaskedCommandsAreThoseOfTheStart(t *testing.T) {
+	raw, err := os.ReadFile("../../../../../framework/oats-package/capabilities/aweb-messaging/lib/unasked-commands.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var start, client []string
+	if err := json.Unmarshal(raw, &start); err != nil {
+		t.Fatal(err)
+	}
+	for command := range unaskedCommands {
+		client = append(client, strings.TrimPrefix(command, "aweb "))
+	}
+	slices.Sort(start)
+	slices.Sort(client)
+	if !slices.Equal(start, client) {
+		t.Fatalf("the start: %q\nthe client: %q", start, client)
 	}
 }

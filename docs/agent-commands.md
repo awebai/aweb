@@ -7,13 +7,35 @@ before no command.
 
 | Commands | What for |
 |---|---|
-| `aweb mail inbox`, `show`, `threads`, `send`, `reply`, `ack`, `draft`, `ask`, `answered`, `withdraw`, `resolve`, `reopen` | its mail |
+| `aweb mail inbox`, `show`, `threads`, `send`, `reply`, `ack`, `draft`, `ask`, `answered`, `withdraw`, `state`, `resolve`, `reopen` | its mail |
 | `aweb chat pending`, `history`, `send`, `send-and-wait`, `send-and-leave`, `extend-wait` | its chat |
-| `aweb workspace status`, `aweb contacts list`, `aweb version` | who is there |
+| `aweb workspace status`, `aweb who`, `aweb contacts list`, `aweb version` | who is there |
 
 It is a list of what may run. Everything else is asked of the person as before:
 `id`, `team`, `org`, `machine`, `wake`, `plugin`, starting, stopping and
 retiring agents, changing contacts, and any command that is not in the table.
+
+## How each program is told
+
+**Claude Code.** Each start of the agent hands it, on its command line:
+
+- the commands above, each by the full path of the agent's own client
+  (`--allowedTools`). The agent can't change them. What the person allows stays,
+  and whatever they refuse, or want to be asked about, in any settings or
+  options of theirs, stands before it;
+- one folder that it may write, for the texts of its messages:
+  `.aweb-messages` in the agent's home. The start makes it, for its owner alone,
+  and starts nothing when something else stands there under that name;
+- the client's path in plain letters, and the folder, told at the beginning of
+  each conversation, when one is continued and when one was made short. A
+  command with a variable, a pipe or a redirection in it matches nothing in the
+  list, so it is asked.
+
+A client whose path has a space or a sign that means something in a rule gets no
+list. A Claude Code that a person starts by hand in the agent's home has none
+either. Both ask as before.
+
+**Codex** asks as before; its part is not built yet.
 
 ## What aweb itself refuses in an agent's session
 

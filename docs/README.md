@@ -176,7 +176,7 @@ presented as shipped.
 - [Agent state](agent-state.md) — built, not yet released: how a computer
   tells the service whether its agents work, are idle, have stopped or need
   somebody, and what a member of their team reads.
-- [Automation runs](automation-runs.md) — proposed contract, not built: which
+- [Automation runs](automation-runs.md) — built, not yet released: which
   automations a team has, when each ran, what started it and how it ended.
 - [The commands an agent runs without asking its person](agent-commands.md) —
   its mail and chat, and what aweb itself refuses in an agent's session.

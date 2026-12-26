@@ -2,10 +2,11 @@
 // permanent agent's run. A harness that loads aweb's own channel holds the agent's stream itself; any other is
 // woken by the standing wake broker, which types into its session.
 import { existsSync } from "node:fs";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isStreamBridge } from "./stream-bridge.mjs";
+import { claudeOptions, makeMessagesFolder, shellQuoted } from "./unasked.mjs";
 
-const shellQuoted = (word) => `'${word.replaceAll("'", `'\\''`)}'`;
 // The harnesses that load aweb's own channel, built into this capability (scripts/check-aweb-channel-plugin.sh)
 // and so in every home that has it: the seat's binding names that delivery, and the launch loads it.
 // Claude Code's plugin is packages/channel-standing (Claude names a plugin loaded from a directory
@@ -28,15 +29,20 @@ export function channelAnswer(env, client, identityHome) {
   // (packages/channel-core hearing.ts); a kernel older than the variables gives none.
   const kernelEnv = env.OATS_CLI_BIN && env.OATS_NODE_BIN ? { AWEB_STANDING_KERNEL: env.OATS_CLI_BIN, AWEB_STANDING_NODE: env.OATS_NODE_BIN } : {};
   const agentEnv = { ...agentEnvOf(client, identityHome), ...kernelEnv };
+  const home = dirname(identityHome);
+  if (harness === "claude" && env.OATS_LAUNCH_PREVIEW !== "1") {
+    const why = makeMessagesFolder(home);
+    if (why) return { ok: false, code: "messages_folder", message: why };
+  }
   // aweb's channel in the harness holds the agent's own stream, so the broker has nothing to
   // register: two would deliver each message twice. (AWEB_DELIVERY: never another program's session setting.)
   // Where the launch runs the stream bridge in place of Claude (bin/claude-stream.mjs, as a launch
   // configuration's executable), the bridge holds that stream: Claude gets no channel, so the
   // launcher waits for no development-channel prompt.
-  if (harness === "claude" && isStreamBridge(env.OATS_HARNESS_EXECUTABLE)) return { ok: true, env: { ...agentEnv, AWEB_DELIVERY: "stream" } };
+  if (harness === "claude" && isStreamBridge(env.OATS_HARNESS_EXECUTABLE)) return { ok: true, env: { ...agentEnv, AWEB_DELIVERY: "stream" }, launch: { claude: claudeOptions(client, home) } };
   // A harness given a channel that is not there starts all the same, and hears nothing.
   if (channel && !existsSync(channel.file)) return { ok: false, code: "channel_missing", message: `the agent would hear no message: ${channel.file} is missing. Install aweb again, then run the same command` };
-  if (channel) return { ok: true, env: { ...agentEnv, ...channel.env, AWEB_DELIVERY: "channel" }, launch: { [harness]: channel.launch } };
+  if (channel) return { ok: true, env: { ...agentEnv, ...channel.env, AWEB_DELIVERY: "channel" }, launch: { [harness]: harness === "claude" ? `${claudeOptions(client, home)} ${channel.launch}` : channel.launch } };
   return null;
 }
 /** What every launch of an agent has: its client and the home it speaks from. */
