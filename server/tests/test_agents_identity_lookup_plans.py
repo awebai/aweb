@@ -209,3 +209,25 @@ async def test_the_succession_lookup_reads_agents_by_key_or_verified_did_aw(
         await _assert_reads_agents_by(
             env.db, recorded.statements, "idx_agents_verified_did_aw"
         )
+
+
+@pytest.mark.asyncio
+async def test_a_persons_own_agents_are_read_by_the_person(
+    shared_test_pool, monkeypatch
+):
+    """However large their teams are: the index condition is the person."""
+    from aweb.own_agents import own_agents
+
+    async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
+        recorded = _Recorded(monkeypatch, "a.answers_to_did_aw = $1")
+        recorded.recording = True
+        await own_agents(
+            env.db,
+            person_did_aw="did:aw:z6MkPlanCheckPerson",
+            after=uuid4(),
+        )
+        recorded.recording = False
+        assert len(recorded.statements) == 1
+        await _assert_reads_agents_by(
+            env.db, recorded.statements, "idx_agents_answering_person_live"
+        )

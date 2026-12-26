@@ -59,6 +59,9 @@ const triggerTask = (org, team, a) => `Automation ${a.id} of team ${team} (${org
  *  repositories are added or removed, and two repositories with the same last name are two triggers. */
 export const repositoryTriggerName = (automation, key) => `${automation}-${createHash("sha256").update(String(key), "utf8").digest("hex").slice(0, 8)}`;
 
+/** The soul that the definition of an organisation's automation runs. */
+export const automationSoul = (def) => def?.agent ?? def?.permanentAgent?.soul ?? def?.spawn?.soul ?? null;
+
 /** The entries (lib/automations.mjs's shape, before each kind expands them) of an applied definition.
  *  `origin` is the organisation's own repository (originOf), which a trigger of a team with no
  *  repositories watches; `tz` the machine's zone; `taken` the ids the members' own automations already
@@ -82,7 +85,7 @@ export function orgAutomationEntries({ organization, commit, definition }, { ori
       }
       const permanentAgent = a.permanentAgent === null ? null : { name: a.permanentAgent, soul: a.soul, team: team.name };
       const base = { member: team.name, description: null, owner: a.owner, runsOn: `${team.name}/${a.runs}`, enabled: true,
-        origin: { kind: ORGANISATION, repoKey: origin?.key ?? null, path: ORG_FILE, commit, team: team.name, pointer: `/teams/${team.name}/automations/${a.id}` } };
+        origin: { kind: ORGANISATION, repoKey: origin?.key ?? null, path: ORG_FILE, commit, organization, team: team.name, pointer: `/teams/${team.name}/automations/${a.id}` } };
       if (a.schedule !== null) {
         add({ ...base, kind: "schedule", id: `${team.name}/${a.id}`, name: a.id,
           source: { definition: permanentAgent

@@ -1518,6 +1518,8 @@ def test_route_grant_scope_declarations_are_known_and_reviewable():
         ("GET", "/v1/agents", GRANT_SCOPE_ANY),
         ("GET", "/v1/agents/by-alias/{alias}", GRANT_SCOPE_ANY),
         ("GET", "/v1/agents/by-did/{did}", GRANT_SCOPE_ANY),
+        ("GET", "/v1/automations", GRANT_SCOPE_ANY),
+        ("GET", "/v1/automations/runs", GRANT_SCOPE_ANY),
         (
             "GET",
             "/v1/chat/messages/{message_id}/attachments/{attachment_id}",
