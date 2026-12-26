@@ -87,7 +87,8 @@ func newPluginInstallCommand() *cobra.Command {
 		Long: "Install an app for a team, so that its agents can use it. origin is the address\n" +
 			"that the app is served at.\n\n" +
 			"With --human DID --human-domain D, or signed in on this machine with no home\n" +
-			"selected, the person installs it for the team of --team, or their active one.\n" +
+			"selected, the person installs it for the team of --team, or their active one:\n" +
+			"the command shows what the app can do and asks once.\n" +
 			"Else the selected home does, and approves the app for itself. The team's service\n" +
 			"decides who may: in an organization its administrators, unless its file gives\n" +
 			"apps.install to another team.",
@@ -103,7 +104,7 @@ func newPluginInstallCommand() *cobra.Command {
 				}
 				return runIdentityInstall(cmd, strings.TrimSpace(args[0]), selected)
 			}
-			person, err := actingPerson(cmd)
+			person, err := installingPerson(cmd)
 			if err != nil {
 				return err
 			}
@@ -113,7 +114,7 @@ func newPluginInstallCommand() *cobra.Command {
 			return runPluginInstall(cmd, strings.TrimSpace(args[0]), selected)
 		},
 	}
-	cmd.Flags().StringSliceVar(&grantScopes, "grant-scope", nil, "Grant only these requested scopes (repeat or comma-separate; default: all requested scopes)")
+	cmd.Flags().StringSliceVar(&grantScopes, "grant-scope", nil, "Grant only these requested scopes (repeat or comma-separate; default: all requested scopes); a person says yes to these without being asked")
 	cmd.Flags().BoolVar(&identity, "identity", false, "Install the app's identity tools for this identity, with no team")
 	addPersonFlags(cmd, &human, &humanDomain, "Install")
 	return cmd
