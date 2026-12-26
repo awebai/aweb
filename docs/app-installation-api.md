@@ -130,7 +130,7 @@ install authority never activates an owner-controlled hook.
 
 ## Commands from the team's installation
 
-A member's client may show and dispatch an app's commands from its selected
+A member's client shows and dispatches an app's commands from its selected
 team's active installation, with no per-home `plugin install`. This changes
 which commands a home offers, not who may call what: a call is still the
 member's team-auth request, which the app authorizes under that installation
@@ -163,7 +163,10 @@ and its grants. It holds only under these rules.
    two of the home's teams is never ambiguous.
 5. **No installation, no commands.** A team with no installation record,
    including a team with no coordination server, offers nothing this way.
-   A per-home install remains the path there.
+   A home's own copy of an app is then for a team with no coordination server,
+   for an app of the home's identity, and for while the team's service cannot
+   be read. Once the installation is read, the copy counts only when its digest
+   is the pinned one, and then no other manifest is fetched.
 6. **Identity tools are not team authority.** A version 4 manifest's
    `"identity"` tools may be offered beside the team's tools and are signed
    identity-only ([Manifest version 4](app-manifest.md#manifest-version-4)).
