@@ -4174,6 +4174,18 @@ function stopCmd() {
   stopAnswer(receipt);
 }
 
+/** What else starts the stopped agent `name`: the automations of the organisation that run a permanent agent of that
+ *  name at a time or for an event (docs/schedules.md, "Stopped stays stopped"): all of one agent name one machine. The
+ *  one that keeps it on does not. */
+function untilItsAutomations(name) {
+  try {
+    const { schedules, triggers } = scopeAutomations(dirFlag());
+    const its = [...schedules, ...triggers].filter(({ definition: d, placement }) => placement.enabledHere && d?.alwaysOn !== true && (d?.permanentAgent ?? d?.spawn?.permanentAgent)?.name === name);
+    const names = [...new Set(its.map((a) => a.origin.pointer.split("/").pop()))];
+    return names.length ? `, or until its next automation runs (${names.join(", ")})` : "";
+  } catch { return ", or until one of its automations runs"; }
+}
+
 /** Prints a stop's receipt. */
 function stopAnswer(receipt) {
   // Not part of the receipt, whose shape is contract: on stderr in both modes.
@@ -4183,7 +4195,7 @@ function stopAnswer(receipt) {
   const idle = (r) => {
     const record = readHomeRecord(r.home);
     const kept = record.state === "record" && record.meta.launched === true && sessionEndOf(r.home, record.meta) === SESSION_END.STOPPED;
-    return kept ? " wasn't running. It stays stopped until you start it." : `: already ${r.state}`;
+    return kept ? ` wasn't running. It stays stopped until you start it${untilItsAutomations(r.instance)}.` : `: already ${r.state}`;
   };
   for (const r of receipt.results) console.log(`  ${r.instance}${r.ok ? (r.stopped ? ": stopped" : idle(r)) : `: ${r.code} — ${r.message}`}`);
   console.log(stopClosingLine(receipt));

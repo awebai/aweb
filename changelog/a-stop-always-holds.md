@@ -1,1 +1,1 @@
-- **`aweb stop` always holds,** also for an agent that isn't running at that moment: one that is always on stays stopped until you start it.
+- **`aweb stop` always holds,** also for an agent that isn't running at that moment: one that is always on stays stopped until you start it, or until another automation of it runs at its time.
