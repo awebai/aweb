@@ -102,18 +102,27 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 	if _, chained := os.Lstat(filepath.Join(root, standinghome.InstalledChainFile)); address == nil || home.Root == root && errors.Is(chained, os.ErrNotExist) {
 		person := m.person()
 		if person == nil {
-			return refuse("permanent_agent_not_made", "%s does not exist yet, and you sign for it when it is made. Run this at your own terminal.", agent.Address)
+			return refuse("permanent_agent_not_made", "%s is not made yet, and only you can say yes to that. Run this at your own terminal.", agent.Address)
 		}
-		created, err := createAndSign(ctx, home, agent.Name, domain, func(ctx context.Context) (idCreateOutput, error) {
-			return executeIDCreate(ctx, home, idCreateRequest{Name: agent.Name, Domain: domain, FounderHome: founder, Resolver: m.resolver})
-		}, person, m.resolver)
+		// Asked before anything is made, so that a no leaves nothing behind.
+		yes, err := person.Confirm(fmt.Sprintf("Make %s your permanent agent? You are responsible for what it does. [y/N] ", agent.Address))
 		if err != nil {
 			return err
 		}
-		if created.Unsigned != "" {
-			return refuse("permanent_agent_not_signed", "You did not sign for %s, so it was not started. Run the same command again to sign for it.", agent.Address)
+		if !yes && address != nil {
+			return refuse("permanent_agent_not_signed", "%s was begun by an earlier run and is not finished: it answers to nobody and was not started. Run the same command again if you want it.", agent.Address)
 		}
-		fmt.Fprintf(m.out, "Made %s. It answers to you.\n", agent.Address)
+		if !yes {
+			return refuse("permanent_agent_not_made", "%s was not made. Run the same command again if you want it.", agent.Address)
+		}
+		agreed := *person
+		agreed.Confirm = func(string) (bool, error) { return true, nil }
+		_, err = createAndSign(ctx, home, agent.Name, domain, func(ctx context.Context) (idCreateOutput, error) {
+			return executeIDCreate(ctx, home, idCreateRequest{Name: agent.Name, Domain: domain, FounderHome: founder, Resolver: m.resolver})
+		}, &agreed, m.resolver)
+		if err != nil {
+			return err
+		}
 		if home, err = standinghome.Resolve("", &root); err != nil {
 			return err
 		}
@@ -127,7 +136,7 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 		if err := m.join(ctx, record, home, founder, team, agent); err != nil {
 			return err
 		}
-		fmt.Fprintf(m.out, "%s is in team %s.\n", agent.Address, team.Name)
+		fmt.Fprintf(m.out, "%s is made. It is in team %s and answers to you.\n", agent.Address, team.Name)
 	}
 	if err := m.delivered(ctx, record, home, founder, team, agent); err != nil {
 		return err
@@ -236,13 +245,13 @@ func (m permanentAgentMaker) apply(ctx context.Context, definition *orgDefinitio
 	}
 	others := slices.DeleteFunc(slices.Clone(plan.changes), own)
 	if len(others) > 0 {
-		more := fmt.Sprintf("%s is made. aweb-org.yaml changes more than this agent:\n  %s\n", agent.Address, strings.Join(others, "\n  "))
+		more := fmt.Sprintf("aweb-org.yaml changes more than this agent:\n  %s\n", strings.Join(others, "\n  "))
 		if len(plan.uncompared) > 0 {
 			more += "What it says of these is applied too, and cannot be compared here: " + strings.Join(plan.uncompared, ", ") + ".\n"
 		}
 		person := m.person()
 		if person == nil {
-			return refuse("definition_not_applied", "%sIt was not applied, so the agent was not started. Run this at your own terminal, or apply the file with aweb org apply.", more)
+			return refuse("definition_not_applied", "%sIt was not applied, so %s was not started. Run this at your own terminal, or apply the file with aweb org apply.", more, agent.Name)
 		}
 		yes, err := person.Confirm(more + "Apply aweb-org.yaml with these changes? [y/N] ")
 		if err != nil {
@@ -255,7 +264,11 @@ func (m permanentAgentMaker) apply(ctx context.Context, definition *orgDefinitio
 	if err := runOrgApply(ctx, io.Discard, m.resolver, orgApply{home: founder}, false); err != nil {
 		return err
 	}
-	fmt.Fprintf(m.out, "Applied aweb-org.yaml. Starting %s.\n", agent.Name)
+	holds := ""
+	if len(plan.uncompared) > 0 {
+		holds = ", with what it says of: " + strings.Join(plan.uncompared, ", ")
+	}
+	fmt.Fprintf(m.out, "Applied aweb-org.yaml%s. Starting %s.\n", holds, agent.Name)
 	return nil
 }
 

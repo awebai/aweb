@@ -121,8 +121,13 @@ func TestAPersonMakesAPermanentAgentByStartingIt(t *testing.T) {
 		t.Fatalf("with nobody at a terminal: %v", err)
 	}
 	present, yes = true, false
-	if _, err := start("librarian"); refusalCode(err) != "permanent_agent_not_signed" {
-		t.Fatalf("after a no: %v", err)
+	if _, err := start("librarian"); refusalCode(err) != "permanent_agent_not_made" || question != "Make "+org.domain+"/librarian your permanent agent? You are responsible for what it does. [y/N] " {
+		t.Fatalf("after a no: %v, asked %q", err, question)
+	}
+	if root, err := awconfig.PathInUserState("permanent-agents", "homes", org.domain, "librarian"); err != nil {
+		t.Fatal(err)
+	} else if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		t.Fatalf("a no left something at %s: %v", root, err)
 	}
 	// A yes: it goes on, to the first thing that only a person can do.
 	yes = true
@@ -191,7 +196,8 @@ func TestAPersonMakesAPermanentAgentByStartingIt(t *testing.T) {
 	if _, err := addTeamMember(ctx, teamAddMemberRequest{Team: "crew", Namespace: org.domain, Member: org.domain + "/scribe"}, resolver, founderTeamController(org.home, resolver)); err != nil {
 		t.Fatal(err)
 	}
-	if said, err := start("scribe"); err != nil || strings.Contains(said, "Made ") {
+	asked = 0
+	if said, err := start("scribe"); err != nil || asked != 0 {
 		t.Fatalf("go on after a stop: %q, %v", said, err)
 	}
 	startable("scribe")
