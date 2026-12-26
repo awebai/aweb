@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 func TestAddressedAgentThroughExistingFounding(t *testing.T) {
@@ -227,4 +231,105 @@ func TestAddressedAgentThroughExistingFounding(t *testing.T) {
 	digest := sha256.Sum256(raw)
 	t.Logf("founded organization %s, distinct owner issuer %s, exact agent %s and team %s, signed handback sha256 %s",
 		world.domain, world.person.Domain, created.DIDAW, team, hex.EncodeToString(digest[:]))
+}
+
+// Whoever creates an agent signs for it (product spec v1 section 13;
+// aweb-aegi.13): a person who creates an addressed agent with the founding's
+// home is asked once, naming the agent and themselves, and the agent then
+// answers to them, so the organisation's plan accepts it and its team admits
+// it. With nobody at a terminal, or a no, the agent is created unsigned and
+// the answer gives the owner's command; the same command run again goes on.
+func TestIDCreateWithTheFoundingsHomeSignsForTheAgent(t *testing.T) {
+	for _, marker := range agentRuntimeMarkers {
+		t.Setenv(marker, "")
+	}
+	org := foundOrg(t)
+	ctx, resolver := t.Context(), org.stack.TXTResolver()
+	selection, _ := selectedFounder(t, org.foundedWorld)
+	var questions []string
+	answer := func(yes bool, err error) *personSelection {
+		person := noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{})
+		person.Terminal = func() error { return nil }
+		person.Confirm = func(question string) (bool, error) {
+			questions = append(questions, question)
+			return yes, err
+		}
+		return person
+	}
+	create := func(home standinghome.Home, name string, person *personSelection) (idCreateOutput, error) {
+		t.Helper()
+		return createAndSign(ctx, home, name, org.domain, func(ctx context.Context) (idCreateOutput, error) {
+			return executeIDCreate(ctx, home, idCreateRequest{Name: name, Domain: org.domain, FounderHome: org.home, Resolver: resolver})
+		}, person, resolver)
+	}
+	command := "aweb id child invite --human " + selection.ID + " --human-domain " + selection.Domain + " --kind agent --subject-id "
+
+	// Nobody at a terminal: created as before, and the answer says how its
+	// owner signs for it.
+	alone := freshHome(t)
+	out, err := create(alone, "scribe", nil)
+	if err != nil || out.HumanID != "" || !strings.Contains(out.Unsigned, command+out.DIDAW) || len(questions) != 0 {
+		t.Fatalf("create with nobody at a terminal: %+v, %v, asked %q", out, err, questions)
+	}
+	if who, err := executeWho(ctx, resolvedHome(t, alone.Root), "", resolver); err != nil || who.HumanID != nil {
+		t.Fatalf("an agent nobody signed for answers to %+v, %v", who, err)
+	}
+
+	// A no: created, unsigned, said so, asked once by name.
+	home := freshHome(t)
+	out, err = create(home, "librarian", answer(false, nil))
+	if err != nil || out.HumanID != "" || !strings.Contains(out.Unsigned, "you did not sign for it") || !strings.Contains(out.Unsigned, command+out.DIDAW) {
+		t.Fatalf("create with a no: %+v, %v", out, err)
+	}
+	if len(questions) != 1 || !strings.Contains(questions[0], org.domain+"/librarian") || !strings.Contains(questions[0], selection.ID) {
+		t.Fatalf("the question should name the agent and the person, once: %q", questions)
+	}
+	created := out
+
+	// A signing that stops is said so, and the same command goes on with
+	// the agent it created: nothing is created twice.
+	standing := resolvedHome(t, home.Root)
+	if _, err := create(standing, "librarian", answer(false, errors.New("the terminal went away"))); err == nil || !strings.Contains(err.Error(), "Run the same command again") {
+		t.Fatalf("a stopped signing: %v", err)
+	}
+	questions = nil
+	out, err = create(standing, "librarian", answer(true, nil))
+	if err != nil || out.HumanID != selection.ID || out.Unsigned != "" || out.DIDAW != created.DIDAW || out.DIDKey != created.DIDKey || len(questions) != 1 {
+		t.Fatalf("create again with a yes: %+v, %v, asked %q", out, err, questions)
+	}
+	who, err := executeWho(ctx, standing, "", resolver)
+	if err != nil || who.IdentityValid == nil || !*who.IdentityValid || who.HumanID == nil || *who.HumanID != selection.ID {
+		t.Fatalf("the created agent's owner: %+v, %v", who, err)
+	}
+	// A signed agent is complete: the same command is refused as before.
+	if _, err := create(standing, "librarian", answer(true, nil)); err == nil || len(questions) != 1 {
+		t.Fatalf("create over a signed agent: %v, asked %q", err, questions)
+	}
+
+	// A directory whose identity is not the one registered at the address
+	// it claims is refused before anyone is asked: the question names D/N.
+	other, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(alone.Root, "identity.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Address = org.domain + "/librarian"
+	writeIdentity(t, alone.Root, *other)
+	if _, err := create(resolvedHome(t, alone.Root), "librarian", answer(true, nil)); refusalCode(err) != "created_identity_conflict" || len(questions) != 1 {
+		t.Fatalf("an identity that is not the address's: %v, asked %q", err, questions)
+	}
+
+	// What the person does next works with no further signing: the plan
+	// accepts the declaration and the team admits the agent.
+	org.define(t, fmt.Sprintf("  admin: {}\n  main: {souls: [s], permanent-agents: {librarian: {soul: s, owner: %s}}}\n", selection.ID))
+	if plan, err := org.plan(t); err != nil || !strings.Contains(plan, "add permanent agent "+created.DIDAW+" to team main") {
+		t.Fatalf("plan of the agent its creator signed for: %q, %v", plan, err)
+	}
+	if _, err := addTeamMember(ctx, teamAddMemberRequest{Team: "main", Namespace: org.domain, Member: org.domain + "/librarian"},
+		resolver, founderTeamController(org.home, resolver)); err != nil {
+		t.Fatalf("admit the agent its creator signed for: %v", err)
+	}
+	if _, err := addTeamMember(ctx, teamAddMemberRequest{Team: "main", Namespace: org.domain, Member: org.domain + "/scribe"},
+		resolver, founderTeamController(org.home, resolver)); refusalCode(err) != "agent_owner_missing" {
+		t.Fatalf("admit the agent nobody signed for: %v", err)
+	}
 }

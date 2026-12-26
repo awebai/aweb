@@ -302,36 +302,45 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 	if err != nil {
 		return machineAddOutput{}, err
 	}
-	issuer := issuerSelection{Person: person}
-	requestID, err := issuedRequest(ctx, machine, issuer, person.Domain, resolver)
-	if err != nil {
-		return machineAddOutput{}, err
-	}
-	if requestID == "" {
-		if requestID, err = machineRequest(ctx, machine, machineID, machineKey, issuer, resolver); err != nil {
-			return machineAddOutput{}, err
-		}
-	}
-	// The request was made here, by this command, so there is nothing for the
-	// person to compare its fingerprint with, or to read: they are asked only
-	// whether the machine is theirs.
-	confirm := *person
-	confirm.Show = io.Discard
 	name := person.Address
 	if name == "" {
 		name = "you"
 	}
-	confirm.Confirm = func(string) (bool, error) {
-		return person.Confirm(fmt.Sprintf("Add this machine, so the agents on it act for %s? aweb will also run in the background so mail reaches them, and Claude Code will trust their folders. [y/N] ", name))
-	}
-	response, read, err := approveIDChild(ctx, issuerSelection{Person: &confirm}, requestID, resolver, nil)
-	if err != nil {
-		return machineAddOutput{}, err
-	}
-	if _, err := executeIDParentImport(ctx, machine, response, idParentImportInput{Domain: person.Domain, Resolver: resolver, Issuer: read}); err != nil {
+	question := fmt.Sprintf("Add this machine, so the agents on it act for %s? aweb will also run in the background so mail reaches them, and Claude Code will trust their folders. [y/N] ", name)
+	if err := personSignsFor(ctx, machine, machineID, machineKey, person, question, resolver); err != nil {
 		return machineAddOutput{}, err
 	}
 	return machineAddOutput{Status: "added", ID: machineID, HumanID: person.ID}, nil
+}
+
+// personSignsFor gives the registered identity id in home, on this machine,
+// the person's signature for it: the person's `id child invite`, the home's
+// `id parent request`, the person's receive and approve, and the home's
+// import. The person is asked question once, at their terminal; one stopped
+// after that goes on with what they signed.
+func personSignsFor(ctx context.Context, home standinghome.Home, id, key string, person *personSelection, question string, resolver awid.TXTResolver) error {
+	issuer := issuerSelection{Person: person}
+	requestID, err := issuedRequest(ctx, home, issuer, person.Domain, resolver)
+	if err != nil {
+		return err
+	}
+	if requestID == "" {
+		if requestID, err = machineRequest(ctx, home, id, key, issuer, resolver); err != nil {
+			return err
+		}
+	}
+	// The request was made here, by this command, so there is nothing for the
+	// person to compare its fingerprint with, or to read: they are asked only
+	// the question.
+	confirm := *person
+	confirm.Show = io.Discard
+	confirm.Confirm = func(string) (bool, error) { return person.Confirm(question) }
+	response, read, err := approveIDChild(ctx, issuerSelection{Person: &confirm}, requestID, resolver, nil)
+	if err != nil {
+		return err
+	}
+	_, err = executeIDParentImport(ctx, home, response, idParentImportInput{Domain: person.Domain, Resolver: resolver, Issuer: read})
+	return err
 }
 
 // machineRequest is the request the machine makes of the person, and the

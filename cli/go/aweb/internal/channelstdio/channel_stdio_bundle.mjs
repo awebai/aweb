@@ -12062,7 +12062,8 @@ function validatedNoticeID(value) {
   return value && value === value.trim() && noticeIDPattern.test(value) ? value : void 0;
 }
 function messageTrustMetadata({ status, subject, responsibility }) {
-  if (isTrustedVerificationStatus(status) && idRequestDisposition(responsibility, subject, true).ordinary === "refuse") {
+  if (!isTrustedVerificationStatus(status)) return { trust_status: status || "unknown", verified: "false" };
+  if (idRequestDisposition(responsibility, subject, true).ordinary === "refuse") {
     if (isUnavailableIdEvidence(responsibility.reason)) {
       return { trust_status: "unverified", verified: "false", responsibility_status: "responsibility_unavailable" };
     }
