@@ -2890,7 +2890,8 @@ this machine's cache:
   launch the fall-through would have given; `E_HARNESS_UNAVAILABLE`,
   `E_LAUNCH_CONFIG_UNKNOWN`,
   `E_LAUNCH_CONFIG_AMBIGUOUS` with `effective.launchConfig` `null`, or
-  `E_LAUNCH_EXECUTABLE` for a configuration whose own executable is missing). Only reports carry it;
+  `E_LAUNCH_EXECUTABLE` for a configuration whose own executable is missing, for
+  a harness whose file cannot be run, and for a pi older than 0.85.1). Only reports carry it;
   spawn and preview refuse instead. A `fix`, here and in a refusal's
   `details`, is a sentence for a person: its wording may change between
   releases, so a client shows it and never parses it. A report states a

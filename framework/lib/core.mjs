@@ -2901,13 +2901,38 @@ function executableNotOnPanePath(executable, { harness, config, from, at }) {
   if (!executable.declared) return harnessNotOnPanePath({ harness, from, at, why: executable.missing });
   return oatsError("E_LAUNCH_EXECUTABLE", `launch configuration ${config?.name}: ${executable.missing}; ${PANE_PATH_FIX}`);
 }
-/** null when `path` is a regular executable file; otherwise why not. */
-export function checkLaunchExecutable(path) {
+/** The oldest pi that aweb supports: the oldest that the tests with a real pi pass with
+ *  (packages/pi/test/real-pi.mjs). */
+export const OLDEST_PI = "0.85.1";
+const PI_PACKAGE = "@earendil-works/pi-coding-agent";
+/** pi's package, and the name that it had before. */
+const PI_PACKAGES = new Set([PI_PACKAGE, "@mariozechner/pi-coding-agent"]);
+/** Why the pi at `path` is too old to start, or null: also for one whose version cannot be told (a wrapper, a
+ *  stand-in). Read from the package that the file is part of; nothing is run. */
+export function tooOldPi(path) {
+  try {
+    for (let d = dirname(realpathSync(path)); d !== dirname(d); d = dirname(d)) {
+      const manifest = join(d, "package.json");
+      if (!existsSync(manifest)) continue;
+      const { name, version } = JSON.parse(readFileSync(manifest, "utf8"));
+      if (!PI_PACKAGES.has(name)) continue;
+      const parts = (v) => /^(\d+)\.(\d+)\.(\d+)/.exec(v)?.slice(1).map(Number), have = parts(version), least = parts(OLDEST_PI);
+      if (!have) return null;
+      const at = have.findIndex((n, i) => n !== least[i]);
+      return at < 0 || have[at] > least[at] ? null : `the pi here is ${version}, and agents need ${OLDEST_PI} or newer: update pi (npm install -g ${PI_PACKAGE}), then run the same command. It is ${path}`;
+    }
+  } catch { /* what it is cannot be told */ }
+  return null;
+}
+/** What is wrong with a launch's executable, with the launch configuration that chose it, if one did. */
+const ofLaunchConfig = (config, why) => config?.name ? `launch configuration ${config.name}: ${why}` : why;
+/** null when `path` is a regular executable file, and a `harness` that aweb can run; otherwise why not. */
+export function checkLaunchExecutable(path, harness) {
   try {
     const st = statSync(path);
     if (!st.isFile()) return `${path} is not a regular file`;
     accessSync(path, fsConstants.X_OK);
-    return null;
+    return harness === "pi" ? tooOldPi(path) : null;
   } catch (e) { return `${path} ${e.code === "ENOENT" ? "does not exist" : e.code === "EACCES" ? "is not executable" : e.message}`; }
 }
 /** Source names of host references that cannot be resolved. Status recipes redact literals
@@ -3046,9 +3071,9 @@ export function selectNewLaunch({ launchConfigs = {}, agent, flags = {}, layers 
  *  (`model` is the configured id) and a spawn's refusal becomes `problem` {code, message, fix}. `contextDir`
  *  is the deployment (where a harness executable resolves). A key of souls.launch that names no soul
  *  (E_LAUNCH_PREFERENCE_UNMATCHED) is the problem before any other, as in a spawn; `effective` stays the
- *  launch the fall-through would have given. */
-export function launchReportFor({ layers, launchConfigs = {}, contextDir }) {
-  const choice = selectionFrom({ layers });
+ *  launch the fall-through would have given. With `flags`, a spawn's, it is the report of that spawn. */
+export function launchReportFor({ layers, flags = {}, launchConfigs = {}, contextDir }) {
+  const choice = selectionFrom({ flags, layers });
   const unmatched = launchPreferenceUnmatchedProblem({ choice, layers });
   const report = (harness, model, launchConfig, problem = null) => launchReport({ declared: layers?.declared ?? null, harness, model, launchConfig, from: choice.from, at: choice.at,
     problem: unmatched ?? problem });
@@ -3060,6 +3085,7 @@ export function launchReportFor({ layers, launchConfigs = {}, contextDir }) {
     if (!Object.hasOwn(launchConfigs, name)) { const e = launchConfigUnknown({ name, from: choice.from, at: choice.at }); return report(defaultHarness(), null, null, { code: e.code, message: e.message, fix: launchConfigUnknownFix(name, choice.from) }); }
     config = launchConfigs[name]; harness = config.harness; model = typeof config.model === "string" && config.model ? config.model : null;
   } else if (choice.preference) { harness = choice.preference.harness; model = choice.preference.model ?? null; }
+  else if (choice.selection.harness !== undefined) harness = choice.selection.harness;
   // As a spawn: a layer naming "none" asks for the bare harness; otherwise no configuration is the harness default.
   if (!config && !(choice.selection.launchConfig === "none" && !choice.preference)) { config = harnessDefaultConfig(launchConfigs, harness); if (config && !model) model = typeof config.model === "string" && config.model ? config.model : null; }
   const ambiguous = launchConfigAmbiguous({ launchConfigs, harness, config, choice });
@@ -3069,6 +3095,8 @@ export function launchReportFor({ layers, launchConfigs = {}, contextDir }) {
   catch (e) { if (e?.code !== "E_CLAUDE_CONFIG_REMOVED") throw e; return report(harness, model, config?.name, { code: e.code, message: e.message, fix: `declare a claude default launch configuration (oats launch-config set), then delete ${e.details.file}` }); }
   if (!exe.path && !config?.executable) { const e = harnessUnavailable({ harness, from: choice.from, at: choice.at, why: exe.missing }); return report(harness, model, config?.name, { code: e.code, message: e.message, fix: e.details.fix }); }
   if (!exe.path) return report(harness, model, config.name, { code: "E_LAUNCH_EXECUTABLE", message: `launch configuration ${config.name}: ${exe.missing}`, fix: `fix the executable of launch configuration ${config.name} (oats launch-config set)` });
+  const bad = checkLaunchExecutable(exe.path, harness);
+  if (bad) return report(harness, model, config?.name, { code: "E_LAUNCH_EXECUTABLE", message: ofLaunchConfig(config, bad), fix: config?.executable ? `fix the executable of launch configuration ${config.name} (oats launch-config set)` : `update or reinstall ${harness}` });
   return report(harness, model, config?.name);
 }
 /** The pane environment carrying each reference's value under a
@@ -3466,8 +3494,8 @@ export function planLaunch({ home, instance, meta, contextDir, agentLike, select
     if (!preview) throw e;
     problems.push({ check: "executable", ok: false, detail: e.message, code: e.code });
   }
-  const exeProblem = executable.path ? checkLaunchExecutable(executable.path) : notOnPane || (!config?.executable && launchChoice) ? null : executable.missing;
-  if (sessionProvider) { /* a session provider's launch was judged above: it has no executable */ } else if (exeProblem) fail("executable", "E_LAUNCH_EXECUTABLE", `launch configuration ${config?.name || "(harness default)"}: ${exeProblem}`); else if (!notOnPane) problems.push({ check: "executable", ok: true, detail: `${executable.path} (${executable.resolvedFrom})${lookupNote ? `; ${lookupNote}` : ""}` });
+  const exeProblem = executable.path ? checkLaunchExecutable(executable.path, harness) : notOnPane || (!config?.executable && launchChoice) ? null : executable.missing;
+  if (sessionProvider) { /* a session provider's launch was judged above: it has no executable */ } else if (exeProblem) fail("executable", "E_LAUNCH_EXECUTABLE", ofLaunchConfig(config, exeProblem)); else if (!notOnPane) problems.push({ check: "executable", ok: true, detail: `${executable.path} (${executable.resolvedFrom})${lookupNote ? `; ${lookupNote}` : ""}` });
   // Capability contributions: recorded at spawn with provenance; a harness
   // switch needs the new harness's launch args from the same capabilities.
   let hooks = { launch: {}, env: {}, contributions: [], pending: true };
@@ -4076,7 +4104,7 @@ export async function suggestSpawnName({ dir = process.cwd(), soul, task, harnes
       const executable = resolveLaunchExecutable({ harness, declared: config?.executable, declaringDir: config?.source, contextDir: deployment ?? undefined, lookup: config?.executable?.includes("/") ? undefined : launchLookup(launchEnv) });
       if (!executable.path) problem = config?.executable ? `launch configuration ${config.name}: ${executable.missing}` : `${harness} is not installed on this machine (${executable.missing})`;
       else {
-        const bad = checkLaunchExecutable(executable.path);
+        const bad = checkLaunchExecutable(executable.path, harness);
         if (bad) problem = config ? `launch configuration ${config.name}: ${bad}` : bad; else bin = executable.path;
       }
     } catch (e) { if (!isKernelCode(e?.code)) throw e; problem = e.message; }
@@ -4640,7 +4668,7 @@ function* spawnBody(root, agent, o = {}) {
   // layer that chose it and the fix. Never a fallback to another harness.
   else if (!executable.path && !launchConfig?.executable) { previewPreflightBudget = null; throw harnessUnavailable({ harness, from: launchChoice.from, at: launchChoice.at, why: executable.missing }); }
   else if (!executable.path) throw oatsError("E_LAUNCH_EXECUTABLE", `launch configuration ${launchConfig.name}: ${executable.missing}`);
-  else { const bad = checkLaunchExecutable(executable.path); if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", `launch configuration ${launchConfig?.name || "(harness default)"}: ${bad}`); }
+  else { const bad = checkLaunchExecutable(executable.path, harness); if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", ofLaunchConfig(launchConfig, bad)); }
   const bin = executable.path;
   const missingRefs = missingLaunchEnvRefs(launchConfig?.env || {}, process.env);
   if (missingRefs.length) throw oatsError("E_LAUNCH_ENV_MISSING", missingRefs.some((name) => name.startsWith("file:")) ? launchEnvMissingMessage(missingRefs, harness) : `launch configuration ${launchConfig.name} references ${missingRefs.join(", ")}, not set in this environment; nothing was created${fileReferenceRemedy(missingRefs, harness)}`);
@@ -5889,8 +5917,8 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       if (executable.lookup) {
         const actual = resolveLaunchExecutable({ harness, declared: launchConfig?.executable, declaringDir: launchConfig?.source, lookup: lookupFor(actualEnv) });
         if (!actual.path) throw executableNotOnPanePath(actual, { harness, config: launchConfig, from: launchChoice.from, at: launchChoice.at });
-        const bad = checkLaunchExecutable(actual.path);
-        if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", `launch configuration ${launchConfig?.name || "(harness default)"}: ${bad}`);
+        const bad = checkLaunchExecutable(actual.path, harness);
+        if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", ofLaunchConfig(launchConfig, bad));
         if (actual.path !== recipe.executable) {
           recipe.executable = actual.path;
           meta.command = cmdline = renderLaunchRecipe(recipe, { home, instance, trustHome: folderTrust.trustHome });
@@ -8819,8 +8847,8 @@ function startSession(home, o) {
     const { config, launchChoice } = launchPlan;
     const actual = resolveLaunchExecutable({ harness: launchPlan.harness, declared: config?.executable, declaringDir: config?.source, lookup: launchLookup(launchEnvironment({ configEnv: config?.env, configName: config?.name, env: o.env || process.env, pane, cwd: realHome })) });
     if (!actual.path) throw executableNotOnPanePath(actual, { harness: launchPlan.harness, config, from: launchChoice?.from, at: launchChoice?.at });
-    const bad = checkLaunchExecutable(actual.path);
-    if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", `launch configuration ${config?.name || "(harness default)"}: ${bad}; nothing was started`);
+    const bad = checkLaunchExecutable(actual.path, launchPlan.harness);
+    if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", `${ofLaunchConfig(config, bad)}; nothing was started`);
     launchPlan.executablePaneSide = !!actual.lookup;
     if (actual.path === launchPlan.recipe.executable) return false;
     launchPlan.recipe = { ...launchPlan.recipe, executable: actual.path };

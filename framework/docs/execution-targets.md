@@ -420,6 +420,12 @@ remedies: declare the executable's absolute path in the launch configuration,
 set `PATH` in the launch configuration, or start the server from your own
 shell. It never prints a `PATH`'s contents.
 
+A pi older than 0.85.1 is refused with `E_LAUNCH_EXECUTABLE`, by a spawn, a
+preview and a start, before a home or a session is made. The version is read
+from the `package.json` of pi's npm package that the executable belongs to; pi
+is not run for it. An executable that belongs to no such package, such as a
+wrapper of your own, is taken as it is.
+
 <a id="the-checks-read-the-pane"></a>
 **Every check of a launch reads the environment its pane will have.** The
 lookup above is one of them. The others read the account the harness will
