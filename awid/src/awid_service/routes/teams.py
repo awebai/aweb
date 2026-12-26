@@ -604,12 +604,13 @@ class CertificateRegisterResponse(BaseModel):
 
 
 class CertificateStatusResponse(BaseModel):
+    """These four fields and no other: a released reader refuses an answer with
+    one that it does not know (docs/awid-sot.md, the certificate's status)."""
+
     team_id: str
     team_did_key: str
     status: Literal["active", "revoked"]
     revoked_at: str | None
-    # The member's next certificate after a revoked one, or null.
-    replaced_by: str | None
 
 
 class CertificateResponse(BaseModel):
@@ -1731,13 +1732,7 @@ async def certificate_status(
     row = await db.fetch_one(
         """
         SELECT t.team_did_key,
-               {{tables.first_team_certificate_revocation}}($1, $2, $3) AS first_revoked_at,
-               (SELECT {{tables.team_certificate_replaced_by}}(r.id)
-                FROM {{tables.team_certificates}} r
-                WHERE r.revoked_domain = $1 AND r.revoked_team_name = $2
-                  AND r.certificate_id = $3 AND r.revoked_at IS NOT NULL
-                ORDER BY r.revoked_at
-                LIMIT 1) AS replaced_by
+               {{tables.first_team_certificate_revocation}}($1, $2, $3) AS first_revoked_at
         FROM {{tables.team_certificates}} tc
         JOIN {{tables.teams}} t ON t.team_uuid = tc.team_uuid
         WHERE t.domain = $1 AND t.name = $2 AND t.deleted_at IS NULL
@@ -1755,7 +1750,6 @@ async def certificate_status(
         team_did_key=row["team_did_key"],
         status="revoked" if revoked_at is not None else "active",
         revoked_at=revoked_at.isoformat() if revoked_at is not None else None,
-        replaced_by=row["replaced_by"],
     )
 
 

@@ -1097,11 +1097,12 @@ GET    /v1/namespaces/{domain}/teams/{name}/certificates
 GET    /v1/namespaces/{domain}/teams/{name}/certificates/{certificate_id}/status
        Anonymous for public and private teams. Own certificate_status public-IP
        bucket: 1200 reads per 60 seconds; trusted service reads are exempt.
-       Response (exactly five fields):
+       Response (exactly four fields):
          { "team_id": "backend:acme.com", "team_did_key": "did:key:z6Mk...",
-           "status": "active" | "revoked", "revoked_at": null | "RFC3339",
-           "replaced_by": null | "uuid" }
-       replaced_by is as in the revocations list, below.
+           "status": "active" | "revoked", "revoked_at": null | "RFC3339" }
+       A released reader refuses fields that it doesn't know here; a new one
+       needs its own answer or version. The member's next certificate is in the
+       revocations list, below.
        Unknown/deleted team, unknown certificate, or certificate belonging to
        another team: identical 404 { "detail": "Certificate not found" }.
        No member identity, alias, addresses, enumeration, or history.

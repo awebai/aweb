@@ -78,16 +78,10 @@ async def _list(env, **params):
 
 
 async def _replaced_by(env):
-    """What the list says, and each certificate's own status says the same."""
-    said = {
+    return {
         entry["certificate_id"]: entry["replaced_by"]
         for entry in (await _list(env))["revocations"]
     }
-    for certificate_id, replaced_by in said.items():
-        status = await env.client.get(f"{BASE}/certificates/{certificate_id}/status")
-        if status.status_code == 200:
-            assert status.json()["replaced_by"] == replaced_by
-    return said
 
 
 async def _status(env, certificate_id):
@@ -117,7 +111,7 @@ async def test_a_member_is_issued_again_in_one_act(controller_app, permanent):
     invalidated = await _invalidated(env)
     second = await _registered(env, again, replaces=first)
     assert await _replaced_by(env) == {first: second}
-    assert (await _status(env, second))["replaced_by"] is None
+    assert (await _status(env, second))["status"] == "active"
     assert await _invalidated(env) == invalidated + 1
 
     # The same name is the same rule, and the same request sent again is told

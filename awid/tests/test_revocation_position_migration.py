@@ -6,7 +6,8 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from awid_service.testing import REGISTRY_URL, running_registry
+from awid.ratelimit import AWID_SERVICE_TOKEN_HEADER
+from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
 from awid_service.testing_templates import AWID_MIGRATION_DIRECTORY
 from nacl.signing import SigningKey
 from pgdbm import AsyncDatabaseManager, AsyncMigrationManager, DatabaseConfig
@@ -76,12 +77,15 @@ async def test_a_list_from_before_positions_goes_on_from_its_start(
         async with httpx.AsyncClient(
             transport=registry.transport, base_url=REGISTRY_URL
         ) as client:
-            path = f"/v1/namespaces/{domain}/teams/{NAME}/certificates"
-            replaced_by = {}
-            for old in ("old-1", "old-2"):
-                status = await client.get(f"{path}/{old}/status")
-                assert status.status_code == 200, status.text
-                replaced_by[old] = status.json()["replaced_by"]
+            listed = await client.get(
+                f"/v1/namespaces/{domain}/teams/{NAME}/revocations",
+                headers={AWID_SERVICE_TOKEN_HEADER: SERVICE_TOKEN},
+            )
+            assert listed.status_code == 200, listed.text
+            replaced_by = {
+                entry["certificate_id"]: entry["replaced_by"]
+                for entry in listed.json()["revocations"]
+            }
         assert replaced_by == {"old-1": "new-1", "old-2": None}
 
 
