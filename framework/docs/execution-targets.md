@@ -1521,7 +1521,8 @@ fourth value and the row carries no reason.
 
 The window a spawn or a start makes writes the exit marker,
 `.oats-start-exited`, when the harness exits; `oats instance stop` writes its
-record, `.oats-stop.json`, and so do a retire, before it ends the window
+record, `.oats-stop.json`, also for a home that it finds down however its
+session ended, and so do a retire, before it ends the window
 (0.69.2), and `oats session restart`, before it stops the harness (#1601). Both are kernel-private files of the home, not a
 contract: read `sessionEnd`. One part of the stop record is a contract: when
 `oats host run` stops a home because the host is stopping, the record says

@@ -1181,6 +1181,27 @@ test("aweb.tasks comes to an agent whose team has the app, and is left out, in o
   assert.deepEqual(Object.keys(org.spawn("own", "--team", "product").meta.modules), ["aweb.tasks"]);
 });
 
+test("a stop of an agent that isn't running says that it stays stopped, and one that never ran does not", async (t) => {
+  const w = await beside(t);
+  const said = () => { const r = spawnSync(process.execPath, [LAUNCHER, "stop", "helper-1"], { cwd: w.dir, env: w.fx.env, encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout.split("\n")[0]; };
+  const { home } = spawnHelper(w).result;
+  assert.equal(said(), "  helper-1: already not-launched");
+  assert.equal(w.aweb(["start", "helper-1"]).ok, true);
+  await waitUntil(() => readStartExited(home) !== null, "its program to end");
+  for (let twice = 0; twice < 2; twice++) assert.equal(said(), "  helper-1 wasn't running. It stays stopped until you start it.");
+  assert.equal(JSON.parse(readFileSync(join(home, ".oats-stop.json"), "utf8")).stop, null);
+  // What the snapshot holds of this machine's automations that run a permanent agent of that name.
+  const permanentAgent = { name: "helper-1", soul: "helper", team: "product" };
+  const row = (kind, id, definition) => ({ kind, id: `product/${id}`, name: id, member: "product", owner: "ana", runsOn: "product/build-1", enabled: true, origin: { kind: "organisation", team: "product", pointer: `/teams/product/automations/${id.split("-")[0]}` }, definition });
+  const wake = { kind: "wake", cron: "0 2 * * *", tz: "UTC", permanentAgent, message: "Count the oats." };
+  const snapshot = { automationsApi: 1, takenAt: new Date().toISOString(), members: [], problems: [], souls: null,
+    schedules: [row("schedule", "digest", wake), row("schedule", "kept", { ...wake, cron: "* * * * *", alwaysOn: true }), row("schedule", "others", { ...wake, permanentAgent: { ...permanentAgent, name: "else" } })],
+    triggers: [row("trigger", "review-1", { on: {}, spawn: { permanentAgent } }), row("trigger", "review-2", { on: {}, spawn: { permanentAgent } })] };
+  mkdirSync(join(w.dir, ".agents", "automations"), { recursive: true });
+  writeFileSync(join(w.dir, ".agents", "automations", "snapshot.json"), JSON.stringify(snapshot));
+  assert.equal(said(), "  helper-1 wasn't running. It stays stopped until you start it, or until its next automation runs (digest, review).");
+});
+
 // aweb keeps the keys it writes out of a person's commits: the agents' homes (lib/keys-in-git.mjs), with real Git.
 // The keys in other places are the native client's tests'.
 // Every place in a home where a key is, by the names that aweb gives them.
