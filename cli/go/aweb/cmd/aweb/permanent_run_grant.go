@@ -11,7 +11,6 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/internal/crashtest"
-	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // A permanent agent does mail and chat like any other agent.
@@ -39,6 +38,10 @@ type permanentRunResult struct {
 	GrantID   string   `json:"grant_id,omitempty"`
 	GrantHome string   `json:"grant_home,omitempty"`
 	Scopes    []string `json:"scopes,omitempty"`
+	// Of a start: the declaration it ran under and, when it kept the grant
+	// before, why.
+	Binding *permanentRunBinding `json:"binding,omitempty"`
+	Reason  string               `json:"reason,omitempty"`
 }
 
 func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (permanentRunResult, error) {
@@ -184,6 +187,10 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
 	}, nil
 }
 
+// release ends every run of the working home that req names, whichever start
+// made it, and takes their key out of that home. It needs no declaration that
+// still stands. A request whose answer was lost is left to the agent's record,
+// which its next start reads: it does not hold the home.
 func (o permanentRunOwner) release(ctx context.Context, req permanentRunRelease) (permanentRunResult, error) {
 	if err := req.validate(); err != nil {
 		return permanentRunResult{}, err
@@ -195,64 +202,36 @@ func (o permanentRunOwner) release(ctx context.Context, req permanentRunRelease)
 	if err != nil {
 		return permanentRunResult{}, err
 	}
-	intent, err := lockPermanentRun(selection.Home, req.permanentRunRequest, false)
+	unlock, err := lockPermanentAgent(selection.Home, req.Binding.Address)
 	if err != nil {
 		return permanentRunResult{}, err
 	}
-	defer intent.close()
-	result := permanentRunResult{RunID: req.RunID, GrantID: intent.GrantID}
-	if req.GrantID != "" && intent.GrantID != "" && req.GrantID != intent.GrantID {
-		return permanentRunResult{}, wrongPermanentGrant()
+	defer unlock()
+	open, err := openRuns(selection.Home, req.Binding.ResidentDID)
+	if err != nil {
+		return permanentRunResult{}, err
 	}
+	open = slices.DeleteFunc(open, func(run permanentRunIntent) bool { return run.RuntimeHome != req.RuntimeHome })
 	if err := o.recheckActor(); err != nil {
 		return permanentRunResult{}, err
 	}
-	switch intent.Phase {
-	case "":
-		return permanentRunResult{}, missingPermanentRun()
-	case runRevoked:
-		result.Status = "revoked"
-		return result, nil
-	case runStaged, runAbsent:
-		if req.GrantID != "" {
-			return permanentRunResult{}, wrongPermanentGrant()
-		}
-		if err := intent.save(runAbsent, ""); err != nil {
-			return permanentRunResult{}, err
-		}
-		result.Status = "absent"
-		return result, nil
-	}
-	// Release uses the original resident-scoped effect, even if a later
-	// organization record withdrew the declaration.
-	client, _, err := signedTeamClient(ctx, selection.Home, req.Binding.TeamID, func(signed standinghome.SignedService) error {
-		return checkPermanentResident(signed, intent.Binding)
-	})
-	if err != nil {
-		return permanentRunResult{}, err
-	}
-	view, err := intent.findGrant(ctx, client)
-	if err != nil {
-		return permanentRunResult{}, err
-	}
-	if req.GrantID != "" && view.GrantID != req.GrantID {
-		return permanentRunResult{}, wrongPermanentGrant()
-	}
-	if view.RevokedAt == "" {
-		if err := o.recheckActor(); err != nil {
-			return permanentRunResult{}, err
-		}
-		outcome, _, err := requestGrantRevocation(ctx, client, view.GrantID, intent.Binding.TeamID)
-		if outcome != revocationConfirmed {
-			return permanentRunResult{}, permanentRunPending(err)
-		}
-		crashtest.Checkpoint("permanent-run-revoke-confirmed", intent.path)
-	}
-	if err := intent.save(runRevoked, view.GrantID); err != nil {
+	if err := o.endRuns(ctx, selection, req.Binding, open); err != nil {
 		return permanentRunResult{}, permanentRunPending(err)
 	}
-	result.Status, result.GrantID = "revoked", view.GrantID
-	return result, nil
+	result := permanentRunResult{Status: "absent", RunID: req.RunID}
+	named, err := lockPermanentRun(selection.Home, req.permanentRunRequest, false)
+	if err == nil {
+		defer named.close()
+		if named.Phase == runRevoked {
+			result.Status, result.GrantID = "revoked", named.GrantID
+		}
+	} else if refusalCode(err) != "permanent_run_missing" {
+		return permanentRunResult{}, err
+	}
+	if req.GrantID != "" && req.GrantID != result.GrantID {
+		return permanentRunResult{}, wrongPermanentGrant()
+	}
+	return result, clearPermanentSeat(req.grantHome())
 }
 
 func missingPermanentRun() error {

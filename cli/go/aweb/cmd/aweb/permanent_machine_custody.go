@@ -239,6 +239,13 @@ func (o *machineCustodyOwner) attach(ctx context.Context, conn net.Conn, reader 
 		if err != nil {
 			return err
 		}
+		// One entry for each agent, its last run's: the start has ended the
+		// others, and what identifies the socket they left was used above.
+		for id, other := range index.Runs {
+			if other.ResidentHome == home.Root && other.Request.Binding.TeamID == run.Binding.TeamID {
+				delete(index.Runs, id)
+			}
+		}
 		index.Runs[run.RunID] = dep
 		return writeMachineCustodyIndex(o.store.Dir(), index)
 	})

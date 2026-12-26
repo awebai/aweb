@@ -136,9 +136,6 @@ func (o permanentRunOwner) readApplied(ctx context.Context, declaration permanen
 	if err != nil {
 		return permanentRunBinding{}, fmt.Errorf("read the permanent resident address %s: %w", address, err)
 	}
-	if resolved.Domain != domain || resolved.Name != declaration.Name || !awid.RegisteredIDValid(resolved.DIDAW) {
-		return permanentRunBinding{}, refuse("permanent_address_mismatch", "The registry returned a different address or an invalid resident identity.")
-	}
 	for _, entry := range plan.current["teams"].([]any) {
 		team := entry.(map[string]any)
 		if team["team_id"] != declaration.TeamID {
