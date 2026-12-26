@@ -2,36 +2,97 @@ package githome
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/awebai/aw/aweb/internal/userstate"
 )
 
-// KeepKeyOut makes sure that Git does not take the private key that is about
-// to be written at path. In a repository that does not ignore it, the key's
-// directory goes into that repository's info/exclude, which is this computer's
-// alone; a key at the repository's top goes there by its own name. Below this
-// user's own state (~/.config/aw) the state ignores itself as well, for a
-// repository that is made around it later. Nothing is ever written into the
-// key's directory: an identity home is closed, and a released client refuses
-// one that holds a name it does not know.
+// KeepKeyOut keeps Git from taking the private key that is about to be written
+// at path. In a repository that does not ignore it, the key's directory goes
+// into that repository's info/exclude, which is this computer's alone; a key at
+// the repository's top goes there by its own name. Below this user's own state
+// (~/.config/aw) the state ignores itself as well, for a repository that is
+// made around it later. Nothing is ever written into the key's directory: an
+// identity home is closed, and a released client refuses one that holds a name
+// it does not know.
+//
+// The error is that Git would take the key all the same, or cannot say. Only a
+// place for something new is refused for it (NewKeyPlace). Whoever writes a key
+// goes on, and says so (Warn): a registry may have the key already, and what
+// exists has to go on working.
 func KeepKeyOut(path string) error {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return err
 	}
+	var ignored error
 	if state, err := userstate.Dir(); err == nil && Within(state, path) {
-		if err := IgnoreState(state); err != nil {
-			return err
+		ignored = IgnoreState(state)
+	}
+	if ignored != nil || !ownRuleNames(path) {
+		return errors.Join(ignored, excludeInRepository(path))
+	}
+	return nil
+}
+
+// ownRuleNames reports whether a .gitignore above path keeps it out by one of
+// the rules that aweb writes: * in the user's state, and the directories of keys
+// in an agent's home (framework/lib/keys-in-git.mjs). That holds whatever the
+// repository's state is, so Git is not asked.
+func ownRuleNames(path string) bool {
+	for below, dir := path, filepath.Dir(path); below != dir; below, dir = dir, filepath.Dir(dir) {
+		rules, err := os.ReadFile(filepath.Join(dir, ".gitignore"))
+		if err != nil {
+			continue
+		}
+		out := false
+		for _, line := range strings.Split(string(rules), "\n") {
+			switch line = strings.TrimSuffix(line, "\r"); {
+			case line == "*" || line == "/"+filepath.Base(below)+"/" && below != path:
+				out = true
+			case strings.HasPrefix(line, "!"):
+				out = false
+			}
+		}
+		if out {
+			return true
 		}
 	}
-	return excludeInRepository(path)
+	return false
+}
+
+// NewKeyPlace refuses path as the place of a new identity's key where Git
+// would take it, or cannot say. It is asked before the first request to a
+// registry or a service. A key that is there already is no new one.
+func NewKeyPlace(path string) error {
+	if _, err := os.Lstat(path); err == nil {
+		return nil
+	}
+	err := KeepKeyOut(path)
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s would hold a private key, and aweb can't keep it out of Git's commits there: %w. Nothing was made. Name a folder outside that repository, or repair it, and run this again", filepath.Dir(path), err)
+}
+
+// Warn is told of each key that is written though Git could not be kept from
+// taking it. A command points it at its person.
+var Warn = func(message string) { fmt.Fprintln(os.Stderr, message) }
+
+// WriteKey is KeepKeyOut for whoever writes the key at path in any case.
+func WriteKey(path string) {
+	if err := KeepKeyOut(path); err != nil {
+		Warn(fmt.Sprintf("The private key in %s could not be kept out of Git's commits: %v. Don't commit that folder.", filepath.Dir(path), err))
+	}
 }
 
 // IgnoreState has the directory of this user's state ignore all that is in it.
@@ -62,19 +123,20 @@ func excludeInRepository(path string) error {
 	if !hasRepository(dir) {
 		return nil
 	}
-	refused := func(err error) error {
-		return fmt.Errorf("keep the private key %s out of Git's commits: %w. Nothing was written there", path, err)
-	}
-	answer, err := gitIn(dir, "rev-parse", "--show-toplevel", "--git-path", "info/exclude").Output()
+	answer, err := gitIn(dir, "rev-parse", "--show-toplevel", "--git-path", "info/exclude")
 	if err != nil {
 		if _, missing := exec.LookPath("git"); missing != nil {
 			return nil // Nobody commits here without it, and it is asked again for the next key.
 		}
 		var exited *exec.ExitError
 		if errors.As(err, &exited) {
-			err = fmt.Errorf("git says: %s", bytes.TrimSpace(exited.Stderr))
+			said, _, _ := strings.Cut(strings.TrimSpace(string(exited.Stderr)), "\n")
+			err = fmt.Errorf("Git can't read the repository around it (%s)", said)
+			if strings.Contains(said, "dubious ownership") {
+				err = errors.New("the repository around it belongs to another user, so Git doesn't read it; if you trust it, git config --global --add safe.directory names it")
+			}
 		}
-		return refused(err)
+		return err
 	}
 	top, exclude, _ := strings.Cut(strings.TrimSuffix(string(answer), "\n"), "\n")
 	if !filepath.IsAbs(exclude) {
@@ -83,25 +145,25 @@ func excludeInRepository(path string) error {
 	// The part of path that is not there yet has no links.
 	missing, err := filepath.Rel(nearest(filepath.Dir(path)), path)
 	if err != nil {
-		return refused(err)
+		return err
 	}
 	real := filepath.Join(dir, missing)
-	if gitIn(dir, "check-ignore", "-q", "--no-index", "--", real).Run() == nil {
+	if _, err := gitIn(dir, "check-ignore", "-q", "--no-index", "--", real); err == nil {
 		return nil
 	}
 	pattern, err := filepath.Rel(top, filepath.Dir(real))
 	if err != nil || pattern == ".." || strings.HasPrefix(pattern, ".."+string(filepath.Separator)) {
-		return refused(fmt.Errorf("it is not below %s", top))
+		return fmt.Errorf("it is not below %s", top)
 	}
 	line := "/" + escaped(filepath.ToSlash(pattern)) + "/"
 	if pattern == "." {
 		line = "/" + escaped(filepath.Base(real))
 	}
 	if err := addLine(exclude, line); err != nil {
-		return refused(err)
+		return err
 	}
-	if err := gitIn(dir, "check-ignore", "-q", "--no-index", "--", real).Run(); err != nil {
-		return refused(errors.New("a rule of this repository takes it in all the same"))
+	if _, err := gitIn(dir, "check-ignore", "-q", "--no-index", "--", real); err != nil {
+		return fmt.Errorf("a rule in %s has Git take it in all the same", top)
 	}
 	return nil
 }
@@ -125,15 +187,20 @@ func addLine(path, line string) error {
 	return errors.Join(err, file.Close())
 }
 
-// gitIn is git in dir, whatever repository the caller's environment names.
-func gitIn(dir string, args ...string) *exec.Cmd {
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+// gitIn is what git says in dir, with this user's settings, whatever repository the
+// caller's environment names.
+func gitIn(dir string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false", "-C", dir}, args...)...)
 	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "GIT_") {
+		name, _, _ := strings.Cut(entry, "=")
+		if !slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_NAMESPACE", "GIT_PREFIX"}, name) {
 			cmd.Env = append(cmd.Env, entry)
 		}
 	}
-	return cmd
+	cmd.Env = append(cmd.Env, "LC_ALL=C")
+	return cmd.Output()
 }
 
 // existing is the nearest directory at or above dir that is there, without

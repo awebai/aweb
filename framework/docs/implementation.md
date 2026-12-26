@@ -634,9 +634,11 @@ organisation's start keeps the pair's path.
 
 `lib/keys-in-git.mjs` keeps the private keys in an agent's home out of Git
 under aweb's launcher: a spawn and a start write a `.gitignore` in the home that
-names where they are, and, where the home is in a repository, the homes into
-its `info/exclude`. Nothing is written into a directory that holds an identity.
-A start warns when Git tracks a key of the home already.
+names where they are, and, where the organisation's directory is in a
+repository, the homes and every other key there into its `info/exclude`. The first keeps the keys out whatever the repository is
+like; where the second can't be written, the spawn or start says so and goes
+on. Nothing is written into a directory that holds an identity. A start warns
+when Git tracks a key of the home already.
 
 `lib/org-souls.mjs` is what `aweb org check` reads of the souls once the
 file is valid: for each team that lists souls, whether one of them may hold

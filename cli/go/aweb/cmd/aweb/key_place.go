@@ -10,6 +10,14 @@ import (
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
+// newKeyPlace refuses dir for a new key, named file, that Git would take there.
+func newKeyPlace(dir, file string) error {
+	if err := githome.NewKeyPlace(filepath.Join(dir, file)); err != nil {
+		return refuse("key_not_kept_out_of_git", "%v.", err)
+	}
+	return nil
+}
+
 // sayHoldsKey tells the person, on out, that the folder dir that they named
 // holds a private key now. Where a repository is around it Git was kept from
 // taking the key; where none is, only they can. An agent's own homes and what

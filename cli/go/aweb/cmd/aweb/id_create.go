@@ -223,6 +223,11 @@ func executeIDCreate(ctx context.Context, home standinghome.Home, req idCreateRe
 	if err != nil {
 		return idCreateOutput{}, err
 	}
+	if home.State == standinghome.StateFresh {
+		if err := newKeyPlace(home.Root, "signing.key"); err != nil {
+			return idCreateOutput{}, err
+		}
+	}
 	identityPath := filepath.Join(home.Root, "identity.yaml")
 	signingKeyPath := filepath.Join(home.Root, "signing.key")
 	workspacePath := filepath.Join(home.Root, "workspace.yaml")

@@ -503,6 +503,9 @@ func executeGrantMint(ctx context.Context, home standinghome.Home, teamSelector 
 	if err != nil {
 		return grantMintOutput{}, err
 	}
+	if err := newKeyPlace(out, standinghome.GrantSigningKeyFile); err != nil {
+		return grantMintOutput{}, err
+	}
 	socket, err := grantCustodySocket(req.CustodySocket)
 	if err != nil {
 		return grantMintOutput{}, err

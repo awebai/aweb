@@ -175,7 +175,7 @@ import { LAYERS, PACKAGE_ID_RE } from "./package-catalog.mjs";
 import { RESERVED_LAUNCH_ENV } from "./reserved-launch-env.mjs";
 import { INSTANCE_IDENTITY_ENV, callerInstance } from "./caller-instance.mjs";
 import { clientCommand, isFrameworkPair } from "./framework-pair.mjs";
-import { keepKeysOut, keysAtStart } from "./keys-in-git.mjs";
+import { keepHomeOut, keysAtStart, notesTaken } from "./keys-in-git.mjs";
 import { readAutomation } from "./made-by-automation.mjs";
 import { workspaceOf } from "./agents-root.mjs";
 export { RESERVED_LAUNCH_ENV } from "./reserved-launch-env.mjs";
@@ -4924,7 +4924,8 @@ function* spawnBody(root, agent, o = {}) {
     return e;
   };
   // Before anything can write a key into it.
-  if (isFrameworkPair()) { try { keepKeysOut(home); } catch (e) { throw rollbackEmptyOrPreparedHome(e); } }
+  const kept = isFrameworkPair() ? keepHomeOut(home) : { keys: null, notes: null };
+  if (kept.keys) throw rollbackEmptyOrPreparedHome(oatsError("E_KEYS_IN_GIT", `${instance} was not made: its private keys can't be kept out of Git's commits here: ${kept.keys}`));
   // Workspace model: copy every resolved capability WHOLE into the new home
   // (.oats/modules/<cap>/, its skills flat in .agents/skills/<skill>/) and record modules/providers
   // in instance.json. Then REBUILD the capability rows against the copies that
@@ -5186,7 +5187,7 @@ function* spawnBody(root, agent, o = {}) {
   }
 
   // What the composed modules declare and this kernel ignores (an unknown hook event), as the preview said.
-  const warnings = [...(launchPromptNotice ? [launchPromptNotice] : []), ...contractWarningMessages(resolutionContractWarnings(o.prepared?.resolution)), ...resolutionWarningMessages(o.prepared?.resolution)];
+  const warnings = [...(launchPromptNotice ? [launchPromptNotice] : []), ...(kept.notes ? [notesTaken(home, kept.notes)] : []), ...contractWarningMessages(resolutionContractWarnings(o.prepared?.resolution)), ...resolutionWarningMessages(o.prepared?.resolution)];
 
   // Establish directory ownership while these are still the kernel's own roots.
   // A hook may replace either path; it must never mint authority for that target.
