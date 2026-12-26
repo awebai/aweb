@@ -818,6 +818,9 @@ organization: github.com/acme/org   # the repository that holds aweb-org.yaml
 machine: product/build-1            # <team>/<machine>, as aweb-org.yaml declares it
 ```
 
+In a directory whose repository has no origin, kept on this machine alone,
+`organization:` is left out.
+
 The file has only these two keys; any other key, a `machine:` that is not
 `<team>/<machine>`, or an `organization:` that is not this directory's origin
 means the machine runs none of the organisation's automations

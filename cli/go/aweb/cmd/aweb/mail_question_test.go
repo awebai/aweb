@@ -97,6 +97,20 @@ func TestAgentAsksItsPerson(t *testing.T) {
 	if got.Body != "The page needs one colour.\n\n1. Red\n2. Blue <é>\n" || got.VerificationStatus != awid.Verified {
 		t.Fatalf("the person received %+v", got)
 	}
+	shown := func(messages ...awid.InboxMessage) string {
+		return formatMailInbox(&awid.InboxResponse{Messages: messages}, inboxContinuation{mailSelection: mailSelection{team: w.op.teamID}})
+	}
+	if text := shown(got); !strings.Contains(text, "To answer the question, run this with the number of your choice in place of N:\n\n  aweb mail answer --team "+w.op.teamID+" "+asked.MessageID+" N\n") {
+		t.Fatalf("the inbox does not say how to answer:\n%s", text)
+	}
+	if text := shown(got, got); !strings.Contains(text, "aweb mail answer --team "+w.op.teamID+" MESSAGE_ID N\n") {
+		t.Fatalf("the inbox does not say how to answer one of two questions:\n%s", text)
+	}
+	unchecked := got
+	unchecked.VerificationStatus = awid.VerificationStale
+	if text := shown(unchecked); strings.Contains(text, "aweb mail answer") {
+		t.Fatalf("the inbox offers to answer a question that cannot be checked:\n%s", text)
+	}
 	agent("ask", "--conversation-id", conversation, "--body", "And?", "--choice", "Yes").refused(t, "question_open")
 	agent("resolve", conversation).refused(t, "question_open")
 	agent("answer", asked.MessageID, "1").refused(t, "not_asked")

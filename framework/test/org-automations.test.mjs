@@ -233,6 +233,13 @@ test("aweb-local.yaml says which declared machine this is, with its two keys and
   assert.match(machine("organization: github.com/acme/org\nmachine: build-1\n").reason, /machine: names this machine as <team>\/<machine>/);
   assert.match(machine("organization: github.com/acme/other\nmachine: product/build-1\n").reason, /names organization github\.com\/acme\/other, but this directory's origin is github\.com\/acme\/org/);
   assert.match(machine("machine: product/build-1\n").reason, /organization: names the repository/);
+  // A directory that no other computer has, a repository with no origin, has no address to name.
+  execFileSync("git", ["-C", o.dir, "remote", "remove", "origin"]);
+  const alone = O.originOf(o.dir, { parseRepoRef });
+  assert.equal(alone, null);
+  assert.deepEqual(O.machineOf(o.dir, { origin: alone, parseRepoRef }), { machine: "product/build-1" });
+  writeFileSync(join(o.dir, "aweb-local.yaml"), "organization: github.com/acme/org\nmachine: product/build-1\n");
+  assert.match(O.machineOf(o.dir, { origin: alone, parseRepoRef }).reason, /names organization github\.com\/acme\/org, but this directory's origin is not a repository/);
 });
 
 test("an organisation's automation runs on the machine it names, with no owner or trust check", async (t) => {

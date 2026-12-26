@@ -26,6 +26,7 @@ export function originOf(dir, { parseRepoRef }) {
 
 /** Which declared machine this host is, from `<dir>/aweb-local.yaml`, read for its two keys and nothing else.
  *  `origin` is the organisation directory's repository (originOf): the file's `organization:` must name it.
+ *  A directory with no origin, kept on this machine alone, has none to name, and its file may leave the key out.
  *  → `{ machine: "<team>/<machine>" }` | `{ machine: null, reason }`, the reason in words for a person. */
 export function machineOf(dir, { origin, parseRepoRef }) {
   const path = join(dir, MACHINE_FILE);
@@ -42,6 +43,7 @@ export function machineOf(dir, { origin, parseRepoRef }) {
   const other = Object.keys(doc).filter((k) => !MACHINE_KEYS.includes(k));
   if (other.length) return { machine: null, reason: `${path} has ${other.join(", ")}, which this version of aweb does not read; it reads only organization: and machine:` };
   if (typeof doc.machine !== "string" || !MACHINE_RE.test(doc.machine)) return { machine: null, reason: `${path}: machine: names this machine as <team>/<machine>, a machine the organisation's file declares` };
+  if (!origin && !Object.hasOwn(doc, "organization")) return { machine: doc.machine };
   let named = null;
   try { named = typeof doc.organization === "string" ? parseRepoRef(doc.organization.includes(":") ? doc.organization : `git:${doc.organization}`).key : null; } catch { named = null; }
   if (!named) return { machine: null, reason: `${path}: organization: names the repository that holds ${ORG_FILE}, such as github.com/acme/org` };
