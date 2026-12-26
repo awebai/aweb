@@ -19,9 +19,6 @@ import (
 // the agent's: the agent's keeper signs and opens for it. All ways are tested
 // on the real service.
 
-// runScopes are what a permanent agent's run may do.
-var runScopes = []string{"mail.read", "mail.send", "chat.read", "chat.send", "events.read"}
-
 // permanentRunWorld is a permanent agent with its keeper, the grant of a run of
 // its, and bob, who writes to it.
 type permanentRunWorld struct {
@@ -53,7 +50,7 @@ func newPermanentRunWorld(t *testing.T) *permanentRunWorld {
 // mint makes the grant of the agent's next run in out.
 func (p *permanentRunWorld) mint(out string) {
 	p.t.Helper()
-	minted, err := executeGrantMint(p.ctx, p.resident, p.w.teamID, grantMintRequest{Scopes: runScopes, TTL: grantNeverTTL, Out: out, CustodySocket: p.socket}, p.w.stack.TXTResolver())
+	minted, err := executeGrantMint(p.ctx, p.resident, p.w.teamID, grantMintRequest{Scopes: permanentWorkerScopes, TTL: grantNeverTTL, Out: out, CustodySocket: p.socket}, p.w.stack.TXTResolver())
 	if err != nil {
 		p.t.Fatal(err)
 	}
