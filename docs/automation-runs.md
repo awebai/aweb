@@ -62,12 +62,18 @@ has read that, since a service that does not know them refuses the whole report.
 | `not_signed_in` | signs in to it there |
 | `repository_unreachable` | looks at that computer's access to the repository |
 | `not_admitted` | the agent may not join the team: its owner or an admin looks |
-| `unconfirmed` | looks on that computer whether the agent started. **The automation starts nothing more until then** |
+| `wrong_owner` | the file names another owner than the person of that computer: one of the two is changed |
+| `unconfirmed` | nothing at once: it may not have started. If it comes again, looks on that computer |
 | `other` | looks on that computer |
 
 The computer takes the kind from the framework's error code alone, never from
-its text, and says `other` where the code does not tell. A new kind is a change
-of this list: the service refuses a word that it does not know.
+its text, and says `other` where the code does not tell.
+
+**`unconfirmed` ends by itself.** When the framework cannot tell whether a start
+succeeded, the computer looks for the run's agent each minute. If it is there,
+the run is that agent's. If it is not there after 10 minutes, the start failed:
+only then the run is reported, as `unconfirmed`, and the automation goes on at
+its next time.
 
 ## What the service takes
 
@@ -80,12 +86,16 @@ The report is checked first, as for the states. Then:
 3. A run's automation is one that this computer reported; else
    `automation_not_found`.
 
-What is not taken stands in `not_taken` and spoils nothing else.
+What is not taken stands in `not_taken`, as `{"automation": {"team", "name"},
+"code"}` or `{"run": "<id>", "code"}`, and spoils nothing else. A list that is
+absent says nothing, also with `whole: true`.
 
 **Bounds.** `name` is `[a-z0-9-]{1,100}`. Every other text is one line with no
 control character, of 200 characters at most; a `url` is `https` and has 2,048
 at most. `event` is one of `opened`, `reopened`, `ready_for_review`, `labeled`
-and `synchronize`. A `started_at` more than 30 seconds ahead of the service's
+and `synchronize`. A `failure`, an `event` or a `kind` that the service does not
+know is kept as `other`, and the rest is taken: a computer may be newer than its
+service. A `started_at` more than 30 seconds ahead of the service's
 time is refused. A report that breaks one of these is refused whole, 422. The
 title of a pull request is never sent.
 
@@ -114,10 +124,12 @@ The first that applies:
 | `done` | its thread is resolved, by its agent or by the automation's owner |
 | `stopped` | its thread is resolved as dropped: a normal end |
 | `failed`, `lost` | its agent's state is `failed`, or `lost` |
-| `needs-you` | a question is open in its thread, or its agent's state is `needs-you` |
+| `needs-you` | a question is open in its thread |
 | `stopped` | its agent has stopped, or is gone, and nothing says that the work was done |
 | `running` | else |
 
+Only an open question makes a run `needs-you`, since a person can answer it
+where they read it. That its agent waits at a terminal is the agent's own state.
 An agent that stopped and was started again makes its run `running` again, with
 `ended_at: null`. What the agent or a person has settled is not undone by a session that is lost
 afterwards. What is said of a thread holds once a run has one
