@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -41,10 +42,13 @@ func TestAPersonMakesAPermanentAgentByStartingIt(t *testing.T) {
 	declare := func(more string, names ...string) {
 		t.Helper()
 		agents := ""
+		if len(names) > 0 {
+			agents = "    permanent-agents:\n"
+		}
 		for _, name := range names {
 			agents += fmt.Sprintf("      %s: {soul: %s, owner: %s}\n", name, soul, owner.ID)
 		}
-		writeFileMode(t, filepath.Join(org.directory, "aweb-org.yaml"), fmt.Sprintf("organization: %s\nteams:\n  admin: {}\n  main: {}\n  crew:\n    souls: [%s]\n%s    permanent-agents:\n%s", org.domain, soul, more, agents), 0o644)
+		writeFileMode(t, filepath.Join(org.directory, "aweb-org.yaml"), fmt.Sprintf("organization: %s\nteams:\n  admin: {}\n  main: {}\n  crew:\n    souls: [%s]\n%s%s", org.domain, soul, more, agents), 0o644)
 		git("add", "aweb-org.yaml")
 	}
 	commit := func() { t.Helper(); git("commit", "-q", "-m", "declare") }
@@ -103,6 +107,13 @@ func TestAPersonMakesAPermanentAgentByStartingIt(t *testing.T) {
 		return binding
 	}
 
+	// The team is applied already, as a person has it who adds an agent.
+	declare("")
+	commit()
+	if applied, err := org.apply(t, org.home); err != nil {
+		t.Fatalf("apply the team: %q, %v", applied, err)
+	}
+
 	// Nobody there to sign, and then a no: said so, and nothing is applied.
 	declare("", "librarian")
 	present = false
@@ -118,9 +129,14 @@ func TestAPersonMakesAPermanentAgentByStartingIt(t *testing.T) {
 	if _, err := start("librarian"); refusalCode(err) != "permanent_delivery_mismatch" || !strings.Contains(err.Error(), "aweb org set-delivery-origin --domain "+org.domain) {
 		t.Fatalf("a domain whose mail goes nowhere: %v", err)
 	}
-	set := runCommandLine(t, resolver, "", "org", "set-delivery-origin", "--domain", org.domain, "--origin", strings.TrimSuffix(org.stack.ServerURL, "/api"), "--founder-home", org.home, "--json")
-	if set.exit != 0 {
-		t.Fatalf("set the delivery origin: %s%s", set.stdout, set.stderr)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := exec.CommandContext(ctx, self, "org", "set-delivery-origin", "--domain", org.domain, "--origin", strings.TrimSuffix(org.stack.ServerURL, "/api"), "--founder-home", org.home)
+	set.Dir, set.Env = org.directory, append(callerEnvironment(), clientZoneEnv+"="+org.stack.zoneAddress())
+	if out, err := set.CombinedOutput(); err != nil {
+		t.Fatalf("set the delivery origin: %v %s", err, out)
 	}
 	if _, err := start("librarian"); refusalCode(err) != "definition_not_committed" {
 		t.Fatalf("a file that is not committed: %v", err)
