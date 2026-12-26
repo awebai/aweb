@@ -103,7 +103,7 @@ func TestInstalledPairAgentsUseTheRealApps(t *testing.T) {
 		"AW_COMMAND_HOSTS="+encodedJSON(t, map[string]string{realServerHost: address, realTasks.host: address, realFolio.host: address}),
 		"AWEB_APP_INTERNAL_ORIGINS="+encodedJSON(t, origins), "AWEB_APP_INTERNAL_CIDR="+address+"/32",
 		"SSL_CERT_FILE="+filepath.Join(testRegistryTLSDirectory(t), "ca.pem"))
-	backend, err := url.Parse(j.w.stack.ServerListenerURL)
+	backend, err := url.Parse(strings.TrimSuffix(j.w.stack.ServerListenerURL, "/api"))
 	if err != nil {
 		t.Fatal(err)
 	}

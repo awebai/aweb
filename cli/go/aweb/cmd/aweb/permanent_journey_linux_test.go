@@ -387,6 +387,10 @@ type installedJourney struct {
 // and enters its directory.
 func startInstalledJourney(t *testing.T, ctx context.Context, pair, home string, settings ...string) installedJourney {
 	t.Helper()
+	// A founding stays in the login's home, so one login runs one journey.
+	if selection, err := personlocal.Selected(); err == nil {
+		t.Fatalf("this login's home already holds %s, the founder of %s, from an earlier run: give each journey a login or a machine of its own", selection.ID, selection.Domain)
+	}
 	source, err := filepath.Abs("../../../../../framework")
 	if err != nil {
 		t.Fatal(err)
