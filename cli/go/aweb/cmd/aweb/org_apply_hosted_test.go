@@ -192,6 +192,16 @@ func checkHostedOrgApply(t *testing.T, o hostedOrganization) {
 	}
 	unchanged(t)
 
+	// Said to be applied, and the registry does not answer: the way to see it
+	// is a read, and the cause stays.
+	service.answer(applyAnswer{status: 200, body: `{"status":"applied","instruction_id":"i-1"}`, does: func(map[string]any) { networkDown.Store(true) }})
+	_, err = apply(t, orgApply{person: asPerson, wait: time.Minute})
+	networkDown.Store(false)
+	if confirmationClass(err) != "apply_unconfirmed" || !strings.Contains(err.Error(), "Once the registry answers, run aweb org plan to see whether the change is in.\nDetail: ") || errors.Unwrap(errors.Unwrap(err)) == nil {
+		t.Fatalf("applied, with no answer from the registry: %v", err)
+	}
+	unchanged(t)
+
 	// Applied by the time the service is asked again.
 	service.answer(applyAnswer{status: 202, body: unsettled}, applyAnswer{status: 200, body: `{"status":"applied","instruction_id":"i-1"}`, does: func(asked map[string]any) {
 		o.publish(t, asked["record"].(map[string]any))

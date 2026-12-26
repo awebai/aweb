@@ -618,7 +618,12 @@ func startKeyHolder(ctx context.Context, service func() (wakeservice.Service, er
 	out, err := startWakeService(ctx, service)
 	if err != nil {
 		fmt.Fprintf(errOut, "Warning: %v. New agent starts in ordinary teams, including yours, wait for the holder on this computer.\n", err)
-		fmt.Fprintln(errOut, "On the holder's computer, run `aweb wake service install` or rerun `aweb machine add`.")
+		// Where nothing can keep a service, the warning's own command is the
+		// one that works.
+		var not *refusal
+		if !errors.As(err, &not) || not.code != wakeservice.CodeUnsupported {
+			fmt.Fprintln(errOut, "On the holder's computer, run `aweb wake service install` or rerun `aweb machine add`.")
+		}
 		return
 	}
 	fmt.Fprintln(errOut, "While the wake service runs here, it admits agents that members start into ordinary teams, including yours.")

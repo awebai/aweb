@@ -128,7 +128,7 @@ func applyHostedOrg(ctx context.Context, out io.Writer, resolver awid.TXTResolve
 
 	now, err := readOrgRecord(ctx, resolver, domain)
 	if err != nil {
-		return withErrorClassification("apply_unconfirmed", fmt.Errorf("the service says it applied aweb-org.yaml, and the registry could not confirm it: %w", err))
+		return withErrorClassification("apply_unconfirmed", fmt.Errorf("The service says it applied aweb-org.yaml, and the registry could not confirm it. Once the registry answers, run aweb org plan to see whether the change is in.\nDetail: %w", err))
 	}
 	wanted, err := awid.CanonicalJSONValue(plan.record)
 	if err != nil {
