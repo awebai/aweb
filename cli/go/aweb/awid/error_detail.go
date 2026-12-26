@@ -3,6 +3,7 @@ package awid
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -86,9 +87,25 @@ const ErrorCodeRecipientRegistryUnavailable = "recipient_registry_unavailable"
 // conversation, that nobody answered now: the service failed or was not
 // reached, or could not say. It says nothing about what it asked for. The send
 // was not made, and can be tried again.
-type UnansweredReadError struct{ Err error }
+type UnansweredReadError struct {
+	Err error
+	// Unsent, when set, says it to a person whose send this stopped, before
+	// the cause.
+	Unsent string
+}
 
-func (e *UnansweredReadError) Error() string { return e.Err.Error() }
+func (e *UnansweredReadError) Error() string {
+	if e.Unsent == "" {
+		return e.Err.Error()
+	}
+	cause := e.Err.Error()
+	if body, status, refused := refusalBody(e.Err); refused {
+		if _, text := responseDetail(body); text != "" {
+			cause = fmt.Sprintf("HTTP %d: %s", status, text)
+		}
+	}
+	return e.Unsent + " Nothing was sent; send it again later.\nDetail: " + cause
+}
 
 func (e *UnansweredReadError) Unwrap() error { return e.Err }
 
