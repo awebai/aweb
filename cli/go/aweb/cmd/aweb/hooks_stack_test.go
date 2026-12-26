@@ -190,10 +190,8 @@ func hookedManifest(t *testing.T, origin, version string) []byte {
 	return append(data, '\n')
 }
 
-// grantInstallAdmin makes member an install admin of team with the server's
-// own operator command, on the database the stack created.
-func grantInstallAdmin(t *testing.T, database, team, member string) {
-	t.Helper()
+// stackDatabaseURL is database on the PostgreSQL that the stacks use.
+func stackDatabaseURL(database string) string {
 	user, password := os.Getenv("PGUSER"), os.Getenv("PGPASSWORD")
 	if user == "" {
 		user = "postgres"
@@ -205,7 +203,14 @@ func grantInstallAdmin(t *testing.T, database, team, member string) {
 	if port == "" {
 		port = "5432"
 	}
-	dsn := (&url.URL{Scheme: "postgresql", User: url.UserPassword(user, password), Host: net.JoinHostPort(os.Getenv("PGHOST"), port), Path: "/" + database}).String()
+	return (&url.URL{Scheme: "postgresql", User: url.UserPassword(user, password), Host: net.JoinHostPort(os.Getenv("PGHOST"), port), Path: "/" + database}).String()
+}
+
+// grantInstallAdmin makes member an install admin of team with the server's
+// own operator command, on the database the stack created.
+func grantInstallAdmin(t *testing.T, database, team, member string) {
+	t.Helper()
+	dsn := stackDatabaseURL(database)
 	command := exec.Command("uv", "run", "--offline", "--frozen", "--project", filepath.Join(processDirectory, "../../../../../server"),
 		"aweb", "install-admin", "grant", "--team-id", team, "--principal-did", member, "--role", "owner")
 	command.Dir = processDirectory
