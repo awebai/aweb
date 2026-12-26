@@ -168,8 +168,8 @@ A self-contained package has an `oats.json`:
   organization's directory. A start reads which apps the agent's team has
   installed, and leaves out a **default** whose app is not among them, with
   the warning `default-without-app`. When the list cannot be read, the
-  default stays, so its text has to tell the agent to look for itself
-  (`aweb plugin installed`). Preview, `inspect --soul` and `doctor --soul` read no apps:
+  default stays, with the warning `default-app-unread` and the reason, so its
+  text has to tell the agent to look for itself (`aweb plugin installed`). Preview, `inspect --soul` and `doctor --soul` read no apps:
   they keep the default and say `default-app-not-asked`. A capability the
   **soul** names is not left out. An existing instance keeps what it was
   spawned with.
