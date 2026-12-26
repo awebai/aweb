@@ -134,16 +134,26 @@ func appWords(text string) string {
 }
 
 // confirmInstall shows the person what app is and what it asks for, and has
-// them say yes once, before anything is written. A person who named every
-// permission that it asks for with --grant-scope has said yes to it. What the
-// app says of itself is a stranger's text, so it is told as that and cleaned.
+// them say yes once, before anything is written. --grant-scope never leads to
+// more than it names, and is a yes only where there is no terminal: a command
+// that an agent hands to its person must not say yes for them. What the app
+// says of itself is a stranger's text, so it is told as that and cleaned.
 func confirmInstall(person *personSelection, team string, app *installableApp, current grantapps.Installation, selectedScopes []string) error {
 	asks := app.resolved.InstallScopes
 	if _, err := installationScopes(asks, nil, false, selectedScopes); err != nil {
 		return err
 	}
 	unnamed := slices.DeleteFunc(slices.Clone(asks), func(scope string) bool { return slices.Contains(selectedScopes, scope) })
-	if selectedScopes != nil && len(unnamed) == 0 {
+	if selectedScopes != nil && len(unnamed) > 0 {
+		return refuse("scopes_not_named", "%s asks for more than you named: %s. Nothing was added. To see everything that it asks for and decide, run:\n  %s",
+			app.name, strings.Join(unnamed, ", "), shellCommand("aweb", "plugin", "install", app.origin, "--team", team))
+	}
+	terminal := person.Terminal
+	if terminal == nil {
+		terminal = humanAtTerminal
+	}
+	alone := terminal() != nil
+	if alone && selectedScopes != nil {
 		return nil
 	}
 	question := "Add " + app.name + " to " + team
@@ -176,17 +186,16 @@ func confirmInstall(person *personSelection, team string, app *installableApp, c
 			fmt.Fprintf(&shown, "New since now: %s\n", strings.Join(added, ", "))
 		}
 	}
+	if alone {
+		return refuse("confirmation_required", "%sNothing was changed: this needs your yes at a terminal. To say yes in a script to all that it asks for, add --grant-scope %s", shown.String(), shellCommand(strings.Join(asks, ",")))
+	}
 	confirm := person.Confirm
 	if confirm == nil {
 		confirm = confirmAtTerminal
 	}
 	yes, err := confirm(shown.String() + question + "? [y/N] ")
 	if err != nil {
-		missing := ""
-		if selectedScopes != nil {
-			missing = ", and --grant-scope does not name " + strings.Join(unnamed, ", ")
-		}
-		return refuse("confirmation_required", "%sNothing was changed: this needs your yes at a terminal%s. To say yes here to all that it asks for, add --grant-scope %s", shown.String(), missing, shellCommand(strings.Join(asks, ",")))
+		return err
 	}
 	if !yes {
 		return refuse("install_not_confirmed", "%s wasn't added. Nothing was changed.", app.name)
