@@ -32,6 +32,24 @@ const (
 // or certificate rather than a route.
 var routeParts = regexp.MustCompile(`(/v1/did/|/v1/namespaces/|/teams/|/certificates/|/addresses/)[^/]+`)
 
+// feedReads is how often each registry was asked for its revocation feed.
+func (r registryRequests) feedReads(t *testing.T) map[string]int {
+	t.Helper()
+	raw, err := os.ReadFile(r.receipts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := map[string]int{}
+	for line := range strings.Lines(string(raw)) {
+		var request struct{ Service, Path string }
+		// The last line may still be written.
+		if json.Unmarshal([]byte(line), &request) == nil && request.Path == revocationFeed {
+			reads[request.Service]++
+		}
+	}
+	return reads
+}
+
 // since is the requests after the first n the registries received.
 func (r registryRequests) since(t *testing.T, n int) []string {
 	t.Helper()
