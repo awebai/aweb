@@ -139,7 +139,15 @@ func TestOneYesAddsAnAgentThatTheFileDoesNotName(t *testing.T) {
 		t.Fatalf("the entry: %s, %v", with, err)
 	}
 	writeFileMode(t, file, string(with), 0o644)
-	git("init", "-q")
+	// aweb keeps the keys it writes out of a person's commits.
+	keys := []string{filepath.Join(".aweb-founder", "other.test", "founder.key"), filepath.Join(".aw", "signing.key"), filepath.Join("agents", "dev", "instances", "dev-1", ".aw", "signing.key"),
+		filepath.Join("elsewhere", "encryption-keys", "sha256-"+strings.Repeat("a", 64)+".x25519.key"), filepath.Join("elsewhere", "signing.key"), filepath.Join("elsewhere", "credential-update.json")}
+	for _, key := range keys {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(org.directory, key)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeFileMode(t, filepath.Join(org.directory, key), "a key\n", 0o600)
+	}
 	said, err := start("librarian")
 	if err != nil || len(questions) != 1 || !strings.Contains(questions[0], "isn't committed yet") {
 		t.Fatalf("one yes: %q, %v, asked %q", said, err, questions)
@@ -154,6 +162,9 @@ func TestOneYesAddsAnAgentThatTheFileDoesNotName(t *testing.T) {
 	}
 	if author := git("log", "-1", "--format=%ae"); !strings.HasSuffix(author, "@"+org.domain) || !strings.Contains(questions[0], "I'll use "+author+" as") {
 		t.Fatalf("the commit is by %s; asked:\n%s", author, questions[0])
+	}
+	if all := git("add", "-A", "--dry-run"); strings.Contains(all, "key") || strings.Contains(all, "credential") || !strings.Contains(all, "private.txt") {
+		t.Fatalf("git add of everything would take along:\n%s", all)
 	}
 	if head := git("rev-parse", "HEAD"); org.published(t)["definition_commit"] != head {
 		t.Fatalf("applied %v, not %s", org.published(t)["definition_commit"], head)
