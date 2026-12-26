@@ -553,9 +553,8 @@ func TestSignInShowsWhatTheServiceSaysItAllows(t *testing.T) {
 					continue
 				}
 				_, said, _ := strings.Cut(shown.String(), "aweb.ai.\n")
-				if run == 2 {
-					said, _, _ = strings.Cut(said, "You're continuing your earlier sign-in")
-				}
+				// What follows is where the code is (code_words_test.go).
+				said, _, _ = strings.Cut(said, []string{"Check ", "You're continuing your earlier sign-in"}[run-1])
 				if !errors.Is(err, stopped) || said != tc.shown {
 					t.Fatalf("run %d: %v; before the code the person read %q, want %q", run, err, said, tc.shown)
 				}
@@ -832,8 +831,8 @@ func TestAResumedSignInSaysTheEarlierCodeStillWorks(t *testing.T) {
 		if !errors.Is(err, stopped) {
 			t.Fatalf("run %d: %v", run, err)
 		}
-		told := strings.Contains(before, "still works")
-		if run == 1 && told || run == 2 && !(told && strings.Contains(before, "alice@example.test") && strings.Contains(before, "no new email")) {
+		told := strings.Contains(before, "You're continuing your earlier sign-in for alice@example.test.")
+		if run == 1 && told || run == 2 && !(told && strings.Contains(before, "No new code was requested.")) {
 			t.Fatalf("run %d was told before the prompt: %q", run, before)
 		}
 		shown.Reset()
