@@ -24,12 +24,6 @@
 import { enterFrameworkPair } from "./lib/framework-pair.mjs";
 
 enterFrameworkPair();
-// Only the native pair's permanent foreground hands over a connection; no
-// other start loads that module or the bundled hook it reads.
-if (process.env._AWEB_PERMANENT_FOREGROUND_FD !== undefined) {
-  const { enterPermanentForeground } = await import("./lib/permanent-run-foreground.mjs");
-  await enterPermanentForeground();
-}
 if (process.argv[2] === "org-definition" && process.argv.length === 3) {
   const [{ checkOrgDefinition }, { scheduleKind }, { triggerKind }] = await Promise.all([
     import("./lib/org-automations.mjs"), import("./lib/schedule.mjs"), import("./lib/triggers.mjs")]);

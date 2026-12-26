@@ -121,15 +121,16 @@ func custodyServiceID(t *testing.T, ctx context.Context, socket string) string {
 	return status.ServiceID
 }
 
-// start mints the grant of the agent's n-th run, as a start does.
+// start mints the grant of the agent's n-th run by the step of a start that
+// does it, without the end of the runs before: they are compared here.
 func (w permanentAppsWorld) start(t *testing.T, n int) (permanentRunMint, permanentRunResult) {
 	t.Helper()
 	run := permanentRunMint{permanentRunRequest: permanentRunRequest{
 		Binding: w.binding, RunID: fmt.Sprintf("95f3eec0-9b4e-4874-ae72-%012d", n), RuntimeHome: canonicalDir(t),
 	}}
 	run.GrantHome = run.grantHome()
-	var result permanentRunResult
-	if err := invokePermanentRun(w.ctx, w.lifecycle, "mint", run, &result); err != nil {
+	result, err := w.lifecycle.mint(w.ctx, run)
+	if err != nil {
 		t.Fatal(err)
 	}
 	return run, result
@@ -164,7 +165,7 @@ func TestAPermanentAgentUsesItsTeamsApps(t *testing.T) {
 	// An app installed later is there from the agent's next start.
 	w.worker(t, before, read...).refused(t, "app_tool_denied")
 	first, minted := w.start(t, 2)
-	second, _ := w.start(t, 3)
+	second, others := w.start(t, 3)
 	for _, run := range []permanentRunMint{first, second} {
 		if out := w.worker(t, run, read...).must(t); strings.TrimSpace(string(out.stdout)) != `{"page":"p1"}` {
 			t.Fatalf("the agent printed %s, not the app's answer", out.stdout)
@@ -221,8 +222,7 @@ func TestAPermanentAgentUsesItsTeamsApps(t *testing.T) {
 		}
 	}
 	// A mint repeated after a lost answer keeps the run's grant and its apps.
-	var again permanentRunResult
-	if err := invokePermanentRun(ctx, w.lifecycle, "mint", first, &again); err != nil || again.GrantID != minted.GrantID {
+	if again, err := w.lifecycle.mint(ctx, first); err != nil || again.GrantID != minted.GrantID {
 		t.Fatalf("the repeated mint: %+v, %v", again, err)
 	}
 	w.worker(t, first, read...).must(t)
@@ -247,6 +247,12 @@ func TestAPermanentAgentUsesItsTeamsApps(t *testing.T) {
 	reached := len(w.calls.requests())
 	if _, err := w.lifecycle.release(ctx, permanentRunRelease{permanentRunRequest: first.permanentRunRequest, GrantID: minted.GrantID}); err != nil {
 		t.Fatal(err)
+	}
+	// Its apps leave the agent's home with it; those of a live run stay.
+	for run, kept := range map[string]bool{minted.GrantID: false, others.GrantID: true} {
+		if _, err := os.Stat(filepath.Join(w.resident.Root, "grants", run, "app-tools.json")); os.IsNotExist(err) == kept {
+			t.Fatalf("the apps of run %s, whose stay should be %v: %v", run, kept, err)
+		}
 	}
 	if out := w.worker(t, first, read...); out.exit == 0 {
 		t.Fatalf("a released run called the app: %s", out.stdout)

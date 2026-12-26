@@ -11,11 +11,13 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"time"
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/crashtest"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -142,6 +144,40 @@ func (i *permanentRunIntent) save(phase, grantID string) error {
 	}
 	*i = next
 	return nil
+}
+
+// requestOutlives is how long a mint whose answer was lost may still make its
+// grant. The service takes a signature for five minutes only, but no clock
+// bounds when a request that it took is committed (aweb-fable 23484012).
+const requestOutlives = 24 * time.Hour
+
+// closeUnanswered closes a run for whose request the service lists no grant,
+// once that request can make none any more. Until then its record stays open
+// and holds nothing up. The record was last written as the request left.
+func (i *permanentRunIntent) closeUnanswered() error {
+	info, err := os.Stat(i.path)
+	if err != nil {
+		return err
+	}
+	if time.Since(info.ModTime()) < requestOutlives {
+		return nil
+	}
+	next := *i
+	next.IssuerCertificateID = ""
+	if err := next.save(runAbsent, ""); err != nil {
+		return err
+	}
+	*i = next
+	return nil
+}
+
+// saveEnded closes a run whose grant has ended, and takes away what the
+// agent's home kept for that grant: the team's apps as the run had them.
+func (i *permanentRunIntent) saveEnded(home standinghome.Home, grantID string) error {
+	if err := i.save(runRevoked, grantID); err != nil {
+		return err
+	}
+	return grantapps.Remove(home.Root, grantID)
 }
 
 func (i *permanentRunIntent) closed() bool {

@@ -14,7 +14,7 @@ func configureMachineCustody(context.Context, *wake.Config, frameworkbundle.Proo
 	return nil
 }
 
-func foregroundMachineCustody(context.Context, standinghome.Home, standinghome.SignedService,
+func attachMachineCustody(context.Context, standinghome.Home, standinghome.SignedService,
 	permanentRunRequest, func(string, string) error) (string, string, error) {
 	return "", "", refuse("permanent_custody_unavailable", "Resident custody needs the installed launchd or systemd machine unit.")
 }
