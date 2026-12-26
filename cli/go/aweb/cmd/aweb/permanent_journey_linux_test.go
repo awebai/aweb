@@ -56,7 +56,7 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 		t.Setenv(marker, "")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
-	defer cancel()
+	t.Cleanup(cancel) // Last: the cleanups below run the installed aweb in it.
 	receipt := map[string]any{"result": "fail"}
 	steps := []string{}
 	done := false
