@@ -765,7 +765,7 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
     const app = m.manifest.requiresApp;
     warnings.push(spawn.apps === undefined
       ? { code: DEFAULT_APP_NOT_ASKED, capability: m.name, app, message: `${soul.name} gets ${m.name} only if its team has the app ${app}, which was not asked here.` }
-      : { code: DEFAULT_APP_UNREAD, capability: m.name, app, message: `${soul.name} starts with ${m.name}, but whether its team has the app ${app} could not be read: ${spawn.apps.why}.` });
+      : { code: DEFAULT_APP_UNREAD, capability: m.name, app, message: `${soul.name} starts with ${m.name}, but whether its team has the app ${app} could not be read: ${spawn.apps.why.replace(/\.$/, "")}.` });
   }
   // What the soul names and lacks a layer for: composing refuses it first, with the layer to fill, so its
   // own kernel range (below) is not what a person is told, and a home's start is not refused by it.
