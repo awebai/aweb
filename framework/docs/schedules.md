@@ -952,7 +952,7 @@ native pair the unit runs the pair's launcher (`node <release>/framework/aweb-fr
 schedule tick --host --json`), not `bin/oats.mjs`. An update of aweb runs `aweb
 wake service install`, which has such a unit run the new release, with the
 launcher's private `tick-renew`: its `PATH` stays, and its node too while that
-can run the new release. A unit that `oats schedule host install` wrote is left
+can run the new release, and a timer that is off stays off. A unit that `oats schedule host install` wrote is left
 as it is.
 
 A directory whose `aweb-local.yaml` is gone, or has no `machine:`, leaves the

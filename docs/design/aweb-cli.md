@@ -1180,7 +1180,8 @@ and removed.
   the version that wrote it, and that version may not take what the
   organisation has applied since. The unit keeps its `PATH`, and its node
   unless that node cannot run this version: then the new node's directory
-  comes first on that `PATH`. The command makes no timer, changes
+  comes first on that `PATH`. A timer that somebody turned off stays off, and
+  the command says so. The command makes no timer, changes
   none that is not the pair's, and loads nothing again when the unit is the
   same. A timer that cannot be renewed leaves the service installed: a warning
   says why, and to run `aweb machine add` in the organisation's directory.
@@ -1193,7 +1194,7 @@ and removed.
 
 The JSON of `machine add` carries `tick`: `{installed, directory, machine,
 warnings}`, or `{installed: false, reason}`. The JSON of `wake service install`
-is `{started, tick_renewed, warnings}`, and that of `wake service remove`
+is `{started, tick_renewed, tick_active, warnings}`, and that of `wake service remove`
 `{removed, tick_removed, warnings}`.
 
 ## Founding an organisation

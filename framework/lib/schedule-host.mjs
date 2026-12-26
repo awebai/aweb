@@ -248,21 +248,34 @@ const PAIR_LAUNCHER = "aweb-framework";
  *  one. Its PATH stays as it is, since the update may run where the operator's tools are not on PATH,
  *  and so does its node, unless that cannot run this version: then the new one's directory comes first
  *  on that PATH, where an agent that the timer starts finds `node`. No timer, or one that is not aweb's
- *  (`oats schedule host install` writes the same unit), is left as it is.
- *  → `{ renewed, warnings }`; it throws when the timer cannot be renewed. */
+ *  (`oats schedule host install` writes the same unit), is left as it is. A timer that the operator
+ *  turned off stays off, and one that is on stays on.
+ *  → `{ renewed, active, warnings }`; it throws when the timer cannot be renewed. */
 export function renewHostUnit({ exec, os = platform(), unitDir } = {}) {
   const p = hostUnitPaths(os, { unitDir }), none = { renewed: false, warnings: [] };
   const files = p.kind === "launchd" ? [p.plist] : p.kind === "systemd" ? [p.service, p.timer] : [];
   if (!files.length || !files.every((f) => existsSync(f))) return none;
-  const read = () => files.map((f) => readFileSync(f, "utf8")).join("\0");
-  const before = read(), { unit } = recordedUnit(p);
-  if (!(unit ? basename(unit.oatsBin) === PAIR_LAUNCHER : before.includes(`/${PAIR_LAUNCHER}`))) return none;
+  const before = Object.fromEntries(files.map((f) => [f, readFileSync(f, "utf8")])), { unit } = recordedUnit(p);
+  if (!(unit ? basename(unit.oatsBin) === PAIR_LAUNCHER : before[files[0]].includes(`/${PAIR_LAUNCHER}`))) return none;
   if (!unit) throw scheduleError("E_SCHEDULE_HOST", `${files[0]} is not in the shape aweb writes`);
   if (unit.oatsHomeDir !== (process.env.OATS_HOME_DIR || "")) throw scheduleError("E_SCHEDULE_HOST", `the timer runs with OATS_HOME_DIR=${unit.oatsHomeDir}, and this terminal has OATS_HOME_DIR=${process.env.OATS_HOME_DIR || ""}`);
   const kept = run(exec, [unit.node, unitBin(), "--version"]).ok;
   const { node, warning } = kept ? unit : stableNode();
-  const { warnings } = installHostUnit({ exec, os, unitDir, plan: { node, path: kept ? unit.path : hostPath({ node, envPath: unit.path }), warnings: warning ? [warning] : [] } });
-  return { renewed: read() !== before, warnings };
+  const plan = { node, path: kept ? unit.path : hostPath({ node, envPath: unit.path }), warnings: warning ? [warning] : [] };
+  const next = hostUnitFiles({ os, unitDir, plan }).files, changed = files.filter((f) => before[f] !== next[f]);
+  const { active } = hostUnitStatus({ exec, os, unitDir }), { warnings } = plan;
+  if (!changed.length) return { renewed: false, active, warnings };
+  if (p.kind === "launchd" && active) installHostUnit({ exec, os, unitDir, plan });
+  else for (const f of changed) writeFileSync(f, next[f]);
+  // `enable` would turn on what the operator turned off; a changed calendar counts from the timer's next start.
+  if (p.kind === "systemd") for (const argv of [["daemon-reload"], ...(active && changed.includes(p.timer) ? [["restart", `${SYSTEMD_UNIT}.timer`]] : [])]) {
+    const r = run(exec, ["systemctl", "--user", ...argv]);
+    if (r.ok) continue;
+    // The files as they were, so that the next install finds the timer to be renewed.
+    for (const f of changed) writeFileSync(f, before[f]);
+    throw scheduleError("E_SCHEDULE_HOST", `systemctl --user ${argv.join(" ")} failed: ${r.err}`);
+  }
+  return { renewed: true, active, warnings };
 }
 
 /** Uninstall reports the OS's answer: a unit that stays loaded after the
