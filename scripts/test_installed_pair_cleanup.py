@@ -62,10 +62,10 @@ def snapshot(directory: Path) -> dict:
 
 class InstalledPairCleanup(unittest.TestCase):
     def cleanup(self, status: int, neighbour: bool = False):
-        source = Path(tempfile.mkdtemp())
+        source = Path(self.enterContext(tempfile.TemporaryDirectory()))
         environ = pair(source)
         before = snapshot(source)
-        logs = Path(tempfile.mkdtemp())
+        logs = Path(self.enterContext(tempfile.TemporaryDirectory()))
         work = logs / "aweb-candidate-work.fixture"
         self.addCleanup(
             lambda: subprocess.run(["chmod", "-R", "u+w", str(logs)], check=False)
@@ -176,7 +176,7 @@ class ReaderCleanup(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
         import installed_images as images
 
-        root = Path(tempfile.mkdtemp())
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         engine = root / "bin" / "docker"
         engine.parent.mkdir()
         engine.write_text(ENGINE, encoding="utf-8")

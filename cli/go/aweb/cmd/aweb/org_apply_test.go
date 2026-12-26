@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -21,8 +22,10 @@ import (
 func (o foundedOrg) apply(t *testing.T, home string) (string, error) {
 	t.Helper()
 	return o.applyAsking(t, home, func(question string) (bool, error) {
-		t.Errorf("asked %q, though nothing is removed", question)
-		return false, nil
+		if !strings.HasSuffix(question, "\nApply these changes to "+o.domain+"? [y/N] ") {
+			t.Errorf("asked %q, without the changes", question)
+		}
+		return true, nil
 	})
 }
 
@@ -134,7 +137,16 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 	if err := runOrgApply(t.Context(), &bytes.Buffer{}, o.stack.TXTResolver(), orgApply{named: true}, false); err == nil || !strings.Contains(err.Error(), "--human") {
 		t.Fatalf("a person named for a domain whose key is held here: %v", err)
 	}
-	want := "add team product\nadd machine build-1 to team product\ngive operation teams.rotate to team product\nApplied.\nNot compared: souls, automations. The registry's record does not hold them.\n"
+	// An agent's session does not apply it, and leaves the command to the person.
+	t.Setenv(agentRuntimeMarkers[0], "1")
+	if _, err := o.apply(t, ""); refusalCode(err) != "definition_not_applied" || !strings.Contains(err.Error(), "aweb org apply at your own terminal") {
+		t.Fatalf("in an agent's session: %v", err)
+	}
+	if teams := o.published(t)["teams"].([]any); len(teams) != 2 {
+		t.Fatalf("an agent's session changed the record: %v", teams)
+	}
+	t.Setenv(agentRuntimeMarkers[0], "")
+	want := "add team product\nadd machine build-1 to team product\ngive operation teams.rotate to team product\nNot compared: souls, automations. The registry's record does not hold them.\nApplied.\n"
 	if out, err := o.apply(t, ""); err != nil || out != want {
 		t.Fatalf("apply: %q, %v", out, err)
 	}
@@ -194,24 +206,22 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 		t.Fatal(err)
 	}
 	removed := "remove machine build-1 from team product\ntake operation teams.rotate from team product\nremove team product\n"
-	asks := "Applying aweb-org.yaml to " + o.domain + " will:\n" + removed + "Apply it? [y/N] "
+	asks := removed + "Apply these changes to " + o.domain + "? [y/N] "
 	before := o.published(t)
 	refused := func(what, code, says string, confirm awid.ConfirmPrompt) {
 		t.Helper()
 		out, err := o.applyAsking(t, "", confirm)
-		if confirmationClass(err) != code || !strings.Contains(err.Error(), says) || out != "" {
+		if confirmationClass(err) != code || !strings.Contains(err.Error(), says) || !strings.HasPrefix(out, removed) || strings.Contains(out, "Applied") {
 			t.Fatalf("%s: %q, %v", what, out, err)
 		}
 	}
 	refused("a no", "apply_not_confirmed", "Nothing was applied", func(question string) (bool, error) {
-		if question != asks {
+		if !strings.HasSuffix(question, asks) {
 			t.Errorf("asked %q, want %q", question, asks)
 		}
 		return false, nil
 	})
-	// Beside an agent nobody is at the terminal.
-	t.Setenv("CLAUDECODE", "1")
-	refused("no terminal", "confirmation_required", removed, nil)
+	refused("no terminal", "confirmation_required", removed, func(string) (bool, error) { return false, errors.New("no terminal") })
 	if after := o.published(t); !reflect.DeepEqual(before, after) {
 		t.Fatalf("a refused apply changed the record: %v", after)
 	}

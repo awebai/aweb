@@ -198,6 +198,7 @@ func newIDCreateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			sayHoldsKey(cmd.ErrOrStderr(), home.Root)
 			return printOutput(cmd, out, formatIDCreate)
 		},
 	}
@@ -221,6 +222,11 @@ func executeIDCreate(ctx context.Context, home standinghome.Home, req idCreateRe
 	domain, err := normalizeNamespaceDomain(req.Domain)
 	if err != nil {
 		return idCreateOutput{}, err
+	}
+	if home.State == standinghome.StateFresh {
+		if err := newKeyPlace(home.Root, "signing.key"); err != nil {
+			return idCreateOutput{}, err
+		}
 	}
 	identityPath := filepath.Join(home.Root, "identity.yaml")
 	signingKeyPath := filepath.Join(home.Root, "signing.key")

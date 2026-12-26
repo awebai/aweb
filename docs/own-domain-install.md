@@ -65,6 +65,9 @@ Git. Copy it again after you add a team, which has a key of its own there. Copy
 `aweb-org.yaml` too, each time you change it.
 [Below](#if-you-lose-this-computer) is how to use the copies.
 
+aweb keeps the keys it writes out of your commits. A copy that you make
+yourself it does not know of.
+
 ## 4. Add this machine
 
 ```sh
@@ -90,25 +93,53 @@ to add another kind of agent, or a team. To leave it running, press Ctrl-b, then
 `aweb status` lists your agents and says whether each one runs. `aweb stop` and
 `aweb start` stop and start one by the name `status` shows.
 
-## Declare a permanent agent
+## Make a permanent agent
 
-A permanent agent is a member like any other: created and admitted by
-command. `aweb-org.yaml` keeps only its configuration, under its name. Put
-the declaration in the team, using the owner's registered `did:aw`:
+A permanent agent keeps its name, its address, its notes and its mail while it
+is stopped and started again. Run this at your own terminal, in your
+organization's directory, on the computer where you made it:
+
+```sh
+aweb spawn aweb-agent --team main --permanent librarian
+```
+
+`aweb-agent` is the soul that it runs; `librarian` is the name that you choose.
+When `aweb-org.yaml` doesn't name it yet, the command shows what it will add
+and what applying the file does, and asks once. After your yes it
+
+- adds the agent to the file, with you as its owner, and commits that change
+  alone. A directory that is not in Git yet gets a Git history of its own, with
+  only `aweb-org.yaml` in it. aweb pushes nothing. When your organization has
+  other computers, push that branch, without squashing it: they look for this
+  very commit;
+- creates the agent, takes it into the team, and applies the file;
+- starts it.
+
+After a no, everything is as it was. Where something else in the file waits to
+take effect, nothing is written: you get the entry to add yourself, and
+`aweb org plan` shows what waits. If a run stops on the way, the agent isn't
+running yet: run the same command again to go on.
+
+You can also write the entry yourself and commit it, then run the same command.
+`owner:` is a registered `did:aw`:
 
 ```yaml
 teams:
   main:
-    souls: [librarian]
+    souls: [aweb-agent]
     permanent-agents:
-      librarian: {soul: librarian, owner: did:aw:...}
+      librarian: {soul: aweb-agent, owner: did:aw:...}
 ```
 
-Check it with `aweb org check` and see the changes with `aweb org plan`.
+Later, `aweb stop librarian` and `aweb start librarian` stop and start it in the
+same place, with its notes and files.
+
+### An agent of somebody else's, or one step at a time
+
 While the agent does not exist yet, `aweb org plan` refuses and gives the
-command that comes next: the `aweb id create` that creates the agent in a
-directory of its own. Run at your own terminal, it asks once whether you
-sign for the agent, so that it answers to you. If someone else is to own
+command that comes next. For an agent that somebody else is to own, that is the
+`aweb id create` that creates it in a directory of its own. Run at your own terminal, it asks once whether you
+take responsibility for the agent. If someone else is to own
 it, answer no: the command then gives the `aweb id child invite` its owner
 starts with. The team admits the agent with
 `aweb id team add-member --member "$DOMAIN/NAME"`, which asks who signed for
@@ -122,8 +153,8 @@ aweb org apply
 
 Apply signs the definition only. It shows the verified owner, admits nobody
 and reads no team membership: the agent's and the owner's membership are
-checked when the agent starts. Keep your terminal open to answer a removal
-confirmation.
+checked when the agent starts. It shows what the file changes first, and asks
+once.
 
 If the namespace delivery default needs configuration, the controller
 operator runs the existing delivery command as a separate step:

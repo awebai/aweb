@@ -80,7 +80,7 @@ REFUSED = {
 class ProofRequestedRefused(unittest.TestCase):
     def run_case(self, creates, namespace=None):
         cases = load_cases()
-        work = Path(tempfile.mkdtemp())
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         scripted = ScriptedAweb(creates)
         cases.WORK, cases.aweb = work, scripted
         cases.publish_txt = lambda name, value: None

@@ -156,26 +156,33 @@ func checkHostedOrgApply(t *testing.T, o hostedOrganization) {
 		t.Fatalf("a founder home for a key the hosted service holds: %v", err)
 	}
 
+	t.Setenv(agentRuntimeMarkers[0], "1")
+	if _, err := apply(t, orgApply{person: asPerson}); refusalCode(err) != "definition_not_applied" || len(service.asked) != 0 {
+		t.Fatalf("in an agent's session: %v, %d requests", err, len(service.asked))
+	}
+	t.Setenv(agentRuntimeMarkers[0], "")
+
 	const unsettled = `{"status":"unsettled","instruction_id":"i-1"}`
 	for name, c := range map[string]struct {
 		answers []applyAnswer
 		code    string
 		says    string
 	}{
-		"another admin's apply came first":        {[]applyAnswer{{status: 409, body: `{"code":"base_changed"}`}}, "base_changed", "aweb org plan"},
-		"another apply is unfinished":             {[]applyAnswer{{status: 409, body: `{"code":"apply_in_progress"}`}}, "apply_in_progress", "unfinished"},
-		"a refusal this command has no words for": {[]applyAnswer{{status: 409, body: `{"code":"something_new"}`}}, "something_new", "something_new"},
-		"refused once recorded":                   {[]applyAnswer{{status: 202, body: unsettled}, {status: 409, body: `{"code":"apply_refused","reason":"registry_422","instruction_id":"i-1"}`}}, "apply_refused", "registry_422"},
-		"said to be applied when it is not":       {[]applyAnswer{{status: 200, body: `{"status":"applied","instruction_id":"i-1"}`}}, "apply_unconfirmed", "registry"},
-		"another instruction's answer":            {[]applyAnswer{{status: 202, body: unsettled}, {status: 202, body: `{"status":"unsettled","instruction_id":"i-2"}`}}, "apply_unknown", "again"},
-		"an answer with more in it":               {[]applyAnswer{{status: 202, body: `{"status":"unsettled","instruction_id":"i-1","note":"x"}`}}, "apply_unknown", "again"},
-		"a refusal that is not a code":            {[]applyAnswer{{status: 409, body: `{"code":"\u001b[2J"}`}}, "apply_unknown", "again"},
-		"no answer":                               {[]applyAnswer{{status: lostAnswer}}, "apply_unknown", "again"},
+		"another admin's apply came first":          {[]applyAnswer{{status: 409, body: `{"code":"base_changed"}`}}, "base_changed", "aweb org plan"},
+		"another apply is unfinished":               {[]applyAnswer{{status: 409, body: `{"code":"apply_in_progress"}`}}, "apply_in_progress", "not finished yet"},
+		"a refusal this command has no words for":   {[]applyAnswer{{status: 409, body: `{"code":"something_new"}`}}, "something_new", "aweb org plan to see how the organization stands.\nFor support: something_new"},
+		"refused once recorded":                     {[]applyAnswer{{status: 202, body: unsettled}, {status: 409, body: `{"code":"apply_refused","reason":"registry_422","instruction_id":"i-1"}`}}, "apply_refused", "the registry declined the change. Run aweb org plan to see how the organization stands.\nFor support: apply_refused (registry_422)"},
+		"applied, and the registry did not show it": {[]applyAnswer{{status: 409, body: `{"code":"apply_not_shown","instruction_id":"i-1"}`}}, "apply_not_shown", applyUnconfirmed},
+		"said to be applied when it is not":         {[]applyAnswer{{status: 200, body: `{"status":"applied","instruction_id":"i-1"}`}}, "apply_unconfirmed", "registry"},
+		"another instruction's answer":              {[]applyAnswer{{status: 202, body: unsettled}, {status: 202, body: `{"status":"unsettled","instruction_id":"i-2"}`}}, "apply_unknown", applyUnconfirmed},
+		"an answer with more in it":                 {[]applyAnswer{{status: 202, body: `{"status":"unsettled","instruction_id":"i-1","note":"x"}`}}, "apply_unknown", applyUnconfirmed},
+		"a refusal that is not a code":              {[]applyAnswer{{status: 409, body: `{"code":"\u001b[2J"}`}}, "apply_unknown", applyUnconfirmed},
+		"no answer":                                 {[]applyAnswer{{status: lostAnswer}}, "apply_unknown", applyUnconfirmed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			service.answer(c.answers...)
 			out, err := apply(t, orgApply{person: asPerson, wait: time.Minute})
-			if confirmationClass(err) != c.code || !strings.Contains(err.Error(), c.says) || out != "" {
+			if confirmationClass(err) != c.code || !strings.Contains(err.Error(), c.says) || strings.Contains(out, "Applied") {
 				t.Fatalf("got %q, %v", out, err)
 			}
 			unchanged(t)
@@ -186,8 +193,18 @@ func checkHostedOrgApply(t *testing.T, o hostedOrganization) {
 	service.answer(applyAnswer{status: 202, body: unsettled})
 	out, err := apply(t, orgApply{person: asPerson})
 	var pending *retainedResult
-	if !errors.As(err, &pending) || !strings.HasPrefix(out, "add machine build-1 to team admin\nNot applied yet: ") {
+	if !errors.As(err, &pending) || !strings.HasPrefix(out, "add machine build-1 to team admin\n"+applyUnconfirmed) {
 		t.Fatalf("an apply the service has not settled: %q, %v", out, err)
+	}
+	unchanged(t)
+
+	// Said to be applied, and the registry does not answer: the way to see it
+	// is a read, and the cause stays.
+	service.answer(applyAnswer{status: 200, body: `{"status":"applied","instruction_id":"i-1"}`, does: func(map[string]any) { networkDown.Store(true) }})
+	_, err = apply(t, orgApply{person: asPerson, wait: time.Minute})
+	networkDown.Store(false)
+	if confirmationClass(err) != "apply_unconfirmed" || !strings.Contains(err.Error(), "Once the registry answers, run aweb org plan to see whether the change is in.\nDetail: ") || errors.Unwrap(errors.Unwrap(err)) == nil {
+		t.Fatalf("applied, with no answer from the registry: %v", err)
 	}
 	unchanged(t)
 
@@ -224,14 +241,14 @@ func checkHostedOrgApply(t *testing.T, o hostedOrganization) {
 
 	// A removal is confirmed before the person's key is used.
 	o.define(t, "  admin: {}\n")
-	asks := "Applying aweb-org.yaml to " + o.domain + " will:\nremove machine build-1 from team admin\nApply it? [y/N] "
+	asks := "remove machine build-1 from team admin\nApply these changes to " + o.domain + "? [y/N] "
 	out, err = apply(t, orgApply{person: nobody, confirm: func(question string) (bool, error) {
 		if question != asks {
 			t.Errorf("asked %q, want %q", question, asks)
 		}
 		return false, nil
 	}})
-	if confirmationClass(err) != "apply_not_confirmed" || out != "" || len(service.asked) != 0 {
+	if confirmationClass(err) != "apply_not_confirmed" || out != "remove machine build-1 from team admin\n" || len(service.asked) != 0 {
 		t.Fatalf("a no: %q, %v, %d requests", out, err, len(service.asked))
 	}
 	service.answer(applyAnswer{status: 200, body: `{"status":"applied","instruction_id":"i-2"}`, does: func(asked map[string]any) {
@@ -240,6 +257,25 @@ func checkHostedOrgApply(t *testing.T, o hostedOrganization) {
 	out, err = apply(t, orgApply{person: asPerson, wait: time.Minute, confirm: func(string) (bool, error) { return true, nil }})
 	if err != nil || out != "remove machine build-1 from team admin\nApplied.\n" {
 		t.Fatalf("a yes: %q, %v", out, err)
+	}
+
+	// An apply whose result is not known finishes, and somebody adds another
+	// line to the file meanwhile. What the person was told to run shows the
+	// line, and submits nothing.
+	o.define(t, "  admin: { machines: { build-2: {} } }\n")
+	service.answer(applyAnswer{status: 202, body: unsettled})
+	if out, err = apply(t, orgApply{person: asPerson}); !errors.As(err, &pending) || !strings.Contains(out, "Run aweb org plan to see whether it is in.") {
+		t.Fatalf("an apply the service has not settled: %q, %v", out, err)
+	}
+	o.publish(t, service.asked[0]["record"].(map[string]any))
+	o.define(t, "  admin: { machines: { build-2: {}, build-3: {} } }\n")
+	service.answer()
+	var shown bytes.Buffer
+	if err := runOrgPlan(t.Context(), &shown, o.stack.TXTResolver(), false); err != nil || strings.Contains(shown.String(), "build-2") || !strings.Contains(shown.String(), "add machine build-3 to team admin") {
+		t.Fatalf("plan: %q, %v", shown.String(), err)
+	}
+	if machines := recordTeams(o.published(t))["admin:"+o.domain]["machine_ids"].([]any); len(service.asked) != 0 || len(machines) != 1 || machines[0] != "build-2" {
+		t.Fatalf("the advice submitted something: %d requests, machines %v", len(service.asked), machines)
 	}
 }
 
@@ -309,7 +345,7 @@ func TestHostedOrgPermanentAgentRefusesReassignedAddressAfterConfirmation(t *tes
 			return true, nil
 		},
 	}, false)
-	if !confirmed || confirmationClass(err) != "agent_identity_conflict" || out.Len() != 0 || len(service.asked) != 0 {
+	if !confirmed || confirmationClass(err) != "agent_identity_conflict" || strings.Contains(out.String(), "Applied") || len(service.asked) != 0 {
 		t.Errorf("reassigned address: confirmed %v, %d POSTs, output %q, err %v", confirmed, len(service.asked), out.String(), err)
 	}
 	if after := org.published(t); !reflect.DeepEqual(before, after) {
