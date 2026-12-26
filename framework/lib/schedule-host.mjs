@@ -5,7 +5,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, platform, userInfo } from "node:os";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { isFrameworkPair } from "./framework-pair.mjs";
 import { hostScheduleDir, scheduleError } from "./schedule.mjs";
 import { kernelCommand } from "./kernel-command.mjs";
@@ -185,9 +185,9 @@ export function hostUnitStatus({ exec, os = platform(), unitDir } = {}) {
 /** The unit files install writes for `os`, rendered from the installer's
  *  environment (hostUnitPlan): { kind, files: { <path>: <content> }, warnings }.
  *  Renders only: nothing is written and the OS is not asked. */
-export function hostUnitFiles({ os = platform(), unitDir, execPath = process.execPath, envPath = process.env.PATH || "", instanceHome = process.env.OATS_INSTANCE_HOME, oatsBin = unitBin() } = {}) {
+export function hostUnitFiles({ os = platform(), unitDir, execPath = process.execPath, envPath = process.env.PATH || "", instanceHome = process.env.OATS_INSTANCE_HOME, oatsBin = unitBin(), plan = hostUnitPlan({ execPath, envPath, instanceHome }) } = {}) {
   const p = hostUnitPaths(os, { unitDir });
-  const { node, path, warnings } = hostUnitPlan({ execPath, envPath, instanceHome });
+  const { node, path, warnings } = plan;
   // The unit runs the oats that ran install: one inside an instance home goes away when that instance retires.
   // The home's work counts as resolved too: an attached instance's work is a link into its owner's home.
   if (instanceHome && isAbsolute(instanceHome)) {
@@ -200,10 +200,21 @@ export function hostUnitFiles({ os = platform(), unitDir, execPath = process.exe
   throw scheduleError("E_SCHEDULE_HOST", `no host timer support on ${os}`);
 }
 
-/** Writes hostUnitFiles and loads them; the answer is the status plus their warnings. */
-export function installHostUnit({ exec, os = platform(), unitDir, execPath = process.execPath, envPath = process.env.PATH || "", instanceHome = process.env.OATS_INSTANCE_HOME } = {}) {
+/** launchctl bootout answers before a tick that is running has ended, and until then a bootstrap
+ *  fails and leaves the timer unloaded: it is tried again for ten seconds. */
+function bootstrapUnit(exec, plist) {
+  for (let left = 20; ; left--) {
+    const r = run(exec, ["launchctl", "bootstrap", `gui/${userInfo().uid}`, plist]);
+    if (r.ok || !left) return r;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+  }
+}
+
+/** Writes hostUnitFiles and loads them; the answer is the status plus their warnings. `plan` is
+ *  hostUnitPlan's answer, or the values an installed unit keeps (renewHostUnit). */
+export function installHostUnit({ exec, os = platform(), unitDir, execPath = process.execPath, envPath = process.env.PATH || "", instanceHome = process.env.OATS_INSTANCE_HOME, plan } = {}) {
   const p = hostUnitPaths(os, { unitDir });
-  const { files, warnings } = hostUnitFiles({ os, unitDir, execPath, envPath, instanceHome });
+  const { files, warnings } = hostUnitFiles({ os, unitDir, execPath, envPath, instanceHome, plan });
   mkdirSync(join(hostScheduleDir(), "log"), { recursive: true });
   if (p.kind === "launchd") {
     mkdirSync(dirname(p.plist), { recursive: true });
@@ -214,7 +225,7 @@ export function installHostUnit({ exec, os = platform(), unitDir, execPath = pro
     if (status.active && existsSync(p.plist) && readFileSync(p.plist, "utf8") === rendered) return { ...status, warnings };
     if (status.active) { const r = run(exec, ["launchctl", "bootout", `gui/${userInfo().uid}/${LAUNCHD_LABEL}`]); if (!r.ok) throw scheduleError("E_SCHEDULE_HOST", `launchctl bootout failed before reinstall: ${r.err}`); }
     writeFileSync(p.plist, rendered);
-    const r = run(exec, ["launchctl", "bootstrap", `gui/${userInfo().uid}`, p.plist]);
+    const r = status.active ? bootstrapUnit(exec, p.plist) : run(exec, ["launchctl", "bootstrap", `gui/${userInfo().uid}`, p.plist]);
     if (!r.ok) throw scheduleError("E_SCHEDULE_HOST", `launchctl bootstrap failed: ${r.err}`);
     return { ...hostUnitStatus({ exec, os, unitDir }), warnings };
   }
@@ -228,6 +239,30 @@ export function installHostUnit({ exec, os = platform(), unitDir, execPath = pro
     return { ...hostUnitStatus({ exec, os, unitDir }), warnings };
   }
   throw scheduleError("E_SCHEDULE_HOST", `no host timer support on ${os}`);
+}
+
+/** The launcher of the native pair (lib/kernel-command.mjs), by which a unit is known as aweb's. */
+const PAIR_LAUNCHER = "aweb-framework";
+
+/** After an update of aweb: the timer that an earlier version of the native pair installed runs this
+ *  one. Its PATH stays as it is, since the update may run where the operator's tools are not on PATH,
+ *  and so does its node, unless that cannot run this version: then the new one's directory comes first
+ *  on that PATH, where an agent that the timer starts finds `node`. No timer, or one that is not aweb's
+ *  (`oats schedule host install` writes the same unit), is left as it is.
+ *  → `{ renewed, warnings }`; it throws when the timer cannot be renewed. */
+export function renewHostUnit({ exec, os = platform(), unitDir } = {}) {
+  const p = hostUnitPaths(os, { unitDir }), none = { renewed: false, warnings: [] };
+  const files = p.kind === "launchd" ? [p.plist] : p.kind === "systemd" ? [p.service, p.timer] : [];
+  if (!files.length || !files.every((f) => existsSync(f))) return none;
+  const read = () => files.map((f) => readFileSync(f, "utf8")).join("\0");
+  const before = read(), { unit } = recordedUnit(p);
+  if (!(unit ? basename(unit.oatsBin) === PAIR_LAUNCHER : before.includes(`/${PAIR_LAUNCHER}`))) return none;
+  if (!unit) throw scheduleError("E_SCHEDULE_HOST", `${files[0]} is not in the shape aweb writes`);
+  if (unit.oatsHomeDir !== (process.env.OATS_HOME_DIR || "")) throw scheduleError("E_SCHEDULE_HOST", `the timer runs with OATS_HOME_DIR=${unit.oatsHomeDir}, and this terminal has OATS_HOME_DIR=${process.env.OATS_HOME_DIR || ""}`);
+  const kept = run(exec, [unit.node, unitBin(), "--version"]).ok;
+  const { node, warning } = kept ? unit : stableNode();
+  const { warnings } = installHostUnit({ exec, os, unitDir, plan: { node, path: kept ? unit.path : hostPath({ node, envPath: unit.path }), warnings: warning ? [warning] : [] } });
+  return { renewed: read() !== before, warnings };
 }
 
 /** Uninstall reports the OS's answer: a unit that stays loaded after the

@@ -118,10 +118,8 @@ func TestBundledHoldsInvalidSenderUntilVerified(t *testing.T) {
 	valid.Store(true)
 	child.Offer(reg.ReceiveBindings()[0], event)
 	waitForFileContains(t, inputPath, "verified later")
-	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.TraceStage == "lane_job_completed" })
-	if acks.Load() != 1 {
-		t.Fatalf("verified sender ack count: %d", acks.Load())
-	}
+	// Not the status: it can still be that of the job that held the message.
+	waitForCond(t, "the read mark of the message that was shown", func() bool { return acks.Load() == 1 })
 }
 
 // A server older than the member key sends a member row without it. Its roster
@@ -175,8 +173,6 @@ func TestBundledHoldsASenderWhoseRowNamesNoKey(t *testing.T) {
 	upgraded.Store(true)
 	child.Offer(reg.ReceiveBindings()[0], event)
 	waitForFileContains(t, inputPath, "from an older server")
-	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.TraceStage == "lane_job_completed" })
-	if acks.Load() != 1 {
-		t.Fatalf("the verified message was acknowledged %d times", acks.Load())
-	}
+	// Not the status: it can still be that of the job that held the message.
+	waitForCond(t, "the read mark of the message that was shown", func() bool { return acks.Load() == 1 })
 }
