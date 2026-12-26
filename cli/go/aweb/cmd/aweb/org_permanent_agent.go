@@ -29,10 +29,10 @@ type orgPermanentCheck struct {
 
 // resolvePermanentAgent proves the public configuration against the exact
 // address and the identity issuer. Team membership is checked separately.
-func (p *orgPlan) resolvePermanentAgent(ctx context.Context, resolver awid.TXTResolver, domain string, agent orgPermanentAgent) (orgPermanentIdentity, error) {
+func (p *orgPlan) resolvePermanentAgent(ctx context.Context, resolver awid.TXTResolver, domain, teamID string, agent orgPermanentAgent) (orgPermanentIdentity, error) {
 	address, err := namespaceAddress(ctx, p.client, p.registryURL, domain, agent.Name, nil)
 	if registryHasNo(err) {
-		return orgPermanentIdentity{}, p.agentUnresolved(domain, agent)
+		return orgPermanentIdentity{}, p.agentUnresolved(domain, teamID, agent)
 	}
 	if err != nil {
 		return orgPermanentIdentity{}, fmt.Errorf("resolve %s: %w", agent.Address, err)
@@ -84,7 +84,7 @@ func (p *orgPlan) resolvePermanentAgent(ctx context.Context, resolver awid.TXTRe
 // agentUnresolved refuses a declared permanent agent that has no address yet.
 // On a domain whose key is held here it names the command that creates the
 // agent, as plan names the one that creates a missing team.
-func (p *orgPlan) agentUnresolved(domain string, agent orgPermanentAgent) error {
+func (p *orgPlan) agentUnresolved(domain, teamID string, agent orgPermanentAgent) error {
 	const said = "No registered address for %s at %s."
 	if p.hosted {
 		return refuse("agent_unresolved", said, agent.Address, p.registryURL)
@@ -95,9 +95,17 @@ func (p *orgPlan) agentUnresolved(domain string, agent orgPermanentAgent) error 
 	}
 	// The founding's home is named only where it is on this machine: an
 	// admin who did not found the organisation has none.
-	founder, which := "--founder-home "+shellQuote(home), ""
+	founder, which, here := "--founder-home "+shellQuote(home), "", true
 	if _, err := os.Stat(home); err != nil {
+		here = false
 		founder, which = "--founder-home DIR", fmt.Sprintf(", where the last DIR is the founder home that holds %s's controller", domain)
+	}
+	// Its owner, where the domain's key is, makes it by starting it.
+	if selected, err := personlocal.Selected(); here && err == nil && agent.Owner != nil && *agent.Owner == selected.ID {
+		if _, team, err := awid.ParseTeamID(teamID); err == nil {
+			return refuse("agent_unresolved", said+" Commit aweb-org.yaml, then make the agent by starting it: aweb spawn %s --team %s --permanent %s. Or take it out of aweb-org.yaml.",
+				agent.Address, p.registryURL, agent.Soul, team, agent.Name)
+		}
 	}
 	return refuse("agent_unresolved", said+" Create the agent in a new directory DIR of its own with aweb --identity-home DIR id create --name %s --domain %s %s%s, or take it out of aweb-org.yaml.",
 		agent.Address, p.registryURL, agent.Name, domain, founder, which)
@@ -239,7 +247,7 @@ func permanentOwnerChainRefusal(verdict awid.IDChainVerdict, evidence *awid.IDCh
 }
 
 func (p *orgPlan) recheckPermanentAgent(ctx context.Context, resolver awid.TXTResolver, domain string, check orgPermanentCheck) error {
-	current, err := p.resolvePermanentAgent(ctx, resolver, domain, check.declaration)
+	current, err := p.resolvePermanentAgent(ctx, resolver, domain, check.teamID, check.declaration)
 	if err != nil {
 		return err
 	}

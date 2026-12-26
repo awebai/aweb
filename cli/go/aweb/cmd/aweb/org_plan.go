@@ -233,7 +233,7 @@ func planOrg(ctx context.Context, resolver awid.TXTResolver, definition *orgDefi
 		}
 		permanent := make([]any, 0, len(team.PermanentAgents))
 		for _, agent := range team.PermanentAgents {
-			resolved, err := plan.resolvePermanentAgent(ctx, resolver, domain, agent)
+			resolved, err := plan.resolvePermanentAgent(ctx, resolver, domain, team.TeamID, agent)
 			if err != nil {
 				return nil, err
 			}
