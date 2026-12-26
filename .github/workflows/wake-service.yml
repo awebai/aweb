@@ -62,10 +62,12 @@ jobs:
     if: inputs.candidate != ''
     runs-on: macos-latest
     timeout-minutes: 60
+    env:
+      UV_PYTHON: "3.12"
     strategy:
       fail-fast: false
       matrix:
-        journey: [TestInstalledPairMakesAPermanentAgentByOneYes, TestInstalledPairRunsAPermanentAgent]
+        journey: [TestInstalledPairMakesAPermanentAgentByOneYes, TestInstalledPairRunsAPermanentAgent, TestInstalledPairsTimerStartsAnAgentOnAMac]
     steps:
       - uses: actions/checkout@v7
         with:
