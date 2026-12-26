@@ -239,7 +239,15 @@ func resolveMailBody(bodyArg, bodyFileArg string) (string, error) {
 	if !fileSet {
 		return "", errors.New("missing required flag: --body or --body-file")
 	}
-	contents, err := readFileBounded(bodyFileArg, maxBodyFileBytes)
+	var contents []byte
+	file, err := openMessageFile(bodyFileArg)
+	if err == nil {
+		contents, err = readBounded(file, maxBodyFileBytes)
+	}
+	var refused *refusal
+	if errors.As(err, &refused) {
+		return "", err
+	}
 	if err != nil {
 		return "", fmt.Errorf("read body file %q: %w", bodyFileArg, err)
 	}
@@ -255,6 +263,11 @@ func readFileBounded(path string, max int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return readBounded(f, max)
+}
+
+// readBounded reads f whole, up to max bytes, and closes it.
+func readBounded(f *os.File, max int64) ([]byte, error) {
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, max+1))
 	if err != nil {
