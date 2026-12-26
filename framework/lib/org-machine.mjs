@@ -17,11 +17,17 @@ const MACHINE_RE = /^([a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?)\/([a-z0-9][a-z0-9_-
 const isMap = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
 /** This directory's repository, as its origin remote is configured (before any url.insteadOf rewrite, which
- *  says how to reach it, not which it is): `{ key, ref }` | null. */
+ *  says how to reach it, not which it is): `{ key, ref }`; null for a repository that has no origin; and
+ *  undefined where that cannot be said: an origin this cannot name, no repository, a read that failed. */
 export function originOf(dir, { parseRepoRef }) {
   const url = gitRead(dir, ["config", "--get", "remote.origin.url"]);
-  if (!url.ok) return null;
-  try { const { key } = parseRepoRef(url.out.trim()); return { key, ref: `git:${key}` }; } catch { return null; }
+  if (!url.ok) {
+    // No origin: a repository whose configuration is read, and names none.
+    const names = gitRead(dir, ["config", "--list", "--name-only"]);
+    const unset = names.ok && !names.out.split("\n").includes("remote.origin.url") && gitRead(dir, ["rev-parse", "--git-dir"]).ok;
+    return unset ? null : undefined;
+  }
+  try { const { key } = parseRepoRef(url.out.trim()); return { key, ref: `git:${key}` }; } catch { return undefined; }
 }
 
 /** Which declared machine this host is, from `<dir>/aweb-local.yaml`, read for its two keys and nothing else.
@@ -43,7 +49,7 @@ export function machineOf(dir, { origin, parseRepoRef }) {
   const other = Object.keys(doc).filter((k) => !MACHINE_KEYS.includes(k));
   if (other.length) return { machine: null, reason: `${path} has ${other.join(", ")}, which this version of aweb does not read; it reads only organization: and machine:` };
   if (typeof doc.machine !== "string" || !MACHINE_RE.test(doc.machine)) return { machine: null, reason: `${path}: machine: names this machine as <team>/<machine>, a machine the organisation's file declares` };
-  if (!origin && !Object.hasOwn(doc, "organization")) return { machine: doc.machine };
+  if (origin === null && !Object.hasOwn(doc, "organization")) return { machine: doc.machine };
   let named = null;
   try { named = typeof doc.organization === "string" ? parseRepoRef(doc.organization.includes(":") ? doc.organization : `git:${doc.organization}`).key : null; } catch { named = null; }
   if (!named) return { machine: null, reason: `${path}: organization: names the repository that holds ${ORG_FILE}, such as github.com/acme/org` };
