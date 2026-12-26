@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 )
@@ -106,6 +108,44 @@ func TestOneYesAddsAnAgentThatTheFileDoesNotName(t *testing.T) {
 	err = maker.start(ctx, definition, "main", orgPermanentAgent{Name: "librarian", Address: org.domain + "/librarian", Soul: "aweb-agent", Owner: &owner.ID})
 	t.Setenv("PATH", path)
 	refused("no Git on the computer", "git_missing", err, "Install it")
+
+	// A computer that isn't added, and then one without the service: told
+	// before the question, and nothing is made.
+	maker.computer = func(ctx context.Context) error { return computerForPermanentAgents(ctx, resolver) }
+	untouched := func(what string) {
+		t.Helper()
+		if read() != created || inGit() || len(questions) != 0 {
+			t.Fatalf("%s: it asked %q, or changed the file or folder", what, questions)
+		}
+		if _, _, err := org.client(t).GetNamespaceAddressAt(ctx, org.pin, org.domain, "librarian"); !registryHasNo(err) {
+			t.Fatalf("%s: the registry has the agent: %v", what, err)
+		}
+		if homes, err := awconfig.PathInUserState("permanent-agents"); err != nil {
+			t.Fatal(err)
+		} else if _, err := os.Lstat(homes); !os.IsNotExist(err) {
+			t.Fatalf("%s: a home was made: %v", what, err)
+		}
+	}
+	yes = true
+	_, err = start("librarian")
+	refused("a computer that isn't added", "machine_not_added", err, "Run aweb machine add first, then this command again. Nothing was created.")
+	untouched("a computer that isn't added")
+	adding := noKeychain(t, owner.ID, owner.Domain, &bytes.Buffer{})
+	adding.Terminal = func() error { return nil }
+	adding.Confirm = func(string) (bool, error) { return true, nil }
+	if _, err := executeMachineAdd(ctx, adding, owner.Registry, resolver); err != nil {
+		t.Fatalf("add the computer: %v", err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", "")
+	_, err = start("librarian")
+	refused("a computer without the service", "background_service_unavailable", err, "isn't installed on this computer", "Nothing was created.")
+	for _, raw := range []string{"plist", "lstat", ".service"} {
+		if strings.Contains(err.Error(), raw) {
+			t.Fatalf("the refusal shows %q: %v", raw, err)
+		}
+	}
+	untouched("a computer without the service")
+	maker.computer, yes = nil, false
 
 	// A no leaves everything as it was.
 	_, err = start("librarian")

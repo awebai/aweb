@@ -39,6 +39,9 @@ type permanentAgentMaker struct {
 	effects []string
 	// command is what the person runs, for an agent's session that ran it.
 	command []string
+	// computer refuses a computer on which the agent could not start then; nil
+	// where a test has none.
+	computer func(context.Context) error
 }
 
 // makeDeclaredPermanentAgent makes the agent that `aweb spawn SOUL --team TEAM
@@ -84,7 +87,8 @@ func makeDeclaredPermanentAgent(cmd *cobra.Command, args []string) (made error) 
 	if err != nil || selected.ID == "" {
 		return nil
 	}
-	maker := permanentAgentMaker{resolver: teamServiceResolver, out: cmd.ErrOrStderr(), person: func() *personSelection { return creatingPerson(cmd) }, command: append([]string{"aweb", "spawn"}, args...)}
+	maker := permanentAgentMaker{resolver: teamServiceResolver, out: cmd.ErrOrStderr(), person: func() *personSelection { return creatingPerson(cmd) }, command: append([]string{"aweb", "spawn"}, args...),
+		computer: func(ctx context.Context) error { return computerForPermanentAgents(ctx, teamServiceResolver) }}
 	return maker.start(ctx, definition, team, orgPermanentAgent{Name: name, Address: definition.Organization + "/" + name, Soul: soul, Owner: &selected.ID})
 }
 
@@ -154,6 +158,11 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 		if person == nil {
 			return refuse("permanent_agent_not_made", "%s is not made yet, and only you can say yes to that. Run this at your own terminal.", agent.Address)
 		}
+		if m.agreed == nil {
+			if err := m.checkComputer(ctx, address == nil); err != nil {
+				return err
+			}
+		}
 		// Asked before anything is made, so that a no leaves nothing behind.
 		yes, err := m.agreed != nil, error(nil)
 		question := asWhom(person.ID) + fmt.Sprintf("Make %s your permanent agent? You are responsible for what it does. [y/N] ", agent.Address)
@@ -202,6 +211,20 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 		return err
 	}
 	return m.apply(ctx, definition, founder, self.record.StableID, team, agent)
+}
+
+// checkComputer refuses a computer on which the agent could not start, before
+// the person is asked; untouched is whether nothing of it exists yet.
+func (m permanentAgentMaker) checkComputer(ctx context.Context, untouched bool) error {
+	if m.computer == nil {
+		return nil
+	}
+	err := m.computer(ctx)
+	var refused *refusal
+	if untouched && errors.As(err, &refused) {
+		return refuse(refused.code, "%s Nothing was created.", refused.message)
+	}
+	return err
 }
 
 // place is where the agent's own identity is, or goes, on this computer, and
