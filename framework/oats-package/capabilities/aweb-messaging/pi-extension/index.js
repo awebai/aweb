@@ -6322,6 +6322,8 @@ function sanitizeSummaryComponent(value) {
 function quotedAbsolutePath(path) {
   if (!path.startsWith("/") || /[\x00-\x1F\x7F-\u009F\u2028\u2029]/.test(path))
     return void 0;
+  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(path))
+    return path;
   return "'" + path.replace(/'/g, "'\\''") + "'";
 }
 
