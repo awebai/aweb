@@ -15,6 +15,8 @@ const fail = (code, message) => Object.assign(new Error(message), { code });
 const CLIENT_TIMEOUT_MS = 60_000;
 // The client selects its home only from its arguments, never from these.
 const SELECTORS = ["AWEB_IDENTITY_HOME", "AWEB_STANDING_IDENTITY_HOME"];
+// What a permanent agent's seat holds in the place of a key of its own (cli/go/aweb/internal/standinghome).
+const GRANT_FILE = "grant.yaml";
 const digest = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
 /** The client's one JSON answer, or why it gave none and that answer's code. */
@@ -210,9 +212,10 @@ function helperSettings(team, starter, client, state) {
 
 /** aweb.messaging's settings for a start of `resolution` (lib/instance-resolution.mjs), the person they are for,
  *  and the reader of the team's names (namesIn), or null when the soul takes no messaging. `member` is the
- *  person's membership, when ownTeam has read it. A start on an owner's act (`ownerAct`), or of
- *  an automation with an owner (`answersTo`), is that owner's, wherever it runs. A start from inside an agent's session, whose seat it names in
- *  AWEB_STANDING_IDENTITY_HOME, is that agent's helper (helperSettings). */
+ *  person's membership, when ownTeam has read it. A start on an owner's act (`ownerAct`), or of an automation with
+ *  an owner (`answersTo`), is that owner's, wherever it runs. A start from inside an agent's session, whose seat it
+ *  names in AWEB_STANDING_IDENTITY_HOME, is that agent's helper (helperSettings); from a permanent agent's, whose
+ *  seat holds a grant and no key of this machine's, it is the start of the person signed in here. */
 export function seatSettings(resolution, member, ownerAct, answersTo) {
   if (resolution.slots.messaging !== MESSAGING) return null;
   const team = resolution.defaultTeam?.team;
@@ -220,7 +223,7 @@ export function seatSettings(resolution, member, ownerAct, answersTo) {
   if (!isFrameworkPair()) throw fail("E_BAD_ARGS", "an agent joins its team through aweb: start it with aweb spawn");
   const client = nativeClient(), state = stateDir();
   const starter = process.env.AWEB_STANDING_IDENTITY_HOME;
-  if (starter && ownerAct === undefined && answersTo === undefined) return helperSettings(team, starter, client, state);
+  if (starter && !existsSync(join(starter, GRANT_FILE)) && ownerAct === undefined && answersTo === undefined) return helperSettings(team, starter, client, state);
 
   // Who: the person's own current certificate in the team.
   member ??= memberIn(team, ownerAct);

@@ -272,3 +272,29 @@ func TestAHelperIsRefusedToASeatThisMachineDidNotIssue(t *testing.T) {
 		t.Fatalf("a session that is not this machine's seat: %s", helper)
 	}
 }
+
+// A permanent agent's seat holds a grant and was not issued by this machine: an
+// agent started from its session is one of the person signed in here, and no
+// binding says that the permanent agent asked for it.
+func TestAStartFromAGrantSeatIsThePersonsOwn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	w := newHelperStartWorld(t, ctx)
+	resident := w.seatHome()
+	home, err := standinghome.Resolve("", &resident)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := seatPath(t)
+	if _, err := executeGrantMint(ctx, home, w.team, grantMintRequest{Scopes: []string{"mail.read"}, TTL: 5 * time.Minute, Out: out}, w.founder.stack.TXTResolver()); err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	started := w.start(t, ctx, resolvedSeat(t, out).Root, "started")
+	if started.Thrown != nil || !started.Result.OK || started.Receipt.Steps["connect"].State != "done" {
+		t.Fatalf("a start from a permanent agent's session: %s", started)
+	}
+	b := started.Receipt.Binding
+	if requested, named := b["requested_by"]; b["person"] != w.selection.ID || named && requested != nil {
+		t.Fatalf("it answers to %v and was asked for by %v", b["person"], requested)
+	}
+}
