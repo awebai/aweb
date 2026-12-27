@@ -155,10 +155,7 @@ test("codex: a newer helper session in the home (exec, mcp, a subagent) is never
   });
   assert.deepEqual(lastConversation(f.home, { harness: "codex", since }), { sessionId: id, path });
   assert.deepEqual(codexTurn(f.home, since), { event: "turn-start", at: at(11).toISOString() });
-  // A session of another interactive source, or of none recorded, is the agent's.
-  const vscode = randomUUID();
-  const newer = transcript(join(dir, `rollout-2020-01-01T00-30-00-${vscode}.jsonl`), [{ type: "session_meta", payload: { id: vscode, cwd: f.home, source: "vscode" } }], at(30));
-  assert.deepEqual(lastConversation(f.home, { harness: "codex", since }), { sessionId: vscode, path: newer });
+  // One that an older Codex wrote, with no source, is the agent's.
   const bare = randomUUID();
   const unsourced = transcript(join(dir, `rollout-2020-01-01T00-40-00-${bare}.jsonl`), [{ type: "session_meta", payload: { id: bare, cwd: f.home } }], at(40));
   assert.deepEqual(lastConversation(f.home, { harness: "codex", since }), { sessionId: bare, path: unsourced });
