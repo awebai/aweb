@@ -7,13 +7,13 @@ rule is docs/identity-messaging-contract.md, "Readers that show a message's text
 import asyncio
 import contextlib
 import json
+import time
 from uuid import uuid4
 
 import awid.registry
 import pytest
 import pytest_asyncio
 from awid.did import did_key_from_signing_key
-from awid.external_authority import RegistryAuthority
 from awid.registry_transport import (
     MAX_NAMED_REGISTRY_READS,
     MAX_READS_PER_NAMED_REGISTRY,
@@ -290,23 +290,12 @@ async def test_a_page_asks_a_domains_dns_and_its_namespace_once(pair):
 
 @pytest.mark.asyncio
 async def test_only_the_registry_that_a_domain_names_can_say_no_such_address(pair):
-    """A domain without a record is asked at the default registry, whose silence
-    about it proves nothing."""
+    """A domain without a record is asked at the reader's own registry, whose
+    silence about it proves nothing."""
     sender, reader = pair.source.global_actor, pair.target.global_actor
     await _written(sender, reader)
-    activation = pair.target.server.app.state.federation_authority
-
-    async def no_record(domain):
-        return RegistryAuthority(
-            selection="public_default",
-            authority_name="",
-            controller_did=None,
-            inherited=False,
-            registry_explicit=False,
-            registry_origin=pair.target.registry_origin,
-        )
-
-    activation._discover_registry_authority = no_record
+    await _forget(pair)
+    del pair.dns.records[(f"_awid.{sender.node.domain}", "TXT")]
     [mail] = (await _tool(reader, "check_mail", unread_only=False))["messages"]
     assert mail["verification_status"] == "verification_stale", mail
     assert mail["body"], mail
@@ -340,26 +329,38 @@ async def test_a_registry_that_hangs_holds_no_page_and_no_teammate(pair, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_a_page_of_many_domains_is_bounded_and_a_teammate_is_not(pair):
-    """The newest sixty mails are a stranger's, each from a domain of its own."""
-    domains = [f"d{number}-{uuid4().hex[:8]}.test" for number in range(60)]
+async def test_a_page_of_many_domains_is_bounded_and_a_teammate_is_not(
+    pair, monkeypatch
+):
+    """The newest mails are a stranger's, each from a domain of its own. How long
+    the page waits is another test's matter: here a slow machine has time for all
+    that the budget gives, 50 and one more each second."""
+    page_seconds = 60
+    monkeypatch.setattr(sender_reading, "_PAGE_SECONDS", float(page_seconds))
+    domains = [
+        f"d{number}-{uuid4().hex[:8]}.test" for number in range(50 + 2 * page_seconds)
+    ]
     for domain in domains:
         _record(pair, pair.source, domain)
     pair.source.registry_calls.clear()
-    strangers, below = await _page(pair, domains)
+    began = []
+    strangers, below = await _page(
+        pair, domains, before_reading=lambda: began.append(time.monotonic())
+    )
+    refilled = int(time.monotonic() - began[0]) + 1
     assert below.status.value == "verified", below
-    # The registry that their records name does not have them. The newest are
-    # asked first, and the budget gives one more each second.
-    words = [reading.status.value for reading in strangers]
-    assert words[:50] == ["identity_mismatch"] * 50, words
-    assert set(words[56:]) == {"verification_stale"}, words
     asked = {
         path.split("/")[3]
         for _, path in pair.source.registry_calls
         if path.startswith("/v1/namespaces/d")
     }
-    assert set(domains[:50]) <= asked, sorted(asked)
-    assert not asked & set(domains[56:]), sorted(asked)
+    # The newest are asked first. The registry that their records name does not
+    # have them; whom nobody asked about is not checked now.
+    assert 50 <= len(asked) <= 50 + refilled, sorted(asked)
+    assert asked == set(domains[: len(asked)]), sorted(asked)
+    words = [reading.status.value for reading in strangers]
+    beyond = len(domains) - len(asked)
+    assert words == ["identity_mismatch"] * len(asked) + ["verification_stale"] * beyond
 
     # It is not the one of the reader's sends.
     answered, _ = await _send(

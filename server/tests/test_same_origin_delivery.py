@@ -118,7 +118,6 @@ async def same_origin(privacy_app, monkeypatch, same_origin_registry_socket):
         )
         monkeypatch.setenv("APP_ENV", "development")
         monkeypatch.setenv("AWEB_FEDERATION_TEST", "1")
-        monkeypatch.setenv("AWEB_FEDERATION_TEST_DEFAULT_REGISTRY", "1")
         monkeypatch.setenv("AWID_REGISTRY_URL", registry_origin)
         authority = build_federation_authority_activation(
             env.infra,
@@ -664,7 +663,6 @@ async def foreign_receiver(same_origin, test_db_factory, monkeypatch):
         # An enrolled human sender requires controller authority for its ID
         # namespace, which a default-registry pin alone cannot establish.
         activation = receiver.app.state.federation_authority
-        activation.test_default_registry_authority = None
         activation.txt_resolver = same_origin.dns
         manager = receiver.db.get_manager("aweb")
         await same_origin.resident(db=manager)

@@ -1,1 +1,0 @@
-- Update every client that shares a trust store together, and restart the ones that run: an older one still saves states of other registries.

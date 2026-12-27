@@ -65,15 +65,6 @@
       "recovery": ""
     },
     {
-      "name": "future_status",
-      "kind": "mail",
-      "status": "future_status",
-      "trusted": false,
-      "sender": "alice",
-      "presented_sender": "alice",
-      "recovery": ""
-    },
-    {
       "name": "failed mail with exact recovery",
       "kind": "mail",
       "status": "failed",

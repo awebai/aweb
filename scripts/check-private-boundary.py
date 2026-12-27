@@ -94,6 +94,15 @@ HOSTED_ENDPOINT_BASELINE = {
     # aweb-cli.md, Own leave). Deliberate public interface: only its team and
     # certificate ids are sent.
     "/api/v1/spawn/agent-leave",
+    # A person ends the membership of an agent that answers to them, the twin of
+    # agent-leave. Deliberate public interface: only the team's and the
+    # certificate's ID, signed by the person's ID alone (aweb-aemf;
+    # aweb-protocol-expert-coordination, 24 December 2026).
+    "/api/v1/spawn/agent-removals",
+    # Its twin for a lost computer: only the computer's ID, signed by the
+    # person's ID alone; it takes back open invitations and names the agents
+    # (aweb-aeld.121; agreed with the hosted service's owner, 26 December 2026).
+    "/api/v1/spawn/computer-removals",
     # Hosted team creation by a member of the acting team (aweb O8 .33;
     # docs/design/aweb-cli.md section 3.7). Deliberate new public operator
     # interface: the service keeps the new team's key, and the client confirms
@@ -115,6 +124,7 @@ HOSTED_ENDPOINT_BASELINE = {
     # proofs, never hosted account schemas.
     "/api/v1/organisations/member-invitations",
     "/api/v1/organisations/member-invitations/{invite_id}",
+    "/api/v1/cli/sessions/{session_id}/team-invitations/identity",
     "/api/v1/cli/sessions/{session_id}/team-invitations/inspect",
     "/api/v1/cli/sessions/{session_id}/team-invitations/accept",
     # A person whose key the service holds adds their machine (aweb-aeie,
@@ -139,6 +149,17 @@ HOSTED_ENDPOINT_BASELINE = {
     # proves the certificate and the invitation itself. No hosted account
     # schema crosses.
     "/api/v1/cli/sessions/{session_id}/teams/{team_id}",
+    # A person whose key the service holds reads their mail on their own
+    # computer (decided by aweb-fable, 24 December 2026, 110b9698: exactly
+    # these three). The service runs the person's client and gives its lines,
+    # as docs/mail-and-chat.md, "A held person's own computer", and
+    # docs/design/aweb-cli.md state them. No hosted account schema crosses.
+    # The path the two reads share, as the design page names it:
+    "/api/v1/cli/sessions/{session_id}/teams/{team_id}/mail",
+    # the person's mail in the team, followed as `aweb mail sync --json`:
+    "/api/v1/cli/sessions/{session_id}/teams/{team_id}/mail/stream",
+    # and one thread of it, as `aweb mail show --json`:
+    "/api/v1/cli/sessions/{session_id}/teams/{team_id}/mail/threads/{conversation_id}",
     # A machine the service rents is added at its first boot, with nobody
     # signed in on it (aweb-aein.4, Protocol's ruling of 22 December 2026;
     # docs/design/oats-machine-identity.md §3.2.1, "The enrolment service's

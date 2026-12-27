@@ -66,13 +66,12 @@ function seedIssues(f, n = 260) {
 test("fixed entry validates caller options before locking and keeps Node/worker policy out of options", async t => {
   const f = fixture(t);
   for (const extra of [{ workerPath: "/untrusted" }, { policy: {} }, { executable: "/untrusted" },
-    { trigger: "quiet" }, { owner: "../owner" }, { indexEnabled: "false" }, { retrySetAside: 1 }])
+    { trigger: "quiet" }, { trigger: "service" }, { owner: "../owner" }, { indexEnabled: "false" }, { retrySetAside: 1 }])
     await assert.rejects(runCaptureCommand(f.root, f.options(extra)), /invalid private capture command selection/);
   assert.throws(() => captureCommandOptions(f.options({ retrySetAside: true,
     plan: captureDefaultRootPlan({ home: f.home, cwd: f.base, sources: ["aw"] }) })), /all capture sources/);
   assert.equal(fs.existsSync(f.root), false);
-  for (const trigger of ["manual", "watch", "hook", "setup", "service"])
-    assert.equal(captureCommandOptions(f.options({ trigger })).trigger, trigger);
+  assert.equal(captureCommandOptions(f.options()).trigger, "manual");
   const relative = await f.run({}, "record");
   assert.equal(relative.outcome, "partial", JSON.stringify(relative));
   assert.deepEqual(relative.receipt, { appended: 0, pending: true });
@@ -80,29 +79,29 @@ test("fixed entry validates caller options before locking and keeps Node/worker 
   assert.equal(fs.existsSync(join(f.root, "index/turns.db")), false);
 });
 
-test("fixed entry captures selected sources append-only, then enabled capture catches up with explicit trigger and overlap", async t => {
+test("fixed entry captures selected sources append-only, then enabled capture catches up with overlap", async t => {
   const f = fixture(t), cc = join(f.home, ".claude/projects/project"), logs = join(f.home, ".config/aw/logs");
   fs.mkdirSync(cc, { recursive: true }); fs.mkdirSync(logs, { recursive: true });
   fs.writeFileSync(join(cc, "session.jsonl"), native); fs.writeFileSync(join(logs, "account.jsonl"), aw);
   const store = new RecordStore(f.root, { owner: "fixture" });
-  for (const [sources, trigger, stream] of [[["cc", "pi", "codex"], "manual", "fixture~cc.session"], [["aw"], "watch", "fixture~aw"]]) {
-    const result = await f.run({ plan: captureDefaultRootPlan({ home: f.home, cwd: f.base, env: {}, sources }), trigger });
+  for (const [sources, stream] of [[["cc", "pi", "codex"], "fixture~cc.session"], [["aw"], "fixture~aw"]]) {
+    const result = await f.run({ plan: captureDefaultRootPlan({ home: f.home, cwd: f.base, env: {}, sources }) });
     assert.equal(result.outcome, "partial", JSON.stringify(result)); assert.equal(result.exitCode, 0);
     assert.deepEqual(result.receipt, { appended: 1, pending: true });
     assert.equal(store.readStream(stream).length, 1);
-    assert.equal(readCaptureStatus(f.root).lastRun.trigger, trigger);
+    assert.equal(readCaptureStatus(f.root).lastRun.trigger, "manual");
     assert.equal(fs.existsSync(join(f.root, "index/turns.db")), false);
-    if (trigger === "manual") assert.equal(store.readStream("fixture~aw").length, 0);
+    if (stream !== "fixture~aw") assert.equal(store.readStream("fixture~aw").length, 0);
   }
-  const result = await f.run({ indexEnabled: true, trigger: "setup" });
+  const result = await f.run({ indexEnabled: true, trigger: "manual" });
   assert.equal(result.outcome, "complete", JSON.stringify(result)); assert.equal(result.exitCode, 0);
   assert.deepEqual(result.receipt, { appended: 0, pending: false });
   const status = readCaptureStatus(f.root);
-  assert.equal(status.lastRun.trigger, "setup"); assert.equal(status.lastRun.counts.turnsIndexed, 2);
+  assert.equal(status.lastRun.trigger, "manual"); assert.equal(status.lastRun.counts.turnsIndexed, 2);
   assert.equal(status.lastSuccess.id, status.lastRun.id);
   const bytes = fs.readFileSync(join(f.root, "capture-status.json")), lock = acquireCaptureLock(f.root);
   try {
-    const overlap = await f.run({ trigger: "service" });
+    const overlap = await f.run({ trigger: "manual" });
     assert.equal(overlap.outcome, "overlap"); assert.equal(overlap.exitCode, 0); assert.equal(overlap.starts, 0);
     assert.deepEqual(fs.readFileSync(join(f.root, "capture-status.json")), bytes);
   } finally { lock.release(); }

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/awebai/aw/aweb/internal/personlocal"
 )
 
 // What a join says when the invitation is missing, is not one, is of a kind
@@ -69,17 +71,23 @@ func TestARefusedJoinIsSaidOnce(t *testing.T) {
 	}
 }
 
-// A join whose new ID cannot be installed while another person is selected
-// gives the exact command that switches to the join's sign-in: the
-// invitation's service, and the join's own home and registry, quoted (the
-// first-run analysis, J33).
-func TestAJoinAsAnotherPersonSaysHowToSwitch(t *testing.T) {
-	err := anotherPersonSelected("-bob@example.test", "https://cloud.example.test", hostedJoinFlags{AuthHome: "/tmp/a home", Registry: "https://registry.example.test"})
+// A join whose new ID cannot be let in while another person is in use gives
+// the exact command that switches to the join's sign-in: the invitation's
+// service, and the join's own home and registry, quoted (the first-run
+// analysis, J33). One whose ID is not signed yet says so.
+func TestANewcomersJoinSaysWhatIsLeft(t *testing.T) {
+	identity := hostedJoinIdentity{Status: "registered", ID: "did:aw:bob", signIn: personlocal.Selection{Version: 1, Kind: "hosted", ID: "did:aw:bob", Domain: "acme.aweb.ai",
+		Origin: "https://cloud.example.test", Home: "/tmp/a home", Registry: "https://registry.example.test", Address: "-bob@example.test"}}
 	const want = "This machine is set up for another person. To join as -bob@example.test, switch to them with this, then run the same join again:\n\n" +
 		"  aweb auth select --service https://cloud.example.test --auth-home '/tmp/a home' --registry https://registry.example.test -- -bob@example.test"
 	var not *refusal
-	if !errors.As(err, &not) || not.code != "selected_person_conflict" || not.message != want {
+	if err := identity.anotherSelected(nil); !errors.As(err, &not) || not.code != "selected_person_conflict" || not.message != want {
 		t.Fatalf("said %v, want %q", err, want)
 	}
 	keepsTheStandard(t, not.message)
+	waiting := formatHostedJoin(hostedJoinOutput{Identity: hostedJoinIdentity{Status: "pending"}, Admission: hostedJoinAdmission{Status: "pending", TeamID: "builders:acme.aweb.ai"}})
+	if waiting != "acme.aweb.ai has not signed your ID yet. In a minute, run the same command again, with the same invitation.\n" {
+		t.Fatalf("a join whose ID is not signed yet says %q", waiting)
+	}
+	keepsTheStandard(t, waiting)
 }

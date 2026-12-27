@@ -7,6 +7,8 @@ from fastapi.responses import JSONResponse
 from aweb.messaging.refusals import (
     DeliveryRefusal,
     DeliveryRefusalCode,
+    PersonGrantSendsNoChat,
+    PersonSignatureRequired,
     RecipientAddressNotFound,
     RecipientLeftTeam,
     RecipientNotCurrentMember,
@@ -71,6 +73,8 @@ async def service_error_handler(request: Request, exc: Exception) -> JSONRespons
         exc,
         (
             DeliveryPolicyRefused,
+            PersonGrantSendsNoChat,
+            PersonSignatureRequired,
             RecipientAddressNotFound,
             RecipientLeftTeam,
             RecipientNotCurrentMember,

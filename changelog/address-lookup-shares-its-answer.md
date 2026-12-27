@@ -1,1 +1,0 @@
-- An address that two sends look up at once on the server no longer refuses one of them as `federation_resolver_busy` after 5 seconds when the answer is already known.

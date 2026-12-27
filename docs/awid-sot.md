@@ -268,16 +268,23 @@ Public reads count against the address they come from, and an office has one.
 window; the window, a minute for reads and an hour for writes, stays. An unknown
 name, a name set twice or a number below 1 prevents startup.
 
-This value serves fifty people behind one address, all adding a machine,
-starting an agent and reading mail in the same minute:
+With nothing set, the reads of fifty people behind one address are served, all
+adding a machine, starting an agent and reading mail in the same minute. Each
+of these reads allows, a minute:
 
-```
-AWID_RATE_LIMITS=id_certificate_status=600,certificate_status=1200,certificate_fetch=600,certificate_list=600,team_get=600,team_server_get=600,revocation_list=600,did_key=600,did_register=200
-```
+| Read | Requests |
+| --- | --- |
+| `certificate_status` | 1200 |
+| `id_certificate_status`, `certificate_fetch`, `certificate_list`, `team_get`, `team_server_get`, `revocation_list`, `did_key`, `address_get` | 600 |
+| `did_log` | 300 |
 
 The limits still apply, so an unauthenticated caller at that address is refused
-past them. `did_register` is an hour's limit: raising it lets one address
-register that many identities.
+past them.
+
+DID registration is built in at 10 an hour, for a registry that strangers use.
+Each person and each computer that joins registers one, so an install on your
+own servers sets 200 (`server/docker-compose.own.yml`). `AWID_RATE_LIMITS` in
+its `.env` replaces that value: name `did_register` there too.
 
 ### Client IP rate attribution
 
@@ -1040,6 +1047,26 @@ POST   /v1/namespaces/{domain}/teams/{name}/certificates
        member. If member_address is present, awid validates that it
        resolves to member_did_aw before recording the certificate.
        Response: { "registered": true, "certificate_id": "uuid" }
+       One standing certificate for each member. A member is one permanent ID
+       or, without one, one key. A certificate stands when it is not revoked,
+       is signed by the team's present key, and its ID has not ended. A key
+       that was registered bare and is registered again under its permanent ID
+       without `replaces` counts as two members: each can stand, and ending
+       one leaves the other. A member who was left out at a change of the
+       team's key has no standing certificate, but their old one still holds
+       its name: to give them the same name again, revoke the old one first.
+       For a member who has a standing one, the request is refused:
+       409 member_has_certificate, with its alias and certificate_id.
+       To issue again (another name, address or key), the request names that
+       certificate: "replaces": "uuid". AWID revokes it and registers the new
+       one in one transaction. It must be this member's own standing
+       certificate: of the same permanent ID; or, where it has no permanent
+       ID, of the same key, or of the key that the new certificate, also
+       without a permanent ID, takes the place of. Any other is refused with
+       409 replaces_another_member, also one that is revoked already.
+       A refusal changes nothing. A certificate_id that is registered already
+       stays 409 certificate_already_registered, so a request sent again
+       after a lost answer hears that it was done.
        Registration locks the observed live namespace before the exact team
        row and holds both through insertion. Namespace retirement takes its
        conflicting lock before checking for active certificates. These write
@@ -1069,10 +1096,13 @@ GET    /v1/namespaces/{domain}/teams/{name}/certificates
 
 GET    /v1/namespaces/{domain}/teams/{name}/certificates/{certificate_id}/status
        Anonymous for public and private teams. Own certificate_status public-IP
-       bucket: 60 reads per 60 seconds; trusted service reads are exempt.
+       bucket: 1200 reads per 60 seconds; trusted service reads are exempt.
        Response (exactly four fields):
          { "team_id": "backend:acme.com", "team_did_key": "did:key:z6Mk...",
            "status": "active" | "revoked", "revoked_at": null | "RFC3339" }
+       A released reader refuses fields that it doesn't know here; a new one
+       needs its own answer or version. The member's next certificate is in the
+       revocations list, below.
        Unknown/deleted team, unknown certificate, or certificate belonging to
        another team: identical 404 { "detail": "Certificate not found" }.
        No member identity, alias, addresses, enumeration, or history.
@@ -1121,10 +1151,48 @@ GET    /v1/namespaces/{domain}/teams/{name}/revocations
        revocations. A revocation is one-way.
        Auth: none for a public team; private-team read authority as above.
              Services cache this.
-       Query params: since (timestamp, optional — for incremental sync)
+       Query params, all optional:
+         limit   rows a page, at most 1000, and 1000 when absent
+         cursor  the next_cursor of the page before
+         after   the position of an earlier answer: only what changed since
+         since   a timestamp; kept for released readers. It can miss a
+                 revocation: revoked_at is when its transaction began, so
+                 one that waited for a lock appears later with an older time
        Response: { "revocations": [{ "certificate_id": "uuid",
-                   "revoked_at": "..." }] }
+                   "revoked_at": "...", "replaced_by": null }],
+                   "has_more": false, "next_cursor": null,
+                   "position": "...", "after": null }
        This is what services cache to reject removed members.
+       A transaction that changes the list takes its next position, once and
+       under the list's lock, so positions appear in order and none comes
+       late. `position` is where the list stood
+       before the page was read, opaque to the reader; it is null for a list
+       that never had a revocation. A reader keeps the one of its first page,
+       and next time sends it as `after`, with the cursor too on further
+       pages. An answer that goes on from it repeats it in `after`, and the
+       reader adds its rows to what it has. Any other answer has a null or
+       no `after` and is the whole list. Each position has a random mark, and
+       the registry goes on only from a position whose mark it has. So the
+       whole list comes from a registry without positions, from a list that was
+       built anew, for an `after` that cannot be read, and from a registry that
+       lost its newest writes, also when it has since taken the same position
+       for another change. A list keeps the marks of its newest 10,000
+       positions; a reader further behind gets the whole list.
+       `replaced_by` is the member's next certificate under this team name, or
+       null: the next one issued to the same permanent ID, or to the same key
+       without one; else the one whose registration named this one in
+       `replaces`. It lets nobody in: a revoked certificate is refused as
+       before, and the one that it names may be revoked too, or be unrevoked
+       and not stand: left out at a change of the team's key, or its ID has
+       ended. A reader that needs to know whether somebody is a member checks
+       that, and does not conclude it from the name. AWID works it out
+       when it is read, so certificates from before it have it. A member's new
+       certificate gives their last revoked one a new position, so a reader
+       that has read past it hears of the change.
+       A reader keeps every revocation that it has read, also when a whole
+       list no longer has it: a revocation is one-way. The aweb server keeps
+       them for as long as it keeps the team's list, and logs the ones that the
+       registry has lost.
 
 PUT    /v1/namespaces/{domain}/teams/{name}/server
        Publish the team's aweb.team-server/1 record.
@@ -1164,7 +1232,7 @@ PUT    /v1/namespaces/{domain}/teams/{name}/server
 
 GET    /v1/namespaces/{domain}/teams/{name}/server
        Anonymous for public and private teams. Own team_server_get public-IP
-       bucket: 120 reads per 60 seconds; trusted service reads are exempt.
+       bucket: 600 reads per 60 seconds; trusted service reads are exempt.
        Response: { "record", "signature" } exactly as signed.
        Unknown or deleted team, and a team with no record: identical 404
        { "detail": "Team server record not found" }.
@@ -1460,7 +1528,7 @@ signed object above when the registry can attest the exact current
 credential. Omit it when the credential is ineligible or issuance is
 unavailable. The existing certificate fields and fetch refusals still
 apply. A response carrying `standing` uses `Cache-Control: no-store`.
-The anonymous certificate status response keeps its four fields.
+The anonymous certificate status response has no standing statement.
 
 The member uses its selected registry and verifies the statement's binding
 to its certificate and key. Without a usable statement it has no ordinary
@@ -1507,6 +1575,25 @@ inclusive `cut` and ordered `handles`. Each handle advances one position, so
 there are exactly `cut - after` handles. The range also carries `issuer` and
 `observed_at`. These fields and `signature` are the whole response object.
 
+**A place in the feed.** A registry that loses its newest writes, by a restore
+or a switch to a copy without them, takes the same positions again for other
+ends. So each entry also has a random `mark`, and a server names its place by
+position and mark: `GET /v1/revocation-feed?after=100&mark=<uuid>`. The registry
+goes on from a place only when the entry at that position has that mark.
+Position 0 is a place of every feed; its mark is empty. For any other place, and
+for a request with an empty `mark` and no `after`, the range begins with the
+ends of the last hour. Ends from before the marks count from the migration that
+gave them one.
+
+An answer to a request with `mark` has two fields more, and is signed over
+`aweb.revocation-feed/2`. `mark` is the one of its `cut`, or null at position 0.
+`asked` is the place that the request named, `{"after": "100", "mark": "…"}`
+with null for an empty mark, or null when it named none. In this form a server takes only an
+answer to its own question, and moves its place when `after` is not the one that
+it asked for. A request without `mark` gets the form without these fields, and
+`after` beyond the head is refused with 422. A registry of a release before the
+marks answers every request in that form.
+
 For the commit rule, a credential's standing ends when any fact it relies
 on ends. This includes its membership and the identity evidence bound to it
 at live connect. Revoking the identity or any ancestor in its verified chain,
@@ -1534,11 +1621,11 @@ rate outside request verification. Once it learns a change, it refuses
 statements under the old key and members fetch a new statement.
 
 The feed signature uses the same canonical JSON and signature encoding as the
-statement, over the ASCII string `aweb.revocation-feed/1`, one LF and the
+statement, over the ASCII string `aweb.revocation-feed/1` (`/2` with marks), one LF and the
 canonical JSON of the response without `signature`. Verify the signature and
 issuer, then apply only a complete consecutive extension of the local prefix.
 A gap forces resync before new ordinary effects. Do not regress the applied
-point or clear an applicable deny during recovery. An applied deny remains
+point within one history, or clear an applicable deny, during recovery. An applied deny remains
 effective through all the matching statements' possible expiries.
 
 **Freshness at the head.** A response ending at the complete committed head
@@ -1558,11 +1645,14 @@ range. Caches and relays preserve the observation time.
 For new ordinary effects, the qualified current time must be at or after the
 observation and before both the statement's expiry and the observation plus
 30 seconds. An unprovable time,
-unapplied or stale observation, or unresolved gap refuses. The aweb server's
-qualified current time is the Linux kernel's clock, read with `adjtimex(2)`,
-within the kernel's own bound on its error. It is unprovable while the kernel
-says that the clock is not synchronised, inside a leap second, where that
-bound is over 1.25 seconds, and on any other system. Fetching or
+unapplied or stale observation, or unresolved gap refuses. A verifier's
+qualified current time, whether the verifier is the aweb server or an app
+that admits members by standing, is the Linux kernel's clock, read with
+`adjtimex(2)`, within the kernel's own bound on its error. It is unprovable
+while the kernel says that the clock is not synchronised, inside a leap
+second, where that bound is over 1.25 seconds, and on any other system.
+`awid.standing_clock` provides it (`kernel_clock_evidence` with
+`KERNEL_CLOCK_CEILING`), and a verifier with no such evidence refuses. Fetching or
 following the feed happens outside ordinary request verification. Already
 admitted work may finish. The same feed response establishes idle freshness
 and carries invalidations. Recovery and positive local rows use authoritative
@@ -1736,7 +1826,7 @@ POST /v1/id-certificates/status     Snapshot of exact registered IDs and namespa
 The body is exactly `{v: 1, domain, ids}` with 0–8 distinct canonical did:aw
 strings; any other field (a prefix, a search) is `invalid_shape`. This is a
 public, unsigned read. Requests are charged to their source IP's
-`id_certificate_status` bucket, which allows 60 requests per minute. The
+`id_certificate_status` bucket, which allows 600 requests per minute. The
 configured service token skips that budget. Limits are checked before the DNS
 lookup and any database read. The domain is canonicalized (lowercase, no
 trailing dot) and must be a valid name.
@@ -2007,6 +2097,8 @@ full ordered SQL, not a copied `001` snapshot.
 - `team_key_acts`
 - `team_server_records`
 - `teams`
+- `team_revocation_lists`
+- `team_revocation_positions`
 <!-- END SOURCE INVENTORY: awid-tables -->
 
 ---

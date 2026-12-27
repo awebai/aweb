@@ -1,0 +1,1 @@
+- `aweb auth login`, and a hosted `aweb team join` that signs in, send the computer's host name to the service with the sign-in, and say so before they do. It is there so that a person who lost a computer can find it by its name in their account. A computer with no usable name signs in without it.

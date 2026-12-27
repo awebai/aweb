@@ -104,6 +104,7 @@ export {
 
 export { IdStatusClient } from "./identity/id_status.js";
 export { readReceivedIdChain, type ReceivedIdChain } from "./identity/received_id_chain.js";
+export { hearing, type Hearing } from "./hearing.js";
 export { mailEventLine, parseStdioLine, stdioAwakening, streamStateLine, type MailEventLine, type StdioLine, type StreamStateLine } from "./stdio_wire.js";
 export { AW_CLI, channelInstructions, externalDeliveryInstructions, type ChannelCLI } from "./channel_instructions.js";
 export { handleClaudeStreamState, notifyClaudeAwakening, type ClaudeNotifier } from "./claude_channel.js";

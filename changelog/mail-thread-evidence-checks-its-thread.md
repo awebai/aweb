@@ -1,1 +1,0 @@
-- Security: the mails that a mail thread's item carries as the evidence of its state are now checked against that thread; the signed question of another thread is `failed` there, not `verified`.

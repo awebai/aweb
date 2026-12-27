@@ -64,6 +64,7 @@ from aweb.messaging.kinds import MessagePriority
 from aweb.messaging.verification import (
     message_verification_status,
 )
+from aweb.person_grant import acts_under_a_persons_grant
 from aweb.service_errors import RESOURCE_NOT_FOUND_DETAIL
 
 from aweb.member_team_key import current_team_key_sql
@@ -460,6 +461,16 @@ async def draft_message(
     streams that are open now, and the final mail replaces it. The sender
     fields of the event are the authenticated sender's, never the body's.
     """
+    if acts_under_a_persons_grant(auth):
+        # docs/identity.md: a draft carries no signature, so a person's session
+        # key would put words in the person's name.
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "person_grant_no_drafts",
+                "message": "A person's session grant sends no live drafts",
+            },
+        )
     actor_dids = participant_dids(auth)
     if not actor_dids:
         raise HTTPException(

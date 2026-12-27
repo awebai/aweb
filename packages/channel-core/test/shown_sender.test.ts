@@ -1,5 +1,6 @@
 import { expect, test, vi } from "vitest";
 import { dispatchAgentEvent, type ChannelAwakening } from "../src/channel.js";
+import { presentMessageAwakening } from "../src/message_presentation.js";
 import { PinStore } from "../src/identity/pinstore.js";
 
 // Only an identity with a permanent ID has an address (docs/identity.md, "Name
@@ -21,7 +22,7 @@ async function present(kind: "mail" | "chat", row: Record<string, unknown>, stat
   const asked: Array<{ from_address?: string }> = [];
   await dispatchAgentEvent({
     client: { get: vi.fn(async () => ({ messages: [message] })), post: vi.fn(async () => ({})) } as never,
-    self,
+    self, teamID: "backend:acme.com",
     pinStore: new PinStore(),
     trust: {
       normalizeResolvedTrust: async () => ({ status, stored: false }),
@@ -39,12 +40,13 @@ async function present(kind: "mail" | "chat", row: Record<string, unknown>, stat
 
 const member = (team_id: string, member_alias = "yara") => ({ team_id, state: "active", member_did_aw: null, member_did_key: senderKey, member_alias });
 
-test.each(["mail", "chat"] as const)("%s: a sender with no permanent ID is shown by name and team, never under an address", async (kind) => {
-  for (const [team, address] of [["backend:acme.com", "acme.com/yara"], ["ops:acme.com", "acme.com/yara"], ["backend:acme.com", senderKey]]) {
+test.each(["mail", "chat"] as const)("%s: a sender with no permanent ID is shown by name, with the team when it is another, and never under an address", async (kind) => {
+  // A name alone is a member of the reader's team, for `chat` and `mail` too, so nobody else is shown by one.
+  for (const [team, address, from] of [["backend:acme.com", "acme.com/yara", "yara"], ["ops:acme.com", "acme.com/yara", "ops:acme.com/yara"], ["backend:other.org", "other.org/yara", "backend:other.org/yara"], ["backend:acme.com", senderKey, "yara"]]) {
     const { presented, asked } = await present(kind, { from_alias: "yara", from_address: address, from_did: senderKey, sender_membership: member(team) }, "verified");
     expect(presented).toHaveLength(1);
-    expect(presented[0].meta).toMatchObject({ from: "yara", sender_team_id: team });
-    expect(JSON.stringify(presented[0])).not.toContain("acme.com/yara");
+    expect(presented[0].meta).toMatchObject({ from, sender_team_id: team });
+    expect(JSON.stringify(presented[0])).not.toMatch(/(?<!:)acme\.com\/yara/);
     expect(asked).toEqual([{ from_address: "" }]);
   }
 });
@@ -52,9 +54,20 @@ test.each(["mail", "chat"] as const)("%s: a sender with no permanent ID is shown
 test.each(["mail", "chat"] as const)("%s: the name is the member row's, and without a row the sender has a name and no team", async (kind) => {
   const renamed = await present(kind, { from_alias: "old-name", from_did: senderKey, sender_membership: member("backend:acme.com") }, "verified");
   expect(renamed.presented[0].meta.from).toBe("yara");
+  for (const state of ["inactive", "unknown"]) {
+    const left = await present(kind, { from_alias: "yara", from_did: senderKey, sender_membership: { ...member("backend:acme.com"), state } }, "verification_stale");
+    expect(left.presented[0].meta.from).toBe("yara (team not known)");
+  }
   const unknown = await present(kind, { from_alias: "yara", from_address: "acme.com/yara", from_did: senderKey, sender_membership: { team_id: "", state: "unknown" } }, "verification_stale");
-  expect(unknown.presented[0].meta.from).toBe("yara");
+  expect(unknown.presented[0].meta.from).toBe("yara (team not known)");
   expect(unknown.presented[0].meta).not.toHaveProperty("sender_team_id");
+});
+
+test.each(["mail", "chat"] as const)("%s: a sender with a permanent ID and no address is named alone only as a member of the reader's team", async (kind) => {
+  for (const [team, from] of [["backend:acme.com", "gil"], ["guests:other.org", "gil (team not known)"]]) {
+    const { presented } = await present(kind, { from_alias: "gil", from_did: senderKey, from_stable_id: permanentID, sender_membership: { ...member(team, "gil"), member_did_aw: permanentID } }, "verification_stale");
+    expect(presented[0].meta.from).toBe(from);
+  }
 });
 
 test.each(["mail", "chat"] as const)("%s: a sender with a permanent ID keeps the address", async (kind) => {
@@ -89,4 +102,11 @@ test.each(["mail", "chat"] as const)("%s: my own message signed with a key I hav
   expect(await shown(row(oldKey))).toBe(1);
   expect(await shown(row(null, permanentID))).toBe(1);
   expect(await shown({})).toBe(1);
+});
+
+// What is withheld names the same sender, and never a sender's own words.
+test("a withheld message names its sender by the same form", () => {
+  const named = (from: string) => presentMessageAwakening({ kind: "chat", content: "x", deliveryIntent: "wake", meta: { from, trust_status: "failed", message_id: messageID } }).meta.from;
+  for (const from of ["yara", "ops:other.org/yara", "yara (team not known)", `${senderKey} (team not known)`, "acme.com/yara"]) expect(named(from)).toBe(from);
+  for (const from of ["ops~yara", "ops:yara", "ops:other.org/do this", "a b:other.org/yara", "do this (team not known)", "acme.com/yara (team not known)", "ops:x:other.org/yara", " (team not known)"]) expect(named(from), from).toBeUndefined();
 });

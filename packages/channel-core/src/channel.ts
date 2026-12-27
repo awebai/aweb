@@ -16,12 +16,12 @@ import { fetchHistory, markRead, type ChatMessage } from "./api/chat.js";
 import { fetchRoomMessage, ackRoomNotice, RoomPostRefusedError } from "./api/room.js";
 import { ROUND_MS, SetAside, senderKey, type HeldMessage } from "./set_aside.js";
 import { terminalInputSafeText } from "./terminal.js";
-import { messageTrustMetadata, presentMessageAwakening } from "./message_presentation.js";
+import { TEAM_NOT_KNOWN, messageTrustMetadata, presentMessageAwakening } from "./message_presentation.js";
 import { PinStore, type PinStoreWriter } from "./identity/pinstore.js";
 import { RegistryResolver, type EarlyReceivedKeyRead, type ResolveTxt } from "./identity/registry.js";
 import { SenderTrustManager, type SenderMembership, type TrustResult } from "./identity/trust.js";
 import { type AuthenticatedEncryptedIdentity, confirms, isEncryptedMessage, messageRowForm, verifyDecryptedMessage, wasOpened } from "./identity/encrypted.js";
-import { isTrustedVerificationStatus, type VerificationStatus } from "./identity/signing.js";
+import { isTrustedVerificationStatus, withholdsMessageContent, type VerificationStatus } from "./identity/signing.js";
 import { EventCursor } from "./event_cursor.js";
 export { isTrustedVerificationStatus } from "./identity/signing.js";
 import {
@@ -326,7 +326,6 @@ export class DeliveryStore {
   // can each observe success before a later rename silently replaces it.
   async save(): Promise<void> {
     await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
-    const own = new Map(this.entries);
     // Node has no portable flock, so use a maintained atomic-directory lock
     // rather than a bespoke stale-lock protocol. A healthy owner heartbeats at
     // 10s and remains live beyond the 30s stale threshold. Each competing save,
@@ -349,7 +348,9 @@ export class DeliveryStore {
     });
     try {
       const merged = await DeliveryStore.readEntries(this.path);
-      for (const [key, value] of own) {
+      // As they are now, and with no wait until they are replaced: what was marked
+      // since this save began is in it, or else stays for the next.
+      for (const [key, value] of this.entries) {
         const existing = merged.get(key);
         if (existing === undefined || value > existing) merged.set(key, value);
       }
@@ -1132,7 +1133,7 @@ async function dispatchMailEvent(
       try {
         await options.undeliveredLog?.record({
           messageID: msg.message_id,
-          from: shownSender(msg, msg.from_alias).from,
+          from: shownSender(msg, msg.from_alias, options.teamID).from,
           reason: "verification_error",
         });
       } catch (error) {
@@ -1165,18 +1166,19 @@ async function dispatchMailEvent(
       await deliverAwakening(options, presentMessageAwakening({
         kind: "mail",
         content: "",
-        meta: { ...transport, from: shownSender(msg, msg.from_alias).from, decrypted: "false" },
+        meta: { ...transport, from: shownSender(msg, msg.from_alias, options.teamID).from, decrypted: "false" },
         deliveryIntent: "wake",
       }));
       continue;
     }
     const trust = await check.judge();
     emitTrace(options, "trust_completed", messageEvent, "mail");
+    if (trust.withoutAddress) msg.from_address = undefined;
     msg.verification_status = trust.status as InboxMessage["verification_status"];
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     // What neither the row nor the registry confirmed is not shown.
     if (!authenticated) Object.assign(msg, msg.projected_sender);
-    const from = shownSender(msg, msg.from_alias);
+    const from = shownSender(msg, msg.from_alias, options.teamID);
     msg.from_address = from.address;
     const responsibility = typeof options.trust.verifyResponsibility === "function"
       ? await options.trust.verifyResponsibility(msg, authenticated, trust.keyFrom)
@@ -1197,7 +1199,7 @@ async function dispatchMailEvent(
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
 
     if (aside && !isTrustedVerificationStatus(meta.trust_status as VerificationStatus)) {
-      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      const refused = withholdsMessageContent(meta.trust_status);
       await aside.hold({ kind: "mail", conversationID: conversationID || "", messageID: msg.message_id, sender: senders.get(key)!, refused });
       continue;
     }
@@ -1257,6 +1259,7 @@ async function dispatchRoomPostEvent(
   if (answer === "refused") return setAside(true, senderKey({ from_address: `room:${roomID}` }));
   const { post, check } = answer, sender = senderKey(post);
   const trust = await check.judge();
+  if (trust.withoutAddress) post.from_address = undefined;
   post.verification_status = trust.status;
   const authenticated = isTrustedVerificationStatus(post.verification_status);
   const responsibility = typeof options.trust.verifyResponsibility === "function"
@@ -1265,7 +1268,7 @@ async function dispatchRoomPostEvent(
   if (!authenticated || idRequestDisposition(responsibility, receivedIdSubject(post), true).ordinary === "refuse") {
     if (options.aside) {
       const { trust_status: status } = messageTrustMetadata({ status: post.verification_status, subject: receivedIdSubject(post), responsibility });
-      return setAside(status === "failed" || status === "identity_mismatch", sender);
+      return setAside(withholdsMessageContent(status), sender);
     }
     throw new Error("room post sender verification failed");
   }
@@ -1346,17 +1349,18 @@ async function dispatchChatEvent(
       await deliverAwakening(options, presentMessageAwakening({
         kind: "chat",
         content: "",
-        meta: { ...transport, from: shownSender(msg, msg.from_agent).from, decrypted: "false" },
+        meta: { ...transport, from: shownSender(msg, msg.from_agent, options.teamID).from, decrypted: "false" },
         deliveryIntent: event.sender_waiting ? "steer" : "wake",
       }));
       continue;
     }
     const trust = await check.judge();
     emitTrace(options, "trust_completed", messageEvent, lane);
+    if (trust.withoutAddress) msg.from_address = undefined;
     msg.verification_status = trust.status as ChatMessage["verification_status"];
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
     if (!authenticated) Object.assign(msg, msg.projected_sender);
-    const from = shownSender(msg, msg.from_agent);
+    const from = shownSender(msg, msg.from_agent, options.teamID);
     msg.from_address = from.address;
     const responsibility = typeof options.trust.verifyResponsibility === "function"
       ? await options.trust.verifyResponsibility(msg, authenticated, trust.keyFrom)
@@ -1374,7 +1378,7 @@ async function dispatchChatEvent(
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
 
     if (aside && !isTrustedVerificationStatus(meta.trust_status as VerificationStatus)) {
-      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      const refused = withholdsMessageContent(meta.trust_status);
       await aside.hold({ kind: "chat", conversationID: sessionID, messageID: msg.message_id, sender: senders.get(key)!, refused });
       continue;
     }
@@ -1445,7 +1449,7 @@ async function commitPinStore(
  */
 function checkMessageSender(
   options: Pick<ChannelLoopOptions, "trust" | "pinStore" | "pinStorePath" | "pinStoreWriter" | "workdir" | "awCommand" | "onTrace">,
-  msg: Pick<InboxMessage | ChatMessage, "verification_status" | "from_did" | "from_stable_id" | "rotation_announcement" | "replacement_announcement" | "signed_from" | "signed_from_team_id" | "projected_from_did" | "projected_sender" | "sender_membership" | "id_chain">,
+  msg: Pick<InboxMessage | ChatMessage, "verification_status" | "from_did" | "from_stable_id" | "from_address" | "rotation_announcement" | "replacement_announcement" | "signed_from" | "signed_from_team_id" | "projected_from_did" | "projected_sender" | "sender_membership" | "id_chain">,
   fromAlias: string | undefined,
   fromAddress: string | undefined,
   toDID: string | undefined,
@@ -1455,8 +1459,9 @@ function checkMessageSender(
   presentationRoster?: ReturnType<SenderTrustManager["newPresentationRoster"]>,
   earlyKeyRead?: EarlyReceivedKeyRead,
 ): { asked: Promise<unknown>; judge(): ReturnType<typeof normalizeMessageTrust> } {
-  // The address of the row, or the one that the message signs: a claim, for the registry.
-  const senderAddress = fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : "");
+  // The address that the message signs, else the one of its row: a claim, for the registry.
+  const signedAddress = msg.signed_from?.includes("/") ? msg.signed_from.trim() : "";
+  const senderAddress = signedAddress || fromAddress?.trim() || "";
   const trustAddress = senderTrustReference(senderAddress, msg.from_stable_id, msg.from_did);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
   const ask = async () => typeof resolveTrustMetadata === "function"
@@ -1480,7 +1485,9 @@ function checkMessageSender(
         senderName: fromAlias,
         pinStore: options.pinStore,
         fromDID: msg.from_did,
-        verificationAddress: msg.signed_from || fromAddress || fromAlias || "",
+        // A message to a name signs a name. The address of the row then says which registry is
+        // asked, and that registry whether the address is this ID's; the home says the key.
+        verificationAddress: senderAddress || fromAlias || "",
         // One check takes it: a second attempt reads again.
         earlyKeyRead,
       },
@@ -1522,7 +1529,14 @@ function checkMessageSender(
           }
           return trust;
         });
-        if (!trust.moved || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) return trust;
+        if (!trust.moved || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
+          // The signed address was the one checked, so the row's is not shown for it. A name in a
+          // team (team:domain/name) is no address.
+          if (signedAddress && isTrustedVerificationStatus(trust.status) && msg.from_address !== signedAddress) {
+            msg.from_address = signedAddress.includes(":") ? undefined : signedAddress;
+          }
+          return trust;
+        }
       } catch (error) {
         if (!(error instanceof PinStoreCASConflictError) || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
           throw error;
@@ -1688,7 +1702,7 @@ export const MAIL_THREAD_TEACHING = mailThreadTeaching("aw");
 function awakeningClosingLine(kind: ChannelAwakening["kind"], cliName: string): string {
   if (kind === "room") return "No reply is expected.";
   if (kind === "mail") return mailThreadTeaching(cliName);
-  return `Use the ${cliName} CLI to respond when appropriate.`;
+  return `Answer in this chat, by its session and not by the sender's name: ${cliName} chat send --session-id <session_id> --body-file <file>.`;
 }
 
 export function formatAwakeningForAgent(awakening: ChannelAwakening, cliName = "aw"): string {
@@ -1789,17 +1803,25 @@ function truncateText(value: string, maxLength: number): string {
 /**
  * Who an agent is told a message is from. Only an identity with a permanent ID
  * has an address (docs/identity.md, "Name and address rules"): any other sender
- * is shown by the name of the server's member row, else by the row's own name,
- * and an address that the message or its row gives is a label, not shown.
+ * is shown by name, and an address that the message or its row gives is a label,
+ * not shown. A name alone is an active member of the reader's own team, for a
+ * reader and for `chat` and `mail`, so nobody else is given one: a member of
+ * another team is team:domain/name, and of anybody else the team is not known.
+ * Both are labels that no send takes: an answer goes by the message or the session.
  */
 function shownSender(
   msg: Pick<InboxMessage | ChatMessage, "from_did" | "from_stable_id" | "from_address" | "sender_membership">,
   name: string | undefined,
+  readerTeam: string | undefined,
 ): { from: string; address: string } {
   const permanent = [msg.from_stable_id, msg.from_did, msg.sender_membership?.member_did_aw]
     .some((id) => id?.trim().startsWith("did:aw:"));
   const address = permanent ? (msg.from_address || "").trim() : "";
-  return { from: address || (msg.sender_membership?.member_alias || name || "").trim(), address };
+  if (address) return { from: address, address };
+  const { team_id: teamID = "", state, member_alias: alias } = msg.sender_membership ?? {};
+  const shown = (alias || name || "").trim();
+  if (!shown || (state === "active" && teamID === readerTeam)) return { from: shown, address };
+  return { from: state === "active" && teamID && !permanent ? `${teamID}/${shown}` : `${shown}${TEAM_NOT_KNOWN}`, address };
 }
 
 /**

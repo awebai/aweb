@@ -110,7 +110,7 @@ func TestAMessageIsVerifiedOnlyWithEverySenderFieldItClaims(t *testing.T) {
 			}
 			return senders[c.sender], c
 		}, bob)
-	})
+	}, "AWID_RATE_LIMITS=did_log=1000,did_key=1000,did_head=1000,address_get=1000,namespace_get=1000") // Two readers ask from one address, more in a minute than one does.
 	home, bobKey, _ := registeredMember(t, ctx, w, "bob", "agent")
 	bobAddress := w.domain + "/bob"
 	publishAtRegistry(t, ctx, w, home, bobKey)

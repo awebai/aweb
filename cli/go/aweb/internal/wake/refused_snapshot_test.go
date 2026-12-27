@@ -60,7 +60,7 @@ func TestRefusedMessageReturnsFromFreshSnapshot(t *testing.T) {
 			}
 			oats := filepath.Join(root, "oats")
 			slowInspect := filepath.Join(root, "slow-inspect")
-			script := "#!/bin/sh\nif [ \"$1 $2\" = \"session inspect\" ]; then if [ -f " + shellQuoteForTest(slowInspect) + " ]; then sleep 1.5; fi; cat " + shellQuoteForTest(statePath) + "; else cat >> " + shellQuoteForTest(inputPath) + "; printf '{\"ok\":true,\"result\":{\"submitted\":true}}'; fi\n"
+			script := "#!/bin/sh\n" + answersAttention + "if [ \"$1 $2\" = \"session inspect\" ]; then if [ -f " + shellQuoteForTest(slowInspect) + " ]; then sleep 1.5; fi; cat " + shellQuoteForTest(statePath) + "; else cat >> " + shellQuoteForTest(inputPath) + "; printf '{\"ok\":true,\"result\":{\"submitted\":true}}'; fi\n"
 			if err := os.WriteFile(oats, []byte(script), 0755); err != nil {
 				t.Fatal(err)
 			}

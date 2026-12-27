@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -537,6 +538,10 @@ func checkParentAgent(ctx context.Context, c messaging) error {
 		return refuse("parent_requires_agent", "only an agent can set a thread parent")
 	}
 	who, err := c.parentStatus.checkSelf(ctx, c.Home)
+	var known *refusal
+	if errors.As(err, &known) && known.code == codeRunWithoutCertificate {
+		return err // The same command again would not help.
+	}
 	switch selfProof(who, err, c.identity().id()) {
 	case parentLineProven:
 		return nil
@@ -620,7 +625,7 @@ func sendMailAndParent(send mailRequestSender, req *awid.SendMessageRequest, par
 			if req.SettleByMessageID && isChosenSendOutcome(err) {
 				return nil, err
 			}
-			return nil, fmt.Errorf("thread %s exists with its parent; verify delivery before continuing with --conversation-id %s: %v", opening.ConversationID, opening.ConversationID, err)
+			return nil, linesNotSent(err, req, opening.ConversationID, fmt.Sprintf("thread %s exists (its parent line opened it)", opening.ConversationID), nil, true)
 		}
 		if resp.ConversationID == "" {
 			resp.ConversationID = opening.ConversationID
@@ -648,7 +653,7 @@ func sendMailAndParent(send mailRequestSender, req *awid.SendMessageRequest, par
 		if req.SettleByMessageID && isChosenSendOutcome(err) {
 			return nil, chosenSendResultError(err, resp.MessageID, resp.ConversationID, fmt.Sprintf("mail %s is in thread %s, and its parent line", resp.MessageID, resp.ConversationID))
 		}
-		return nil, fmt.Errorf("mail %s was sent in thread %s; verify the parent update before retrying: %v", resp.MessageID, resp.ConversationID, err)
+		return nil, linesNotSent(err, req, resp.ConversationID, fmt.Sprintf("mail %s is in thread %s", resp.MessageID, resp.ConversationID), []threadLine{{name: "parent", body: parentReq.Body, messageID: parentReq.MessageID}}, false)
 	}
 	return resp, nil
 }

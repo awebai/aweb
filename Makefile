@@ -128,11 +128,11 @@ STATIC_CHECKS := \
 	test-commit-hook check-aw-commit-repo-stamp check-cli-go-tidy test-python-locks \
 	check-generated-copies test-generated-copies _candidate-channel-version \
 	test-cli-reference test-mcp-tools-reference test-federation-error-reference \
-	test-federation-harness test-hermes-platform-source check-a2a-copy-guardrails \
+	check-federation-harness test-hermes-platform-source check-a2a-copy-guardrails \
 	test-wake-channel-core-bundle test-aweb-channel-stdio-bundle \
 	test-aweb-wake-runner-bundle test-go-vulnerability-audit test-egress-controls \
 	test-tmux-guard test-npm-exact-publish test-pypi-exact-publish \
-	test-oci-exact-publish
+	test-oci-exact-publish check-framework-static
 
 .PHONY: check-static list-static-checks check-doc-paths check-doc-links
 check-static: $(STATIC_CHECKS)
@@ -152,7 +152,7 @@ check-doc-links:
 #
 # These cheap committed-source controls run first on every ordinary test run.
 # The expensive complete release proof is owned by the clean local-Docker gate.
-test: test-egress-controls check-aw-commit-repo-stamp check-cli-go-tidy test-identity-primitives test-scripts test-python-locks test-sot-source-inventories test-vector-provenance test-federation-error-reference test-federation-authority-mutations test-federation-harness test-cli-reference test-mcp-tools-reference test-server test-awid test-key-holder test-mailbox-verifier test-hermes-platform-source test-cli test-aweb-cli test-channel test-channel-standing test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-pi-extension test-pi-standing test-oats test-oats-proof-helpers test-tmux-guard test-npm-exact-publish test-pypi-exact-publish test-oci-exact-publish test-go-vulnerability-audit
+test: test-egress-controls check-aw-commit-repo-stamp check-cli-go-tidy test-identity-primitives test-scripts test-python-locks test-sot-source-inventories test-vector-provenance test-federation-error-reference test-federation-authority-mutations test-federation-harness test-cli-reference test-mcp-tools-reference test-server test-awid test-key-holder test-mailbox-verifier test-hermes-platform-source test-cli test-aweb-cli test-framework check-framework test-server-wheel test-channel test-channel-standing test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-pi-extension test-pi-standing test-oats test-oats-proof-helpers test-tmux-guard test-npm-exact-publish test-pypi-exact-publish test-oci-exact-publish test-go-vulnerability-audit
 
 # Discover the host/script controls together, including generators that import
 # the server's MCP registration. Use the locked server environment rather than
@@ -269,10 +269,14 @@ test-federation-authority-mutations:
 
 # The direct-core historical harness inventories all 51 contract rows without
 # claiming ingress coverage and kills topology/provenance weakening mutations.
-test-federation-harness:
-	cd server && uv sync --frozen
+# Its tests need PostgreSQL, so check-static takes the inventory alone.
+.PHONY: check-federation-harness
+check-federation-harness:
 	python3 scripts/check_federation_harness.py
 	python3 scripts/check_federation_harness.py --self-test
+
+test-federation-harness: check-federation-harness
+	cd server && uv sync --frozen
 	cd server && PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync pytest -q tests/test_federation_preactivation_harness.py
 
 # The public CLI inventory comes from live Cobra help. Root completion is an
@@ -444,8 +448,9 @@ test-hermes-platform-source:
 # pinned revision under the user's cache. Hermes supports Python 3.14 only and
 # resolves through its own uv overrides, so it is not a dependency of any aweb
 # project, nor part of make test or the gate image; releasing the plugin
-# requires this target. A build that stopped part-way is refused, never
-# deleted here. The live tests skip unless their environment is set. The
+# requires this target. Each run asks uv whether the environment is whole: a
+# Python that was upgraded away is replaced, and nothing is done otherwise. A
+# first build that stopped part-way is refused, never deleted here. The live tests skip unless their environment is set. The
 # tests run with HERMES_HOME unset and HOME at a new empty directory, which
 # must still be empty afterwards: the suite never acts on a real Hermes home.
 # $(call HERMES_PLATFORM_RUN,<package directory>,<test modules>)
@@ -458,10 +463,10 @@ set -e; dir="$(HERMES_CACHE)"; \
 		git init -q "$$dir"; \
 		git -C "$$dir" fetch -q --depth 1 https://github.com/NousResearch/hermes-agent.git $(HERMES_SOURCE_SHA); \
 		git -C "$$dir" checkout -q --detach FETCH_HEAD; \
-		(cd "$$dir" && uv sync --frozen --python 3.14); \
-		touch "$$dir/.aweb-hermes-ready"; \
 	fi; \
 	test "$$(git -C "$$dir" rev-parse HEAD)" = "$(HERMES_SOURCE_SHA)"; \
+	(cd "$$dir" && uv sync --frozen --python 3.14); \
+	touch "$$dir/.aweb-hermes-ready"; \
 	home="$$(mktemp -d "$${TMPDIR:-/tmp}/aweb-hermes-test-home.XXXXXX")"; \
 	status=0; \
 	cd packages/$(1); \
@@ -491,6 +496,58 @@ test-awid-pooler:
 	AWID_TEST_POOLER_URL=postgresql://postgres:postgres@localhost:$${AWID_TEST_POOLER_PORT:-56433}/postgres \
 		PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync pytest -q tests/test_database_session_settings.py
 
+# The framework's own suite and checks, as .github/workflows/framework.yml runs
+# them; that workflow starts only by hand. FRAMEWORK_SHARD=2/4 runs one of four
+# parts of the suite. The quick checks are static (STATIC_CHECKS); the others
+# take minutes.
+# A few test files need Git 2.45 and skip by name on an older one. A host that
+# sets OATS_TEST_PARTIAL_GIT_REQUIRED=1 makes them fail there instead, so set it
+# only where Git is new enough (framework/test/helpers/partial-git.mjs).
+.PHONY: prepare-framework test-framework check-framework check-framework-static
+prepare-framework:
+	cd framework && npm ci
+	cd framework/packages/desktop && npm ci
+
+test-framework: prepare-framework
+	cd framework && npm test -- $(if $(FRAMEWORK_SHARD),--test-shard=$(FRAMEWORK_SHARD))
+
+check-framework-static: prepare-framework
+	cd framework && npm run check
+	cd framework && npm run check:pi
+	cd framework && node scripts/check-mirrors.mjs --verify
+	cd framework && npm run validate
+	cd framework && npm run pack:check
+	node scripts/test-framework-bundle.mjs
+
+# Which Node.js the framework's start refuses, on both sides of each boundary of
+# engines.node: what a person with an older one meets. npm serves each version.
+.PHONY: check-framework-nodes
+check-framework-nodes:
+	cd framework && npx --yes --package node@20 -- node scripts/check-unsupported-node.mjs refuse
+	cd framework && npx --yes --package node@22.12.0 -- node scripts/check-unsupported-node.mjs refuse
+	cd framework && npx --yes --package node@22.13.0 -- node scripts/check-unsupported-node.mjs accept
+	cd framework && npx --yes --package node@23.3.0 -- node scripts/check-unsupported-node.mjs refuse
+	cd framework && npx --yes --package node@23.4.0 -- node scripts/check-unsupported-node.mjs accept
+
+check-framework: check-framework-static check-framework-nodes
+	cd framework && npm run smoke:tarball
+	cd framework && npm run test:session
+	cd framework && npm run test:provider-lifecycle
+	node scripts/test-aweb-framework-launcher.mjs
+	node scripts/test-build-aweb-dev-pair.mjs
+
+# The server as a self-hoster gets it: its two wheels, installed beside no source
+# with today's releases of what they need, in an environment that uv makes for
+# this run. Its command answers and its service can be imported.
+.PHONY: test-server-wheel
+SERVER_WHEELS := --with $(CURDIR)/awid/dist/awid_service-$(AWID_VERSION)-py3-none-any.whl \
+	--with $(CURDIR)/server/dist/aweb-$(SERVER_VERSION)-py3-none-any.whl
+test-server-wheel:
+	uv build --wheel --project awid --out-dir awid/dist
+	uv build --wheel --project server --out-dir server/dist
+	cd / && uv run --isolated --no-project $(SERVER_WHEELS) -- python -c "import shutil, subprocess, sys; own = shutil.which('aweb'); assert own and own.startswith(sys.prefix), f'the wheel brings no aweb command; PATH has {own}'; subprocess.run([own, '--help'], check=True)"
+	cd / && uv run --isolated --no-project $(SERVER_WHEELS) -- python -c "import aweb.api; print(aweb.__file__)"
+
 .PHONY: prepare-native-cli-tests
 prepare-native-cli-tests: production-awid-sync
 	@set -eu; for project in server awid key-holder mailbox-verifier; do \
@@ -514,7 +571,9 @@ test-cli: production-awid-sync
 # cmd/aweb takes about an hour. Each part is a process of its own, with its own
 # test certificate, under the limit of test-cli. A red part does not stop the
 # others.
-AWEB_CLI_PARTS ?= 6
+# By the times of a whole run on the release's machine the longest of ten takes 10
+# minutes, and of six 17 to 20.
+AWEB_CLI_PARTS ?= 10
 test-aweb-cli: prepare-native-cli-tests
 	@export TMPDIR="$$(python3 -c 'import os; print(os.path.realpath("/tmp"))')" GOCACHE=/tmp/go-build; \
 		scripts/test-cmd-aweb.sh --check $(AWEB_CLI_PARTS) || exit; \

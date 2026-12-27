@@ -98,7 +98,7 @@ func TestALaterInboxReadOfACommandAsksWhoHoldsTheKeyAgain(t *testing.T) {
 	registry := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/did/" + senderID + "/key":
-			_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": senderID, "current_did_key": sender, "log_head": genesis})
+			_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": senderID, "current_did_key": sender, "id_tree": map[string]any{"enrolled": false}, "log_head": genesis})
 			return
 		case "/v1/did/" + senderID + "/log":
 			_ = json.NewEncoder(w).Encode([]DidKeyEvidence{*genesis})

@@ -48,6 +48,23 @@ func coldService(t *testing.T, stack realStack, away, how string) (back func()) 
 	return back
 }
 
+// untilServed waits until the service answers a member again: one that requires
+// member standing does so once it has read the registry's feed anew.
+func untilServed(t *testing.T, ask func() commandRun) {
+	t.Helper()
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		got := ask()
+		if got.exit == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the service answers no member after the outage: exit %d; %s %s", got.exit, got.stdout, got.stderr)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
 // eachOutage runs test with member standing required by the service and not,
 // each with the registry lost in one of the two ways.
 func eachOutage(t *testing.T, test func(t *testing.T, standing, how string)) {
@@ -95,17 +112,40 @@ func TestASendThroughAColdServiceIsNotSentAndGoesLater(t *testing.T) {
 					send{who + ", mail to " + to, home, "", mail},
 					send{who + ", chat to " + to, home, "", []string{"chat", "send-and-leave", to, "Later", "--start-conversation"}})
 			}
+			// A thread that both are in already. A service that requires member
+			// standing reads its members from the feed, and sends there also
+			// without its registry.
+			if strings.HasSuffix(standing, "=true") {
+				continue
+			}
+			got, _ := run(home, "mail", "send", "--to", "zoe", "--subject", "Before", "--body", "Before")
+			var begun struct {
+				ConversationID string `json:"conversation_id"`
+			}
+			if err := json.Unmarshal(got.stdout, &begun); err != nil || begun.ConversationID == "" {
+				t.Fatalf("%s begins a thread: %s %s", who, got.stdout, got.stderr)
+			}
+			id := newMessageID(t)
+			sends = append(sends, send{who + ", mail into a thread", home, id, []string{"mail", "send", "--conversation-id", begun.ConversationID, "--body", "Once", "--message-id", id}})
 		}
+		before := stackSQL(t, ctx, w.stack, "SELECT (SELECT count(*) FROM aweb.messages) + (SELECT count(*) FROM aweb.chat_messages);")
 		back := coldService(t, w.stack, away, how)
 		for _, s := range sends {
 			got, failed := run(s.home, s.args...)
 			if got.exit != 2 || failed.Code == "error" || failed.Reason != awid.ErrorCodeRecipientRegistryUnavailable {
 				t.Errorf("%s: exit %d; %s %s", s.what, got.exit, got.stdout, got.stderr)
 			}
+			if !strings.Contains(failed.Message, "Nothing was sent; send it again later") || strings.Contains(failed.Message, "retry or use") {
+				t.Errorf("%s: a person is told %q", s.what, failed.Message)
+			}
 		}
 		back()
-		if got := stackSQL(t, ctx, w.stack, "SELECT (SELECT count(*) FROM aweb.messages) + (SELECT count(*) FROM aweb.chat_messages);"); got != "0" {
-			t.Errorf("%s messages were stored", got)
+		untilServed(t, func() commandRun {
+			got, _ := run(local.Root, "mail", "inbox")
+			return got
+		})
+		if got := stackSQL(t, ctx, w.stack, "SELECT (SELECT count(*) FROM aweb.messages) + (SELECT count(*) FROM aweb.chat_messages);"); got != before {
+			t.Errorf("%s messages are stored, %s before the outage", got, before)
 		}
 		apart := &secondApart{}
 		for _, s := range sends {
@@ -180,6 +220,7 @@ func TestAPersonsSendThroughAColdServiceGoesLater(t *testing.T) {
 			}
 		}
 		back()
+		untilServed(t, func() commandRun { return run(append([]string{"mail", "inbox"}, asFounder...)...) })
 		for what, args := range commands {
 			for range 2 {
 				if got := run(args...); got.exit != 0 {

@@ -479,6 +479,9 @@ async def _read_until(process, presented, description):
         pytest.fail(f"{description} presented nothing; output: {lines}")
 
 
+SET_ASIDE = "[aweb] Messages wait that were not shown"
+
+
 async def _present_by_wake(
     tmp_path,
     binary,
@@ -560,6 +563,8 @@ async def _present_by_wake(
             if not delivered.exists():
                 return False
             text = delivered.read_text()
+            if text.startswith(SET_ASIDE):
+                return True
             if text.startswith(("[aweb] 1 message held", "Withheld mail")):
                 # Wait for the bounded retry window, so shutdown cannot hide an
                 # incorrect acknowledgment or delivered-ID write after input.
@@ -578,6 +583,10 @@ async def _present_by_wake(
     status = re.search(r"^- trust_status: (\S+)$", text, re.MULTILINE)
     if text.startswith("Withheld mail"):
         status = re.search(r": (failed|identity_mismatch)\. Body and subject", text)
+    if text.startswith(SET_ASIDE):
+        # aweb's wake gives one line for all that it does not show, and counts
+        # those that are refused apart from those that cannot be checked now.
+        status = re.search(r": 1 (refused|whose sender cannot be checked now) \(", text)
     return (status.group(1) if status else None), text
 
 
@@ -1375,5 +1384,7 @@ async def test_cross_team_mail_signed_before_a_replace_key_is_mismatched(
         status, text = await presenter(
             tmp_path, binary, command_dir, runtime_env, message_id, conversation_id
         )
-        assert status == "identity_mismatch", text
+        # aweb's wake says that it refused the sender, and no more.
+        refused = "refused" if runtime == "aweb-wake" else "identity_mismatch"
+        assert status == refused, text
         assert "local sender private text" not in text or runtime == "aweb-cli", text

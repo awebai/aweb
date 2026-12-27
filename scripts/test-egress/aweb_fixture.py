@@ -47,7 +47,6 @@ from awid import registry as awid_registry
 from awid.ratelimit import MemoryFixedWindowRateLimiter, parse_rate_limits
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
 from awid.did import did_key_from_signing_key, generate_keypair
-from awid.dns_verify import discover_registry_override
 from awid.member_standing import FeedFollower, RegistryFeedReader
 from awid.standing_clock import ClockEvidence, QualifiedClock
 from awid_service.standing_feed import StandingSigner
@@ -105,6 +104,25 @@ def record_requests(
         with receipts.open("a") as output:
             output.write(json.dumps(event) + "\n")
         return response
+
+
+def record_feed_heads(destination: Callable[[], Path | None]) -> None:
+    """Record each sync of a registry's feed that applied a complete head, by
+    its issuer, in the file destination names: FeedFollower.sync_once's own
+    answer. A read that failed, or a page with more behind it, is none."""
+    sync_once = FeedFollower.sync_once
+
+    async def recorded(self: FeedFollower) -> bool:
+        head = await sync_once(self)
+        receipts = destination()
+        if head and receipts is not None:
+            with receipts.open("a") as output:
+                output.write(
+                    json.dumps({"service": "feed_head", "issuer": self.issuer}) + "\n"
+                )
+        return head
+
+    FeedFollower.sync_once = recorded
 
 
 async def lose_committed_body(body, reason):
@@ -625,6 +643,7 @@ async def main(stop: asyncio.Event) -> None:
 
         if recorded:
             record_requests(registry.app, receipts_file, "registry")
+            record_feed_heads(receipts_file)
         if destination := os.environ.get("AW_COMMAND_CERTIFICATE_DESTINATION"):
             fail_after_certificate_registration(
                 registry.app,
@@ -646,7 +665,6 @@ async def main(stop: asyncio.Event) -> None:
             certificates=certificates,
         )
         awid_transport = registry.transport
-        domain_registry = None
         if team_domain:
             team_registry = await resources.enter_async_context(
                 running_registry(
@@ -671,13 +689,6 @@ async def main(stop: asyncio.Event) -> None:
                 certificates=certificates,
             )
 
-            # Production selects each domain's registry from its _awid record
-            # (awid.registry.RegistryClient._registry_url_for_domain), which
-            # an injected transport turns off. The same discovery, against
-            # this zone, selects the second registry for the team domain.
-            async def domain_registry(domain: str) -> str:
-                return await discover_registry_override(domain) or registry_url
-
             awid_transport = OriginTransport(
                 {
                     REGISTRY_URL: registry.transport,
@@ -692,7 +703,6 @@ async def main(stop: asyncio.Event) -> None:
                 dsn,
                 redis,
                 awid_transport=awid_transport,
-                domain_registry_resolver=domain_registry,
                 public_origin=server_origin,
                 max_connections=COMMAND_POOL_MAX_CONNECTIONS,
             )
@@ -709,7 +719,6 @@ async def main(stop: asyncio.Event) -> None:
                     peer_dsn,
                     peer_redis,
                     awid_transport=awid_transport,
-                    domain_registry_resolver=domain_registry,
                     public_origin=peer_origin,
                     max_connections=COMMAND_POOL_MAX_CONNECTIONS,
                 )
@@ -753,9 +762,9 @@ async def main(stop: asyncio.Event) -> None:
                 clock=clock,
                 pinned_key=verify_key,
             )
-            # A verified complete head can initialize a cold floor. Read it
-            # from the real registry before publishing fixture readiness.
-            follower.view.apply(await reader.read_range(0), now=clock())
+            # Read the feed's head from the real registry before publishing
+            # fixture readiness.
+            await follower.sync_once()
             feeds.add(follower)
             feed_tasks = [asyncio.create_task(follower.run(poll_interval=1.0))]
             if peer is not None:
@@ -770,7 +779,7 @@ async def main(stop: asyncio.Event) -> None:
                     clock=clock,
                     pinned_key=verify_key,
                 )
-                peer_follower.view.apply(await peer_reader.read_range(0), now=clock())
+                await peer_follower.sync_once()
                 peer_feeds.add(peer_follower)
                 feed_tasks.append(
                     asyncio.create_task(peer_follower.run(poll_interval=1.0))
@@ -791,7 +800,7 @@ async def main(stop: asyncio.Event) -> None:
                     clock=clock,
                     pinned_key=team_verify_key,
                 )
-                team_follower.view.apply(await team_reader.read_range(0), now=clock())
+                await team_follower.sync_once()
                 feeds.add(team_follower)
                 feed_tasks.append(
                     asyncio.create_task(team_follower.run(poll_interval=1.0))

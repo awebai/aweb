@@ -1,1 +1,0 @@
-- A person's first verified connect no longer fails with `500` when it meets a change of their inbound mode, a send to them, or their connect in another team. Every writer now locks an identity's agent rows in one order.

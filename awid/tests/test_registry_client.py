@@ -18,6 +18,7 @@ from awid.did import generate_keypair
 from awid.external_authority import OriginContext
 from awid.registry_transport import NamedRegistryReads
 from awid.registry import (
+    RegistryDiscovery,
     MAX_REGISTRY_ERROR_BYTES,
     MAX_REGISTRY_RESPONSE_BYTES,
     CachedRegistryClient,
@@ -683,6 +684,7 @@ async def test_cached_private_certificate_history_never_crosses_signer_authority
         registry_url="http://registry.test",
         redis_client=FakeRedis(),  # type: ignore[arg-type]
         transport=MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
     try:
         signed = await registry.list_team_certificates(
@@ -732,12 +734,14 @@ async def test_cached_certificate_history_is_reused_only_by_the_same_service_cap
         redis_client=redis,  # type: ignore[arg-type]
         transport=MockTransport(successful_handler),
         service_token=service_token,
+        discovery=RegistryDiscovery.OWN,
     )
     same_service = CachedRegistryClient(
         registry_url="http://registry.test",
         redis_client=redis,  # type: ignore[arg-type]
         transport=MockTransport(unexpected_handler),
         service_token=service_token,
+        discovery=RegistryDiscovery.OWN,
     )
     different_service = CachedRegistryClient(
         registry_url="http://registry.test",
@@ -752,6 +756,7 @@ async def test_cached_certificate_history_is_reused_only_by_the_same_service_cap
             )
         ),
         service_token="different-service-token-with-at-least-32-bytes",
+        discovery=RegistryDiscovery.OWN,
     )
     try:
         assert await first.list_team_certificates("example.com", "backend") == []
@@ -775,11 +780,13 @@ async def test_cached_registry_client_can_invalidate_team_certificate_reads():
         redis_client=redis,  # type: ignore[arg-type]
         transport=MockTransport(lambda _request: Response(500)),
         service_token="trusted-service-token-with-at-least-32-bytes",
+        discovery=RegistryDiscovery.OWN,
     )
     anonymous_registry = CachedRegistryClient(
         registry_url="http://registry.test",
         redis_client=redis,  # type: ignore[arg-type]
         transport=MockTransport(lambda _request: Response(500)),
+        discovery=RegistryDiscovery.OWN,
     )
     signing_key, _ = generate_keypair()
     active_key = registry._team_certificates_cache_key(
@@ -847,6 +854,7 @@ async def test_cached_registry_client_scan_outage_does_not_block_certificate_reg
         registry_url="http://registry.test",
         redis_client=redis,  # type: ignore[arg-type]
         transport=MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
     try:
         await registry.register_team_certificate(
@@ -883,6 +891,7 @@ async def test_cached_registry_client_scan_outage_does_not_block_certificate_rev
         registry_url="http://registry.test",
         redis_client=redis,  # type: ignore[arg-type]
         transport=MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
     try:
         await registry.revoke_team_certificate(
@@ -911,6 +920,7 @@ async def test_cached_registry_client_reports_incomplete_explicit_invalidation_a
         registry_url="http://registry.test",
         redis_client=redis,  # type: ignore[arg-type]
         transport=MockTransport(lambda _request: Response(500)),
+        discovery=RegistryDiscovery.OWN,
     )
     revocations_key = registry._team_revocations_cache_key("example.com", "backend")
     redis.values[revocations_key] = "stale"
@@ -940,6 +950,7 @@ async def test_cached_registry_client_carries_the_service_token():
         redis_client=FakeRedis(),  # type: ignore[arg-type]
         transport=MockTransport(handler),
         service_token=token,
+        discovery=RegistryDiscovery.OWN,
     )
     try:
         assert registry.service_token == token
@@ -979,6 +990,7 @@ DISTINGUISHABLE_REGISTRY_CLIENT_FIELDS = {
     "service_token": "distinguishable-service-token-of-sufficient-length",
     "member_signing_keys": {"engineering:example.com": bytes(range(32))},
     "named_registry_reads": NamedRegistryReads(),
+    "discovery": RegistryDiscovery.OWN,
 }
 
 
@@ -1134,6 +1146,7 @@ def _failing_registry(
         transport=MockTransport(
             lambda _request: Response(500, json={"detail": detail})
         ),
+        discovery=RegistryDiscovery.OWN,
     )
 
 
@@ -1165,6 +1178,7 @@ async def test_cached_revocations_fresh_entry_served_without_fetch_or_warning(
         registry_url="http://registry.test",
         redis_client=redis,  # type: ignore[arg-type]
         transport=MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
     redis.values[registry._team_revocations_cache_key("acme.com", "ops")] = (
         _revocations_cache_payload(fetched_at=now - 10, certificate_ids=["c1"])
@@ -1295,6 +1309,7 @@ async def test_revocation_grace_does_not_extend_metadata_retention():
         registry_url="http://registry.test",
         redis_client=redis,  # type: ignore[arg-type]
         transport=MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
     try:
         await registry.get_team_revocations("acme.com", "ops")
@@ -1327,6 +1342,7 @@ def _cached_registry(redis: FakeRedis, handler) -> CachedRegistryClient:
         registry_url="http://registry.test",
         redis_client=redis,  # type: ignore[arg-type]
         transport=MockTransport(handler),
+        discovery=RegistryDiscovery.OWN,
     )
 
 
@@ -1560,6 +1576,7 @@ async def test_certificate_cache_retention_is_unchanged_by_refresh_logging():
         transport=MockTransport(
             lambda _request: Response(200, json={"certificates": []})
         ),
+        discovery=RegistryDiscovery.OWN,
     )
     try:
         assert await registry.list_team_certificates("acme.com", "ops") == []

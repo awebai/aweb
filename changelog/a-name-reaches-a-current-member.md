@@ -1,1 +1,0 @@
-- Mail and chat to a name reach only a current member of the team, person or agent. To the name of somebody who is not a current member nothing is sent, and the sender is told: "dev-1 is not a current member of main:acme.com. Nothing was sent." An address reaches its identity as before.

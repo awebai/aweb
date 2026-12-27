@@ -190,19 +190,29 @@ class StrictExternalRegistry:
             ssl_context=self.ssl_context,
         )
 
+    async def registry_addresses(self, origin: str) -> tuple[str, ...]:
+        """The addresses to read the registry at ``origin`` from, once each.
+
+        A stranger's record names any other registry, so all of its addresses
+        must be public. The operator names the server's own, private or not.
+        """
+        answers = await self.host_resolver.resolve_all(urlsplit(origin).hostname or "")
+        if answers and origin == self.origin_context.own_registry:
+            return tuple(dict.fromkeys(answers))
+        return validate_resolved_addresses(
+            answers,
+            allow_nonpublic_test=isolated_registry_test_enabled(
+                origin, self.origin_context
+            ),
+        )
+
     async def _client(
         self, authority: RegistryAuthority, generation: int, *, reusable: bool = True
     ) -> tuple[RegistryHTTP, tuple[str, ...]]:
         hostname = urlsplit(authority.registry_origin).hostname
         if not hostname:
             raise FederationAuthorityError("sender_registry_origin_forbidden")
-        answers = await self.host_resolver.resolve_all(hostname)
-        approved = validate_resolved_addresses(
-            answers,
-            allow_nonpublic_test=isolated_registry_test_enabled(
-                authority.registry_origin, self.origin_context
-            ),
-        )
+        approved = await self.registry_addresses(authority.registry_origin)
         if not reusable:
             return self.http_factory(
                 authority.registry_origin, approved, generation

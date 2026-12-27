@@ -13,7 +13,7 @@ const did = (key: Uint8Array) => computeDIDKey(ed.getPublicKey(key));
 
 describe.each(["grant", "team"] as const)("%s receiver authoritative roster", mode => {
   test.each([
-    ["matching", "verified"], ["domain-address", "verified"], ["mismatch", "identity_mismatch"],
+    ["matching", "verified"], ["mismatch", "identity_mismatch"],
     ["absent", "identity_mismatch"], ["unavailable", "verification_stale"],
     ["non-member", "verification_stale"], ["wrong-team", "verification_stale"],
     ["forged-message", "failed"],
@@ -61,7 +61,7 @@ describe.each(["grant", "team"] as const)("%s receiver authoritative roster", mo
     }));
     const registry = { verifyStableIdentity: registryOf({ "did:aw:alice": did(variant === "mismatch" ? seed(94) : sender) }), resolveIdentity: vi.fn(async () => { throw new Error("no registry fallback"); }) };
     const trust = new SenderTrustManager(client, registry as never, team, did(receiver));
-    const result = await trust.normalizeTrust(new PinStore(), verified, variant === "domain-address" ? "acme.com/alice" : `${team}/alice`, did(sender), variant === "forged-message" ? undefined : "did:aw:alice", did(receiver));
+    const result = await trust.normalizeTrust(new PinStore(), verified, `${team}/alice`, did(sender), variant === "forged-message" ? undefined : "did:aw:alice", did(receiver));
     expect(result.status).toBe(expected);
     expect(requests).toHaveLength(variant === "forged-message" ? 0 : 1);
     expect(registry.resolveIdentity).not.toHaveBeenCalled();

@@ -10,13 +10,10 @@ Turns in this append-only record are content-addressed. Native session turns
 are not signed. Projected aweb mail and chat keep their original message
 signatures verbatim.
 
-After `turn-record setup` runs on a machine, this package gathers Claude Code,
-Pi, and Codex transcripts plus aw client logs. It skips sources matched by the
-local record's ignore list. The package keeps captured conversations durably
-and finds them again. The experimental tools that select and synthesize over
-the record (dress, spawn, segments, mind) live in `packages/experimental` of
-the oats repo and run as `oats experimental <cmd>`. They are deliberately not
-part of this package.
+`capture` gathers Claude Code, Pi, and Codex transcripts plus aw client logs
+when it is asked to; nothing runs it in the background. It skips sources matched
+by the local record's ignore list. The package keeps captured conversations
+durably, and `recall` finds them again.
 
 - **`lib/canonical.mjs`** — canonical JSON (integers only in the core),
   `t1:` content ids, and consistency checks for duplicated signed fields.
@@ -38,18 +35,15 @@ part of this package.
   incremental by source byte offset, so a growing session appends only its
   new events — storage is linear in conversation size by construction, and
   the original transcript is reconstructible by concatenating `body.line`.
-  Reconciliation is the capture (hooks/watchers only decide when to run
-  it).
+  Reconciliation is the capture.
 - **`lib/capture-aw.mjs`** — aw client log capture into `<owner>~aw`.
 - **`lib/index-db.mjs`** — derived SQLite FTS5 index (`node:sqlite`, no
   dependencies). `update()` is incremental; `rebuild()` is reset + update
   from zero (same code path). Session text is extracted per event with
   exact line provenance; tombstoned turns disappear.
 - **`lib/segments.mjs`, `lib/tags.mjs`** — parsers for the note
-  conventions (segments, spawn notes, tags, outfits) that experimental
-  tools write into the record. They live here because the index reads
-  every note in the record; the machinery that writes and uses these
-  notes is experimental.
+  conventions (segments, spawn notes, tags, outfits) that a record can hold.
+  The index reads every note in the record.
 
 ## Install and run
 
@@ -58,22 +52,14 @@ major (`engines.node: "^22.13.0 || >=23.4.0"`). Its derived databases load
 `node:sqlite` through `lib/node-sqlite.mjs`, which names that requirement
 and preserves the cause when the built-in module is unavailable.
 
-One shipped bin, `turn-record`, with three subcommands. From a checkout use
+One shipped bin, `turn-record`, with two subcommands. From a checkout use
 `node bin/turn-record.mjs ...`; from an npm install (the package has zero
 dependencies and packs clean — `test/packaging.test.mjs` proves the tarball
 runs standalone) just `turn-record ...`. Inside an oats install the same
-commands are `oats capture|recall|setup`.
+commands are `oats capture|recall`.
 
 ```bash
-turn-record setup        # install Stop/SessionEnd hooks into every
-                         # ~/.claude*/settings.json, install periodic capture
-                         # (launchd on macOS, systemd user service + timer on
-                         # Linux), then run the first capture pass.
-                         # Idempotent; --dry-run previews; --owner overrides
-                         # the machine name. --root selects the persisted store.
-
 turn-record capture                  # one reconciliation pass, then index update
-turn-record capture --watch          # pass now, on filesystem change, every 15 min
 turn-record capture --status         # stream summary
 
 turn-record recall "sqlite fts"                 # search mail + chat + sessions together
@@ -97,90 +83,32 @@ Store root: `--root`, else `$TURN_RECORD_ROOT`, else `~/.turn-record`.
 session event whose tombstone lives in another stream. It emits no turn payload
 and exits with status 1, as it does for a missing turn.
 
-**The `node` that `setup` writes down.** The hooks and the service's unit name
-a `node` by its path, and only `setup` run again rewrites them. Which path
-depends on how it is run:
-
-- **`oats setup`** records a path that survives an upgrade of Node where there
-  is one (on Homebrew the `opt` link, not the versioned keg), and warns when
-  there is none. The kernel works it out and hands it in as `OATS_NODE_BIN`.
-- **`turn-record setup`**, run alone, has no such rule. It records
-  `OATS_NODE_BIN` when that is set to an absolute path, else the `node` it runs
-  under (`process.execPath`). On Homebrew that is the versioned keg, which
-  `brew upgrade node` removes: run `setup` again after an upgrade.
-
-`--dry-run` prints the `node` it would record. The first capture pass always
-runs under the `node` that runs `setup`.
-
-Each path is written for what reads it: a shell word in the hook's command,
-systemd's quoting in `ExecStart`, XML text in the launchd plist. A path of
-plain characters stays bare in hook commands. A run finds the hooks of an earlier run by
-their shape, quoted or not, and refreshes command, async and timeout fields; a command it cannot
-read as its own is left alone and a new hook is added beside it.
 Stream owner: `--owner`, else `$TURN_RECORD_OWNER`, else the short hostname.
 
-Ordinary/source-selected capture, explicit retry and foreground watch ticks use
-the fixed supervised worker. Partial passes exit zero with pending work;
-operational failures exit nonzero. `--no-index` never opens or mutates the
-derived search index and supplies no fresh all-stage success. Quiet does not
-imply a hook trigger. Explicit `--hook` launches a detached supervisor and reports
-only “capture launched”, not initialization or completion. Owned Stop/SessionEnd
-settings run the hook entry `bin/capture-hook.mjs` (the same launch as
-`--quiet --hook`, under a file a rolled-back release cannot load, so it can
-never return Claude's blocking exit two), `async:false` and `timeout:10`: the harness waits
-for the launcher, while capture runs detached without its output pipes. Setup
-refreshes these fields even when the owned command already matches, preserving
-foreign hooks and unrelated fields. Hook errors, including usage, exit one,
-never Claude's Stop-blocking exit two. Existing ordinary quiet argv remain
-manual. Setup's first pass awaits the fixed supervisor with explicit `setup`
-attribution and all sources/indexing enabled; `--no-service` still runs it,
-while `--dry-run` starts no pass. Partial and overlap exit zero without claiming
-completion; operational failures remain nonzero. Setup preflights named service
-files, manager state and hook edits before mutation, then converts supported
-legacy watchers to periodic capture, from the next release after 0.61.0;
-0.56.0–0.61.0 shipped without it.
-See [command routing and receipts](docs/capture-service.md#ordinary-cli-and-foreground-watch).
-See [detached hook launch limits](docs/capture-service.md#detached-hook-launcher).
-The [service migration gate](docs/capture-service.md#setup-service-migration)
-refuses foreign, disabled or masked definitions unless the operator explicitly
-chooses `--replace-service`; `--no-service` bypasses service inspection and
-actions while still installing requested hooks and running the first pass.
-Refusals print that choice as the user-facing command with the selected
-owner/root: `oats setup …` when the kernel environment handed in a node
-(`OATS_NODE_BIN`, also set in instance shells), otherwise `turn-record setup …`.
-Unknown/read errors always refuse, as does a macOS registration of the capture
-label from another plist path, even with `--replace-service`. A refusal
-changes nothing. A service failure after preflight still writes the hooks and
-runs the first pass, then exits 1 with the
-[setup summary](docs/capture-service.md#setup-service-migration) of what changed;
-setup's private pending-activation marker (`<root>/capture-service-pending.json`)
-lets a plain rerun finish its own activation, and `capture --health` reports it
-as `capture-service-pending`.
-Replacement saves nonoverwriting backups under the selected root and rechecks
-file identity. `--dry-run` writes nothing and invokes no manager, so it reports
-manager state as unexamined.
-Healthy unchanged schedules preserve an active pass; successful setup reports
-verified periodic scheduling, not a permanent PID. Real-manager lifecycle
-and full service qualification remain separate gates.
+Ordinary/source-selected capture and explicit retry use the fixed supervised
+worker. Partial passes exit zero with pending work; operational failures exit
+nonzero. `--no-index` never opens or mutates the derived search index and
+supplies no fresh all-stage success. See
+[command routing and receipts](docs/capture.md#ordinary-cli).
 
 Transcript capture reads 64 KiB chunks and frames complete native records,
 including UTF-8 characters split across chunks. It flushes before adding a
 record that would exceed an 8 MiB source batch and checkpoints after each batch.
 Public synchronous capture can still process a larger individual record, with
 memory proportional to that record; its resource contract is unchanged. The
-supervised worker separately applies the fixed service policy beyond what is
+supervised worker separately applies the fixed policy beyond what is
 already captured: it captures the complete records before a new record over
 8 MiB, then sets the input aside at that record's start. Records captured
 earlier, of any size, are proved on recovery by streamed digests, not refused. Later records stay pending until the source is edited or the
 whole input is ignored; `--retry-set-aside` cannot pass the oversized record
-([operator recovery](docs/capture-service.md#operator-recovery)).
+([operator recovery](docs/capture.md#operator-recovery)).
 Final, attributed and protected Pi capture stage the descriptor's snapshot on
 private scratch under `<root>/.capture-tmp` before the first append, preserving
 attribution and custody checks without retaining the source in process memory.
 Exact `--file` capture and receipt claims databases use the same record-root
 volume, which may itself be memory-backed. Ordinary success/failure cleans each
 caller's allocation; lock-held cleanup reclaims only proven dead local owners.
-See [scratch ownership and upgrade costs](docs/capture-service.md#resource-model)
+See [scratch ownership and upgrade costs](docs/capture.md#resource-model)
 for preserved uncertain leftovers and the unresolved synchronous first-pass cost.
 Explicit final proofs may read the full snapshot; their output inventories
 remain proportional to the issues and sessions the receipt must return.
@@ -239,17 +167,11 @@ ignore file that exists but cannot be read fails the pass loudly (a privacy
 control must not fail open), and ignoring is **forward-looking only** —
 turns already captured stay in the record; hide those with a tombstone.
 
-`turn-record capture --health [--json]` reads offline installation,
-receipt freshness/failure and current issue evidence without capture, repair,
-root creation or manager calls. Warnings exit zero; unavailable readers fail.
-A recent receipt or definition file does not certify enabled scheduling.
-See [health diagnosis](docs/capture-service.md#offline-installation-and-run-diagnosis)
-for exact installation candidates, nullable history, reader bounds and the
-asleep/off-host caveat. Deployment `oats doctor` delegates once to package health
-with a finite command timeout/output bound and maps its rows into warnings.
-Command, reader or invalid-response failures yield `capture-health-unavailable`;
-`--soul` remains composition-only. Kernel remedies say `oats`; standalone package
-remedies say `turn-record`, without rewriting user paths or receipt data.
+`turn-record capture --health [--json]` reads the last run's receipt and the
+current issues without capture, repair or root creation. Warnings exit zero;
+unavailable readers fail. See [health diagnosis](docs/capture.md#health).
+Run through `oats`, its remedies say `oats`; run alone they say `turn-record`,
+without rewriting user paths or receipt data.
 
 ## Multi-machine
 
@@ -261,8 +183,8 @@ non-prefix copy of a stream quarantines it loudly.
 ## Durability and concurrency
 
 Appends and merges run under a per-stream lockfile (`streams/<id>/.lock`),
-because the torn-tail repair is a read-truncate-write sequence and hooks,
-watchers and manual passes can fire concurrently for the same owner.
+because the torn-tail repair is a read-truncate-write sequence and several
+passes can run concurrently for the same owner.
 
 The lock carries an **owner token** — the holder's pid, its hostname, a
 random nonce, and the boot it was taken in and the holder's process start
@@ -356,7 +278,7 @@ expose) — the guarantee is OS-crash-level, not power-loss-level.
 start time, the host, and the boot the lock was taken in and the holder's
 process start (`bootId`, `processStart`). A pass that finds the lock held
 skips and says so, naming the holder (the next pass catches up). A pass
-that is killed (a hook or caller timeout, a container stop) runs no
+that is killed (a caller timeout, a container stop) runs no
 cleanup, so the next pass reclaims a lock whose recorded owner is dead, and
 its registered worker too:
 
@@ -387,11 +309,7 @@ its registered worker too:
 ## Upgrading
 
 The derived index self-heals across schema changes by wiping and
-rebuilding (it is cache; there is no in-place migration). After upgrading
-this package, restart any long-running `capture --watch` process — a
-daemon holding the old database file open would otherwise keep indexing
-into an orphaned inode until it restarts.
-
+rebuilding (it is cache; there is no in-place migration).
 ## Memory
 
 Content processing uses fixed read chunks, bounded batches and SQLite caches,
@@ -418,8 +336,8 @@ Verified snapshots and prefix comparisons use private record-root scratch, which
 can expand with source size; journal and derived-index disk space also grow with
 captured content. Public per-call staging is cleaned on success and failure;
 internal command recovery can retain explicitly owned jobs across workers, as
-described in the [resource model](docs/capture-service.md#resource-model). No new heap, record
-size, elapsed-time or service policy limit is imposed by these algorithms.
+described in the [resource model](docs/capture.md#resource-model). No new heap, record
+size, elapsed-time or policy limit is imposed by these algorithms.
 
 ## Known costs, accepted for v1
 
@@ -500,7 +418,7 @@ Anything that binds nothing is an error,
 | `E_FORMAT` | 1 | records, but no session header of the stated format; the message names the format whose header it does carry |
 | `E_CAPTURE_FAILED` | 1 | the pass failed (`appended: null`: part of the file may be in the record) |
 
-See [capture algorithms and recovery](docs/capture-service.md) for the shared
+See [capture algorithms and recovery](docs/capture.md) for the shared
 append-only input assumption, reset/retry commands, bounded status inventory,
 resource accounting and v0.53.0 downgrade/re-upgrade contract.
 

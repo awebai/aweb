@@ -105,7 +105,8 @@ rename of the command tree, and no legacy alias.
   edition's. At the cut the marker changes (section 1.7).
   (contract:21–48, 65–106, 529–540.)
 - Identity selection: an explicit absolute `--identity-home`, then
-  `AWEB_STANDING_IDENTITY_HOME`, then `./.aweb-standing`, all through one
+  `AWEB_STANDING_IDENTITY_HOME`, then `./.aweb-standing`, or without one the
+  `./.aweb-standing-seat` of an agent started in this directory, all through one
   resolver. Keep v1's precedence, its rule that an explicit home is absolute,
   and creation into an explicitly selected fresh recipient. Two cases are kept
   apart and each is tested. An inherited `AWEB_IDENTITY_HOME`, or a `./.aw`,
@@ -477,12 +478,12 @@ cut.
 | Global resident by setup key, hosted new account | `init --global`, `init --new-account` | typed refusal `standing_owner_unavailable` | reviewed; code proposed |
 | Foreground wake service | `aw wake run` | `wake run`, with `--max-streams` and `--oats-bin`; `--coalesce` and `--rate-limit` dropped | implemented (`5c9e19814d`, install ACK `de05b415`); its service is section 2.8 |
 | Wake pause, resume, register flags, guarded deregister, store selection | `aw wake pause\|resume`, register's flag form, `deregister --require-managed-stop --expect-registration`, `AW_WAKE_STATE_DIR` | the same spellings; `AWEB_STANDING_WAKE_STATE_DIR`, default `~/.config/aweb-standing/wake` | proposed (section 2.7) |
-| Resident custody service | `aw custody serve` | pending. The pair's companion, `framework/aweb-resident-custody` (`scripts/e2e/installed/aegi17-custody/entry.go`), serves resident custody from the frozen sources by overlay; its app signing is native (the grant app calls row) | needs review |
+| Resident custody service | `aw custody serve` | pending. The pair's companion, `framework/aweb-resident-custody` (`scripts/e2e/installed/aegi17-custody/entry.go`), serves resident custody from the frozen sources by overlay, encrypted mail and chat with them; its app signing (the grant app calls row), its reads of the service and the renewal of the encryption key are native | needs review |
 | Wake and custody manager lifecycle | provider-installed units | separately versioned E6.2 surface | reviewed as a separate surface; spellings pending |
 | Agent control | `aw control pause\|resume\|interrupt --agent A` (the provider sends none) | pending | needs review |
 | Roster, team and receive calls beyond v1 (the registration document, the extra wake status keys, `heartbeat`, frozen `team list` and `team invite`) | the provider's current calls (appendix A) | pending | needs review |
 | Key-on-machine team admission: `id team add-member`, `install-cert`, `fetch-cert` (.11.3) | `install-cert --registry` and `fetch-cert --registry`, falling back to `AWID_REGISTRY_URL` and discovery; `add-member --lifetime`; after an install, the E2E key is ensured and its assertion published; installs also take `team-certificate-install.lock` | the same subcommands, and `fetch-cert --force` with the same checks on the replacement. Differences: install and fetch use the home's recorded pin only (section 1.2: no inherited or discovered locator selects a standing registry); `--lifetime`, `aw`'s deprecated scope alias, is not carried; the E2E key is set up and published by its owner (section 3.1, `encryption.yaml`); installs write under the standing home's lock, which serializes every writer (section 3.1), so `aw`'s install lock file is not created | decided |
-| Addressed admission by the own-domain team custodian | Existing `id team add-member --member` and `team invite --founder-home` key selection | `aweb id team add-member --namespace D --team N --member D/NAME --founder-home F`. The operator explicitly selects the completed founding's protected home F. The existing founder lock, namespace registry pin and registry-pinned current team key authorize admission for N:D. The command resolves the exact registered address at the checked registry and signs its global team certificate using the current member DID and key. The ordinary registration result and repeat refusal apply. The resident reads and verifies the exact certificate with `id team fetch-cert`. Recognized agent runtimes, alternate authority selectors and direct-key issuance flags are refused in this lane. The existing `--expected-binding-file` hand-off retains its guarded local-seat contract. | isolated development (aweb-aegi.13) |
+| Addressed admission by the own-domain team custodian | Existing `id team add-member --member` and `team invite --founder-home` key selection | `aweb id team add-member --namespace D --team N --member D/NAME --founder-home F`. The operator explicitly selects the completed founding's protected home F. The existing founder lock, namespace registry pin and registry-pinned current team key authorize admission for N:D. The command resolves the exact registered address at the checked registry and signs its global team certificate using the current member DID and key. Before it signs, `--member`, and `--did` with `--address`, ask who signed for an agent (product spec section 13): the agent's current ID chain must verify and end in a person, or end in no person where the organization's record has `every_agent_answers_to_a_person` false. An agent in no ID tree, one whose chain does not verify, or one that answers to no person under the rule is refused with `agent_owner_missing`, naming the owner's `aweb id child invite --human … --kind agent --subject-id …`, and nothing is signed. An unreadable issuer, or one with no `_awid` record, is refused with `agent_identity_unverified`. A person's address, and `--did` without `--address` (a local seat, a person's did:aw), are admitted as before. The ordinary registration result and repeat refusal apply. The resident reads and verifies the exact certificate with `id team fetch-cert`. Recognized agent runtimes, alternate authority selectors and direct-key issuance flags are refused in this lane. The existing `--expected-binding-file` hand-off retains its guarded local-seat contract. | isolated development (aweb-aegi.13) |
 | Own retirement: `workspace delete` (.11.3) | `aw workspace delete ALIAS_OR_ID` retires a local member that holds its team key, and otherwise deletes the workspace only, or refuses through an external home | `workspace delete WORKSPACE_ID --retire-member --expect-certificate CERT [--founder-home PATH \| --key-holder]`. The member signs its own exact cleanup using the same checked selection of workspace and certificate. Without a selector the seat still needs the team's current key. `--founder-home` selects the founding's existing team key at the seat's pinned registry. `--key-holder` sends the existing signed leave request to the bound team service after a confirmed cleanup receipt. Both retain the receipt for retry until the exact certificate is revoked at the pin. A hosted team refuses `certificate_binding_unavailable` before any effect and continues to use its own service leave. Refusals and unconfirmed cleanup report `{error, release}` | decided A member whose own `signing.key` is lost (no file, or one that holds no key) signs nothing: retirement takes the way of a member whose machine was removed. The team's key ends the membership, and the person in use here, a member of the team, releases the workspace once it is stale; the answer has `member_key_gone: true`. With `--key-holder` the holder has no signed request to act on, so the founder of the team's domain ends the membership when they are the person in use here; for anybody else it stays pending, naming the certificate the holder revokes. A key that is there and cannot be read is not lost: the retirement refuses. A hosted team's leave still needs the agent's key. |
 | Controller removal: `id team remove-member --team N --namespace D --cert-id C` (.11.3.1) | `aw id team remove-member` selects the certificate by `--cert-id` or by `--member`, an address resolved to its alias in the team; the team key from `~/.awid/team-keys/`; the registry from `--registry`, `AWID_REGISTRY_URL` or discovery; a hosted team posts to the hosted service | `--cert-id` only: the home holding the team's current key at `team-keys/` revokes that exact certificate at the team's pin, chosen and checked against the namespace's `_awid` record as for `add-member`, so a crossed or unreadable record refuses and never selects another registry; the registry's already-revoked answer is `already_revoked` and any other refusal, an unknown certificate included, is an error. Differences: `--member` is not carried; a hosted team is refused before any request; nothing is written to the home (docs/awid-sot.md, Revocation). Removing a person (a certificate whose member is a registered ID whose own verified chain names it as its nearest human, or whose chain cannot be evaluated) also revokes, with the same key, every other active certificate in the team whose member's nearest human, by the ID-tree evaluation, is that person (`agents`), as product spec section 7 requires. The team's local members, whose certificates name no ID, and any registered member whose chain this read cannot evaluate (one whose ID is in no ID tree, or not at the team's registry, included), are listed as `unattributed` ("not attributable from the registry; revoke by --cert-id if they are this person's"), and with any of them `removal` is `partial`; it never says complete. The server stopping a removed person's local seats is aweb-aegm.24. While the person owns a permanent agent of the team in the applied organization record, the removal refuses `permanent_agent_owned` and revokes nothing (spec section 17's open point). Removing an agent, whose own chain answers to another person or to nobody, and an agent's own leave, revoke its one certificate. With `--founder-home HOME`, the key and registry are those of an own-domain founding's admin team, as for `team invite --founder-home` | proposed |
 | Own leave: `id team leave --team N --namespace D --cert-id C --service BASE` | none | an agent of a hosted team ends its own membership: the selected home's own key signs one `POST /api/v1/spawn/agent-leave` to BASE, in the envelope its accept used. `left` once the registry shows C revoked, `pending` once the service has recorded the leave; both let the home go. A refusal is the service's code. Nothing is retried, and nothing is written to the home; the same command may run again. With `--key-holder`, the team is one of an own domain, and BASE its service: the agent's key signs a request to leave that ends sixty seconds after it was made, with C's certificate in it, and the holder of the team's key, the wake service on the founder's computer (section 2.8), revokes C with nobody asked. `left` once the registry shows C revoked; after twenty seconds without an answer, `key_holder_waiting` names the computer it waits for, and the same command may run again | proposed |
@@ -498,9 +499,9 @@ cut.
 | Hidden mail flags `--legacy-plaintext` and `--new-conversation` | hidden: `--legacy-plaintext` is a deprecated alias for `--plaintext` on send and reply, and `--new-conversation` is accepted for compatibility with released OATS providers (`cli/go/cmd/aw/mail.go`:1056–1059, 1073–1074) | not carried. Released providers keep calling the frozen `aw` (:260–277); the framework on aweb is new, and the framework's argument array passes neither (`docs/vectors/standing-integration-contract-v1.json`:1978–1993) | accepted (Antares 2e235508) |
 | Identity-only send from a home with no team | signs as the identity alone, at the configured service (`cli/go/cmd/aw/mail_sender_selection.go`:19–58; `cli/go/cmd/aw/mail.go`:73–85 and `cli/go/cmd/aw/helpers.go`:401–415) | Identity-only send from a home with no team: not carried. A standing home's service is its team's signed server record (awid-sot.md:993-1011; section 1.2); a home with no team has none. | decided (Antares 9d214c32) |
 | Grant mint's apps | binds the app installations the resident approved for the team, or those `--app-tool` names, and takes `--bundle` (`cli/go/cmd/aw/id_grant.go`:341–493; `cli/go/cmd/aw/app_approvals.go`:194) | `--scope` only, as the contract's argv names it. Mint binds every signed agent tool of each app the resident approved for the team's current installation, as `aw`'s default selection does (`cli/go/cmd/aw/app_approvals.go`:194–265). The approvals are read under the home's lock. Each app is then checked against the team's live installation with no lock held. The grant's snapshot, `grants/<grant-id>/app-tools.json` (section 3.1), is written after the mint and before the seat, under the lock and only while the approvals it records are unchanged. A failed write revokes the grant. An app left out is in `skipped_apps` with its code and recovery command. `--app-tool` and `--bundle` are not carried: no caller (oats-aweb `bin/oats-aweb.mjs`:612), and either is refused as an unknown flag. `--custody-socket auto` arrives with the custody service | decided (Antares 03852ba1, a5514eeb); the binding proposed (aweb-adyx.11.4 head 1) |
-| Manifest app install and list (.11.4) | `aw plugin install <source> [--grant-scope S]` fetches the manifest from the app's served origin, registers the team's installation and records the resident's approval of it; `aw plugin list` reads them back (`cli/go/cmd/aw/plugin.go`:175–209, 606–773; `cli/go/cmd/aw/app_events.go`:20–131) | `aweb plugin install <origin> [--grant-scope S]` and `aweb plugin list`, the same subcommands, flags and JSON, from a resident standing home. The manifest, provenance and approval live in that home (section 3.1). A grant seat is refused with `app_management_denied`, and a damaged catalog is refused before any fetch. Update, remove and uninstall are the next rows; approval and reserved-name arrive in later heads | proposed (aweb-adyx.11.4 head 1) |
+| Manifest app install and list (.11.4) | `aw plugin install <source> [--grant-scope S]` fetches the manifest from the app's served origin, registers the team's installation and records the resident's approval of it; `aw plugin list` reads them back (`cli/go/cmd/aw/plugin.go`:175–209, 606–773; `cli/go/cmd/aw/app_events.go`:20–131) | `aweb plugin install <origin> [--grant-scope S]` and `aweb plugin list`, the same subcommands, flags and JSON, from a resident standing home. The manifest, provenance and approval live in that home (section 3.1). A grant seat is refused with `app_management_denied`, and a damaged catalog is refused before any fetch. Update, remove and uninstall are the next rows; approval and reserved-name arrive in later heads. A person installs an app for a team of theirs with no home, as [A person installs an app for a team](../app-installation-api.md#preview-and-confirmation) says: it shows what the app asks for and asks once (`install_not_confirmed`, `confirmation_required`), and the answer is `team_id`, `app_id`, `origin`, `installation_id`, `generation`, `granted_scopes` and `already_installed`. Reason: a new organization has a person before it has an agent (aweb-aeld.59) | proposed (aweb-adyx.11.4 head 1) |
 | Manifest app update (.11.4) | `aw plugin update <name> [--grant-scope S]` refetches an installed manifest app from the source its provenance recorded and confirms it on the team's installation, which must be the one this resident approved, active and from the approved origin; the app id must not change, existing grants keep their scopes unless `--grant-scope` names them, and no event subscription is posted (`cli/go/cmd/aw/plugin.go`:71–76, 152, 313–358, 606–773; `cli/go/cmd/aw/app_events.go`:20–75) | `aweb plugin update <app> [--grant-scope S]`, the same flags, JSON and refusals (`app_not_approved`, checked before anything is fetched; `app_manifest_mismatch`; `app_origin_mismatch`; `app_installation_changed`), from a resident standing home, sharing install's path. Not carried: aw's branches for an executable plugin, a `--dev-origin` rewrite and a home that is not the resident, as for install (the executable-plugin, `--dev-origin` and host-only rows) | proposed (aweb-adyx.11.4; Fable 387c2a58) |
-| Manifest app remove and uninstall (.11.4) | `aw plugin remove <name>` withdraws this resident's approval of an app and keeps the team's installation and the installed manifest; with no resident it deletes an executable plugin, or a manifest installed with no identity, from the per-machine plugin directory (`cli/go/cmd/aw/plugin.go`:62–68, 133–138, 255–311, 503–512). `aw plugin uninstall <app-id> [--expected-generation N]` removes the selected team's server installation at the installation's generation, read first unless the flag names it, and the server decides install-admin authority; local files are kept (`cli/go/cmd/aw/plugin_uninstall.go`:1–80) | `aweb plugin remove <app>` and `aweb plugin uninstall <app-id> [--expected-generation N]`, the same flags, JSON and refusals, from a resident standing home. Remove changes only that home's `app-approvals.json`, under the home's lock; an app the home neither approved nor installed is refused, as `aw` refuses a plugin that is not installed. The branches that delete an executable plugin or a manifest installed with no identity are not carried, as neither install is (the executable-plugin and host-only rows). Uninstall goes through the home's standing team client. A grant seat is refused with `app_management_denied` for both, as for install. Callers: the Secrets and Logs journeys' uninstall (aweb-aehy.1) and folio's `test_e2e_asset_capabilities.py` | proposed (aweb-adyx.11.4; Fable 387c2a58, ff5e7ad8) |
+| Manifest app remove and uninstall (.11.4) | `aw plugin remove <name>` withdraws this resident's approval of an app and keeps the team's installation and the installed manifest; with no resident it deletes an executable plugin, or a manifest installed with no identity, from the per-machine plugin directory (`cli/go/cmd/aw/plugin.go`:62–68, 133–138, 255–311, 503–512). `aw plugin uninstall <app-id> [--expected-generation N]` removes the selected team's server installation at the installation's generation, read first unless the flag names it, and the server decides install-admin authority; local files are kept (`cli/go/cmd/aw/plugin_uninstall.go`:1–80) | `aweb plugin remove <app>` and `aweb plugin uninstall <app-id> [--expected-generation N]`, the same flags, JSON and refusals, from a resident standing home. Remove changes only that home's `app-approvals.json`, under the home's lock; an app the home neither approved nor installed is refused, as `aw` refuses a plugin that is not installed. The branches that delete an executable plugin or a manifest installed with no identity are not carried, as neither install is (the executable-plugin and host-only rows). Uninstall goes through the home's standing team client, or a person's, as install does; an app that the team never had is refused with `app_not_installed`. A grant seat is refused with `app_management_denied` for both, as for install. Callers: the Secrets and Logs journeys' uninstall (aweb-aehy.1) and folio's `test_e2e_asset_capabilities.py` | proposed (aweb-adyx.11.4; Fable 387c2a58, ff5e7ad8) |
 | Grant app calls through resident custody (aweb-aejw) | A worker on a grant calls an installed app's signed tool through its resident's custody: `sign_app_request.v1`, with the session key's proof over the request digest, custody's admission of the grant, the grant's mint-time snapshot, the team's current installation and the replay cache. Custody re-interprets the call from the app, verb, arguments and raw body, chooses origin, method, path and body itself, and signs an ordinary team-auth v2 request with the resident's key and certificate. The worker reads its own per-machine manifest first, for help, unsigned tools and argument checks (`cli/go/cmd/aw/custody_app.go`:27–200; `cli/go/cmd/aw/plugin.go`:1404–1465; `cli/go/cmd/aw/grant_app_tools.go`:22–54, 200–264) | The same operation, wire and refusal codes, served by the pair's companion at `/sign_app_request`, listed in its status `ops`. The signing is native (`cli/go/aweb/internal/grantapps`), with the companion's admission and replay cache. The resident's standing is signed into the request, as the resident's own app dispatch signs it. Differences: a grant seat holds no manifests, so `aweb <app> <verb>` on a seat sends the app, verb and arguments to custody with no local checks; app help and unsigned tools are not available on a seat. An installation refusal's message names no commands, because the companion does not know the resident's command line. Custody signs only `team-cert` tools: an `identity` tool is left out of the snapshot at mint and refused, until the identity-only form is agreed. A refusal is reported under its custody code. The callers are the Secrets and Logs journeys through a grant (aweb-aehy.1) | proposed (aweb-aejw; Fable 76c29a49) |
 | `plugin install --dev-origin` | rewrites the manifest's origin to a self-hosted or development base and skips the origin self-consistency check; refused for a resident install with `origin_verification_required` (`cli/go/cmd/aw/plugin.go`:150, 739) | not carried. Every standing install is a resident install, which `aw` already refuses it for | decided (Antares d796a5ab) |
 | Executable plugins | `aw plugin install <path or URL>` of a non-manifest source installs an executable `aw-<name>`, with the provenance flags `--app-id`, `--manifest-version`, `--app-version` and `--origin`; remove and update act on it too (`cli/go/cmd/aw/plugin.go`:146–149, 203–251, 269, 327) | not carried: a non-manifest source is refused with `executable_plugin_refused`, and the provenance flags are not carried. No caller. aweb counted on 2026-11-30 (aweb 70468109, the five points of 04e14d7d): (1) no executable plugin in any plugin directory on antares, altair, merak or the coordinator's machine, which hold manifest apps only (folio, library); (2) appendix A has no `plugin` call; (3) the pilot's install path (aweb-adyx.23) installs Tasks by manifest from a resident; (4) every documented install is a manifest install from a resident home (`docs/naapp-access.md`:7, :20; `docs/app-events.md`:62; `docs/app-installation-api.md`:94, :106, :254), and the provenance flags appear in no doc but the command reference; (5) see the host-only row | decided: no caller (aweb 70468109) |
@@ -511,6 +512,7 @@ cut.
 | A holder's session actions: `app human` (.11.4) | `aw app human <app> [<action>] [--<param> <value>...]` runs a session action the app's manifest declares under `owner_acts.session_actions`, in a console session a browser passkey login opens for a holding of the action's role: a session handoff started with team-auth v2, requests signed with the handoff's key, one renewal, a confirm sent at most once and completed by reading, a protected field typed at the terminal with no flag, terminal-only output written to `/dev/tty`; an agent certified directly by a human asks for that human with `X-AWID-ID-Chain` (`cli/go/cmd/aw/app_human.go`:1–349; `app_human_confirm.go`, `app_human_output.go`, `app_human_terminal.go`, copied unchanged; `cli/go/cmd/aw/app_holder.go`:143–167, 216–242) | the same actions, session, completion, protections and refusal codes. Differences: the selected standing home asks for itself or for the human who certified it directly; a person asks for themself with `--human` and `--human-domain`, or as the one signed in on this machine when no home is selected; either way the manifest is the team's installation's, as for `app credential register`; aweb's own flags (`--identity-home`, `--team`, `--json`, `--human`, `--human-domain`) are read wherever they are given and every other flag is the action's parameter | proposed (aweb-adyx.11.4) |
 | Grant home | a directory holding `grant.yaml` and `grant-signing.key` (`cli/go/awconfig/grant_home.go`:51–73) | a grant seat: the same two files in aw's formats under the standing marker, with the seat's registry pin, and nothing else (section 3.1). A seat holding any resident file is refused as mixed. Mail, chat and `events stream` act from a seat as its grant's subject; an encrypted send and every command that needs the resident's own authority refuse it. Mint verifies the resident's binding as team connect does (the pinned registry, the team server record under the team's current key) and writes `aweb_url` and `team_did_key` from that reading; the seat uses it as its binding and never reconfirms it. A permanent run's mint writes the same pin and replays it under the seat lock if interrupted. A changed team key or server record is refused, and the seat is minted again. `who --session --json` presents the locally recorded subject and grant, with `grant_status` `unknown` before local expiry or `expired` after it; it does not read live grant state. Default `who` retains its ID-tree verification | decided (Antares a5514eeb, f6b7f388) |
 | Encryption key setup, rotation, renewal and inspection | `aw id encryption-key setup\|rotate\|show`, and the same setup, re-signing, renewal and publication before an encrypted send and before a networked command, holding the keyring's own lock across the publication (`cli/go/cmd/aw/id_encryption_key.go`:100–330, `cli/go/cmd/aw/encryption_renewal.go`, `cli/go/cmd/aw/mail.go`:675–690) | `aweb id encryption-key setup\|rotate\|show`, with aw's JSON (`status`, `key_id`, `public_key`, `private_key_path`, `state_path`, `assertion_path`, `published`, `publish_skipped`, `warning`), and the same steps before an encrypted send and before a mail or chat command. Each write holds `standing-home.json` exclusively (section 3.1) but never across a publication, which readers would otherwise wait out: the key is prepared under the lock, published without it, and recorded under it again only while the published assertion is still the active one. Publication goes only to the home's pinned registry and its checked service | proposed |
+| A person's sign-in and their ID | `aw auth login` is a browser device login for the host CLI (`cli/go/cmd/aw/auth.go`:47); a hosted account is made with its identity by `aw init --new-account` | `aweb auth login EMAIL` signs an account in by an emailed code and issues no ID: the sign-in is the one in use with no ID (`signed_in`), and the person's ID is issued by their first organisation (`aweb org create NAME`, for the sign-in's own key) or by an organisation that invites them: `aweb team join` of a hosted invitation takes the ID from the organisation that made it, for the sign-in's own key, in the same command. Reason: the person model (Juan, 24 Dec 2026): an ID is issued by an organisation, with an address in it, so that a person who signs up can take part as any other person; an ID issued by a sign-in had neither an organisation nor an address | implemented ("Hosted sign-in inputs and custody" and "Hosted organisation creation" below) |
 
 The framework's own top-level workflow names are decided on the framework
 side. There is no call-site compatibility bridge to the released `aw`.
@@ -683,9 +685,17 @@ and `remove` first drain it, in the store's private `machine-custody.json`:
 `{"version":1,"drain":"<uuid>","drain_owner":"did:aw:…","drain_lease":"<dev>:<ino>","runs":{…}}`. The
 drain is authorized by the selected machine owner. While it is recorded,
 custody admission refuses with "the installed machine owner is draining
-resident custody". A recorded run that still depends on custody refuses the
-change. A change that completes clears the drain and discharges its closed
-runs. A failed change clears the drain and keeps the runs.
+resident custody". The drain keeps new runs out while the unit changes.
+
+An `install`, by an update or after a change of Node, keeps the recorded runs,
+open or closed: to a permanent agent that runs it is one more restart of the
+service. The run stands on its grant and on the agent's own key, neither of
+which the service holds. The new unit restores the custody of each open run
+on the same socket within seconds, and its entry identifies the socket that a
+killed one left. A `remove` leaves nothing that could restore them: a recorded
+run that still depends on custody refuses it, and one that completes
+discharges the closed runs. A change that fails clears the drain and keeps the
+runs.
 
 For its whole drain, the process holds an exclusive lock on the lease file
 `machine-custody.drain`, from before it records the drain until after it
@@ -713,8 +723,9 @@ and before anything is written, so an `install` cannot create the unit or
 start its job between the answer and the takeover; and it settles only the
 drain still recorded there. Likewise, `remove` deletes a
 plist only after launchd has either unloaded the job or said it has none. The
-takeover itself discharges nothing: while a run still depends on custody it
-refuses, and the earlier drain stays recorded. It is refused:
+takeover itself discharges nothing: while a run still depends on custody, a
+`remove` refuses, and the earlier drain stays recorded; an `install` goes on,
+whichever of the two was interrupted. It is refused:
 - while another process holds the lease: "a change of the machine custody unit
   is in progress: rerun once it has finished";
 - when another owner recorded the drain: "an earlier machine custody drain
@@ -1163,6 +1174,17 @@ and removed.
   and fails, and the next add tries again.
 - Under the native pair the unit runs the release's launcher with its node,
   the pair the wake service runs (section 2.8.1), never `bin/oats.mjs`.
+- `aweb wake service install`, which an update runs, has a timer that an
+  earlier version installed run this one, with the framework's private
+  `tick-renew`, while a directory is registered. The unit names the launcher of
+  the version that wrote it, and that version may not take what the
+  organisation has applied since. The unit keeps its `PATH`, and its node
+  unless that node cannot run this version: then the new node's directory
+  comes first on that `PATH`. A timer that somebody turned off stays off, and
+  the command says so. The command makes no timer, changes
+  none that is not the pair's, and loads nothing again when the unit is the
+  same. A timer that cannot be renewed leaves the service installed: a warning
+  says why, and to run `aweb machine add` in the organisation's directory.
 - A directory whose `aweb-local.yaml` is gone, or has no `machine:`, leaves the
   registry at the next tick, once none of its jobs holds a slot.
 - `aweb wake service remove`, after the service, runs `tick-remove`. That
@@ -1171,16 +1193,18 @@ and removed.
   the timer was not checked.
 
 The JSON of `machine add` carries `tick`: `{installed, directory, machine,
-warnings}`, or `{installed: false, reason}`. The JSON of `wake service remove`
-is `{removed, tick_removed, warnings}`.
+warnings}`, or `{installed: false, reason}`. The JSON of `wake service install`
+is `{started, tick_renewed, tick_active, warnings}`, and that of `wake service remove`
+`{removed, tick_removed, warnings}`.
 
 ## Founding an organisation
 
 The public command is `aweb org create [--root-domain DOMAIN] NAME`. The name is required at creation. These examples specify the customer interface for the new line. The installed new-line executable is `aweb`; at the cut it becomes `aw`. These are new-line commands. The frozen `cmd/aw` executable retains its released service and commands unchanged. The release pair builds `cli/go/aweb/cmd/aweb`, and qualification exercises that installed binary.
 
-- Hosted. For a person who needs to sign in, `aweb auth login ADDRESS` sends a single-use code. Enter it in the initiating CLI to obtain the scoped login. Preserve attempt binding, expiry and limits on guesses. No dashboard visit is required. A person who already has the required login skips this step. `aweb org create acme` creates the hosted child `acme.aweb.ai` with two teams, `admin` and an ordinary one, `main`, and admits the signed-in person's registered ID to both.
+- Hosted. For a person who needs to sign in, `aweb auth login ADDRESS` sends a single-use code. Enter it in the initiating CLI to obtain the scoped login. Preserve attempt binding, expiry and limits on guesses. No dashboard visit is required. A person who already has the required login skips this step. The sign-in makes an account and issues no ID (person model, Juan 24 Dec 2026: a person's ID is issued by their first organisation). `aweb org create acme` creates the hosted child `acme.aweb.ai` with two teams, `admin` and an ordinary one, `main`, issues the signed-in person their ID under it when they have none, registers their address, and admits their registered ID to both.
 - Own domain. `aweb org prepare --root-domain acme.com` works offline with no organisation name or controlling terminal. It saves domain-scoped setup and prints the exact public DNS TXT owner and value to publish. Its output shows the subsequent create command with a placeholder for the name. Preparation grants no public authority. On aweb-hosted infrastructure use the hosted registry. For self-hosting, `aweb org prepare --root-domain acme.com --registry https://registry.acme.com` includes that registry in the printed DNS record. Create discovers and checks that registry and refuses a conflicting selection.
 - After DNS publication, `aweb org create --root-domain acme.com acme` completes the organisation named acme at exactly acme.com. This also works without a prior prepare when matching DNS and the required protected signer material already exist and the caller supplies their references. The CLI must document those inputs and their exact option names in its help. A previous CLI invocation is never a credential.
+- Run again for an organisation that is already founded, the same command takes it up on this computer, from a copy of its founder home. It installs the founder's current membership of every team they are in there: `admin`, `main`, and each team made since, which the registry lists to the founder's own key, whether or not the copy holds that team's key. It admits them to no team. A team whose membership it could not install is named with why, in words and in `teams_not_taken_up`.
 - Default own-domain creation can run on the founder’s behalf without a TTY or approval service. It uses the namespace controller to authorise the founder identity, the founder's own key to prove possession and each team's key to admit the founder to the organisation's two teams, `admin` and an ordinary one, `main`. It reports completion only after verifying the organisation record, the registered identity and active membership of both. The starter definition is `aweb-org.yaml`, where `main` offers the soul that ships with aweb, `aweb-agent`; membership lives in the registry.
 - The founder is in both teams under one name of their own: `--member-name`, or the account name of whoever runs an own-domain creation, or the part of a hosted person's address before the `@`. `main` becomes the team they act in when they name none. That name is also the founder's address in the organisation, `DOMAIN/NAME`: the founding registers it with the namespace key after the founder's ID, reads it back, and only then admits the founder, with both team certificates carrying it as `member_address` (person model, Juan 24 Dec 2026: a person gets an address when their ID is issued; `docs/id-certificates.md`). An address already registered to another identity stops the founding as `founder_address_conflict`.
 - Missing DNS leaves setup pending. Conflicting authority or another existing founder stops creation. Retry after a partial write reconciles the same keys and state. A completed retry returns the same organisation and founder.
@@ -1196,6 +1220,19 @@ Hosted sign-in inputs and custody:
   ORIGIN` explicitly pins the modern identity registry, and `--auth-home DIR`
   selects an existing protected sign-in home or the home to prepare. The default
   is a per-service/address directory under the user's `.config/aw/founder-auth`.
+  The sign-in makes an account and nothing else: it issues no ID, registers
+  no key and asks the service for none (the session answers `person: null`).
+  It answers `status: "signed_in"`, code `signed_in_without_id`, with empty
+  `did_aw`, `did_key` and `domain`, and says that the ID comes with the
+  person's first organisation: `aweb org create NAME`, or the invitation
+  that gives them one. The account is the one in use on this machine, and
+  `aweb auth status`, `select` and `list` show it with no ID. A command that
+  needs a person says the same and signs nothing; `aweb status` works.
+  A sign-in made by a client up to 0.1.9, which issued the ID under the
+  service's own domain, is read and used as it is; its next emailed code is for
+  the scopes of today. Such a client on the same machine also still reads it.
+  It refuses the sign-in of a person whose ID is under their organisation,
+  whom it cannot serve (`internal/olderclient/accepts.go`).
   A person who signed up in the browser has an ID whose key the service holds:
   the session answers `person` with `custody: "service"`, and the sign-in binds
   no key of this machine. Their current key is read at their registry, they
@@ -1203,6 +1240,57 @@ Hosted sign-in inputs and custody:
   them here is refused (`service_custody`); `aweb machine add` asks the service
   instead (aweb-aeie). The sign-in requests `cli.machine_add` with the other
   scopes.
+- Before a key of a person's own becomes their ID's, aweb says what losing it
+  means: `aweb org create NAME` and `aweb team join` for an account with no ID,
+  `aweb id enroll` and `aweb id human init`, and `aweb org prepare` for an own
+  domain (`internal/foundercli/own_key.go`). At a terminal the person goes on
+  with Enter or stops with `n` (`own_key_declined`): nothing is made and no
+  organisation is asked. An account is told the other way too: to start in the
+  browser, where the service holds the key. With nobody at the terminal it is
+  said on stderr and the command goes on; with `--json` it is the answer's
+  `key_notice` (in a join, `identity.key_notice`). It is said once: a rerun that
+  finds the request made, or the keys there, does not repeat it. On an own
+  domain it names the directory to copy, which brings back the organisation and
+  the founder's ID ([If you lose this computer](../own-domain-install.md#if-you-lose-this-computer)).
+- An account that had no ID when it signed in here may get its person in the
+  browser: `aweb org create NAME` reads the session again before it takes the
+  account for one with no ID, and then gives the organisation made there its
+  directory. Only an instruction that was sent counts as a creation begun here.
+- A person whose key the service holds reads their mail here through the
+  service, which runs their client
+  ([a held person's own computer](../mail-and-chat.md#a-held-persons-own-computer)).
+  `aweb mail inbox`, `mail show --conversation-id`, `mail threads`, `mail sync`
+  and `events stream` print what it read, for the person at a terminal and for a
+  program that names them with `--human` and `--human-domain`. The team is
+  `--team`, or the person's one team. Two requests serve them, signed with the
+  session's key and naming no ID, under
+  `/api/v1/cli/sessions/{session_id}/teams/{team_id}/mail`:
+  `GET /api/v1/cli/sessions/{session_id}/teams/{team_id}/mail/stream`,
+  server-sent events, each one line of `mail sync --json`, with
+  `since` a cursor or `recent=0` for no mail before the first `synced` line; and
+  `GET /api/v1/cli/sessions/{session_id}/teams/{team_id}/mail/threads/{conversation_id}`
+  with `newest` (1 to 500) and `before`, the
+  answer of `mail show --json`. A stream that is cut, or gives no line for 75
+  seconds, is opened again from its last `synced` line, and a program sees one
+  sync. An `error` line `session_ended`, `not_a_member` or
+  `reading_not_allowed` ends the command.
+  - Where the person has not let this computer read, both answer 403
+    `reading_not_allowed` with `approve_url`, a page at the service's origin; an
+    address of another origin is dropped. At a person's terminal
+    (`humanAtTerminal`) the command prints it, asks again every 3 seconds for at
+    most 30 minutes, and goes on. Anywhere else it is refused with the address.
+    `aweb team connect` takes that refusal for its yes: the service gives it only
+    for a team whose mail it reads.
+  - Nothing is marked read, so `mail inbox` shows a mail until the person reads
+    it in their browser. `--show-all`, `--cursor`, `--rows-only`, `--message-id`,
+    `--envelope` and `--limit` of `mail show` are refused: the service answers
+    no such question.
+  - A send, reply, answer, resolve or reopen is refused `service_custody` and
+    names the service's address. In `mail sync` it is an `error` line with
+    `code` `not_sent` and `reason` `needs_browser`.
+  - `aweb team connect` connects nothing: the service does. It says whether it
+    has, or `not_connected_yet`.
+  - A service that has no such route is `service_custody` too.
 - The organisations the signed-in person has at the service, made on the site
   or on another computer, are read from the session:
   `GET /api/v1/cli/sessions/{session_id}/organizations` answers
@@ -1226,6 +1314,15 @@ Hosted sign-in inputs and custody:
   certificates installed in their record; one whose key the service holds
   keeps nothing here. A list that cannot be read refuses the command, since it
   may hold the name.
+- The sign-in keeps the directory that each organisation was given here
+  (`directories.json` in its home), which counts while its `aweb-org.yaml` names
+  that organisation. `aweb auth login` ends with the command for each of the
+  person's organisations that has none, and for which this computer holds no
+  membership: `mkdir -p ~/NAME && cd ~/NAME && aweb org create NAME`, in
+  `--json` as `next`, one a line. `aweb status` lists the same commands, and
+  gives the first as the next step until this machine is added. Given its
+  directory, an organisation that was there already answers `DOMAIN is in
+  DIRECTORY`, not that it was made.
 - For a person whose key the service holds, what `aweb spawn` reads and does as
   the person, a member of the team the agent joins, the service does in their
   session, under `/api/v1/cli/sessions/{session_id}/teams/{team_id}`:
@@ -1251,26 +1348,49 @@ Hosted sign-in inputs and custody:
   - The team's server record needs no service: it and the key act that proves
     the team's key are public registry reads (`id team show-server`).
   A team the person is not in answers 404 `not_a_member`, which the client
-  reports as `team_membership_missing`. These need the scopes `cli.team_read`
-  and `cli.agent_invite`.
-- The issuer domain, the namespace under which the hosted service issues
-  people's IDs and creates organisations (`<name>.<issuer domain>`), is the
-  service's, not the client's: a new sign-in takes it from the `issuer_domain`
-  of the service's `POST /api/v1/cli/sign-in/start` answer, keeps it with
+  reports as `team_membership_missing`. The reads need the scope
+  `cli.team_read` and the invitation `cli.agent_invite`; without it the
+  service answers 403 `scope_missing`. A sign-in asks for both; a `team join`
+  sign-in asks for neither.
+- What a sign-in allows is said in the service's words, the same as in its
+  email: `permissions` in the start answer, and in the attempt's answer while
+  it is pending, a list with one string for each thing the asked scopes allow
+  that the person should read. The client prints each on its own line before
+  it asks for the code, and has no words of its own. It refuses a string that
+  is not one line of at most 200 printable characters
+  (`permissions_invalid`). When the sign-in asks for `cli.team_read`,
+  `cli.agent_invite` or `cli.team_accept` and the field is missing or empty,
+  it refuses `permissions_unsaid`, so none is allowed unread.
+- The issuer domain, the domain under which the hosted service creates
+  organisations (`<name>.<issuer domain>`), is the service's, not the
+  client's. A founder's ID is issued by their first organisation, under that
+  organisation's own domain, never under the issuer domain itself. A new
+  sign-in takes the issuer domain from the `issuer_domain` of the service's `POST /api/v1/cli/sign-in/start` answer, keeps it with
   the sign-in and shows it to the person before asking for the code, so before
-  anything is signed or issued under it. An answer naming none refuses as
+  anything is signed under it. An answer naming none refuses as
   `issuer_domain_unavailable`, one that is not a canonical domain name as
   `issuer_domain_invalid`, and a later answer naming another domain than the
   sign-in's own as `issuer_domain_changed`. The service only chooses the
   domain: its `_awid` record must name the registry, and the issued chain must
   verify under the domain's namespace controller, as before. A join with an
   existing ID keeps that ID's own domain.
+- A new sign-in tells the service the computer's name: `computer_name` in the
+  body of `POST /api/v1/cli/sign-in/start` is the host name without a trailing
+  `.local`, one line of at most 64 printable characters. The person is told so,
+  with the name, before it is sent. It is there so that a person who lost a
+  computer finds it by its name in their account; nothing is authorised by it.
+  A computer with no usable name signs in without the field.
 - The account session is scoped, expiring, revocable and bound to the local
   subject key. Its identifier is not a bearer credential. Retain the original
-  attempt, subject, CSR and signed response through interrupted calls. Report
-  login complete only after the exact original registered human, head and
-  current key have been checked at the independently selected registry and the
-  live account binding is confirmed. Email access cannot replace a lost key.
+  attempt and subject through interrupted calls. A login of an account whose
+  session names a person is complete only after that person's head and
+  current key have been checked at the independently selected registry: a
+  person whose key is this sign-in's own (`custody: "self"`, the ID their
+  first organisation issued) against the request and response this sign-in
+  retains, a person whose key the service holds against the registry's
+  current key. A new session of an account whose own-key ID is registered
+  names nobody until the client says who its key is with `person/bind`.
+  Email access cannot replace a lost key.
 - Default founder keys use protected noninteractive files. Public identity and
   chain records are installed in the canonical `.awid/humans` directory;
   memberships continue to use that record's `teams.yaml` and certificates.
@@ -1281,13 +1401,15 @@ Hosted sign-in inputs and custody:
   selection retains its own terminal/unlock contract.
 - `aweb auth status` verifies the selected hosted session and current identity,
   or the selected own-domain founder's retained custody and current registration.
+  For an account with no ID it verifies the session and answers `signed_in`.
   `aweb auth logout` revokes a hosted session and retains the person's original
   key and memberships. Either accepts ADDRESS to inspect or revoke a retained sign-in.
   The frozen `aw` device login and its status/logout remain unchanged.
 - `aweb auth list` names the people saved on this machine: every email
-  sign-in kept in the user state's `founder-auth` profiles whose own ID is
-  registered, signed out or not (a sign-out keeps the person), and the
-  selected person, marked in use. It ends with the
+  sign-in kept in the user state's `founder-auth` profiles, signed out or not
+  (a sign-out keeps the person), with its person's ID or, for an account
+  that has none yet, with empty `did_aw` and `domain`, and the selected
+  person, marked in use. It ends with the
   `aweb auth select` command for another one, or with how to sign in when
   there is nobody (exit 0). It reads only, and selects nothing. `--json`
   gives `sign_ins`: each `address`, `name`, `did_aw`, `domain`, `service`,
@@ -1364,26 +1486,18 @@ Hosted sign-in inputs and custody:
   interface (aweb-adyx.11.1.3, d092ec9a/edbfac52): POST
   `/api/v1/cli/sign-in/start` and `/api/v1/cli/sign-in/complete`, plus same-key
   attempt recovery and scoped `/api/v1/cli/sessions/{session_id}` operations
-  for status, revoke, original person prepare/issue, bind and organisation
-  instructions/readback. V2 signatures bind audience, method, exact path and
+  for status, revoke, bind and organisation instructions/readback. V2 signatures bind audience, method, exact path and
   body. Attempt/session selectors are bounded opaque tokens, not bearer
   secrets. The transport carries email-code/account authorisation and public
   artifacts; it imports no operator account database or custody implementation.
   These endpoints are consciously added to the private-boundary inventory;
   the frozen client and its bearer facade are unchanged.
-- Enrollment saves its exact subject-signed CSR before sending it. If that
-  local request was never accepted, a scoped GET answers `404 not_issued`,
-  and its first POST answers `409 invitation_expired`, the client may refresh
-  the SAME invitation's first-presentation deadline once and resend the SAME
-  CSR bytes once. The refresh must keep the invitation, parent, domain, kind,
-  registry and key; it never creates another request or subject. A known
-  accepted/pending original, an uncertain transport answer or another refusal
-  does not enter this recovery. The issuer alone permits deadline refresh
-  only while it has no retained request; already retained originals continue
-  by their existing same-key re-authorisation rule.
-- Hosted enrollment requires independently verified modern authority for
-  aweb.ai. A TXT record explicitly naming the frozen registry refuses; the
-  account session cannot override DNS or a selected registry pin.
+- A founder's ID is registered only under independently verified modern
+  authority for the organisation's domain: the `_awid` record its domain
+  inherits from the issuer domain, and the registry's record of the
+  organisation as that domain's authorized child. A TXT record explicitly
+  naming the frozen registry refuses; the account session cannot override
+  DNS or a selected registry pin.
 
 
 Hosted organisation creation:
@@ -1394,13 +1508,44 @@ Hosted organisation creation:
   against that selection; explicit acting `--identity-home` is refused.
   Own-domain signer options require explicit `--root-domain` and never select
   a hosted fallback. `--timeout` bounds the asynchronous creation wait.
-- The bound original ID signs POST
+- A person who has a registered ID signs POST
   `/api/v1/cli/sessions/{session_id}/organizations` with
   `{slug: NAME, name: MEMBER}`, the same body on every retry, and
   reads its own account's child at the same path plus `/{domain}`. The readback
   contains `domain`, `state` (`creating`, `active` or `frozen`),
   `registry_origin`, optional `namespace: {controller_did, epoch}`, optional
-  `admin_team_id`, `main_team`, `first_admin: {did_aw}`, and optional `waiting_on`.
+  `admin_team_id`, `main_team`, `first_admin: {did_aw}`, optional `waiting_on`,
+  and, for a creation that issues its creator's ID, `founder`.
+- An account with no ID gets it from this organisation, its first (agreed
+  with the hosted service, aweb-cloud-expert-connector-port f3dd23f4,
+  53a61a8d). (a) The client signs, once, an ID certificate request for the
+  sign-in's own key (`kind: human`, `domain` and namespace parent
+  `NAME.<issuer domain>`, a fresh `invitation_id`) and sends the instruction
+  with it, `{slug, name, request_b64url}`, signed by the sign-in's key with
+  no ID header; every retry sends the same bytes. `409 slug_taken` or
+  `slug_invalid` forgets the request, so another name can be chosen. (b) The
+  readback's `founder` is `{state: "pending"}`, then `{state: "issued",
+  response_b64url}`: the client checks the response against its request and
+  the organisation's controller, registers its DID and the certificate at
+  the registry itself, and reads them back current. (c) It sends the same
+  instruction body again, now signed as the registered ID; the session then
+  names that person, `custody: "self"`, `domain` the organisation's, and a
+  session that names nobody refuses as `no_bound_person`. (d) It reads the
+  coordinates until `active` and verifies them as below. The person becomes
+  the one in use on this machine. A second organisation of a person whose ID
+  is still being issued refuses as `founding_another_organisation`, the
+  service's code for the same refusal. A request that no organisation
+  answered is dropped when the service refuses it, or names a person of the
+  account whose key it holds; one that was answered never is. A founding that the
+  account began with another key, on a computer it may have lost, is finished on
+  this one by the same command: the client asks with this sign-in's key, and the
+  service takes it in the place of an ID that was never registered, or refuses
+  (`already_creating`).
+- A person whose key the service holds cannot sign the instruction from this
+  machine: `aweb org create` refuses `service_custody` and names the browser.
+- `--member-name` must be lower case as given (`member_name_invalid`), here
+  and in an own-domain founding: the name is the founder's address, and the
+  registry takes lower case only. Neither changes a name into another.
   These are coordinates, not a current-membership verdict. The client expects
   exactly NAME under its selected managed issuer namespace. This operator
   profile requires the identity issuer domain and managed organisation base
@@ -1585,13 +1730,15 @@ rather than treating it as naming no registry.
 | `aweb id enroll [--human DID] [--name N] [--registry R] --json` | The recipient pastes the invitation at the terminal. Their own person key for its domain is prepared, or reused with `--human`. One request is signed for the invitation and reused on every retry. Under verified email, the client obtains the verifier's statement for that exact request from the issuer's verifier, through the public mailbox-verifier interface, and keeps it beside the request. Both calls are signed by the request's key. The recipient types the code mailed to the invited address; only a code of exactly the advertised number of digits is sent, and it stays text. A wrong code asks again. A verifier that cannot complete is retried with the same code a bounded number of times; then the client refuses `mailbox_verifier_unavailable` and keeps the request and the challenge id, never the code, so the next run asks for the code of that challenge. A challenge the verifier no longer accepts (`challenge_unknown`, `challenge_expired`, `attempts_exhausted`) is replaced once per run by a new one for the same request. A statement the issuer refuses is discarded. Once the issued certificate is imported and registered with the recipient's own key, the client asks the issuer, signing as that ID, for the invitation's address; the issuer registers it and reads it back. `--name` asks for another free name instead of the inviter's, on the request and on the address step; a name taken meanwhile refuses `name_taken`, and the next run with `--name` completes. An issuer whose worker has not signed yet (503 `issuer_pending` with `Retry-After`, [id-certificates.md](../id-certificates.md#an-issuer-that-signs-after-it-answers)) is waited for: the client prints one line, `Waiting for <issuer> to sign.`, and sends the same request again, signed once, after the time given and at least a second, for a minute from that first answer. An issuer that says it cannot sign (503 `issuer_unavailable`) is refused with that code and is not waited on. The answer is `status: pending` with `waiting_for` set to `issuer` (the holder could not be reached, or with `issuer_signing: true` was still signing when the wait ended), `inviter_comparison`, `registration` or `address` (the ID is registered and the holder could not be reached for the address, or with `issuer_signing: true` had not registered it yet); or `status: registered` once the address is read back, never before, and on every later run only while the recipient's pinned registry finds that exact ID, key and issued certificate current. Output has `id`, `did_key`, `fingerprint`, `domain`, `issuer`, `invitation_id`, `request_id` and `address`. When the code names a team, the client then waits up to two minutes, reading its own membership at the registry as that ID, and joins and connects as `aweb team join` does. `team` has the `team_id`, `joined` and `connected`; a registered person not admitted yet has `waiting_for: team_admission`, and a later run goes on from there. |
 | `aweb id seat-binding preflight --expected-binding-file F --json` | The read-only per-seat binding check proposed in B9's seat-binding proposal (r4 §3). It takes no lock and writes nothing, and it never selects a home from the environment or `--identity-home`. The only key it reads is the machine's signing key, to check that it is the key the machine's record names. F must be an absolute, clean path to a regular file the operator owns. A special file is refused before any open, and the open cannot block. F is opened without following a link, not group- or other-writable, at most 16384 bytes. It holds one strict JSON object: no duplicate members, depth at most 16, closed shapes. This client answers `resolve` and the `before_create` check; any other stage is refused. The machine's home must hold the bound machine: its actual key, record and installed leaf agree, and the leaf's immediate parent is the bound person. `resolve` reads no more than that, and answers the expected binding with the machine's actual key. `before_create` is the seat start's one batch of registry reads. It reads the identity status once, at the machine's pin, checked against its domain's `_awid` record: the machine must be a valid registered agent, its installed leaf the registry's current one, whose nearest human is the bound person. It does not read the team's signed server record: the binding's registry and API base come from `id team show-server`, which the seat start runs first, and each admission reads the team again. `before_create` also requires a fresh seat home and the G5 membership proof. The team may be at another registry than the machine's: the seat's chain is issued and pinned at its issuer's registry, and its team facts are read and its certificate admitted at the team's, as for any local seat whose nearest registered identity is its machine at the other registry ([Local membership evidence for standing](../aweb-sot.md#local-membership-evidence-for-standing); aweb-adyx.43.3). That proof is a five-member artifact (`registry_url`, `team_id`, `certificate_id`, `certificate_sha256`, `certificate`, in that order, then one LF), read by its `membership` reference under F's file policy and digest. Its certificate must name the bound person globally, at the key the person's ID status holds current, and must be current at the team's checked pin. The later commands check the seat themselves, before any network read. **The created seat** (invite and approve): the bound seat home is standing and holds what the seat's guarded create made for this binding: a `done` retained record (`seat-create.json`) naming the binding, the home and `seat.did_key`; the local identity at that key with no stable ID or registry; that key as `signing.key`; and no installed chain, so nothing has been issued to it. **The issued seat** (admit, fetch, connect and wake): the same created seat, pinned at the issuer's registry, with an installed chain whose leaf is `seat.did_key` in the issuer's domain and whose immediate parent is the bound machine. Anything else is a `seat_binding_mismatch`: no seat, a seat not yet issued, another seat's chain, another machine's leaf or another pin. The preflight issues no certificate, admits or grants nothing and changes no credential. Its local reads (the machine home, the seat home, the `membership` path) are the seat's machine's, where the seat start runs them: an admitter on another computer runs none of them, and a hand-off's admitter reads its request's evidence instead (the `--founder-home` admission). Results are bounded at 32768 bytes. Refusals use the existing error envelope: `seat_binding_input` and `seat_binding_mismatch` exit 2, and `seat_binding_unavailable` exits 1, with the message cut to 2048 bytes. The native read does not check `client` or the enrollment's contents. |
 | `aweb id team fetch-cert [--human DID --human-domain D] --team N --namespace DT [--cert-id C] --export FILE [--json]` | The self-held person's export of their own membership, without `--human` the selected person's, whose JSON then names them as `person` (`did_aw`, `domain`, `registry_url`, for a team whose key their founding's home holds, that `founder_home`, and, for a team of an organisation made at the hosted service they signed in at, `hosted_team: true`); without both, `--cert-id` is the certificate they hold on this machine for the team, the artifact the preflight's `membership` reference names. A file, and both person selectors or neither, are required. Either person selector given, even empty, selects the export. These are refused as usage before anything is read: `--export` with an explicit `--identity-home` or `--force`, and `--export -` or an empty path. No ambient or default home is consulted. The file is checked by the strict checked-output policy, as attachment output is, before anything is read and again just before the write: its path may have no `..` segment, no existing component of its path may be a link, with no exception for system or temporary-directory links, and the file must be absent or a regular file; otherwise `export_path`. On macOS, name the physical path (`/private/tmp`, not `/tmp`). As for the issuer commands, the person must be at a terminal; their record and installed chain, a human's, are read without the person's lock, and the record's pin must be the registry their own domain's `_awid` record allows. The team namespace's `_awid` record must allow that same pin. The member read is signed through the person's signing session as the record's key, and the record and chain are read again after the passphrase prompt, before the signature is used. The certificate must name the person, at that key, globally, in the team, and be current. Nothing is installed. The artifact must be one the preflight reads. The certificate field is kept as the registry returned it, and must be at most 8192 bytes. The whole artifact must be at most 16384 bytes, with its LF. Either bound exceeded is `export_too_large`, and an artifact the preflight's reader otherwise refuses is `export_invalid`; neither writes a file. The file is created exclusively with mode 0644 and its exact form. Output is `status: exported`, with `team_id`, `certificate_id`, `certificate_sha256` and `export_path`, the absolute path that was checked and written. An existing file is refused `export_exists`. If the write fails after the file was linked into place, that is `export_unconfirmed` with exit 1, and the file is kept. Without `--export` and the person selectors, fetch-cert installs into the selected home as before. |
-| `aweb machine add [--enrolment-stdin] [--json]` | The person signed in on this machine adds it, once (product spec section 10). It runs the machine's `id create --no-address`, the person's `id child invite`, `receive` and `approve`, and the machine's `id parent request` and `import`, in `~/.config/aw/machine`, which is this user's one machine identity. The person must be at a terminal and answers one question, in place of the fingerprint: the request was made by the same command. A no signs nothing, and the next add goes on with the same identity. An add stopped after a yes finishes on the next one, without asking again. It then installs and starts the wake service, unless it already runs (section 2.8), and, run in an organisation's directory whose `aweb-local.yaml` names a machine, registers that directory with the timer of the organisation's automations and installs the timer (section 2.8.2). It prints the machine's ID, which `aweb id revoke` needs when the machine is lost: no other command shows it, and the registry lists no person's machines. The JSON is `{status, did_aw, human_id, wake_service, tick}`, `status` `added` or, for a machine already theirs, `already_added`; `wake_service` is `{started, warnings}`; `tick` is `{installed, directory, machine, warnings}` or `{installed: false, reason}`. A machine that answers to somebody else is refused (`machine_not_yours`): when a sign-in here holds the person who added it, the refusal gives the command that switches to them and also `aweb machine remove`, which stops their agents so that the person signed in can add it (aweb-aehn); otherwise it gives `aweb machine re-parent` and `aweb machine remove`. Also refused is one whose id cannot be verified now (`machine_unverified`) or is at another registry (`machine_registry`). A machine added whose wake service then cannot run or start is refused with the service's own code and exit 1, in one message that says the machine is added, why its background service could not be set up, and the command to run once that is fixed; it installs no timer then. One whose service runs and whose timer then fails to install is refused the same way, with the timer's code, saying that running `aweb machine add` again installs it. A machine at another registry than the person in use names each saved sign-in whose ID is there, with its `aweb auth select` command, or else how to sign in with one. For a selected person whose key the service holds (aweb-aeie; docs/design/oats-machine-identity.md §3.2), the machine makes its key and genesis the same way. The service's custody signs instead of the person's keychain, on the wire agreed with it: `POST /api/v1/cli/sessions/{session_id}/machine/prepare` `{subject_did_aw, subject_did_key}` answers the invitation, checked to be for exactly this machine, to the person as parent (`kind: identity`), kind `agent`, live. The machine's request goes to `POST …/machine/issue` `{request_b64url}`, and the same bytes again present the same request. The pending answer `202 {state, approve_url, key_fingerprint, expires_at}` must name this machine's own key's fingerprint, or nothing is shown and the add is refused (`machine_fingerprint_mismatch`). The add prints the page to approve it on and the fingerprint, from the key on disk, for the person to compare in the browser. It reads `GET …/machine/issue` every 3 seconds until `200 {state: issued, response_b64url}`, then imports and registers the certificate as for any person. Past `expires_at` it is refused (`request_expired`); stopped before the approval (`approval_pending`), a rerun goes on with the same request. Nothing on the machine holds or asks for the person's key, and the rest of the add is the same. `aweb machine add --enrolment-stdin` is the add of a machine the service rents to a person, run at the machine's first boot with nobody signed in on it (aweb-aein.4; docs/design/oats-machine-identity.md §3.2.1). It reads one JSON object from standard input, `{service_url, registry_url, secret}` and nothing else, at most 4096 bytes: the renting service's https origin (a DNS name, with no path, port 443 written out, userinfo, query or fragment; http only for a loopback host, as for a team's server), the registry the machine's identity is made at, and the one-time secret, 43 characters of `[A-Za-z0-9_-]`. Standard input that is a terminal is refused, and so is anything else there (`enrolment_malformed`, which says nothing of what was read), before anything is made or sent. The secret is written to no file, argument, environment or output. A machine whose ID is at another registry than the enrolment names is refused (`machine_registry`). The machine makes its key and genesis as in every add, and records `service_url` as the service it takes its owner's requests from, as `aweb machine act-service` does, with no organisation's directory, since nobody has been at the machine; a directory already recorded stays, and a machine set to another service is left so and refused (`act_service_set`, with the command its owner changes it by). The record is written before the secret is presented, so that a later run knows this enrolment by it; the machine asks that service nothing until it is added and its wake service installed. Then `POST {service_url}/api/v1/machine-enrolments/prepare` `{secret, subject_did_aw, subject_did_key}` answers `{invitation, registry_origin}` as `machine/prepare` does; the invitation is checked to be for exactly this machine, kind `agent`, live, at the enrolment's registry (`invitation_binding_invalid`), and names the person. The machine's request goes to `POST …/machine-enrolments/issue` `{request_b64url}`; it carries no other credential. Until the service has signed, the same secret with the same key answers the same invitation, so a lost answer does not fail the machine; another key, or any presentation after the signature, is refused. The same request bytes again, every 3 seconds, ask whether it is signed: `202 {state: pending, expires_at}` or `200 {state: issued, response_b64url}`. Past `expires_at` it is refused (`request_expired`), and the whole exchange with the service ends 30 minutes after the machine's first call, which is as long as the service lets an enrolment live: a call the service holds open is given up then, and an answer that comes after is not used, whatever time the service names (`enrolment_timed_out`). A call the service refuses is refused `enrolment_refused` with the HTTP status and nothing of the service's answer, its code included: a code and a secret are written in the same letters. One that reached no web service is `enrolment_unanswered`, in fixed words that repeat nothing a peer wrote, and an answer that is not the agreed JSON is `enrolment_answer_invalid`. After the import the installed chain is read back, and a nearest person other than the invitation's is refused. The JSON's `act_service` names the service. An installed chain says the machine is somebody's, not that this enrolment made it so: a machine with a chain and the record of this service answers `already_added` and presents nothing; one with no record was added some other way, and is refused (`machine_added_otherwise`) with nothing sent, made or changed. The rest of the add, the wake service and the JSON are the same. |
+| `aweb machine add [--enrolment-stdin] [--report-agents] [--json]` | The person signed in on this machine adds it, once (product spec section 10). It runs the machine's `id create --no-address`, the person's `id child invite`, `receive` and `approve`, and the machine's `id parent request` and `import`, in `~/.config/aw/machine`, which is this user's one machine identity. The person must be at a terminal and answers one question, in place of the fingerprint: the request was made by the same command. With `--report-agents` they answer a second one, whether this machine tells their team's service what its agents do (`docs/agent-state.md`); without a yes to it the machine is added all the same, and reports nothing. A no signs nothing, and the next add goes on with the same identity. An add stopped after a yes finishes on the next one, without asking again. It then installs and starts the wake service, unless it already runs (section 2.8), and, run in an organisation's directory whose `aweb-local.yaml` names a machine, registers that directory with the timer of the organisation's automations and installs the timer (section 2.8.2). It prints the machine's ID, which `aweb id revoke` needs when the machine is lost: no other command shows it, and the registry lists no person's machines. The JSON is `{status, did_aw, human_id, wake_service, tick}`, `status` `added` or, for a machine already theirs, `already_added`; `wake_service` is `{started, warnings}`; `tick` is `{installed, directory, machine, warnings}` or `{installed: false, reason}`. A machine that answers to somebody else is refused (`machine_not_yours`): when a sign-in here holds the person who added it, the refusal gives the command that switches to them and also `aweb machine remove`, which stops their agents so that the person signed in can add it (aweb-aehn); otherwise it gives `aweb machine re-parent` and `aweb machine remove`. Also refused is one whose id cannot be verified now (`machine_unverified`) or is at another registry (`machine_registry`). A machine added whose wake service then cannot run or start is refused with the service's own code and exit 1, in one message that says the machine is added, why its background service could not be set up, and the command to run once that is fixed; it installs no timer then. One whose service runs and whose timer then fails to install is refused the same way, with the timer's code, saying that running `aweb machine add` again installs it. A machine at another registry than the person in use names each saved sign-in whose ID is there, with its `aweb auth select` command, or else how to sign in with one. For a selected person whose key the service holds (aweb-aeie; docs/design/oats-machine-identity.md §3.2), the machine makes its key and genesis the same way. The service's custody signs instead of the person's keychain, on the wire agreed with it: `POST /api/v1/cli/sessions/{session_id}/machine/prepare` `{subject_did_aw, subject_did_key}` answers the invitation, checked to be for exactly this machine, to the person as parent (`kind: identity`), kind `agent`, live. The machine's request goes to `POST …/machine/issue` `{request_b64url}`, and the same bytes again present the same request. The pending answer `202 {state, approve_url, key_fingerprint, expires_at}` must name this machine's own key's fingerprint, or nothing is shown and the add is refused (`machine_fingerprint_mismatch`). The add prints the page to approve it on and the fingerprint, from the key on disk, for the person to compare in the browser. It reads `GET …/machine/issue` every 3 seconds until `200 {state: issued, response_b64url}`, then imports and registers the certificate as for any person. Past `expires_at` it is refused (`request_expired`); stopped before the approval (`approval_pending`), a rerun goes on with the same request. Nothing on the machine holds or asks for the person's key, and the rest of the add is the same. `aweb machine add --enrolment-stdin` is the add of a machine the service rents to a person, run at the machine's first boot with nobody signed in on it (aweb-aein.4; docs/design/oats-machine-identity.md §3.2.1). It reads one JSON object from standard input, `{service_url, registry_url, secret}` and nothing else, at most 4096 bytes: the renting service's https origin (a DNS name, with no path, port 443 written out, userinfo, query or fragment; http only for a loopback host, as for a team's server), the registry the machine's identity is made at, and the one-time secret, 43 characters of `[A-Za-z0-9_-]`. Standard input that is a terminal is refused, and so is anything else there (`enrolment_malformed`, which says nothing of what was read), before anything is made or sent. The secret is written to no file, argument, environment or output. A machine whose ID is at another registry than the enrolment names is refused (`machine_registry`). The machine makes its key and genesis as in every add, and records `service_url` as the service it takes its owner's requests from, as `aweb machine act-service` does, with no organisation's directory, since nobody has been at the machine; a directory already recorded stays, and a machine set to another service is left so and refused (`act_service_set`, with the command its owner changes it by). The record is written before the secret is presented, so that a later run knows this enrolment by it; the machine asks that service nothing until it is added and its wake service installed. Then `POST {service_url}/api/v1/machine-enrolments/prepare` `{secret, subject_did_aw, subject_did_key}` answers `{invitation, registry_origin}` as `machine/prepare` does; the invitation is checked to be for exactly this machine, kind `agent`, live, at the enrolment's registry (`invitation_binding_invalid`), and names the person. The machine's request goes to `POST …/machine-enrolments/issue` `{request_b64url}`; it carries no other credential. Until the service has signed, the same secret with the same key answers the same invitation, so a lost answer does not fail the machine; another key, or any presentation after the signature, is refused. The same request bytes again, every 3 seconds, ask whether it is signed: `202 {state: pending, expires_at}` or `200 {state: issued, response_b64url}`. Past `expires_at` it is refused (`request_expired`), and the whole exchange with the service ends 30 minutes after the machine's first call, which is as long as the service lets an enrolment live: a call the service holds open is given up then, and an answer that comes after is not used, whatever time the service names (`enrolment_timed_out`). A call the service refuses is refused `enrolment_refused` with the HTTP status and nothing of the service's answer, its code included: a code and a secret are written in the same letters. One that reached no web service is `enrolment_unanswered`, in fixed words that repeat nothing a peer wrote, and an answer that is not the agreed JSON is `enrolment_answer_invalid`. After the import the installed chain is read back, and a nearest person other than the invitation's is refused. The JSON's `act_service` names the service. An installed chain says the machine is somebody's, not that this enrolment made it so: a machine with a chain and the record of this service answers `already_added` and presents nothing; one with no record was added some other way, and is refused (`machine_added_otherwise`) with nothing sent, made or changed. The rest of the add, the wake service and the JSON are the same. |
 | `aweb machine act-service URL [--replace] [--json]` | Set the service this machine takes its owner's signed requests from, and the organisation's directory it runs them in (aweb-aein.5; `docs/machine-act.md`, "The act service record"). `URL` is an https origin with no path (http for a loopback host). Run in an organisation's directory, it records that directory; run elsewhere, it is refused (`act_service_directory`). It writes `act-service.json` beside the machine's home, in `~/.config/aw/machine-local`. A record that names another service, or another directory, is left as it is and refused (`act_service_set`) unless `--replace` is given; a URL that is not such an origin is `act_service_invalid`. `aweb machine add` writes the same record for the service the person is signed in to: with the directory when it runs in an organisation's directory, and with the service alone otherwise, in which case the machine makes a directory in the home when its owner first starts an agent on it (aweb-aein.27). Its JSON then also carries `act_service` and `act_service_note`. The JSON here is `{version, service_url, directory}`. The wake service reads the record on every call, so a change needs no restart, and `aweb wake service status` says which service the machine asks, for which directory, whether the definition there is one the machine made itself, and its last failure. |
+| `aweb machine report-agents on\|off [--json]` | Whether this machine tells a team's service what its agents do, for an organisation that never applied an `aweb-org.yaml`; an applied file decides instead (`docs/agent-state.md`, "Who decides whether anything is sent"). `aweb machine add --report-agents` is the same choice at the add. Off until told; `on` asks the person at the terminal, `off` anybody may say. It is kept beside the machine's home (`report-agents.json`) and goes with it at `machine remove`. |
 | `aweb machine remove [--json]` | Whoever is at this machine removes it, so that it can be added again, whoever added it (aweb-adyx.11.20; Fable 657ab676). It needs a terminal and asks first, naming who added the machine, that the agents started on it, theirs included, cannot be started again, that those running in this directory are stopped, and that they stay members of their teams until each is removed. A no, or nobody at the terminal, changes nothing. A yes revokes the machine's ID at its registry with the machine's own key (docs/id-certificates.md, "Revocation authority": proof from the ID itself), then removes all of `~/.config/aw/machine`, so the next `aweb machine add` makes a fresh identity; a revocation the registry refuses removes nothing. Once the machine is revoked, it stops each running agent that `aweb status` lists in the directory it runs in, through the framework's stop as `aweb stop` does, and names them; for the agents started on it in other directories it says that they may still run and that `aweb stop NAME` in their organisation's directory stops one, and for all of them that they stay members of their teams and that `aweb retire NAME` in their organisation's directory removes one (aweb-aeho, aweb-aemf). An agent it could not stop is named with why; the machine stays removed. A machine whose add stopped before it installed its chain is looked up at its registry first: a live certificate is revoked the same way before the machine's key goes, and a registry that cannot answer removes nothing. While the resident custody unit has a drain recorded it is refused (`machine_custody`), with `aweb wake service remove` as the person who added the machine. What else knows the machine: the organization record's `machine_ids` holds names from `aweb-org.yaml`, never this ID, so nothing there is left; neither the service nor the registry keeps a machine table. The agents started here lose their authority when their chain is next checked. With member standing off, every ordinary request checks the seat's chain at the registry on a status cached for 60 seconds, so its agents are refused as `revoked` within that bound. This is for a machine that the person has at hand. It does not stop somebody who took a machine and its keys: for a seat with no registered ID the refusal rests on the chain that the seat presents, and one that leaves it out works on as a plain member (docs/id-certificates.md, "Request disposition"). For a lost or stolen machine, remove its agents from their teams as well. With it on, the registry ends the standing of the machine's ID, and of every ID whose chain that breaks, and appends their handles to its feed (docs/awid-sot.md, member standing). A server holds the machine's ID-statement handle for each seat whose team is at another registry, so it refuses those seats once it applies that range. Removing `~/.config/aw/machine` also removes the kept `id-standing.json`, so those seats carry no statement from then on. For a seat whose team is at the machine's own registry, the registry also ends the team certificate of each ID whose chain the revocation breaks (bound by `member_did_aw`), so a seat with its own registered ID under the machine is refused once that range applies. A seat with no registered ID of its own is not bound to the machine in that feed: its team statement attests only its team certificate, so the server does not reuse its connect-time chain on that statement, and checks the chain on every request as with standing off, refusing it within the same 60 seconds (aweb-aehq; Gate VMs 62a81a12 measured each of the four cases: standing off at 60 seconds, same and other registry; standing on, other registry, at once; standing on, same registry, unbounded before this fix). Their team memberships stay until they are removed. The JSON is `{status, did_aw, human_id}`, `status` `removed` or `not_added`. |
-| `aweb machine re-parent [--json]` | Move this machine to the person signed in here. Agents you start on it from now on answer to you; agents running now do once restarted. Its ID, key and team memberships stay (aweb-aegm.25.2; product spec: "A registered re-parent moves it to another person, and keeps its id, key and certificates"). For a person who added the machine under an ID they have replaced, such as after a lost key; whoever is at this machine and signed in can move it to themselves, as `machine remove` is whoever is at it. The person invites the machine's own ID and key, the machine requests its certificate recording the head it replaces, the person is asked once, naming from whom to whom, and signs; the machine's import registers at that expected head (`docs/id-certificates.md`, explicit registered re-parent), so a head that moved since is refused with `head_conflict` and the machine keeps its chain. A machine not yet added is refused with `machine_not_added`; one already the person's answers `already_yours`. A machine whose chain is revoked or cut off by a replaced organisation key can no longer be moved (re-parenting comes before revocation, `docs/id-certificates.md`): `machine_unverified` says to remove it and add it again. A seat running through the move still carries the machine's old certificate (descendants keep their ancestry until refreshed, `docs/id-certificates.md`); when the certificate superseded is its machine's, read against this computer's machine, `aweb who` on it, and its `mail --parent` refusal, add: "Its machine was moved to another person after it started; restart this agent to answer to them." The `machine_not_yours` refusal for an adder not signed in here names this command beside `aweb machine remove`: the same person with a new ID moves; another person removes. |
+| `aweb machine remove DID-AW-OR-NAME [--also CERTIFICATE-ID]... [--human DID --human-domain D] [--json]` | A person ends a computer of theirs that is not at hand, from another one (aweb-aemf). They sign as the person signed in here, at a terminal. An ID is taken as it is. A name is only looked for in what the person's own agents reported as their host name: one computer with it is meant; more are listed with their IDs, when they were last seen and their teams, and refused with `computer_ambiguous`; none is `computer_not_found`. The registry must show the ID as an agent whose current parent is this person, else `not_your_computer`; this computer's own ID is `this_computer`. It reads first, at the server of each team the person has here, which agents are theirs (`GET /v1/agents/mine`), says what goes, and asks. A yes first asks each service of the person's teams to take back the computer's open invitations and to name the agents it let in from it (`POST /api/v1/spawn/computer-removals`, signed by the person's ID alone), since one that never connected is on no server's list; an aweb server without that route makes no invitations, and a hosted service without it (one with a team of an aweb namespace, or where the person signs in) is named as not asked. Then it takes each agent of that computer out of its team, and then revokes the computer's ID, so a run that stopped is finished by running it again. After that it asks the services and reads the list again, until a look finds nobody new, and the teams not read are that last look's, since an agent may have come in meanwhile and none can after; a list that still grows at the fifth look is refused with `computer_agents_keep_coming`. A server is believed only about the teams that it serves for the person, and about a team that they have left, whose removal it is itself asked for; never about another team whose key this computer holds. A permanent agent of theirs that ran there (`ran_on`) has its key there and an ID directly under the person, so each has a question of its own, before the first act. The question shows its ID and the address that the registry gives it, since its name, its ID and where it ran are its server's word; this computer, and any ID that is another agent's computer, is never asked about, only listed. A yes ends its ID first and then takes it out of its teams; a no only takes it out, and the answer says that whoever has the computer can still write as it, with the command that ends it: this one with the agent's ID, which then asks about an agent, ends its ID first and says nothing of a computer. Its address stays the organization's. A person whose key a service holds is refused with `held_key_unsupported`: that service's site removes their computers. An agent goes with the team's key where the person founded the organisation on this computer, or through the team's service where that holds the key, which is asked under the person's ID alone, with no team certificate, so a person who has left the team can do it. With an agent not removed or a team not read, the status is `partial` and the exit status 1. The answer names each agent with its certificate ID, those not removed with why and the team key holder's command, or that the same command is run again, and each team whose agents could not be read. It lists apart the person's agents whose computer nobody knows, those that a service let in before it recorded computers included (`unrecorded` in its answer): none is removed by itself, and `--also` with its certificate's ID, on a run for the same computer, takes it out as the computer's own are, in each team that names that certificate. It lists apart too the other IDs the person issued themselves, since either may have run there; so too, with `state` `invited`, its `did_aw` and `invited_at` in the service's `unrecorded`, one that the person invited and that has not joined yet. The command for each is this one with that ID: it ends the ID and has the service take back the invitations recorded under it. One that is leaving its team already is not listed. It says that an agent which never showed whose it is may be missing, with the command that lists a team's members, and, to a founder, that keys of the organisation on that computer are not settled by this. |
+| `aweb machine re-parent [--json]` | Move this machine to the person signed in here. Agents you start on it from now on answer to you; agents running now do once restarted. It forgets the yes to reports of the person before (`docs/agent-state.md`). Its ID, key and team memberships stay (aweb-aegm.25.2; product spec: "A registered re-parent moves it to another person, and keeps its id, key and certificates"). For a person who added the machine under an ID they have replaced, such as after a lost key; whoever is at this machine and signed in can move it to themselves, as `machine remove` is whoever is at it. The person invites the machine's own ID and key, the machine requests its certificate recording the head it replaces, the person is asked once, naming from whom to whom, and signs; the machine's import registers at that expected head (`docs/id-certificates.md`, explicit registered re-parent), so a head that moved since is refused with `head_conflict` and the machine keeps its chain. A machine not yet added is refused with `machine_not_added`; one already the person's answers `already_yours`. A machine whose chain is revoked or cut off by a replaced organisation key can no longer be moved (re-parenting comes before revocation, `docs/id-certificates.md`): `machine_unverified` says to remove it and add it again. A seat running through the move still carries the machine's old certificate (descendants keep their ancestry until refreshed, `docs/id-certificates.md`); when the certificate superseded is its machine's, read against this computer's machine, `aweb who` on it, and its `mail --parent` refusal, add: "Its machine was moved to another person after it started; restart this agent to answer to them." The `machine_not_yours` refusal for an adder not signed in here names this command beside `aweb machine remove`: the same person with a new ID moves; another person removes. |
 | `aweb org applied [DOMAIN] --json` | Hidden from help: the framework's read of which commit an organisation's record was applied from, so that its automations run only as applied (product spec section 12; aweb-adyk.24). It reads the record with the verification `aweb org plan` and the permanent run use (`readOrgRecord`) and answers `organization`, `registry_url` and `definition_commit`. Without DOMAIN it reads only the `organization` key of the working directory's `aweb-org.yaml`, to find the record; the rest of the file may be mid-edit, and it never authorises anything. A record that names no commit is refused (`definition_commit_unavailable`). The framework then reads `aweb-org.yaml` from the Git blob at that commit, never from the working file. |
-| `aweb spawn SOUL --team LABEL --permanent NAME` | Start a new run of the explicitly selected, already admitted permanent agent. The team must declare that exact name, offered soul and owner DID. Use the native owner's current applied and resident evidence, and compare the selected definition bytes with the Git blob named by the signed applied record's `definition_commit`. A missing or crossed binding refuses before creating a local seat. `--name` does not select or rename a permanent agent. Give the run only its scoped grant. Retiring the run revokes that grant and preserves the identity, address, team membership and mail. |
-| `aweb status`, `aweb stop AGENT`, `aweb start AGENT`, `aweb retire AGENT` | The framework's own commands, handed over as `aweb spawn` is (section 2.8.1). Like `aweb spawn`, they act only on the agents of the organisation whose directory they run in (framework/docs/workspaces.md): what runs here, stop one agent and the agents it started, start it again, and retire it. An ordinary agent's membership ends and its home is removed. For a permanent agent, only the run and its grant end. In an organisation's directory, before it hands status, start or stop over, aweb looks for the agents started on a machine since removed (aweb-aehv; Protocol 326e09d1). It reads the framework's `status --json`. A candidate is an agent whose seat was issued from this user's machine home by a machine ID other than the one added here now, or when none is added. For each candidate it reads that ID's status at the registry the seat names, bounded at 3 seconds, and there are three outcomes. Revoked: status prints "NAME was started on a machine that has since been removed. Its team refuses it and it cannot start again: retire it with `aweb retire NAME`, then spawn a new one." `aweb start NAME` is refused `agent_machine_removed` before the framework runs, and `aweb stop NAME` runs the framework's stop and prints its own closing line in place of "start it again". Not revoked (a re-parent keeps the ID): nothing is said. Unknown, when the registry cannot answer: status prints only that NAME was started on a machine that is not added here now, and that if that machine was removed NAME cannot start again. A permanent agent's seat is not issued by the machine, so it is never a candidate. In JSON mode the lines go to stderr, so stdout stays the framework's. A failed stop prints the framework's failure and keeps its exit code. Retiring such an agent in a hosted team works as the person whose organisation it is (walk 0.1.5, 22 Dec). In a team whose key is held here, its retire's own workspace delete is refused as revoked once the service's chain status expires (60 seconds with member standing off). The retirement then records `member_revoked` in its receipt and ends the membership with the selected controller (`--key-holder` or `--founder-home`), as any retirement does. It then releases the workspace as the person in use here, a live member of the team, through the same route and cascade as a self-delete, once the workspace is stale (docs/aweb-sot.md, the stale rule). Before then it is retained, `workspace_release_pending`, saying first that the membership has ended, then when the workspace can be released. That time is the service's `stale_after`, in the person's zone, to the minute rounded up, with the date when it is not today; from a service that names none, the presence window instead. A rerun goes on from the receipt, and nothing signs with the removed machine's key (aweb-aehv; Protocol 5c68e09f). Any command whose team answers 403 `{"detail":"revoked"}`, which the server sends for an ended membership and for a revoked key in the chain alike, says so in a sentence that names both and points to `aweb status` in the organisation's directory. It keeps the request IDs. `aweb status --json --watch` prints status's JSON on one line, now and whenever an agent's row changes, until it is stopped or the process that started it ends. Outside an organisation's directory (no `aweb-org.yaml` or `oats-local.yaml` walking up, where the framework finds none), plain `aweb status [--json]` is aweb's own and reads only this computer, in five lines: who is signed in (a hosted sign-in whose session ended is the person in use, signed out, and is told to sign in again first; one whose saved session `aweb auth login` refuses to take up is damaged, and is told where it is kept, to restore it, and `aweb auth list`), their organisations (a founder's domain and those of the teams their record holds), whether this machine is added and by whom, whether the wake service runs, and the one command to run next. The JSON is `{person: {name, did_aw, signed_out, damaged}, organizations, machine: {state, did_aw, added_by}, wake_service: {state, reason}, next}`, `machine.state` `not_added`, `unfinished`, `added` or `other_person`, and `wake_service.state` `not_installed`, `not_running`, `running` or `unknown`. |
+| `aweb spawn SOUL --team LABEL --permanent NAME` | Give the explicitly selected, already admitted permanent agent its working home here, by the agent's own name, and start it. It has one, which stays between its runs; `aweb start NAME` starts it again, and a second one is refused with that command. An agent that the file does not name is added to it first, by one yes that shows the entry and all else that applying the file does: it is written and committed alone (in a Git history started here for the untouched file of a new organization), and nothing is written where another change waits, or that cannot be told (`permanent_agent_not_declared`, with the entry to add). An agent that the file declares and that does not exist yet is made first, when its owner runs this at their terminal on the computer that holds the domain's key: `id create` with its owner's signature, asked for once, `id team add-member`, `fetch-cert` and `team connect`, each as that command does it, and `org apply`: at once when the agent is all that the committed file changes, else after showing what else it changes and asking. The framework first judges the command's words; help, or words that it refuses, make nothing. Each step looks for what an earlier run left, so the same command goes on. The agent's own identity is then in `~/.config/aw/permanent-agents/homes/DOMAIN/NAME`. `aweb --identity-home DIR` before the first start on a computer says where the agent's own identity is, and aweb keeps that place. The team must declare that exact name, offered soul and owner DID. The person in use on this machine must be that owner, current at their registry and a current member of the team, and must have added this machine. The owner's key is not opened, since the resident alone signs the run's grant; so the owner may be a person whose key their service holds, whose membership is read in their signed-in session and checked at the team's registry. A start does not show that its owner is present: any program that runs under their account on that computer can start the agent. Whoever wants a wall there gives the agents an account of their own. Use the native owner's current applied and resident evidence, and compare the selected definition bytes with the Git blob named by the signed applied record's `definition_commit`. A missing or crossed binding refuses before creating a local seat. `--name` does not select or rename a permanent agent. **Each start takes a new grant** (the `normal-agent` list of docs/identity.md), under the record as it is applied then, and the agent gets nothing else. It has one run at a time: a start first ends the grants that its earlier runs left, each by its ID or its key in the agent's own record of runs, and no other grant. A request whose answer was lost holds nothing up: its record stays open for 24 hours, and a start or a retire that finds its grant ends it. When the service does not answer, the agent goes on under the grant that its home still holds, and the start says so; with none, it does not start. The grant is made and ended by the installed pair, never by the copy of the hook in the agent's home. |
+| `aweb status`, `aweb stop AGENT`, `aweb start AGENT`, `aweb retire AGENT` | The framework's own commands, handed over as `aweb spawn` is (section 2.8.1). Like `aweb spawn`, they act only on the agents of the organisation whose directory they run in (framework/docs/workspaces.md): what runs here, stop one agent and the agents it started, start it again, and retire it. An ordinary agent's membership ends and its home is removed. A permanent agent's stop ends its grant and keeps its home, with its notes and files; its start takes a new one, with the owner signed in here. Its retire ends its runs and removes its home here, and its identity, address, membership and mail stay. In an organisation's directory, before it hands status, start or stop over, aweb looks for the agents started on a machine since removed (aweb-aehv; Protocol 326e09d1). It reads the framework's `status --json`. A candidate is an agent whose seat was issued from this user's machine home by a machine ID other than the one added here now, or when none is added. For each candidate it reads that ID's status at the registry the seat names, bounded at 3 seconds, and there are three outcomes. Revoked: status prints "NAME was started on a machine that has since been removed. Its team refuses it and it cannot start again: retire it with `aweb retire NAME`, then spawn a new one." `aweb start NAME` is refused `agent_machine_removed` before the framework runs, and `aweb stop NAME` runs the framework's stop and prints its own closing line in place of "start it again". Not revoked (a re-parent keeps the ID): nothing is said. Unknown, when the registry cannot answer: status prints only that NAME was started on a machine that is not added here now, and that if that machine was removed NAME cannot start again. A permanent agent's seat is not issued by the machine, so it is never a candidate. In JSON mode the lines go to stderr, so stdout stays the framework's. A failed stop prints the framework's failure and keeps its exit code. Retiring such an agent in a hosted team works as the person whose organisation it is (walk 0.1.5, 22 Dec). In a team whose key is held here, its retire's own workspace delete is refused as revoked once the service's chain status expires (60 seconds with member standing off). The retirement then records `member_revoked` in its receipt and ends the membership with the selected controller (`--key-holder` or `--founder-home`), as any retirement does. It then releases the workspace as the person in use here, a live member of the team, through the same route and cascade as a self-delete, once the workspace is stale (docs/aweb-sot.md, the stale rule). Before then it is retained, `workspace_release_pending`, saying first that the membership has ended, then when the workspace can be released. That time is the service's `stale_after`, in the person's zone, to the minute rounded up, with the date when it is not today; from a service that names none, the presence window instead. A rerun goes on from the receipt, and nothing signs with the removed machine's key (aweb-aehv; Protocol 5c68e09f). Any command whose team answers 403 `{"detail":"revoked"}`, which the server sends for an ended membership and for a revoked key in the chain alike, says so in a sentence that names both and points to `aweb status` in the organisation's directory. It keeps the request IDs. `aweb status --json --watch` prints status's JSON on one line, now and whenever an agent's row changes, until it is stopped or the process that started it ends. Outside an organisation's directory (no `aweb-org.yaml` or `oats-local.yaml` walking up, where the framework finds none), plain `aweb status [--json]` is aweb's own and reads only this computer, in five lines: who is signed in (a hosted sign-in whose session ended is the person in use, signed out, and is told to sign in again first; one whose saved session `aweb auth login` refuses to take up is damaged, and is told where it is kept, to restore it, and `aweb auth list`), their organisations (a founder's domain and those of the teams their record holds), whether this machine is added and by whom, whether the wake service runs, and the one command to run next. The JSON is `{person: {name, did_aw, signed_out, damaged}, organizations, machine: {state, did_aw, added_by}, wake_service: {state, reason}, next}`, `machine.state` `not_added`, `unfinished`, `added` or `other_person`, and `wake_service.state` `not_installed`, `not_running`, `running` or `unknown`. |
 | `aweb spawn SOUL ... --for-thread CONVERSATION_ID (--thread-title TITLE \| --doing WHAT [--for-task SLUG])` | Spawns an agent tied to the thread `CONVERSATION_ID` (lowercase UUID), with exactly one of `--thread-title` (it opens its own thread under that one) and `--doing` (it works for the thread and opens none); `--for-task` with either, a Task's slug and not `none`; each of the three without `--for-thread`, and each other mix, is a usage error. TITLE and WHAT are cut at 60 characters. With `--thread-title`, prepends a `## Parent thread` block at the top of the new agent's task naming `CONVERSATION_ID`, the exact `--subject "<TITLE>" --parent CONVERSATION_ID` command to open a child thread, and that it opens no thread with the person without `--parent`, and with `--for-task` the Task and `--task SLUG` in that command (the framework gets the title tie without `--for-task`); once the spawn succeeds, sends `starting: <instance> \| <TITLE>` in `CONVERSATION_ID`. With `--doing`, hands the task on as given; once the spawn succeeds, sends the agent line `agent: <instance> \| <WHAT>`, with a second line `task: <SLUG>` for `--for-task`. The tie goes to the framework, which records it in the agent's `instance.json` as `forThread` (`{conversationId, opensThread, title, doing, task}`), kept across stop, start and refresh; `aweb status --json` shows it with each instance's `liveState`. A line that is not sent (the service refuses it, as it does with 404 when the spawning agent is not in the thread; the send fails; or the spawn's answer has no instance name) leaves the agent and its tie as they are: exit 0, no second try, one line on stderr, `warning: thread_line_not_sent: ...`, and in `--json` `warning: {code, message}`, which is absent when the line was sent. Unknown flags under `--for-thread` are refused before calling the framework. A failed spawn sends nothing; `--preview` shows what would be sent without sending anything. It is refused with `--identity-home` before `spawn` (a permanent spawn, below, starts in the foreground, which `--for-thread` does not carry). Without `--for-thread`, `aweb spawn` hands off directly to the framework unchanged. See `docs/mail-and-chat.md`, "An agent tied to a thread". |
 | `aweb session input --home HOME --text-file FILE`, `aweb session inspect --home HOME [--json]` | Two of the framework's `session` commands, handed over as `aweb spawn` is (section 2.8.1). HOME is the absolute home of an agent of an organisation, on this machine: `<the organisation's directory>/agents/<soul>/instances/<name>`. The organisation is the home's own, whatever directory the command runs in, so a service runs it from its own directory. A home that is not an organisation's agent is refused (`E_HOME_MISMATCH`), and so is `--server` (`E_BAD_ARGS`); the framework makes both checks, also for the wake service's own calls. `input` types the text of FILE into the agent's session as one line that the agent then reads as a turn: it is how a service on the machine wakes a long-lived agent in its one home. `inspect` reports whether the session is there and runs (`present`, `running`); it does not say whether the agent is in a turn. Every other `session` subcommand is refused as usage before the framework runs: a session is started and stopped with `aweb start` and `aweb stop`. |
 | `aweb schedule list\|show ID\|test ID`, `aweb trigger list\|show ID\|status [ID]\|test ID`, `aweb automations refresh` | The framework's reads of what runs unattended on this machine (product spec section 12; aweb-adyk.24), handed over as `aweb session` is. In an organisation's directory they list the automations its applied `aweb-org.yaml` declares, beside the members' own, with whether each runs on this machine and why not; `show` and `status` give a schedule's and a trigger's past runs. Every other subcommand is refused as usage before the framework runs, and so are `--server` and `--run-source`: what runs unattended changes in `aweb-org.yaml`, reviewed and applied. |
@@ -1601,6 +1748,7 @@ rather than treating it as naming no registry.
 | `aweb id team show-server --team N --namespace T --human DID --human-domain D [--json]` | The person reads their team's server record as a member of it, through their custody (the selected one when the selection names them exactly, else the keychain at a terminal). The registry is the one the person's installed membership of N:T pins, which T's `_awid` record must allow. The team is read at that registry, signed as the member, so a private team's current key is read too. The record is the registry's, verified under that key, and no service is asked. The answer is show-server's: `{status: "verified", team_id, server_url, audience, issued_at, team_did_key, registry_url}`, where `registry_url` is the membership's registry. A person who holds no installed membership of the team is refused before the team is read. |
 | `aweb id team members [--team-id T] [--human DID --human-domain D] [--include-revoked] [--json]` | The person lists a team they are a member of, as its private list is read by a member: signed through their custody, at the registry their membership pins, which T's `_awid` record must allow. T defaults to their active team. Without `--human` it is the person signed in on this machine, at a terminal, where no home is selected (section 1.2); a home reads as before. The answer is `id team members`': `{team_id, members: [{certificate_id, team_id, alias, member_address?, member_did_key, member_did_aw?, identity_scope, issued_at, revoked_at?, kind?}]}`. `kind`, in a person's list alone, is `human` or `agent`: a `local` member is an agent, and what a member with its own ID is, that ID's current certificate says, verified at the team's registry. It is absent where that could not be established, as for an ID another registry serves. |
 | `aweb events stream [--team T] [--human DID --human-domain D] [--json]` | The person's own events as they arrive, in their active team or T: for a mail, that it waits, without marking it read. Without `--human` it is the person signed in on this machine, at a terminal, where no home is selected (section 1.2); a home's stream is as before. Their custody is opened for each connection to the service and released once it is open. A custody that another call holds is waited for, at the first connection too (section 1.2). It ends when it is stopped or the process that started it ends. |
+| `aweb events subscribe APP/TYPE [--intent wake\|steer\|ambient] [--resource REF] [--json]`, `aweb events unsubscribe APP/TYPE [--resource REF] [--json]`, `aweb events subscriptions [--json]` | The selected agent's own app event subscriptions in its team (`docs/app-events.md`, "Subscriptions"): `aw events subscribe`, with the list and the way back. A permanent agent's run makes them through its keeper (`docs/identity.md`, "App event subscriptions through custody"); a keeper of an earlier version refuses, and nothing is sent. |
 | `aweb team invite-agent --service S --team T --request REQ --response RESP --out FILE --human DID --human-domain D [--name A] [--json]` | A member person mints a hosted team's invitation for one agent they issued, such as their machine's seat, which then accepts it with `id team accept-invitation`. The agent is the subject its certificate request REQ and its issuer's response RESP prepare (`idexchange.OfferedAdmissionSubject`): the issuer must be the request's parent, and the issued chain must be signed for the requested key. The service reads that it is current. The person signs once, through their custody, with their installed membership of T (its certificate and their chain), after the membership's registry passes T's `_awid` record and T's server record, read as the member, names exactly S. The mint is section 3.2's `POST /api/v1/spawn/agent-invitations` at S, with no redirect, cookie or retry. The answer must be the invitation of exactly that agent (subject ID and key), its creator and issuer domain, to T at S, with the name A when given and none otherwise, and a token naming S; anything else refuses `invitation_answer_invalid` with nothing written, and a service refusal keeps its code. The token can be given only once, so before anything is minted FILE must not exist and its directory must take a mode 0600 file under a temporary name; after the checked answer the token is written there, synced and linked into place, so it appears whole and never replaces a file. A token that cannot be put in place after the mint is left in that temporary file, which the refusal names. It is never printed. Answer: `{status: "invited", invite_id, team_id, subject_id, alias_hint?, expires_at, invitation_file}`. |
 | `aweb team remove NAME\|ADDRESS [--cert-id C] [--team T] [--registry R] [--founder-home H] [--json]` | Takes a person out of a team by the name they have in it, or their address, with no certificate ID (product spec Appendix H, "Let people in and out"; aweb-adyx.11.11). It is `aweb id team remove-member`'s removal: the person's certificate is revoked, and so is every member that answers to them, their agents included; a person who still owns one of the team's permanent agents is not removed until the team names another owner. The member is found in the team's roster, read with the team's key, compared without case: the one member with that name or address, or, when only one revoked member has it, that one, so a removal that stopped part way finishes. None is refused as usage, naming the active members; more than one, an active holder beside a revoked one included (the registry gives a revoked member's name to someone new), is refused naming their certificates. `--cert-id` binds the choice to one certificate, which must have the name, and a removal that stops part way says to run it again with the person's `--cert-id`. Only a person is removed: a member whose verified chain answers to someone else, or a local member, is refused before anything is revoked, pointing at `aweb id team remove-member --cert-id`. On the machine its organization was made on, the founder removes from the main team unless `--team` names another; elsewhere `--team` is required. The answer is remove-member's. |
 | `aweb mail ask (--subject S \| --conversation-id C) (--body B \| --body-file F) --choice A ... [--json]` | The agent's question, with one to five choices, to the person its own chain says it answers to (`no_person` when that is nobody), who is a member of its team. It starts a thread or asks in theirs. The thread has one open question at a time (`question_open`), and none while it is resolved (`thread_resolved`). The question is of version 2: the person's words do not close it, and the agent says that words answered it with `mail answered`. Answers `{message_id, conversation_id, thread}`, where `thread` is the thread's state (docs/mail-and-chat.md, "Questions in a thread"). |
@@ -1790,6 +1938,21 @@ command takes no
 other controller or registry selector, and a selected founder identity
 does not supply namespace authority.
 
+Whoever creates an agent signs for it (product spec section 13). When the
+person in use on this machine runs that command at their own terminal, it
+asks once, naming the agent's address and the person, and on a yes runs
+the exchange `aweb machine add` runs for a machine: the person's
+invitation, the new home's request, the person's receive and approve, and
+the home's import. The answer then names them as `human_id`. Nothing new is
+authorized: the person signs with their own key, as `id child invite
+--human` and approve do, and `--founder-home` still supplies only the
+namespace controller. With nobody signed in, in a recognised agent runtime
+or with no terminal, and on a no, the agent is created as before and the
+answer's `unsigned` gives the command its owner starts with. A run stopped
+during the signing is run again with the same arguments: it finds the
+agent it created, unsigned, and goes on. Once the agent is signed for, the
+same command is refused as for any home that holds an identity.
+
 The custodian sets the namespace's shared delivery default separately
 with `aweb org set-delivery-origin --domain D --origin O --founder-home F`.
 It uses the original locked controller with the same DNS, namespace and
@@ -1821,6 +1984,14 @@ agent and owner certificates against their distinct current identities and
 the exact team. The handback carries public signed evidence and no home
 selector, and does not itself establish the owner's consent to publish.
 The existing person export is the separate human-authorized operation.
+
+`aweb org apply` takes no handback. It signs the definition only
+([awid-sot.md](../awid-sot.md), "The record establishes signed configuration
+only"): it reads again the identity facts the record states, that each
+declared address names the agent and that the agent answers directly to its
+declared owner, and it reads no team membership. The reader that relies on
+membership is the launch, which checks the agent's and the owner's current
+certificates at prepare and at mint.
 
 #### The guarded local create
 
@@ -1997,12 +2168,32 @@ the table above, or a member home holding a seat's entry, is refused as mixed.
 | --- | --- | --- |
 | `standing-home.json` | the marker, as above | `aweb id grant mint`, `aweb id grant seat` |
 | `grant-signing.key` | the seat's session key, in `aw`'s format, mode 0600 | `aweb id grant mint`, `aweb id grant seat` |
-| `grant-registry.json` | `{"registry_url": ..., "identity_registry_url": ...}`: the resident's own team and identity registry pins, copied from the same verified reading as `grant.yaml`'s `aweb_url` and `team_did_key`. The seat resolves senders there, as its resident does (Antares f6b7f388) | `aweb id grant mint` |
+| `grant-registry.json` | `{"registry_url": ..., "identity_registry_url": ...}`: the resident's own team and identity registry pins, copied from the same verified reading as `grant.yaml`'s `aweb_url` and `team_did_key`. The seat resolves senders there, as its resident does (Antares f6b7f388). | `aweb id grant mint` |
 | `grant.yaml` | `aw`'s grant home record, unchanged in format: the grant, its team and subject, its scopes and expiry, `aweb_url` and `team_did_key` from the binding mint verified, and the custody socket. Its presence marks the seat | `aweb id grant mint`, written last |
+
+The resident's public ID chain from the same reading is kept beside the seat
+(`standinghome.SeatChainPath`), where a client of an earlier release does not
+look: a client that speaks by the grant knows by it, against the registry's
+current status, which person the resident answers to. It goes with the grant.
 
 `grant.yaml`'s subject has `kind`: `human` when the grant is a person's, and
 absent for an agent. `aweb id grant mint` writes none; a person's seat is
 written by `aweb id grant seat`.
+
+**A permanent agent's run hears by its seat as any agent does by its home.**
+`channel stdio`, `wake register` and the wake service take an agent's grant seat,
+and refuse a person's. So does `workspace status`, which pi's extension asks who
+the agent is before it opens the channel: the seat's record gives the team and
+the agent's name, the service lets a grant with `coord.read` read the team, and
+the agent's custody is not asked. The seat's own `grant.yaml` names the one team and
+service. The next start puts another grant in the same place: it deregisters the
+agent first, ends the old grant, and registers it again with the new one. The
+agent's custody signs what the run sends, and opens and writes encrypted mail and
+chat for it (`docs/identity.md`, `create_e2ee_envelope.v1` and
+`unwrap_e2ee_message.v1`): aw's own handlers, whose reads go through the agent's
+native client, with its standing. Custody renews the agent's encryption key each
+hour that it is due, as nobody else may run a command from that home.
+
 
 `aweb id grant seat --from FILE --out DIR [--json]` writes the seat of a grant
 whose session key another program holds: a service that reads a person's mail
@@ -2264,7 +2455,7 @@ the ID statement through the same v2 signer.
 
 Alice names Bob and one team. She must have admission authority for that team. Bob accepts using the ID and key he controls. The team issues a membership certificate for that ID. Bob keeps the same ID, issuer and parent when he joins teams in other organisations. Membership is established by a current certificate for the named team. There is no organisation-wide admission row. Additional teams, administration, addresses and resource permissions do not follow from this operation.
 
-If Bob has no ID, he can obtain one first and return to the same invitation. Hosted sign-in issues an aweb.ai ID. An own-domain issuer can supply an ID independently. An existing compatible ID must be reusable without replacing it or silently issuing another. Keep the states “invited,” “identity registered” and “team membership active” distinguishable.
+If Bob has no ID, he can obtain one first and return to the same invitation. A hosted sign-in issues none: Bob's ID comes from the first organisation he makes, or from the one that invites him: a hosted team's invitation gives it in the join itself, and `aweb id invite` gives an ID alone. An own-domain issuer can supply an ID independently. An existing compatible ID must be reusable without replacing it or silently issuing another. Keep the states “invited,” “identity registered” and “team membership active” distinguishable.
 
 #### Issue Bob an Acme ID
 
@@ -2581,14 +2772,33 @@ verified under the domain's controller, is the one it asked for. `base` makes
 a repeat safe, so the client keeps nothing: after a lost answer the person
 runs the command again.
 
-Hosted or own-domain, `aweb org apply` asks before it removes anything: when
-the file would remove a team, or a machine, an operation or a permanent agent
-of one, the command names each and asks at the terminal. A no is
-`apply_not_confirmed`. With no person at a terminal, or inside an agent
-runtime, it refuses with `confirmation_required`, naming them. On an own
-domain, where publishing replaces whatever record is there, a record that
-changed while the person answered is `organization_changed`. Each applies
-nothing. A file that removes nothing is not asked about.
+The plan names what the registry's record holds and what only the file says:
+souls, automations, packages, default capabilities, repositories, the soul of a
+permanent agent and `report-agents`, compared with the file at the commit that the applied record
+names (a record that names none has none of them yet). Where that commit cannot
+be read here, they are listed as not compared. What is signed is the plan that
+was made, or shown: when the file or its commit is another by then, nothing is
+applied (`definition_changed`). Where the applied record names a commit, a file
+that is not committed is refused (`definition_not_committed`): the new record
+would name none, every automation would stop and no permanent agent would start.
+
+Hosted or own-domain, `aweb org apply` prints the plan before it signs anything,
+as `aweb org plan` prints it, each change on one line whatever a name in the
+file holds. At a terminal it then asks once: "Apply these changes to acme.com?
+[y/N]". A no is `apply_not_confirmed`. Without a terminal it goes on, so that a
+person's own script works, unless the file would remove a team, or a machine, an
+operation or a permanent agent of one: then it refuses with
+`confirmation_required`, naming them. With `--json` it asks about a removal
+only. On an own domain, where publishing replaces whatever record is there, a
+record that changed while the person answered is `organization_changed`. Each
+refusal applies nothing. A file that changes nothing is not asked about.
+
+An agent does not apply the file, whatever it changes. In a
+recognised agent runtime `aweb org apply`, and the apply in `aweb spawn
+--permanent`, refuse with `definition_not_applied` and give the person the
+command. That keeps an agent from doing it by mistake; it is no boundary
+against a program that hides where it runs. A script of a person's own, outside
+an agent runtime, applies as before.
 
 ### 3.8 Inviting a person who holds an ID into one team (.11.6.2)
 
@@ -2638,11 +2848,11 @@ machine, as in `team join` below. They sign with their membership of M (T's orga
 default): its certificate and their chain, in the existing member request
 authentication, in the member-invitation mint below with the closed body
 `{team: T's bare name, address (trimmed and lowercased), alias_hint?,
-replace?}`. S, the service, is the one M's team server record
+replace?, issue_id?}`. S, the service, is the one M's team server record
 names, and nothing is sent until that record verifies. A given `--service`
 must be S, or the origin whose `/api` mount S is. The answer must be a person's global invitation to T
 whose `aw_inv_v1_` token names S. Answer: `{status: "invited", invite_id,
-team_id, address, alias_hint?, expires_at, invitation}`; the invitation is
+team_id, address, alias_hint?, expires_at, invitation, issues_ids?}`; the invitation is
 given to the person privately, who accepts it with `aweb team join`.
 The service keeps only the token's digest and does not mint a second
 invitation for an outstanding one (`invitation_already_outstanding`). On that
@@ -2655,6 +2865,38 @@ also carries the service's sentence (`message`) and the page to act on
 (`page`), such as `needs_business` on Free's fourth person (HTTP 402), the
 client prints the sentence as written, and the page after it unless the
 sentence holds it (aweb-aehl).
+
+<a id="inviting-an-address-that-may-get-an-id"></a>
+**When the invited person has no ID.** `"issue_id": true` in that body says
+that the inviter was told, before they confirmed, that T's organisation gives
+the person an ID when they accept, if they have none. T's organisation is the
+domain of T, which is the domain of M; no other organisation issues on this
+invitation.
+- **Who writes it.** Only a client that showed the inviter that sentence, with
+  the organisation's name, before it signed. Where custody signs for a held
+  person, the sentence stood on the form that they confirmed.
+- **Its form.** It is `true` or absent; any other value makes the request
+  malformed. Only the address form takes it: an invitation that names a person
+  by their ID needs none. A request with `replace` says it anew; nothing is
+  taken from the invitation that it replaces.
+- **What it does not do.** It gives no authority: the inviter must hold
+  `people.issue` when the ID is issued. It asks for nothing when the person has
+  an ID already.
+- **Without it** the invitation admits only a person who has an ID. One who has
+  none is refused before anything is written (409 `invitation_gives_no_id`),
+  and is told to ask for a new invitation.
+
+The rule for the issuer is in
+[ID certificates](../id-certificates.md#a-persons-address-at-issuance).
+
+`aweb team invite` always sends `issue_id: true`. Before anything is signed it
+prints on stderr, also with `--json`: "If they have no ID yet, <the
+organisation's domain> gives them one when they accept." Running the command is
+the agreement: there is no second question. The code that writes the member
+takes what only printing that sentence gives (`agentinvitation.TellIDIssue`). A
+service up to the release of 0.1.10 refuses the member as `malformed`: the
+client answers `service_older_than_client`, says that no invitation was made and
+where to invite in the browser, and never sends the request without it.
 
 An own-domain founding's admin team is invited into from its founder home:
 `aweb team invite <did:aw> --human-domain D --name A --team admin:<domain>
@@ -2774,12 +3016,29 @@ whatever their custody, and not in a recognised agent runtime; and no home may b
 selected (section 1.2): an agent's directory signs as the agent.
 
 `aweb team join [--address A] [--human ID --human-domain D] [--name N]
-[--timeout T] [--json]` joins a hosted team's invitation sent to address A;
+[--auth-home DIR] [--registry R] [--timeout T] [--json]` joins a hosted team's
+invitation sent to address A;
 the `aw_inv_v1_` invitation says it is one, and `--hosted` is not needed. Without
 `--human` it is the person signed in on this machine, at the terminal as above,
-and A is the address they signed in with. It is a new ID when A is another
-address, when `--registry` or `--auth-home` is given, when nobody is signed in,
-or when the invitation's join began as one.
+and A is the address they signed in with unless one is given.
+
+Somebody with no ID joins with the same one command: nobody is signed in, or
+their sign-in has no ID yet, or `--auth-home` or `--registry` names another
+sign-in. The join signs them in, or uses the sign-in they have, and
+the organisation that invited them issues their ID for that sign-in's own key
+(the operation "The invited person's ID" below). They register it at the
+registry themselves, as a founder does, their person is the one in use on
+the machine unless somebody else is, and the join goes on as for a person who
+has an ID: the acceptance registers their address and admits them. There is
+one emailed code. While the organisation has not signed the ID, the join
+waits as `aweb id enroll` does, up to a minute, and then answers
+`identity.status: "pending"`, exit 1. A join that stopped anywhere goes on
+with the same command, and asks for no new code while the sign-in's session
+lives. An inviter who may not issue IDs is `join_needs_an_id`, which says who
+can. Where another person is in use on the machine, the admitted membership
+is not installed (`selected_person_conflict`, with the command that
+switches). A person whose key the service holds accepts in the browser
+(`service_custody`).
 The `aw_inv_v1_` invitation is read from stdin as one line, then the
 emailed sign-in code from the same input; neither is put in argv or
 written to disk. The service is the invitation's API base without its
@@ -2787,18 +3046,17 @@ written to disk. The service is the invitation's API base without its
 in through their own custody: the session is opened for their ID and
 current key with no key generated (`founderauth.OpenSubject`), every session
 request is signed by that custody, and the account is bound to them through
-`person/bind`. For a new ID, the service issues it first (the
-first-person sign-in and enrollment). The intent (service, address, existing
-or new ID, and the chosen ID and key) is pinned per invitation before
+`person/bind`. The intent (service, address, and the person's ID and key, or
+the sign-in whose key the invited ID is for) is pinned per invitation before
 sign-in, in a file named by the token's digest; a resume with any of them
 changed refuses as `join_subject_changed`. The session inspects the
 invitation and accepts it with the person's closed acceptance, through the
-inspect and accept operations below, under the additive scope
+inspect and accept operations below, under the scope
 `cli.team_accept`. The session's request signature is the proof of the key.
 The name is the one the invitation fixes, else `--name`. The same bytes are
 sent again while the admission is `unsettled`. An admitted certificate is
 read back active and installed as the fixed-person join does. Answer:
-`{identity: {status: "registered" | "pending", id, did_key, domain},
+`{identity: {status: "registered" | "pending", id?, did_key?, domain?},
 admission: {status: "joined" | "already_joined" | "pending" | "refused",
 code?, team_id, alias?, certificate_id?, membership?}}`. A registered
 identity is kept when the admission is pending or refused.
@@ -2825,7 +3083,12 @@ followed by `/v1/`.
     signed payload over the exact method, path and body.
   - **Body:** the closed body above.
   - **Answer:** a 200 is `{invite_id, team_id, subject_kind: "person",
-    identity_scope: "global", alias_hint, expires_at, token}`. Any other
+    identity_scope: "global", alias_hint, expires_at, token, issues_ids}`.
+    `issues_ids` is in the answer to the address form alone: true when the
+    request said `issue_id` and the inviter's team holds `people.issue` now,
+    so that a person without an ID gets one when they accept; false otherwise.
+    It is told to the inviter and is no promise: the ID is judged again when
+    it is issued. A service that predates it leaves it out. Any other
     status is a refusal, whose `code` the client reports, for example
     `invitation_already_outstanding`.
   - **Composition:** the client composes the target from a selected base as
@@ -2839,15 +3102,40 @@ followed by `/v1/`.
   at S's origin, in the person's signed-in session (`founderauth`,
   `InspectTeamInvitation`).
   - **Signing:** as every session request is signed, by the session's
-    person.
+    person, or by the sign-in's key alone for an account with no ID.
   - **Body:** `{token}`, the complete original token.
   - **Answer:** `{invite_id, team_id, server_url, alias_hint, expires_at,
     status}`, given only to a session whose account verified the invited
     address.
+- **The invited person's ID.** `POST
+  /api/v1/cli/sessions/{session_id}/team-invitations/identity` at S's origin,
+  in the same session (`TakeInvitedID`), for an account with no ID.
+  - **Signing:** by the sign-in's key alone.
+  - **Body:** `{token, request_b64url}`. The request is an ID certificate
+    request for the sign-in's key: `kind: human`, `domain` and namespace parent
+    the domain of the inspected `team_id`, `invitation_id` the inspected
+    `invite_id`. Every retry sends the same bytes.
+  - **Answer:** `{state: "issued", response_b64url}`. The client checks it
+    against its request and the organisation's controller, as at a founding.
+    503 `issuer_pending` with `Retry-After` is an organisation that has not
+    signed yet.
+  - **Refusals:** after one that means this invitation will not issue the ID
+    (`invitation_unknown`, `invitation_revoked`, `invitation_expired`,
+    `invitation_already_accepted`, `issuing_team_required`,
+    `invitation_gives_no_id`, `request_binding_mismatch`, `request_conflict`, `account_holds_an_id`,
+    `founding_another_organisation`) the client drops its request, so another
+    organisation can issue the ID.
+  - The ID gives no membership and no address: the acceptance does both.
 - **Accept.** `POST /api/v1/cli/sessions/{session_id}/team-invitations/accept`
   at S's origin, in the same session (`AcceptTeamInvitation`).
   - **Body:** the closed acceptance `{token, subject_id, subject_did_key,
-    subject_id_chain, identity_scope: "global", name}`.
+    subject_id_chain, identity_scope: "global", name}`. `name` is the
+    person's `--name`, or the one this join began with, the invitation's
+    `alias_hint`, or the part of their address before the @, in that order.
+    One another member has is 409 `name_taken`, and the same invitation takes
+    another. A service up to the release of 0.1.10 refuses a name other than
+    `alias_hint`, 409 `commitment_mismatch`. After either the client forgets
+    the acceptance it recorded, so that the next join can send another name.
   - **Answer:** `{status: "unsettled" | "admitted", invite_id, admission_id,
     certificate_id, team_id, server_url, subject_id, subject_did_key,
     identity_scope, name, team_cert, certificate_status,
@@ -2864,7 +3152,10 @@ followed by `/v1/`.
   as the same person.
 
 The session these operations run in is the sign-in session described in
-"Founding an organisation", with the `cli.team_accept` scope added.
+"Founding an organisation". Every sign-in asks for `cli.team_accept`: it
+lets the sign-in accept a team invitation sent to its own address, signed by
+the person's own key. A session of a person whose key the service holds is
+refused there.
 
 A person whose own registry is not the team's uses the team they joined as
 the cross-issuer member does (`docs/team-auth-envelope-v2.md`, "Ordinary

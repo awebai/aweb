@@ -73,6 +73,14 @@ func newTeamWorldIn(t *testing.T, ctx context.Context, domain string, env ...str
 	return &teamWorld{stack: stack, registry: registry, domain: domain, team: "crew", teamID: awid.BuildTeamID(domain, "crew"), teamKey: teamKey, namespaceKey: namespaceKey}
 }
 
+// revoke ends cert in the team, so that its member can be admitted again.
+func (w *teamWorld) revoke(t *testing.T, ctx context.Context, cert *awid.TeamCertificate) {
+	t.Helper()
+	if err := w.registry.RevokeCertificate(ctx, w.stack.RegistryURL, w.domain, w.team, cert.CertificateID, w.teamKey); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // admit signs and registers a local member certificate for key.
 func (w *teamWorld) admit(t *testing.T, ctx context.Context, alias string, key ed25519.PrivateKey) *awid.TeamCertificate {
 	t.Helper()
