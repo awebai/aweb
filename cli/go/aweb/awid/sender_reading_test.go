@@ -155,6 +155,13 @@ func (w *readingWorld) mailUnder(s *readingSender, key ed25519.PrivateKey) {
 		CreatedAt: env.Timestamp, FromDID: did, FromStableID: s.stableID, ToDID: env.ToDID, Signature: signature, SigningKeyID: did, SignedPayload: CanonicalJSON(env)})
 }
 
+// answer has a sender's registry answer how from now on.
+func (w *readingWorld) answer(name, how string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.answers[name] = how
+}
+
 func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSuffix(r.Host, ".registry.test")
 	w.mu.Lock()
@@ -174,6 +181,8 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 	if strings.Contains(r.URL.Path, "/addresses/") {
 		at = "address"
 	}
+	// What waits for a reader to leave breaks off then: a return would write an empty
+	// 200, which a reader that is slow to leave takes for a broken answer.
 	switch {
 	case target == "after":
 		// It takes its time, and then answers or breaks off.
@@ -193,17 +202,17 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 		panic(http.ErrAbortHandler)
 	case how == "silent":
 		<-r.Context().Done()
-		return
+		panic(http.ErrAbortHandler)
 	case strings.HasPrefix(how, "gone") && at == "address":
 		rw.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(rw, `{"detail":{"code":"address_not_found","message":"Address not found"}}`)
 		return
 	case how == "gone, silent":
 		<-r.Context().Done()
-		return
+		panic(http.ErrAbortHandler)
 	case target == at && body == "silent":
 		<-r.Context().Done()
-		return
+		panic(http.ErrAbortHandler)
 	case target == at && body == "404":
 		http.NotFound(rw, r)
 		return
@@ -220,7 +229,7 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 			case <-time.After(10 * time.Millisecond):
 			}
 		}
-		return
+		panic(http.ErrAbortHandler)
 	case target == at && body != "":
 		_, _ = io.WriteString(rw, body)
 		return
@@ -360,7 +369,7 @@ func TestOneSendersRegistryDoesNotHoldTheMailOfOthers(t *testing.T) {
 				// Half a minute later they are asked once more.
 				failures := command.Value(senderFailuresKey{}).(*senderFailures)
 				failures.since = failures.since.Add(-2 * senderFailureTime)
-				w.answers["hangs0"] = ""
+				w.answer("hangs0", "")
 				if got, _ := w.read(command); registries == 1 && got["hangs0"] != VerifiedLegacy {
 					t.Errorf("%s: answers again, and its mail is %s", how, got["hangs0"])
 				}
@@ -392,7 +401,7 @@ func TestAHomeThatWasNotAskedVouchesForNoKey(t *testing.T) {
 		t.Fatal(known, err)
 	}
 	signedBy := known.state.CurrentDIDKey
-	w.answers["changed"] = "silent"
+	w.answer("changed", "silent")
 	for _, left := range []time.Duration{0, readingLimit / 10} {
 		ctx, cancel := context.WithTimeout(shortReading(t.Context()), left)
 		reading := w.client.withSenderReading(ctx, false)
@@ -880,9 +889,7 @@ func TestAReaderThatWasHeldUpHeardNoSilence(t *testing.T) {
 		}
 		// Awake, and the home answers: nothing was remembered against it.
 		failures.wall = nil
-		w.mu.Lock()
-		w.answers["alice"] = ""
-		w.mu.Unlock()
+		w.answer("alice", "")
 		if got, _ := read(s.key); got != IdentityMismatch {
 			t.Errorf("own %v, %q: the replaced key, awake: %s", own, how, got)
 		}
@@ -909,7 +916,7 @@ func TestWhatRefusesAtOnceIsAskedAgain(t *testing.T) {
 		if got, _ := w.read(command); got["alice"] != want {
 			t.Errorf("known %v, refused: %s", known, got["alice"])
 		}
-		w.answers["alice"] = ""
+		w.answer("alice", "")
 		if got, _ := w.read(command); got["alice"] != VerifiedLegacy {
 			t.Errorf("known %v, back again: %s", known, got["alice"])
 		}
@@ -1139,7 +1146,8 @@ func TestAnswersOlderThanWhatIsKnownAreAskedForAgain(t *testing.T) {
 		registry.keyCache, registry.forcedReads = map[string]cachedValue[*DidKeyResolution]{}, map[string]forcedRegistryRead{}
 		want := VerifiedLegacy
 		if silent {
-			w.answers["ann"], want = "silent", VerificationStale
+			w.answer("ann", "silent")
+			want = VerificationStale
 		}
 		w.messages = held
 		out, err := w.client.Inbox(asked, InboxParams{})
@@ -1185,9 +1193,9 @@ func TestLeftOutIsNeverSettledForGood(t *testing.T) {
 			w.know(s)
 		}
 		w.rotate(s) // The mail is under the replaced key, so that the home decides.
-		w.answers["ann"] = "gone"
+		w.answer("ann", "gone")
 		if c.silent {
-			w.answers["ann"] = "gone, silent"
+			w.answer("ann", "gone, silent")
 		}
 		w.mail(s)
 		for look := range 2 {
