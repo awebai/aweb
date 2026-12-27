@@ -50,6 +50,8 @@ type realStack struct {
 	// Database is the PostgreSQL database the stack created, and drops when
 	// it stops.
 	Database string `json:"database"`
+	// TeamDatabase is the second registry's, when the stack runs one.
+	TeamDatabase string `json:"team_database"`
 	// redis is the address of the stack's private Redis.
 	redis string
 }
