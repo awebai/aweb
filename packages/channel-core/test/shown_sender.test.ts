@@ -113,7 +113,7 @@ test("a withheld message names its sender by the same form", () => {
 
 // Each fact of a message is one line, whatever is in it: for a reader that is given the text, and
 // for one that is given the facts apart.
-const BREAKS = ["\n", "\r\n", "\u000b", "\u0085", "\u2028", "\u2029"];
+const BREAKS = ["\n", "\r", "\r\n", "\u000b", "\u000c", "\u0085", "\u2028", "\u2029"];
 const linesOf = (text: string, key: string) => text.split(/\r\n|[\n\r\u000b\u000c\u0085\u2028\u2029]/).filter((line) => line.startsWith(`- ${key}:`));
 
 test.each(["mail", "chat"] as const)("%s: each fact is one line", async (kind) => {
