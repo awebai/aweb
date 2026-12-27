@@ -159,7 +159,7 @@ func RegistryUnavailable(err error) bool {
 }
 
 // RefusalCode is the server's code for a refusal: the code of its coded
-// detail {"code", "message"}, else its top-level reason, or "" when err is no
+// detail {"code", "message"}, else its top-level reason or code, or "" when err is no
 // refusal by an aweb server or AWID registry or its body carries no code.
 func RefusalCode(err error) string {
 	body, _, refused := refusalBody(err)
@@ -213,16 +213,19 @@ func refusalBody(err error) (body string, status int, refused bool) {
 
 // responseDetail reads a JSON error body: a string detail is its text; a coded
 // detail {"code", "message"} gives its code and its message as text; without
-// a coded detail, a top-level reason is the code.
+// a coded detail, a top-level reason is the code, or else a top-level code.
 func responseDetail(body string) (code, text string) {
 	var server struct {
 		Detail any    `json:"detail"`
 		Reason string `json:"reason"`
+		Code   any    `json:"code"`
 	}
 	if json.Unmarshal([]byte(body), &server) != nil {
 		return "", ""
 	}
-	code = server.Reason
+	if code = server.Reason; code == "" {
+		code, _ = server.Code.(string)
+	}
 	switch detail := server.Detail.(type) {
 	case string:
 		text = detail

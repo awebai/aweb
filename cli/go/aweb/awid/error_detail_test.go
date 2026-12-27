@@ -34,6 +34,21 @@ func TestServerCodedAliasConflictDescribes(t *testing.T) {
 	}
 }
 
+// The hosted service's own routes answer a refusal with its code alone.
+func TestARefusalsBareCodeIsItsReason(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"code":"not_a_current_holder","operation":"apps.install","ask":"alice"}`: "not_a_current_holder",
+		`{"code":"internal","reason":"alias_active"}`:                              "alias_active",
+		`{"code":"internal","detail":{"code":"changed","message":"m"}}`:            "changed",
+		`{"code":17,"detail":"text"}`:                                              "",
+		`{}`:                                                                       "",
+	} {
+		if got := DescribeError(&APIError{StatusCode: http.StatusForbidden, Body: body}).Reason; got != want {
+			t.Errorf("%s: reason %q, want %q", body, got, want)
+		}
+	}
+}
+
 func TestHostedInviteAliasTakenDescribesAsNameConflict(t *testing.T) {
 	for _, tc := range []struct {
 		name, reason, want string

@@ -217,6 +217,10 @@ func requestRefused(err error) error {
 		return refuse("recording_plan_changed", "What you were shown has changed meanwhile. Nothing was changed by this command. Run it again to see how it is now.")
 	case "already_asking":
 		return refuse("recording_on_its_way", "An earlier yes for this team is still on its way. Nothing was changed by this command. Run it again in a minute.")
+	case "not_a_current_holder":
+		return refuse("recording_not_yours", "%s to do this: you can't, or can't any more. Nothing was changed by this command.", readNotHolder(err).whom("your organisation"))
+	case "not_connected", "evidence_unavailable":
+		return refuse("recording_not_ready", "The team's service couldn't check your membership just now. Nothing was changed by this command. Run it again in a minute.")
 	}
 	return fmt.Errorf("ask for the app and its connections: %w", err)
 }
@@ -226,6 +230,14 @@ func requestRefused(err error) error {
 type notHolder struct {
 	Operation string `json:"operation"`
 	Ask       string `json:"ask"`
+}
+
+// whom says whom of the organisation at domain to ask.
+func (who *notHolder) whom(domain string) string {
+	if who.Ask == "" {
+		return "Ask an administrator of " + domain
+	}
+	return "Ask " + who.Ask + " at " + domain
 }
 
 func readNotHolder(err error) *notHolder {
@@ -269,10 +281,7 @@ func (t *connectionsTurn) planHosted(ctx context.Context, client *aweb.Client, t
 	domain, _, _ := awid.ParseTeamID(team)
 	if err != nil {
 		if who := readNotHolder(err); who != nil {
-			t.ask = "Ask an administrator of " + domain
-			if who.Ask != "" {
-				t.ask = "Ask " + who.Ask + " at " + domain
-			}
+			t.ask = who.whom(domain)
 			// An app that nobody can use unrecorded is not added without.
 			if needed || who.Operation == "apps.install" || t.recording != nil && t.recording.other != nil {
 				return refuse("recording_not_yours", "Nothing has changed. %s to install or update %s for %s and turn its connections on.", t.ask, name, teamInWords(team))
