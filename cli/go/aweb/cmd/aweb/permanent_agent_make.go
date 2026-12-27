@@ -47,6 +47,9 @@ type permanentAgentMaker struct {
 // makeDeclaredPermanentAgent makes the agent that `aweb spawn SOUL --team TEAM
 // --permanent NAME` names, when it is this person's to make here. In every
 // other case it does nothing, and the start gives its own refusal.
+//
+// A team's full name, which aweb itself prints, is shortened in args, as the
+// file and the framework name the organization's own teams.
 func makeDeclaredPermanentAgent(cmd *cobra.Command, args []string) (made error) {
 	team, name, soul := frameworkFlag(args, "--team"), frameworkFlag(args, "--permanent"), args[0]
 	if team == "" || name == "" || slices.Contains(args, "--preview") {
@@ -82,6 +85,14 @@ func makeDeclaredPermanentAgent(cmd *cobra.Command, args []string) (made error) 
 	definition, err := validOrgDefinition(ctx, cmd.ErrOrStderr(), false)
 	if err != nil {
 		return err
+	}
+	if short, full := strings.CutSuffix(team, ":"+definition.Organization); full {
+		for i, arg := range args {
+			if arg == team && i > 0 && args[i-1] == "--team" || arg == "--team="+team {
+				args[i] = strings.TrimSuffix(arg, team) + short
+			}
+		}
+		team = short
 	}
 	selected, err := personlocal.Selected()
 	if err != nil || selected.ID == "" {
