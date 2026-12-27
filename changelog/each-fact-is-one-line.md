@@ -1,0 +1,1 @@
+- Each metadata line of an event that an agent is shown is one line, whatever a message has in it.
