@@ -1282,7 +1282,7 @@ Hosted sign-in inputs and custody:
     `aweb team connect` takes that refusal for its yes: the service gives it only
     for a team whose mail it reads.
   - Nothing is marked read, so `mail inbox` shows a mail until the person reads
-    it in their browser. `--show-all`, `--cursor`, `--rows-only`, `--message-id`,
+    it in their browser. `--show-all`, `--cursor`, `--message-id`,
     `--envelope` and `--limit` of `mail show` are refused: the service answers
     no such question.
   - A send, reply, answer, resolve or reopen is refused `service_custody` and

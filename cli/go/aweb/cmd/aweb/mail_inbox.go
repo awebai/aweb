@@ -99,10 +99,10 @@ func countUnreadMail(ctx context.Context, c messaging, personID func() string) (
 	person, resolved := "", false
 	candidates := map[string][]awid.InboxMessage{}
 	var conversations []string
-	_, err := walkUnreadRows(ctx, c.Client, 0, func(msg awid.InboxMessage) bool {
+	err := walkUnreadRows(ctx, c.Client, func(msg awid.InboxMessage) {
 		count++
 		if awid.StoredRowEncrypted(msg.ContentMode, msg.MessageVersion, msg.Encrypted) || rowLineKey(msg) == "" || personID == nil {
-			return true
+			return
 		}
 		if !resolved {
 			person, resolved = personID(), true
@@ -113,7 +113,6 @@ func countUnreadMail(ctx context.Context, c messaging, personID func() string) (
 			}
 			candidates[msg.ConversationID] = append(candidates[msg.ConversationID], msg)
 		}
-		return true
 	})
 	if err != nil {
 		return 0, err
@@ -132,14 +131,11 @@ func countUnreadMail(ctx context.Context, c messaging, personID func() string) (
 
 // walkUnreadRows reads this identity's unread inbox as the service stores it,
 // in pages of 200, with no identity check and no decryption, and gives each
-// row to visit until visit returns false or the inbox ends. maxPages > 0
-// reads at most that many pages. It refuses a continuation that repeats or is
-// empty. done says that the walk saw the whole unread inbox, or that visit
-// stopped it.
-func walkUnreadRows(ctx context.Context, client *aweb.Client, maxPages int, visit func(awid.InboxMessage) bool) (done bool, err error) {
+// row to visit. It refuses a continuation that repeats or is empty.
+func walkUnreadRows(ctx context.Context, client *aweb.Client, visit func(awid.InboxMessage)) error {
 	cursor := ""
 	seen := map[string]bool{}
-	for pages := 1; ; pages++ {
+	for {
 		path := "/v1/messages/inbox?unread_only=true&limit=200"
 		if cursor != "" {
 			path += "&cursor=" + url.QueryEscape(cursor)
@@ -150,22 +146,17 @@ func walkUnreadRows(ctx context.Context, client *aweb.Client, maxPages int, visi
 			NextCursor string              `json:"next_cursor"`
 		}
 		if err := client.Get(ctx, path, &page); err != nil {
-			return false, err
+			return err
 		}
 		for _, msg := range page.Messages {
-			if !visit(msg) {
-				return true, nil
-			}
+			visit(msg)
 		}
 		if !page.HasMore {
-			return true, nil
-		}
-		if maxPages > 0 && pages >= maxPages {
-			return false, nil
+			return nil
 		}
 		cursor = strings.TrimSpace(page.NextCursor)
 		if cursor == "" || seen[cursor] {
-			return false, errors.New("unread mail count: invalid inbox continuation")
+			return errors.New("unread mail count: invalid inbox continuation")
 		}
 		seen[cursor] = true
 	}
