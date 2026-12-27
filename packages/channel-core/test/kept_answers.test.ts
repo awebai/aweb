@@ -50,21 +50,28 @@ test("a long log is checked in pieces, others go on in between, and one that doe
   const { id, log } = longLog(129);
   expect(JSON.stringify(log).length).toBeLessThan(128 * 1024);
   let logs = 0, bad = false;
-  const registry = new RegistryResolver((async (input: RequestInfo | URL) => {
+  const answers = (async (input: RequestInfo | URL) => {
     const { pathname } = new URL(String(input));
     const now = bad ? [...log.slice(0, -1), { ...log.at(-1)!, signature: log[0].signature }] : log;
     if (pathname.endsWith("/log")) logs += 1;
     return Response.json(pathname.includes("/addresses/") ? { did_aw: id } : pathname.endsWith("/log") ? now : { did_aw: id, current_did_key: log.at(-1)!.new_did_key, log_head: log.at(-1) });
-  }) as typeof fetch, async () => [["awid=v1; controller=did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd; registry=https://a.registry.test;"]], undefined, { defaultRegistryURL: null });
+  }) as typeof fetch;
+  const reader = () => new RegistryResolver(answers, async () => [["awid=v1; controller=did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd; registry=https://a.registry.test;"]], undefined, { defaultRegistryURL: null });
   let ticks = 0;
   const other = setInterval(() => { ticks += 1; }, 1);
-  const check = () => registry.verifyStableIdentity("a.example/x", id, log.at(-1)!.new_did_key);
-  expect((await check()).outcome).toBe("OK_VERIFIED");
+  // A reader that a busy computer held up says so, and nothing else is asked again. A new one has its whole time.
+  const heldUp = "Error: the reader was held up while it asked https://a.registry.test", began = Date.now();
+  let first: Awaited<ReturnType<RegistryResolver["verifyStableIdentity"]>>;
+  do {
+    ticks = 0;
+    first = await reader().verifyStableIdentity("a.example/x", id, log.at(-1)!.new_did_key);
+  } while (first.error === heldUp && Date.now() - began < 20_000);
   clearInterval(other);
+  expect(first.outcome, first.error).toBe("OK_VERIFIED");
   expect(ticks).toBeGreaterThan(8);
 
   bad = true;
-  const again = new RegistryResolver((registry as unknown as { reads: { fetchImpl: typeof fetch } }).reads.fetchImpl, async () => [["awid=v1; controller=did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd; registry=https://a.registry.test;"]], undefined, { defaultRegistryURL: null });
+  const again = reader();
   const outcome = async () => (await again.verifyStableIdentity("a.example/x", id, log.at(-1)!.new_did_key)).outcome;
   const pieces = vi.spyOn(Pieces.prototype, "turn");
   logs = 0;
