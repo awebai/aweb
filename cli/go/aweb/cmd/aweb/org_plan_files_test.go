@@ -60,6 +60,8 @@ func TestAPlanSaysTheReadersTheWarmCoordinatorsAndTheRuleOfThreads(t *testing.T)
 		{"they stay", with, with, []string{}},
 		{"another one is the first", warm("planner", "helper"), warm("helper", "planner"), []string{"let the warm coordinator of soul helper answer for every other soul of team main"}},
 		{"the first one goes", warm("planner", "helper"), warm("helper"), []string{"keep no warm coordinator of soul planner in team main", "let the warm coordinator of soul helper answer for every other soul of team main"}},
+		{"a new one is the first", warm("planner"), warm("helper", "planner"), []string{"keep a warm coordinator of soul helper in team main", "let the warm coordinator of soul helper answer for every other soul of team main"}},
+		{"a new one is the last", warm("planner"), warm("planner", "helper"), []string{"keep a warm coordinator of soul helper in team main"}},
 		{"they go", with, without, []string{threadsStayChange, "stop reading the organization's sessions with sessions-of acme", "stop reading the organization's Tasks with tasks-of", "keep no warm coordinator of soul planner in team main"}},
 	} {
 		if got := fileChanges(c.applied, c.next); !slices.Equal(got, c.want) {

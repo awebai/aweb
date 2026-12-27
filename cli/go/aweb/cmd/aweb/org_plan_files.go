@@ -130,7 +130,7 @@ func fileChanges(applied, next *orgDefinition) []string {
 		}
 		lists(was.WarmCoordinators, is.WarmCoordinators, "keep a warm coordinator of soul %s in team %s", "keep no warm coordinator of soul %s in team %s", is.Name)
 		// The first of them answers for the souls that the list does not name.
-		if len(is.WarmCoordinators) > 0 && slices.Index(was.WarmCoordinators, is.WarmCoordinators[0]) > 0 {
+		if len(was.WarmCoordinators) > 0 && len(is.WarmCoordinators) > 0 && was.WarmCoordinators[0] != is.WarmCoordinators[0] {
 			changes = append(changes, fmt.Sprintf("let the warm coordinator of soul %s answer for every other soul of team %s", is.WarmCoordinators[0], is.Name))
 		}
 		// The record holds which permanent agents there are, and not their souls.
