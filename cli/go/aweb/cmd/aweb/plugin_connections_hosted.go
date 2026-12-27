@@ -250,7 +250,7 @@ func readNotHolder(err error) *notHolder {
 // app and always for the one that records it: after a refused yes that one's
 // connections are off too. It leaves the turn as it is where the service has no
 // such way.
-func (t *connectionsTurn) planHosted(ctx context.Context, client *aweb.Client, team, name string, app *installableApp, needed bool, fetch func(string) (*installableApp, error)) error {
+func (t *connectionsTurn) planHosted(ctx context.Context, client *aweb.Client, team, name string, app *installableApp, needed, already bool, fetch func(string) (*installableApp, error)) error {
 	asked := []*installableApp{app}
 	if t.recording != nil && t.recording.other != nil {
 		recorder, err := fetch(t.recording.other.Origin)
@@ -295,7 +295,8 @@ func (t *connectionsTurn) planHosted(ctx context.Context, client *aweb.Client, t
 		t.waits = true
 	case len(plan.shown) > 0:
 		t.hosted, t.asked = plan, asked
-		t.again = slices.ContainsFunc(plan.apps, func(one recordingPlanApp) bool { return one.AppID == app.name && one.SwitchedOff })
+		wasOff := slices.ContainsFunc(plan.apps, func(one recordingPlanApp) bool { return one.AppID == app.name && one.SwitchedOff })
+		t.again, t.wasOff = wasOff && already, wasOff && !already
 	}
 	return nil
 }

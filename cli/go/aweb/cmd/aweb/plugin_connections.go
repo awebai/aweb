@@ -193,6 +193,8 @@ type connectionsTurn struct {
 	// switched off, which only installing it again brings back. That ends those
 	// too that are on.
 	again bool
+	// wasOff is that an update brings back what somebody switched off.
+	wasOff bool
 }
 
 // can reports whether a yes here turns the connections on.
@@ -223,7 +225,7 @@ func planConnections(ctx context.Context, s *teamSession, person *personSelectio
 		}
 		turn := &connectionsTurn{recording: recordingOf(ctx, client, team, app, offers)}
 		if turn.recording.first(team) != "" && turn.recording.stands == connectionsOff {
-			return turn, turn.planHosted(ctx, client, team, name, app, false, fetch)
+			return turn, turn.planHosted(ctx, client, team, name, app, false, true, fetch)
 		}
 		return turn, nil
 	case !already && app.connects() == 0:
@@ -232,7 +234,7 @@ func planConnections(ctx context.Context, s *teamSession, person *personSelectio
 		}
 		return nil, updateWithheld(name, team, app, current)
 	}
-	turn := &connectionsTurn{recording: recordingOf(ctx, client, team, app, offers), again: again}
+	turn := &connectionsTurn{recording: recordingOf(ctx, client, team, app, offers), again: again, wasOff: !already && slices.ContainsFunc(bindings, isSwitchedOff)}
 	for _, one := range app.resolved.Hooks.Registrations {
 		turn.receives = append(turn.receives, one.Hook+" (permissions: "+namesOrNone(one.Scopes)+")")
 	}
@@ -262,7 +264,7 @@ func planConnections(ctx context.Context, s *teamSession, person *personSelectio
 		return nil, err
 	}
 	needed := has && !already
-	if err := turn.planHosted(ctx, s.m.Client, team, name, app, needed, fetch); err != nil {
+	if err := turn.planHosted(ctx, s.m.Client, team, name, app, needed, already, fetch); err != nil {
 		return nil, err
 	}
 	if turn.waits && !already {
@@ -366,6 +368,9 @@ func (t *connectionsTurn) says(team, name string, updates bool) string {
 	b.WriteString(t.turnsOn(team, name))
 	if t.hosted == nil {
 		b.WriteString(t.recording.first(team))
+	}
+	if t.wasOff {
+		fmt.Fprintf(&b, "A connection of %s was switched off. This turns it on again.\n", name)
 	}
 	if updates {
 		b.WriteString(t.pause(team, name))

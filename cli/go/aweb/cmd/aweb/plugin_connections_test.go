@@ -234,6 +234,15 @@ func TestAFounderUpdatesAnAppAndItsConnectionsByOneYes(t *testing.T) {
 	}
 	lost = whole
 
+	// The same with a new version: its update says that it brings that one back.
+	revokeOne(t, ctx, founder, teamID)
+	app.publish(hookedManifest(t, appListener.origin, "3.1.0"))
+	next, _, exit := asks()
+	if exit != 0 || next.Connections != "starting" || next.Generation <= lost.Generation || len(questions) != 1 || !strings.Contains(questions[0], "A connection of fixture was switched off. This turns it on again.\n"+pause+"Update ") {
+		t.Fatalf("an update of one that was switched off: exit %d %+v, %q", exit, next, questions)
+	}
+	lost = next
+
 	// What can't be turned on again isn't updated, and nobody is asked: at a
 	// service without the route, and for a version that has no connections.
 	app.publish(hookedManifest(t, appListener.origin, "4.0.0"))
@@ -255,7 +264,7 @@ func TestAFounderUpdatesAnAppAndItsConnectionsByOneYes(t *testing.T) {
 		t.Fatalf("no terminal: exit %d %+v", exit, refused)
 	}
 	atTerminal = true
-	app.publish(hookedManifest(t, appListener.origin, "3.0.0"))
+	app.publish(hookedManifest(t, appListener.origin, "3.1.0"))
 	if still, _, exit := asks(); exit != 0 || !still.AlreadyInstalled || still.Generation != lost.Generation {
 		t.Fatalf("after the refusals: exit %d %+v, was %+v", exit, still, lost)
 	}
