@@ -26,12 +26,15 @@ const mailThreadTeaching = "Answer in the conversation: aweb mail reply <message
 func newMailThreadsCmd() *cobra.Command {
 	var limit int
 	var cursor, human, humanDomain string
-	var withState bool
+	var withState, rowsOnly bool
 	cmd := &cobra.Command{
 		Use:   "threads",
 		Short: "List your mail threads",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if rowsOnly && withState {
+				return usage("--rows-only and --state cannot be used together: --state reads the whole of each thread")
+			}
 			if held, err := heldMailOf(cmd); err != nil {
 				return err
 			} else if held != nil {
@@ -62,7 +65,7 @@ func newMailThreadsCmd() *cobra.Command {
 				}
 			}
 			if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" {
-				return printOutput(cmd, resp, formatMailThreads)
+				return printOutput(cmd, mailThreadRows{resp, rowsOnly}, nil)
 			}
 			return printOutput(cmd, threadsWithoutSelf(resp, c.DID(), c.StableID()), func(v any) string { return formatMailThreadsWith(v, states, "") })
 		},
@@ -70,8 +73,18 @@ func newMailThreadsCmd() *cobra.Command {
 	cmd.Flags().IntVar(&limit, "limit", 50, "Max threads per page")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Continue from next_cursor in a previous threads response")
 	cmd.Flags().BoolVar(&withState, "state", false, "Say what each thread's questions have come to, which reads the whole of each")
+	// Released in 0.1.9 for a list that reads no thread, which the plain one is now.
+	cmd.Flags().BoolVar(&rowsOnly, "rows-only", false, "The plain list; --json says \"rows_only\": true")
+	_ = cmd.Flags().MarkHidden("rows-only")
 	addPersonFlags(cmd, &human, &humanDomain, "List")
 	return cmd
+}
+
+// mailThreadRows is the JSON of the plain list, with the mark that a program
+// asked for with --rows-only.
+type mailThreadRows struct {
+	*awid.ConversationsResponse
+	RowsOnly bool `json:"rows_only,omitempty"`
 }
 
 // listMailThreads is one page of the mail threads, as the service lists them,

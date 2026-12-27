@@ -73,6 +73,15 @@ func TestThePlainListOfThreadsIsOneRequest(t *testing.T) {
 	if reads := listReadsOf(t, receipts, before); reads.lists != 1 || reads.inbox != 0 || reads.mails != 0 || len(reads.threads) != 0 {
 		t.Errorf("the list asked for %+v; want one page of the list and nothing else", reads)
 	}
+	// --rows-only, which released clients have, is the same list with its mark.
+	marked, unmarked := h.person("threads", "--rows-only").ok(t), h.person("threads").ok(t)
+	if !strings.Contains(marked, `"rows_only":true`) || strings.Contains(unmarked, "rows_only") ||
+		strings.Replace(marked, `,"rows_only":true`, "", 1) != unmarked {
+		t.Errorf("--rows-only gives\n%s\nwant the plain list and its mark\n%s", marked, unmarked)
+	}
+	if r := h.person("threads", "--rows-only", "--state"); r.exit != 2 {
+		t.Errorf("--rows-only with --state: exit %d; want a refusal", r.exit)
+	}
 	type row struct {
 		unread int
 		last   string

@@ -451,7 +451,7 @@ func (h *heldMail) runShow(cmd *cobra.Command, conversationID string, newest int
 
 // runThreads is `mail threads` for the held person.
 func (h *heldMail) runThreads(cmd *cobra.Command, limit int, withState bool) error {
-	if err := notForHeld(cmd, "give --limit N for more threads.", "cursor"); err != nil {
+	if err := notForHeld(cmd, "give --limit N for more threads.", "cursor", "rows-only"); err != nil {
 		return err
 	}
 	ctx := commandContext(cmd)
