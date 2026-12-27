@@ -18,6 +18,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	streampolicy "github.com/awebai/aw/aweb/run"
 )
 
@@ -124,7 +125,7 @@ func (h *heldMail) ask(ctx context.Context, request func(*founderauth.Profile) e
 		}
 		if !told {
 			told = true
-			if _, err := fmt.Fprintf(h.asks, "This computer may not read your mail in %s yet. Allow it in your browser:\n  %s\nWaiting for your answer…\n", h.team, refused.ApproveURL); err != nil {
+			if _, err := io.WriteString(h.asks, heldReadingQuestion(h.team, refused.ApproveURL)); err != nil {
 				return err
 			}
 		}
@@ -132,6 +133,12 @@ func (h *heldMail) ask(ctx context.Context, request func(*founderauth.Profile) e
 			return err
 		}
 	}
+}
+
+// heldReadingQuestion tells the person the page where they let this computer
+// read their mail in team.
+func heldReadingQuestion(team, page string) string {
+	return fmt.Sprintf("This computer may not read your mail in %s yet. Allow it in your browser:\n  %s\nWaiting for your answer…\n", termtext.Line(team), termtext.Line(page))
 }
 
 // codeReadingNotAllowed is the service's refusal of a read that the person has

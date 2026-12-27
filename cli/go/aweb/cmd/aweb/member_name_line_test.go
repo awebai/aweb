@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"net/http"
@@ -26,7 +27,9 @@ func TestAMembersNameIsOneLineAndOneColumn(t *testing.T) {
 	// These are written to the terminal as they are; the others pass the
 	// terminal filter, as printOutput and the refusals write them.
 	unfiltered := map[string]bool{"the holder of an app's role": true, "signing as": true, "sending as": true, "the question of machine add": true,
-		"sending as the agent of the directory": true, "a permanent agent is created": true, "the question of a permanent agent": true, "a permanent agent is added to the file": true}
+		"sending as the agent of the directory": true, "a permanent agent is created": true, "the question of a permanent agent": true, "a permanent agent is added to the file": true,
+		"the yes to a permanent agent in the browser": true, "the page of a yes": true, "the page of the yes to an apply": true,
+		"the team whose mail may not be read here": true, "the page where reading is allowed": true, "the recipient whose service can read the mail": true}
 	printed := map[string]func(t *testing.T, name string) string{
 		"team members": func(_ *testing.T, name string) string {
 			return formatTeamMembers(teamMembersOutput{TeamID: "main:acme.com", Members: []teamMemberItem{
@@ -162,6 +165,36 @@ func TestAMembersNameIsOneLineAndOneColumn(t *testing.T) {
 		},
 		"a permanent agent is added to the file": func(_ *testing.T, name string) string {
 			return permanentAgentAdded(orgPermanentAgent{Name: name})
+		},
+		"the yes to a permanent agent in the browser": func(_ *testing.T, name string) string {
+			return heldAgentAsks(orgPermanentAgent{Address: "acme.com/" + name})
+		},
+		"the page of a yes": func(t *testing.T, page string) string {
+			var out bytes.Buffer
+			issue := founderauth.MachineIssue{State: "pending", ApproveURL: "https://acme.com/" + page}
+			// Its time is over: the page is shown, and nothing is waited for.
+			if _, err := approvedInBrowser(t.Context(), issue, heldApproval{show: &out, asks: "Say yes"}); refusalCode(err) != "request_expired" {
+				t.Fatal(err)
+			}
+			return out.String()
+		},
+		"the page of the yes to an apply": func(t *testing.T, page string) string {
+			var out bytes.Buffer
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if err := appliedInBrowser(ctx, &out, time.Hour, "commit", founderauth.HeldApply{ApproveURL: "https://acme.com/" + page}, nil); refusalCode(err) != "apply_pending" {
+				t.Fatal(err)
+			}
+			return out.String()
+		},
+		"the team whose mail may not be read here": func(_ *testing.T, name string) string {
+			return heldReadingQuestion(name+":acme.com", "https://acme.com/allow")
+		},
+		"the page where reading is allowed": func(_ *testing.T, page string) string {
+			return heldReadingQuestion("main:acme.com", "https://acme.com/"+page)
+		},
+		"the recipient whose service can read the mail": func(_ *testing.T, name string) string {
+			return heldPersonNotice("Note: ", "acme.com/"+name)
 		},
 		"a permanent agent that another team has": func(t *testing.T, name string) string {
 			owner := "did:aw:one"

@@ -375,13 +375,18 @@ func newMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse) (me
 	return m.namingHeldPersons(cmd.ErrOrStderr(), "Note: "), err
 }
 
+// heldPersonNotice says that the service of recipient can read a mail.
+func heldPersonNotice(prefix, recipient string) string {
+	return fmt.Sprintf("%sthe service that holds %s's encryption key can read this mail.\n", prefix, termtext.Line(recipient))
+}
+
 // namingHeldPersons makes m say on w, before it sends an encrypted mail to a
 // person whose key a service holds, that this service can read the mail
 // (docs/e2e-messaging-contract.md, "Mail with a person").
 func (m messaging) namingHeldPersons(w io.Writer, prefix string) messaging {
 	if m.Client != nil {
 		m.Client.Client.SetHeldPersonNotice(func(recipient string) {
-			fmt.Fprintf(w, "%sthe service that holds %s's encryption key can read this mail.\n", prefix, recipient)
+			_, _ = io.WriteString(w, heldPersonNotice(prefix, recipient))
 		})
 	}
 	return m

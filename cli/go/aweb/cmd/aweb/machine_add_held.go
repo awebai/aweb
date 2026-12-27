@@ -15,6 +15,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 )
 
 // heldMachinePoll is how often a held person's machine add reads whether
@@ -112,7 +113,7 @@ func approvedInBrowser(ctx context.Context, issue founderauth.MachineIssue, a he
 	if compares == "" {
 		compares = "Check that the page shows this key: " + a.fingerprint + "\nWaiting for your approval…\n"
 	}
-	fmt.Fprintf(a.show, "%s:\n  %s\n%s", a.asks, issue.ApproveURL, compares)
+	fmt.Fprintf(a.show, "%s:\n  %s\n%s", a.asks, termtext.Line(issue.ApproveURL), compares)
 	for issue.State == "pending" {
 		if !time.Now().Before(issue.ExpiresAt) {
 			return issue, refuse("request_expired", "%s", a.ended["request_expired"])

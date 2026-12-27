@@ -18,6 +18,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 )
 
 // heldAgentMaker makes a permanent agent of a person whose key their service
@@ -265,6 +266,11 @@ func (m heldAgentMaker) computer(ctx context.Context) (string, error) {
 	return added.ID, err
 }
 
+// heldAgentAsks is what the person's yes to agent in their browser is for.
+func heldAgentAsks(agent orgPermanentAgent) string {
+	return fmt.Sprintf("To make %s and put aweb-org.yaml into effect, say yes in your browser", termtext.Line(agent.Address))
+}
+
 // signed has the person say yes to the agent in their browser, and installs the
 // certificate that the service's custody then signs.
 func (m heldAgentMaker) signed(ctx context.Context, home standinghome.Home, agent orgPermanentAgent, key string, invitation founderauth.MachineInvitation) error {
@@ -292,7 +298,7 @@ func (m heldAgentMaker) signed(ctx context.Context, home standinghome.Home, agen
 	}
 	issue, err = approvedInBrowser(ctx, issue, heldApproval{
 		fingerprint: fingerprint, show: m.show, poll: m.poll,
-		asks:     fmt.Sprintf("To make %s and put aweb-org.yaml into effect, say yes in your browser", agent.Address),
+		asks:     heldAgentAsks(agent),
 		compares: heldCompares(m.commit, fingerprint),
 		subject:  agent.Address, again: "the same command", ended: heldAgentEnds,
 		read: func(ctx context.Context) (founderauth.MachineIssue, error) {
@@ -424,7 +430,7 @@ func (m permanentAgentMaker) makeHeld(ctx context.Context, definition *orgDefini
 	if _, err := keepResidentPlace(home, m.resolver); err != nil {
 		return true, err
 	}
-	fmt.Fprintf(m.out, "You created %s in team %s.\n", agent.Address, team.Name)
+	fmt.Fprint(m.out, permanentAgentCreated(team, agent))
 	m.sayApplied(ctx, commit, agent)
 	return true, nil
 }
