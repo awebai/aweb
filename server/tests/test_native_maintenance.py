@@ -37,6 +37,8 @@ async def test_each_stage_is_attempted_with_the_same_borrowed_resources(
     )
     monkeypatch.setattr("aweb.maintenance.recover_outboxes", outboxes)
     monkeypatch.setattr("aweb.maintenance.reconcile_presence", presence)
+    expired = AsyncMock()
+    monkeypatch.setattr("aweb.maintenance.delete_expired_grant_liveness", expired)
     # This test owns stage orchestration; the stage ownership and the interval
     # record have their own real-database tests (test_presence_reconcile_scale.py).
     owner = object()
@@ -78,6 +80,7 @@ async def test_each_stage_is_attempted_with_the_same_borrowed_resources(
     outboxes.assert_awaited_once_with(aweb_db=db, redis=redis, on_mutation=callback)
     presence.assert_awaited_once()
     presence.assert_awaited_once_with(infra, redis, registry_client=registry)
+    assert expired.await_count == (0 if presence_fails else 1)
 
 
 @pytest.mark.asyncio

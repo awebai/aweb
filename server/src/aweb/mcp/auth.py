@@ -166,7 +166,8 @@ class MCPAuthMiddleware:
 
         # The mounted inner Starlette app mutates scope["app"]. Keep the
         # authenticated parent policy/registry context stable for tool reads.
-        ctx.request = Request(dict(request.scope))
+        # With its receive, a tool can ask whether the client is still there.
+        ctx.request = Request(dict(request.scope), receive)
         cv_token = _auth_context.set(ctx)
         mutation_token = set_mutation_callback(mutation_callback_from_scope(scope))
         try:

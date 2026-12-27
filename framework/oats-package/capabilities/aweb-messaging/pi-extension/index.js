@@ -6278,8 +6278,7 @@ function formatAwakeningForAgent(awakening, cliName = "aw") {
   if (awakening.kind === "channel") {
     return ["aweb channel notice, from the aweb channel itself and not from another agent.", "", awakening.content].join("\n");
   }
-  const rawType = awakening.meta.type || awakening.kind;
-  const type2 = awakening.kind === "app" ? sanitizeSummaryComponent(rawType) || "app" : rawType;
+  const type2 = sanitizeSummaryComponent(awakening.meta.type || "") || awakening.kind;
   const lines = [`aweb ${type2} event received.`];
   const withheld = awakening.meta.content_withheld === "true";
   const warning = !withheld && Object.prototype.hasOwnProperty.call(awakening.meta, "trust_status") ? trustWarningLine(awakening.meta.trust_status) : "";
@@ -6287,7 +6286,7 @@ function formatAwakeningForAgent(awakening, cliName = "aw") {
     lines.push("", warning);
   lines.push("", "Metadata:");
   for (const [key, value] of Object.entries(awakening.meta)) {
-    const displayValue = awakening.kind === "app" ? sanitizeSummaryComponent(value) : value;
+    const displayValue = sanitizeSummaryComponent(value);
     if (displayValue)
       lines.push(`- ${key}: ${displayValue}`);
   }
@@ -6315,7 +6314,7 @@ function formatAppEventMetaSummary(meta) {
   return parts.join(APP_EVENT_SUMMARY_SEPARATOR);
 }
 function sanitizeSummaryComponent(value) {
-  return value.replace(/[\u0000-\u001F\u007F]+/g, " ").trim();
+  return value.replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]+/g, " ").trim();
 }
 
 // ../channel-core/dist/terminal.js

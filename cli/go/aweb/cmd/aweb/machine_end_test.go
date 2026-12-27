@@ -117,7 +117,12 @@ func TestAServiceNamesTheAgentsItLetInFromAComputer(t *testing.T) {
 		"unrecorded":[
 		{"team_id":"crew:guest.test","name":"older","certificate_id":"c6","state":"admitted"},
 		{"team_id":"crew:guest.test","name":"other old","certificate_id":"c7","state":"admitted"},
-		{"team_id":"crew:guest.test","name":"at another computer","certificate_id":"c8","state":"admitted"}]}`
+		{"team_id":"crew:guest.test","name":"at another computer","certificate_id":"c8","state":"admitted"},
+		{"team_id":"crew:guest.test","name":"on its way out","certificate_id":"c9","state":"leaving"},
+		{"team_id":"crew:guest.test","name":"clerk","certificate_id":null,"state":"invited","did_aw":"did:aw:clerk","invited_at":"2026-12-27T09:00:00Z"},
+		{"team_id":"crew:guest.test","name":"desk","certificate_id":null,"state":"invited","did_aw":"did:aw:here"},
+		{"team_id":"crew:guest.test","name":"nobody","certificate_id":null,"state":"invited"},
+		{"team_id":"`+w.op.teamID+`","name":"not its team","certificate_id":null,"state":"invited","did_aw":"did:aw:other"}]}`
 	service := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if r.URL.Path != "/api/v1/spawn/computer-removals" || string(body) != `{"computer_id":"`+computerID+`"}` {
@@ -127,7 +132,7 @@ func TestAServiceNamesTheAgentsItLetInFromAComputer(t *testing.T) {
 		io.WriteString(rw, answer)
 	}))
 	defer service.Close()
-	read := ownAgentsRead{serverOf: map[string]string{"crew:guest.test": service.URL, w.op.teamID: ""}, founded: func(string) bool { return false }}
+	read := ownAgentsRead{serverOf: map[string]string{"crew:guest.test": service.URL, w.op.teamID: ""}, founded: func(string) bool { return false }, here: "did:aw:here"}
 	out := machineEndOutput{ID: computerID, Agents: []endedAgent{{TeamID: "crew:guest.test", Name: "known", CertificateID: "c1", Status: "left"}}, elsewhere: map[membershipKey]bool{{"crew:guest.test", "c8"}: true, {"crew:other.test", "c7"}: true}}
 
 	if err := out.askServices(ctx, person, read); err != nil {
@@ -148,10 +153,18 @@ func TestAServiceNamesTheAgentsItLetInFromAComputer(t *testing.T) {
 	if want := "aweb machine remove " + computerID + " --also c6"; !strings.Contains(out.lines(), want) {
 		t.Fatalf("no %q in:\n%s", want, out.lines())
 	}
+	// An agent that the person issued themselves and that has not joined yet is
+	// ended by its own ID, which has its invitation taken back.
+	if len(out.Direct) != 1 || out.Direct[0].ID != "did:aw:clerk" {
+		t.Fatalf("invited: %+v", out.Direct)
+	}
+	if want := "  clerk, invited to crew:guest.test at 2026-12-27T09:00:00Z and not there yet\n    aweb machine remove did:aw:clerk\n"; !strings.Contains(out.lines(), want) {
+		t.Fatalf("no %q in:\n%s", want, out.lines())
+	}
 	if missing := out.include([]string{"c6", "c8"}); !slices.Equal(missing, []string{"c8"}) {
 		t.Fatalf("not found: %v", missing)
 	}
-	if err := out.askServices(ctx, person, read); err != nil || statuses(out.Unknown) != "other old=not_removed" || statuses(out.Agents) != "known=left,kept back=not_removed,older=not_removed" {
+	if err := out.askServices(ctx, person, read); err != nil || statuses(out.Unknown) != "other old=not_removed" || len(out.Direct) != 1 || len(out.Direct[0].Names) != 1 || statuses(out.Agents) != "known=left,kept back=not_removed,older=not_removed" {
 		t.Fatalf("asked again: %+v, %+v, %v", out.Unknown, out.Agents, err)
 	}
 
@@ -258,6 +271,15 @@ func TestAComputerIsNotTakenForAPermanentAgent(t *testing.T) {
 		awid.OwnAgent{TeamID: "crew:acme.com", Alias: "helper", Computer: "did:aw:lost"}).agents...)
 	if read.permanent("did:aw:lost", nil) != nil || read.permanent("did:aw:permanent", nil) == nil {
 		t.Fatal("a computer and an agent are taken for each other")
+	}
+
+	// An agent that no server has met has its address still, and no computer has
+	// one.
+	if agent := read.permanent("did:aw:clerk", []string{"acme.com/clerk"}); agent == nil || agent.named() != "clerk (acme.com/clerk, did:aw:clerk)" {
+		t.Fatalf("an agent that has not joined yet: %+v", agent)
+	}
+	if read.permanent("did:aw:unmet", nil) != nil {
+		t.Fatal("an ID with no address that nobody met is taken for an agent")
 	}
 
 	// Two teams' servers can name one certificate ID.

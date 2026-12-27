@@ -3,6 +3,8 @@
 import asyncio
 import hashlib
 import json
+import time
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -10,12 +12,18 @@ import pytest_asyncio
 from awid.db_config import build_database_config
 from awid.ratelimit import NoOpRateLimiter
 from awid.registry import RegistryClient
-from pgdbm import AsyncDatabaseManager
+from pgdbm import AsyncDatabaseManager, TransactionManager
+from redis.asyncio import Redis
 
+from aweb import presence_transitions
+from aweb.config import get_presence_ttl_seconds
 from aweb.db import DatabaseInfra
 from aweb.embedding import OutboxRecoveryOwnership
 from aweb.maintenance import NativeMaintenanceError, run_native_maintenance
+from aweb.presence_due import due_teams, note_presence, settle_team, take_due_team
+from aweb.presence_transitions import reconcile_presence
 from messaging_actor_support import admit_messaging_actor, register_messaging_team
+from test_coordination_state_http import request_as
 from test_dashboard_privacy import TEAM, privacy_stack
 from test_send_evidence_before_locks import (
     SERVICE_TOKEN,
@@ -196,8 +204,9 @@ async def test_presence_maintenance_progresses_on_a_one_connection_pool(
 @pytest.mark.asyncio
 async def test_next_tick_recovers_presence_after_the_claimant_is_cancelled(scale_app):
     env = scale_app
-    await _send_grant_heartbeat(env, path=GrantHeartbeatRoute.AGENT)
+    # An earlier test's snapshot of this team would have alice online already.
     await env.redis.delete(_snapshot_key(TEAM))
+    await _send_grant_heartbeat(env, path=GrantHeartbeatRoute.AGENT)
     held, registry = _held_registry(env)
     interval = 2.0
 
@@ -277,3 +286,188 @@ async def test_a_partly_failed_sweep_spends_its_interval(scale_app):
         assert json.loads(await env.redis.get(_snapshot_key(healthy))) == observed
     finally:
         await env.redis.delete(_snapshot_key(broken), _snapshot_key(healthy))
+
+
+@pytest_asyncio.fixture
+async def due(scale_app):
+    """The app over a Redis that holds no team's next look yet."""
+    await scale_app.redis.delete("presence-due", "presence-due:complete")
+    yield scale_app
+    await scale_app.redis.delete("presence-due", "presence-due:complete")
+
+
+async def _look(env):
+    return await reconcile_presence(
+        env.infra, env.redis, registry_client=env.app.state.awid_registry_client
+    )
+
+
+def _clock_ahead(monkeypatch, seconds):
+    """The looks of presence are made this much later than now."""
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(seconds=seconds)
+
+    monkeypatch.setattr(presence_transitions, "datetime", Later)
+
+
+async def _due_at(env, team_id=TEAM):
+    return await env.redis.zscore("presence-due", team_id)
+
+
+@pytest.mark.asyncio
+async def test_an_idle_minute_costs_the_same_with_10_and_with_40_teams(
+    due, monkeypatch
+):
+    env = due
+    asked = []
+    for owner in (AsyncDatabaseManager, TransactionManager):
+        for name in ("execute", "fetch_all", "fetch_one", "fetch_value"):
+            read = getattr(owner, name)
+
+            def counted(self, query, *args, _read=read, **kwargs):
+                asked.append(query)
+                return _read(self, query, *args, **kwargs)
+
+            monkeypatch.setattr(owner, name, counted)
+    command = Redis.execute_command
+
+    def counted_command(self, *args, **kwargs):
+        asked.append(args[0])
+        return command(self, *args, **kwargs)
+
+    monkeypatch.setattr(Redis, "execute_command", counted_command)
+
+    async def tick():
+        result = await run_native_maintenance(
+            db_infra=env.infra,
+            redis=env.redis,
+            registry_client=env.app.state.awid_registry_client,
+            on_mutation=None,
+            interval_seconds=0.001,
+        )
+        assert result.presence is not None
+        return result.presence
+
+    async def idle_minute(teams):
+        have = await env.db.fetch_value("SELECT count(*) FROM {{tables.teams}}")
+        await _admit_idle_teams(
+            env, teams - have, domain=f"presence-{uuid4().hex[:12]}.test"
+        )
+        # A Redis that lost its data: every team is looked at once.
+        await env.redis.delete("presence-due", "presence-due:complete")
+        assert (await tick()).teams_observed == teams
+        asked.clear()
+        assert [(await tick()).teams_observed for _ in range(4)] == [0] * 4
+        return len(asked)
+
+    few = await idle_minute(10)
+    many = await idle_minute(40)
+    print(f"an idle minute: {few} queries and commands with 10 teams, {many} with 40")
+    assert few == many
+
+
+@pytest.mark.asyncio
+async def test_a_team_is_looked_at_when_its_time_ends_and_not_at_a_heartbeat(
+    due, monkeypatch
+):
+    env = due
+    await env.redis.delete(_snapshot_key(TEAM))
+    try:
+        for alias in env.actors:
+            await request_as(
+                env, alias=alias, method="POST", path="/v1/agents/heartbeat"
+            )
+        assert (await _look(env)).events_published == len(env.actors)
+        at = await _due_at(env)
+        assert time.time() + 200 < at <= time.time() + 301
+        # An agent that is online already changes nothing.
+        await request_as(env, alias="alice", method="POST", path="/v1/agents/heartbeat")
+        assert await _due_at(env) == at
+        assert (await _look(env)).teams_observed == 0
+
+        # Everybody has been silent for longer than the window, and its time comes.
+        _clock_ahead(monkeypatch, 2 * get_presence_ttl_seconds())
+        await env.redis.zadd("presence-due", {TEAM: time.time() - 1})
+        assert (await _look(env)).events_published == len(env.actors)
+        assert await _due_at(env) is None
+        # And who comes back has the team looked at.
+        await request_as(env, alias="alice", method="POST", path="/v1/agents/heartbeat")
+        assert TEAM in await due_teams(env.redis)
+    finally:
+        await env.redis.delete(_snapshot_key(TEAM))
+
+
+@pytest.mark.asyncio
+async def test_the_next_look_is_when_the_first_of_the_online_falls_silent(
+    due, monkeypatch
+):
+    env = due
+    window = get_presence_ttl_seconds()
+    before = int(time.time())
+    for alias in env.actors:
+        await request_as(env, alias=alias, method="POST", path="/v1/agents/heartbeat")
+    after = time.time()
+    # All but the last 100 seconds of the window have gone by.
+    _clock_ahead(monkeypatch, window - 100)
+    try:
+        await _look(env)
+        assert before + window <= await _due_at(env) <= after + window + 1
+    finally:
+        await env.redis.delete(_snapshot_key(TEAM))
+
+
+@pytest.mark.asyncio
+async def test_who_comes_during_a_look_is_not_lost(due):
+    env = due
+    await env.redis.set(
+        _snapshot_key(TEAM),
+        json.dumps(
+            {"observed_at": "2026-01-01T00:00:00+00:00", "online_aliases": ["alice"]}
+        ),
+    )
+    try:
+        # Also one that the snapshot still has: the look may have read its
+        # activity before this one was written.
+        for alias in ("newcomer", "alice", ""):
+            await env.redis.zadd("presence-due", {TEAM: 1})
+            taken = await take_due_team(env.redis, TEAM)
+            assert taken is not None
+            assert await take_due_team(env.redis, TEAM) is None
+            await note_presence(env.redis, team_id=TEAM, alias=alias)
+            await settle_team(env.redis, TEAM, taken=taken, look_at=None)
+            assert TEAM in await due_teams(env.redis), alias
+    finally:
+        await env.redis.delete(_snapshot_key(TEAM))
+
+
+@pytest.mark.asyncio
+async def test_a_removed_workspace_makes_its_team_due(due):
+    env = due
+    await _look(env)
+    assert TEAM not in await due_teams(env.redis)
+    removed = await request_as(
+        env,
+        alias="alice",
+        method="DELETE",
+        path=f"/v1/workspaces/{env.actors['alice'].workspace}",
+    )
+    assert removed.status_code == 200, removed.text
+    assert TEAM in await due_teams(env.redis)
+    await env.redis.delete(_snapshot_key(TEAM))
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_grant_makes_its_team_due(due):
+    env = due
+    grant = await _send_grant_heartbeat(env, path=GrantHeartbeatRoute.AGENT)
+    await _look(env)
+    assert TEAM not in await due_teams(env.redis)
+    revoked = await request_as(
+        env, alias="alice", method="POST", path=f"/v1/identity-grants/{grant}/revoke"
+    )
+    assert revoked.status_code == 200, revoked.text
+    assert TEAM in await due_teams(env.redis)
+    await env.redis.delete(_snapshot_key(TEAM))

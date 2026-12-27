@@ -547,8 +547,13 @@ func TestSignInShowsWhatTheServiceSaysItAllows(t *testing.T) {
 				err = p.LoginSession(t.Context(), func(context.Context) (string, error) { asked = true; return "", stopped })
 				p.Close()
 				if tc.refused != "" {
-					if !isCode(err, tc.refused) || asked || shown.Len() != 0 {
-						t.Fatalf("run %d: %v, code asked %v, shown %q; want %s before both", run, err, asked, shown.String(), tc.refused)
+					// What the computer is called is said before the service is asked.
+					said := shown.String()
+					if strings.HasPrefix(said, "This computer will be called ") {
+						_, said, _ = strings.Cut(said, "\n")
+					}
+					if !isCode(err, tc.refused) || asked || said != "" {
+						t.Fatalf("run %d: %v, code asked %v, shown %q; want %s before both", run, err, asked, said, tc.refused)
 					}
 					continue
 				}

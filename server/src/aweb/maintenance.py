@@ -18,6 +18,7 @@ from awid.registry import RegistryClient
 from redis.asyncio import Redis
 
 from aweb.application_state import RegistryClientUnavailable
+from aweb.grant_liveness import delete_expired_grant_liveness
 from aweb.hooks import MutationCallback
 from aweb.outbox_recovery import OUTBOX_RECOVERY_INTERVAL_SECONDS, recover_outboxes
 from aweb.presence_transitions import (
@@ -187,6 +188,7 @@ async def run_native_maintenance(
             presence = await reconcile_presence(
                 db_infra, redis, registry_client=registry_client
             )
+            await delete_expired_grant_liveness(db_infra.get_manager("aweb"))
         completed.add(NativeMaintenanceStage.PRESENCE_RECONCILIATION)
     except Exception as exc:
         logger.exception("Native maintenance presence reconciliation failed")
