@@ -148,7 +148,7 @@ func newMailSyncCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&since, "since", "", "Print only what is newer than this cursor, from an earlier synced line")
 	cmd.Flags().Bool("keepalive", false, "Print {\"type\":\"keepalive\"} when the server is heard and no line was printed for "+eventsKeepaliveEvery.String())
-	cmd.Flags().Bool("local-drafts", false, "A stopgap: also print the drafts that this user's agents on this machine write with 'mail draft --local'")
+	cmd.Flags().Bool("local-drafts", false, "A stopgap: also print the drafts that this user's agents on this machine write with 'mail draft --local'; for a person whose key the service holds it does nothing")
 	addPersonFlags(cmd, &human, &humanDomain, "Sync")
 	return cmd
 }

@@ -1,0 +1,1 @@
+- The help of `--local-drafts` (`aweb events stream`, `aweb mail sync`) says that the flag does nothing for a person whose key the service holds. Nothing changes in what it does.
