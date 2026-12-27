@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { APIClient, PinStore, RegistryResolver, SenderTrustManager } from "../src/index.js";
 import type { DidKeyEvidence } from "../src/identity/registry.js";
+import { NotAsked } from "../src/identity/registry_reads.js";
 import { canonicalRotationJSON, type RotationAnnouncement } from "../src/identity/trust.js";
 
 // One ID has one home registry for a reader (docs/trust-model.md). The table is
@@ -204,6 +205,22 @@ test("a home that says later is silent, and one that refuses the question is not
     vi.spyOn(RegistryResolver.prototype as unknown as { resolveDidKey: () => Promise<never> }, "resolveDidKey").mockRejectedValue(Object.assign(new Error("no"), { statusCode: code }));
     expect([code, await r.receive("none", "K2")]).toEqual([code, status]);
   }
+});
+
+test.each([
+  ["was held up asks again for the next message", new NotAsked("the reader was held up"), ["verification_stale", "identity_mismatch"], 3],
+  ["got no answer goes by the state it accepted", new Error("no answer"), ["verified", "verified"], 2],
+] as const)("a reader that %s", async (_, failure, statuses, asked) => {
+  const r = reader({ saved: { [A]: "K1" }, leads_to: A, serves: { [A]: "K1,K2" } });
+  r.enter("K1");
+  // The first read past the cache fails.
+  const type = RegistryResolver.prototype as unknown as { resolveDidKey: (...args: unknown[]) => Promise<unknown> }, real = type.resolveDidKey;
+  let forced = 0;
+  vi.spyOn(type, "resolveDidKey").mockImplementation(function (this: unknown, ...args) {
+    return args[2] && ++forced === 1 ? Promise.reject(failure) : real.apply(this, args);
+  });
+  expect([await r.receive("known address", "K1"), await r.receive("known address", "K1")]).toEqual(statuses);
+  expect(forced).toBe(asked - 1);
 });
 
 test("two processes that meet an ID at once leave one home", async () => {
