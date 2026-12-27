@@ -4540,8 +4540,8 @@ its absence.
   runs has its newest rules, `{state, notice, restart, reason?, checked}`; absent
   on every other row. `state` is `current`, `waiting` (it is told at its next
   turn), `restart` (`restart: {since, reasons}` says which parts are old until its
-  program starts again), `behind` (the last renewal did not reach it; `reason`
-  says why) or `unchecked` (no renewal read its rules yet, and its program gives
+  program starts again), `behind` (the last renewal did not reach it, or a part
+  of its rules stayed old; `reason` says why, and names the part) or `unchecked` (no renewal read its rules yet, and its program gives
   no notices, so nobody knows whether they are old). `notice` says that a notice waits for its next turn, also beside a
   `restart`. `checked` is the time of the last renewal, `null` before the first.
 - <a id="row-board"></a>**`board`** (feature `instance-board`): the agent's

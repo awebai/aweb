@@ -16,8 +16,8 @@ import (
 // itself, brings to agents that run (docs/design/aweb-cli.md, "aweb refresh").
 // Machines run both by themselves: --live after each deploy, --when-quiet on a
 // timer. So their exit codes tell the outcomes apart: 0 done, 1 failed for one
-// agent or more (the others are done), 2 wrong use, 3 nothing to do, 4 switched
-// off.
+// agent or more (the others are done) or the one agent is behind, 2 wrong use,
+// 3 nothing to do, 4 switched off.
 const (
 	exitRefreshFailed      = 1
 	exitRefreshNothing     = 3
@@ -57,7 +57,8 @@ The agent is stopped, its files are made again, and it starts with its conversat
 AWEB_LIVE_RULES=off makes both do nothing.
 
 Exit codes of --live and --when-quiet: 0 done, 1 failed for one agent or more, 2 wrong use,
-3 nothing to do, 4 switched off.`
+3 nothing to do, 4 switched off. An agent that --live leaves with an old rule is "behind": 1 for
+that agent by name, and with --all a count in the last line, which fails nothing.`
 
 // quietRestartBudget is how long one run of --when-quiet begins further
 // restarts. A timer's run has a limit, and the next run does the rest.
@@ -89,7 +90,8 @@ func (r runningRefresh) checkArgs(args []string, otherMode, home bool) error {
 // refreshedAgent is one agent's row of the answer.
 type refreshedAgent struct {
 	Agent string `json:"agent"`
-	// Status is "renewed", "current" or "failed" for --live, and "restarted",
+	// Status is "renewed", "current", "behind" (a rule of it stayed old, which
+	// Reason names) or "failed" for --live, and "restarted",
 	// "waiting" (it needs a restart and is not due), "current" (it needed none
 	// after all) or "failed" for --when-quiet.
 	Status string `json:"status"`
@@ -109,13 +111,17 @@ type refreshedAgent struct {
 }
 
 type runningRefreshOutput struct {
-	// Status is "done", "nothing", "failed" or "off".
+	// Status is "done", "nothing", "behind" (the one agent asked for is),
+	// "failed" or "off".
 	Status string `json:"status"`
 	// Code says that the next run mends every failed row by itself:
 	// "sources_unreachable", or "busy" (another command had the agent). A fault in
 	// one row leaves it out.
-	Code   string           `json:"code,omitempty"`
-	Reason string           `json:"reason,omitempty"`
+	Code   string `json:"code,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	// Behind counts the agents with that status. They do not fail a run over
+	// all agents: no next run mends them, and a timer would fail each time.
+	Behind int              `json:"behind,omitempty"`
 	Agents []refreshedAgent `json:"agents"`
 }
 
@@ -418,5 +424,8 @@ func (a *runningRefreshOutput) writeText(out io.Writer) {
 			line += "; only a new agent gets: " + strings.Join(agent.Respawn, "; ")
 		}
 		fmt.Fprintln(out, line)
+	}
+	if a.Behind > 0 {
+		fmt.Fprintf(out, "behind: %d of %d\n", a.Behind, len(a.Agents))
 	}
 }

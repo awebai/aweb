@@ -23,7 +23,7 @@ import { providerHomeTrust } from "./home-integrity.mjs";
 import { hasNotices, RENDERED, renderedBytes, rememberRules, writeNotice } from "./home-notices.mjs";
 import { appendEvent } from "./instance-events.mjs";
 import { resolveInstance } from "./instance-lifecycle.mjs";
-import { derivedMetadata, prepare, sharedReads, unreadSource } from "./instance-upgrade.mjs";
+import { derivedMetadata, oldMembers, prepare, sharedReads, unreadSource } from "./instance-upgrade.mjs";
 import { finishSwap, LIVE_DIR, stagingName, swapBegun, swapRows } from "./live-swap.mjs";
 import { stageMaterialize } from "./materialize.mjs";
 import { contentDigest, OATS_ALIAS_SYMLINK } from "./remote.mjs";
@@ -63,9 +63,12 @@ export function runningHomes(root, io) {
 }
 
 /** Renews running agents → `{ status, code?, agents }`. `name`: one agent; without it, every agent of the
- *  deployment that runs. `status`: "done", "nothing" or "failed" (for one agent or more: the others are
- *  done). A row: `{ agent, status, reason?, told?, restart?, respawn? }` with status "renewed", "current" or
- *  "failed", `told` the count of what the notice names, `restart` what only a restart brings. */
+ *  deployment that runs. `status`: "done", "nothing", "failed" (for one agent or more: the others are
+ *  done) or "behind" (the agent of `name` is). A row: `{ agent, status, reason?, told?, restart?, respawn? }`
+ *  with status "renewed", "current", "failed" or "behind" (a member capability of it stayed old: `reason`
+ *  names it, and the rest is done), `told` the count of what the notice names, `restart` what only a restart
+ *  brings. `behind`: the count of such rows. They do not fail a run over all agents: only a change of the
+ *  workspace mends one, so a timer would fail at each run until then. */
 export async function renewRunning(ctx, root, { name = null, home, io, remoteOptions, catalog, runningClient, busyMs = BUSY_MS, agentMs = AGENT_MS } = {}) {
   let homes;
   if (name) {
@@ -102,10 +105,11 @@ export async function renewRunning(ctx, root, { name = null, home, io, remoteOpt
     }
   } finally { remove(); }
   const failed = agents.filter((row) => row.status === "failed");
-  const code = runCode(failed);
+  const code = runCode(failed), behind = agents.filter((row) => row.status === "behind").length;
   return {
-    status: failed.length ? "failed" : agents.some((row) => row.status === "renewed") ? "done" : "nothing",
+    status: failed.length ? "failed" : behind && name ? "behind" : behind || agents.some((row) => row.status === "renewed") ? "done" : "nothing",
     ...(code ? { code } : {}),
+    ...(behind ? { behind } : {}),
     agents,
   };
 }
@@ -126,9 +130,16 @@ async function renewHome(ctx, root, { name, home }, opts, goOn) {
     const { modules, added, removed, soul, topLevelThreads, threadStays, teamTopLevelThreads } = plan.plan;
     const old = plan.plan.kept.filter((row) => row.needsRestart).flatMap((row) => row.old);
     const respawn = plan.plan.kept.filter((row) => row.needsRespawn).map((row) => row.reason);
+    // Never "renewed" or "current" over a rule that stayed old.
+    const stayed = oldMembers(plan.plan);
+    const said = (row) => {
+      if (!stayed) return row;
+      recordFailure(home, stayed);
+      return { ...row, status: "behind", reason: stayed };
+    };
     const moves = modules.length || added.length || removed.length || soul?.moved || topLevelThreads || threadStays || teamTopLevelThreads;
     // Only a Claude Code agent is told of new rules in its next turn: another keeps the ones it knows.
-    if (moves && (plan.meta.launch?.harness ?? plan.meta.harness) !== "claude") return kept(home, name, [...old, UNTOLD], respawn);
+    if (moves && (plan.meta.launch?.harness ?? plan.meta.harness) !== "claude") return said(kept(home, name, [...old, UNTOLD], respawn));
     const recorded = () => {
       recordRenewal(home, { restart: [...new Set([...old, ...programReasons(home)])], respawn });
       return restartNeeded(home)?.reasons ?? [];
@@ -137,19 +148,19 @@ async function renewHome(ctx, root, { name, home }, opts, goOn) {
       // The notice is made again from the home: a run that died before it wrote one is mended here.
       const notice = hasNotices(home) ? holding(name, home, () => writeNotice(home)) : null;
       const reasons = recorded();
-      return { agent: name, status: "current", ...(notice ? { told: notice.changes } : {}), ...(reasons.length ? { restart: reasons } : {}), ...(respawn.length ? { respawn } : {}) };
+      return said({ agent: name, status: "current", ...(notice ? { told: notice.changes } : {}), ...(reasons.length ? { restart: reasons } : {}), ...(respawn.length ? { respawn } : {}) });
     }
     const staged = await stage(home, plan);
     try {
       goOn();
-      return holding(name, home, () => {
+      return said(holding(name, home, () => {
         rememberRules(home);
         const paths = swapStaged(home, plan, staged);
         const notice = writeNotice(home), reasons = recorded();
         const rendered = paths.some((path) => path === "AGENTS.md" || path.startsWith(SKILLS + sep));
         if (rendered) appendEvent(home, { kind: "modules-upgraded", data: { live: true, modules: [...modules, ...added, ...removed].map(({ capability, from, to }) => ({ capability, from, to })) } });
         return { agent: name, status: rendered ? "renewed" : "current", ...(notice ? { told: notice.changes } : {}), ...(reasons.length ? { restart: reasons } : {}), ...(respawn.length ? { respawn } : {}) };
-      });
+      }));
     } finally { rmSync(staged.dir, { recursive: true, force: true }); }
   } finally { plan.clean(); }
 }

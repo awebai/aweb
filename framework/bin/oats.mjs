@@ -1647,10 +1647,11 @@ async function instanceRenewCmd(name, bail) {
     const { root, ...one } = runningScope(name, RENEW_USAGE, bail);
     const { renewRunning } = await import("../lib/live-renewal.mjs");
     const result = await renewRunning(dirFlag(), root, { ...one, remoteOptions: remoteOptionsFromEnv() });
-    if (result.status === "failed") process.exitCode = 1;
+    if (result.status === "failed" || result.status === "behind") process.exitCode = 1;
     if (JSON_MODE) { jsonOk(result); return; }
     if (!result.agents.length) console.log(`nothing to do: ${result.reason}`);
     for (const row of result.agents) console.log(terminalText(`${row.agent}: ${row.status}${row.reason ? ` (${row.reason})` : ""}${row.told ? "; it is told at its next turn" : ""}${row.restart ? `; needs a restart (${row.restart.join(", ")})` : ""}${row.respawn ? `; needs a new agent (${row.respawn.join("; ")})` : ""}`));
+    if (result.behind) console.log(`behind: ${result.behind} of ${result.agents.length}`);
   } catch (e) { return lifecycleFail(e, "E_UPGRADE_FAILED", e.details); }
 }
 /** Feature live-rules: whether an agent is due for its quiet restart, and its next turn held back for one
