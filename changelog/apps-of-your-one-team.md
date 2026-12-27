@@ -1,0 +1,1 @@
+- `aweb plugin installed` needs no `--team-id` from a person who is in one team and whose key aweb holds. In several, it gives the command for each. It said that the team was named wrongly, when none was named.

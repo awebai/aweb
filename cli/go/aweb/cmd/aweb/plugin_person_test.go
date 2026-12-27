@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -181,6 +182,90 @@ func TestAPersonWhoseKeyTheServiceHoldsListsTheAppsOfTheirTeam(t *testing.T) {
 			t.Fatalf("the apps of %s: %v", teamID, got)
 		}
 	}
+	// With no team named it is their one team; with several, those are named.
+	in := func(teams ...string) {
+		h.organizations = []map[string]any{{"domain": w.domain, "registry_origin": h.person.Person.RegistryURL, "person_id": selection.ID,
+			"custody": "service", "admin_team_id": "admin:" + w.domain, "teams": append([]string{"admin:" + w.domain}, teams...)}}
+	}
+	in(team)
+	if out, _ := read(""); out.exit != 0 || installedAppsOf(t, out.stdout)["team_id"] != team {
+		t.Fatalf("the apps of their one team: exit %d %s %s", out.exit, out.stdout, out.stderr)
+	}
+	in(empty)
+	if out, _ := read(""); out.exit != 0 || installedAppsOf(t, out.stdout)["team_id"] != empty {
+		t.Fatalf("one team without apps is named: exit %d %s", out.exit, out.stdout)
+	}
+	// Two teams, and two of one name in two organizations: each command is
+	// whole, and does what it says when it is run as it is printed.
+	in(team, empty)
+	for _, elsewhere := range []string{"", "product:elsewhere.example"} {
+		teams := []string{empty, team}
+		if elsewhere != "" {
+			h.memberships[elsewhere], h.apps[elsewhere] = "member", []string{"logs"}
+			h.organizations = append(h.organizations, map[string]any{"domain": "elsewhere.example", "registry_origin": h.person.Person.RegistryURL, "person_id": selection.ID,
+				"custody": "service", "admin_team_id": "admin:elsewhere.example", "teams": []string{elsewhere}})
+			teams = append(teams, elsewhere)
+			slices.Sort(teams)
+		}
+		want := "You belong to several teams. Run the command for the team whose apps you want to see.\n"
+		for _, teamID := range teams {
+			want += "\n  aweb plugin installed --team-id " + teamID
+		}
+		_, refused := read("")
+		if refused.Message != want {
+			t.Fatalf("no team named by a person in %v: %+v", teams, refused)
+		}
+		_, commands, _ := strings.Cut(refused.Message, "\n\n")
+		for i, command := range strings.Split(commands, "\n") {
+			words := strings.Fields(command)
+			var stdout, stderr bytes.Buffer
+			exit := runCLI(append(words[1:], "--human", selection.ID, "--human-domain", selection.Domain, "--json"), &stdout, &stderr)
+			if exit != 0 || installedAppsOf(t, stdout.Bytes())["team_id"] != teams[i] {
+				t.Fatalf("%q: exit %d %s %s", command, exit, stdout.String(), stderr.String())
+			}
+		}
+	}
+	// The person at their own terminal: they type the command alone, and then
+	// each command as it was printed to them, unchanged.
+	noHomeSelected(t)
+	atTerminal(t, nil)
+	t.Chdir(t.TempDir())
+	typed := func(line string) (string, string, int) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		exit := runCLI(strings.Fields(line)[1:], &stdout, &stderr)
+		return stdout.String(), stderr.String(), exit
+	}
+	out, said, exit := typed("aweb plugin installed")
+	if exit == 0 || out != "" {
+		t.Fatalf("no team named at a terminal: exit %d\n%s%s", exit, out, said)
+	}
+	shown := map[string]string{}
+	for _, line := range strings.Split(said, "\n") {
+		if strings.HasPrefix(line, "  aweb ") {
+			listed, told, exit := typed(line)
+			if exit != 0 {
+				t.Fatalf("%q as printed: exit %d\n%s%s", line, exit, listed, told)
+			}
+			shown[strings.TrimSpace(line)] = listed
+		}
+	}
+	if want := map[string]string{
+		"aweb plugin installed --team-id " + team:                   "Apps of " + team + ":\n  secrets\n  tasks\n",
+		"aweb plugin installed --team-id " + empty:                  empty + " has installed no apps.\n",
+		"aweb plugin installed --team-id product:elsewhere.example": "Apps of product:elsewhere.example:\n  logs\n",
+	}; !maps.Equal(shown, want) {
+		t.Fatalf("the printed commands show %q, want %q; all that was said:\n%s", shown, want, said)
+	}
+	h.organizations = nil
+	if _, refused := read(""); refused.Message != "You haven't joined a team yet. Ask an administrator of your organization to invite you to one." {
+		t.Fatalf("a person in no team: %+v", refused)
+	}
+	h.organizationsDown = true
+	if _, refused := read(""); refused.Message != "We couldn't check which teams you belong to. Try again in a moment." || refused.Code != "teams_unread" {
+		t.Fatalf("teams that could not be read: %+v", refused)
+	}
+	h.organizationsDown = false
 	// They add and remove one on the service's own page, and nothing is changed
 	// here. A request to the service that it does not know fails the test.
 	change := func(asked ...string) string {

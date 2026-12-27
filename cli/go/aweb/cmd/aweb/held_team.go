@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -133,11 +134,38 @@ func heldInstalledApps(ctx context.Context, p *personSelection, teamID string) (
 		return out, false, err
 	}
 	defer profile.Close()
-	apps, err := profile.HeldTeamApps(ctx, strings.TrimSpace(teamID))
+	if teamID = strings.TrimSpace(teamID); teamID == "" {
+		if teamID, err = heldAppsTeam(ctx, profile); err != nil {
+			return out, true, heldRefusal(err)
+		}
+	}
+	apps, err := profile.HeldTeamApps(ctx, teamID)
 	if err != nil {
 		return out, true, heldRefusal(err)
 	}
-	return pluginInstalledOutput{TeamID: strings.TrimSpace(teamID), Apps: apps}, true, nil
+	return pluginInstalledOutput{TeamID: teamID, Apps: apps}, true, nil
+}
+
+// heldAppsTeam is the team whose apps are listed when none is named: the held
+// person's one team. One in several gets the whole command for each.
+func heldAppsTeam(ctx context.Context, held *founderauth.Profile) (string, error) {
+	teams, err := heldTeams(ctx, held)
+	var refused *founderauth.Error
+	switch {
+	case errors.As(err, &refused) && slices.Contains([]string{"signed_out", "session_gone", "expired", "consumed"}, refused.Code):
+		return "", err // it says how to sign in again
+	case err != nil:
+		return "", withErrorCode("teams_unread", &plainRefusal{text: "We couldn't check which teams you belong to. Try again in a moment.", err: err})
+	case len(teams) == 0:
+		return "", refuse("no_team_membership", "You haven't joined a team yet. Ask an administrator of your organization to invite you to one.")
+	case len(teams) == 1:
+		return teams[0], nil
+	}
+	text := "You belong to several teams. Run the command for the team whose apps you want to see.\n"
+	for _, team := range teams {
+		text += "\n  aweb plugin installed --team-id " + shellQuoteIfNeeded(team)
+	}
+	return "", refuse("team_unnamed", "%s", text)
 }
 
 // anonymousTeamRead reads the team with no member's signature: a public
