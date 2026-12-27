@@ -72,8 +72,9 @@ func (p *orgPlan) resolvePermanentAgent(ctx context.Context, resolver awid.TXTRe
 		return orgPermanentIdentity{}, refuse("owner_conflict", "%s does not answer directly to the declared person %s.", agent.Address, owner)
 	}
 	// The parent link proves responsibility. Read the person's own current
-	// identity for the key that their team membership must bind.
-	person, err := resolveRegisteredPerson(ctx, resolver, owner, issuer, "", true)
+	// identity for the key that their team membership must bind, at the
+	// registry that registeredIDChain read the agent's chain at.
+	person, err := resolveRegisteredPerson(ctx, resolver, owner, issuer, p.registryURL, true)
 	if err != nil {
 		return orgPermanentIdentity{}, fmt.Errorf("verify the declared owner of %s: %w", agent.Address, err)
 	}
