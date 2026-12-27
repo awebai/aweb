@@ -247,3 +247,42 @@ func TestTheNewestTextSaysTheStateOfTheWholeThread(t *testing.T) {
 		}
 	}
 }
+
+// Two threads that name each other as parent, as two computers can set them at
+// one moment, though each command refuses a loop: shown, each has no parent and
+// says why. The rows find it, and neither thread is read for the other.
+func TestALoopOfParentsIsFoundByTheRows(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	receipts := filepath.Join(t.TempDir(), "requests.jsonl")
+	h := newHelperWorld(t, ctx, "AW_COMMAND_HTTP_RECEIPTS="+receipts)
+	seat, agent := h.newSeat("looper")
+	open := func(args ...string) string {
+		t.Helper()
+		return agent(append([]string{"send", "--to-did", h.w.person.Person.StableID, "--subject", "Thread", "--body", "It starts."}, args...)...).thread(t).ConversationID
+	}
+	one := open()
+	other := open("--parent", one)
+	agent("send", "--conversation-id", one, "--parent", other).refused(t, "parent_loop")
+	func() {
+		defer withTeamServiceResolver(h.w.op.stack.TXTResolver())()
+		client, _, err := newTeamClient(ctx, seat, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.SendMessage(ctx, &awid.SendMessageRequest{ConversationID: one, Body: "parent: " + other}); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	for thread, parent := range map[string]string{one: other, other: one} {
+		before := len(readStandingReceipts(t, receipts))
+		state := h.person("show", "--conversation-id", thread).thread(t).Thread
+		reads := listReadsOf(t, receipts, before)
+		if state.ParentConversationID != "" || state.ParentCheck == nil || state.ParentCheck.Status != parentCheckCycle {
+			t.Errorf("a thread in a loop has parent %q, check %+v; want none, cycle", state.ParentConversationID, state.ParentCheck)
+		}
+		if reads.threads[thread] != 1 || reads.threads[parent] != 0 {
+			t.Errorf("the thread was read %d times and its parent %d; want 1 and 0", reads.threads[thread], reads.threads[parent])
+		}
+	}
+}
