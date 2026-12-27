@@ -197,6 +197,7 @@ func TestAnUpdateHasTheTimerRunThisVersion(t *testing.T) {
 	}
 	asBefore()
 
+	timerPath := os.Getenv("PATH")
 	take := wakeServiceWorld(t, ctx)
 	service := take(runtime.GOOS)
 	install := func(renew func(context.Context) (machineTickRenewal, error), args ...string) string {
@@ -215,7 +216,10 @@ func TestAnUpdateHasTheTimerRunThisVersion(t *testing.T) {
 		return out.String()
 	}
 	renew := func(ctx context.Context) (machineTickRenewal, error) {
-		// The timer's managers are tickerWorld's, not the service's.
+		// The timer's managers are tickerWorld's, not the service's, which come
+		// first on the PATH by now.
+		defer t.Setenv("PATH", os.Getenv("PATH"))
+		t.Setenv("PATH", timerPath)
 		return renewMachineTick(ctx, c.framework)
 	}
 	if out := install(renew); !strings.HasSuffix(out, "The organization's automations run with this version of aweb too.\n") {
@@ -237,8 +241,12 @@ func TestAnUpdateHasTheTimerRunThisVersion(t *testing.T) {
 	unrunnable := func(context.Context) (machineTickRenewal, error) {
 		return machineTickRenewal{}, refuse(codeFrameworkRefused, "no framework.")
 	}
+	before := 0
+	if runtime.GOOS == "linux" { // That the service stops with the login: fakeLoginctl.
+		before = 1
+	}
 	var answer wakeServiceInstallOutput
-	if out := install(unrunnable, "--json"); json.Unmarshal([]byte(out), &answer) != nil || answer.TickRenewed || len(answer.Warnings) != 1 || !strings.Contains(answer.Warnings[0], "no framework. Run this in your organization's directory:") {
+	if out := install(unrunnable, "--json"); json.Unmarshal([]byte(out), &answer) != nil || answer.TickRenewed || len(answer.Warnings) != before+1 || !strings.Contains(answer.Warnings[before], "no framework. Run this in your organization's directory:") {
 		t.Fatalf("no framework, --json: %s", out)
 	}
 }
