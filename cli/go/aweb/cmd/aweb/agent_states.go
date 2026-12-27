@@ -418,7 +418,10 @@ func (l *agentStateLoop) tell(ctx context.Context, root, service string, to *tol
 		to.status.LastError, to.status.LastErrorAt = "", time.Time{}
 	}
 	l.takes[service] = slices.Contains(answer.Takes, takesRuns)
-	l.took(&to.runs, runs, whole, automations, started, answer.NotTaken)
+	if takes {
+		// Else runs is not what is there, and nothing told is forgotten for it.
+		l.took(&to.runs, runs, whole, automations, started, answer.NotTaken)
+	}
 	if reported != nil {
 		to.runs.reported = reported
 	}
