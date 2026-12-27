@@ -44,7 +44,11 @@ func executeHeldMachineAdd(ctx context.Context, selection personlocal.Selection,
 		if err == nil {
 			return out, nil
 		}
-		again := addAgain{Person: selection, At: removerHere(), InBrowser: true}
+		again := addAgain{Person: selection, At: removerHere(), InBrowser: true, Standing: func(ctx context.Context) error {
+			// The service holds their key, and their sign-in is open here.
+			_, err := resolveInvitedPerson(ctx, resolver, selection.ID, selection.Domain, selection.Registry)
+			return err
+		}}
 		if out, added, err := addStandingAgain(ctx, root, again, resolver, err); err != nil || added {
 			return out, err
 		}

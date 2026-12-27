@@ -115,7 +115,7 @@ func TestRemovingTheMachineRemovesItsActServiceRecord(t *testing.T) {
 	if _, err := writeActService(root, "https://example.org", "", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := clearMachineHome(root); err != nil {
+	if err := clearMachineHome(root, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if record, err := readActService(root); record != nil || err != nil {

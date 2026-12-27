@@ -17,9 +17,12 @@ func TestRetireAsksAPersonFirst(t *testing.T) {
 	agent := func(name, kind string, running any) map[string]any {
 		return map[string]any{"instance": name, "running": running, "capabilityMeta": map[string]any{"aweb.messaging": map[string]any{"kind": kind}}}
 	}
+	twin := t.TempDir()
+	lodger := agent("helper-1", "permanent-run", true)
+	lodger["home"] = twin
 	useFramework(t, frameworktest.Write(t, removedMachineOats(t, []map[string]any{
 		agent("helper-1", "", true), agent("helper-2", "", false), agent("helper-3", "", nil),
-		agent("librarian", "permanent-run", true), agent("archivist", "permanent-run", false),
+		agent("librarian", "permanent-run", true), agent("archivist", "permanent-run", false), lodger,
 	})))
 	t.Chdir(t.TempDir())
 	var asked []string
@@ -51,6 +54,9 @@ func TestRetireAsksAPersonFirst(t *testing.T) {
 		{"no", false, nil, "", []string{"helper-1"}, nil, ordinary, "helper-1 was not retired."},
 		{"nobody there", false, nobody, "", []string{"helper-1"}, nil, ordinary, "helper-1 was not retired. To retire it permanently in a script, run `aweb retire helper-1 --yes`."},
 		{"a permanent agent's run", false, nobody, " --identity-home /ids/librarian", []string{"librarian"}, nil, run, "librarian was not retired. To retire it on this computer in a script, run `aweb --identity-home /ids/librarian retire librarian --yes`."},
+		{"one in another place", false, nobody, "", []string{"helper-2", "--dir", "/an other", "--force"}, nil, stopped, "helper-2 was not retired. To retire it permanently in a script, run `aweb retire helper-2 --dir '/an other' --force --yes`."},
+		{"one on another computer", false, nobody, "", []string{"helper-1", "--server", "acme"}, nil, strings.Replace(ordinary, "aweb stop helper-1", "aweb stop helper-1 --server acme", 1), "helper-1 was not retired. To retire it permanently in a script, run `aweb retire helper-1 --server acme --yes`."},
+		{"the one at this home", true, nil, "", []string{"helper-1", "--home", twin}, []string{"helper-1", "--home", twin}, strings.NewReplacer("aweb stop librarian", "aweb stop helper-1 --home "+shellQuoteIfNeeded(twin), "librarian", "helper-1").Replace(run), ""},
 		{"one that is stopped", true, nil, "", []string{"helper-2"}, []string{"helper-2"}, stopped, ""},
 		{"one that nobody can say runs", true, nil, "", []string{"helper-3"}, []string{"helper-3"}, unknown, ""},
 		{"a permanent agent that is stopped", true, nil, "", []string{"archivist"}, []string{"archivist"}, atRest, ""},

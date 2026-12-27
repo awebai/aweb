@@ -33,6 +33,7 @@ func retireAnswered(ctx context.Context, before string, args []string) ([]string
 	if !known {
 		return args, nil
 	}
+	stop := "aweb stop " + shellQuoteIfNeeded(name) + placeWords(args)
 	question := fmt.Sprintf("Retire %s? This ends the agent permanently. It will no longer receive mail.", name)
 	pause, script := "To pause it instead", "To retire it permanently in a script"
 	if home.permanent {
@@ -45,17 +46,33 @@ func retireAnswered(ctx context.Context, before string, args []string) ([]string
 		pause, script = "To pause it and keep its files", "To retire it on this computer in a script"
 	}
 	if !home.stopped {
-		question += fmt.Sprintf(" %s, run `aweb stop %s`.", pause, name)
+		question += fmt.Sprintf(" %s, run `%s`.", pause, stop)
 	}
 	question += " [y/N] "
 	confirmed, err := confirmRetire(question)
 	if err != nil {
-		return nil, refuse("retire_needs_yes", "%s was not retired. %s, run `aweb%s retire %s --yes`.", name, script, before, name)
+		// Every word as it was typed: another place or computer is another agent.
+		words := make([]string, len(args))
+		for i, arg := range args {
+			words[i] = shellQuoteIfNeeded(arg)
+		}
+		return nil, refuse("retire_needs_yes", "%s was not retired. %s, run `aweb%s retire %s --yes`.", name, script, before, strings.Join(words, " "))
 	}
 	if !confirmed {
 		return nil, refuse("retire_declined", "%s was not retired.", name)
 	}
 	return args, nil
+}
+
+// placeWords is where args say that the agent is, for another command on it.
+func placeWords(args []string) string {
+	words := ""
+	for _, flag := range []string{"--dir", "--home", "--server"} {
+		if value := frameworkFlag(args, flag); value != "" {
+			words += " " + flag + " " + shellQuoteIfNeeded(value)
+		}
+	}
+	return words
 }
 
 // permanentRunKind is what a permanent agent's home records of its messaging
@@ -71,8 +88,9 @@ type retiredAgent struct {
 }
 
 // retiredHome is the home named name as the framework's own status has it,
-// and false where it lists no such home. A status that cannot be read, or one
-// of another computer (--server), is no reason not to ask.
+// and false where it lists no such home. A status that cannot be read, one of
+// another computer (--server), or a --home that it does not list is no reason
+// not to ask.
 func retiredHome(ctx context.Context, name string, args []string) (retiredAgent, bool) {
 	if slices.ContainsFunc(args, func(arg string) bool { return arg == "--server" || strings.HasPrefix(arg, "--server=") }) {
 		return retiredAgent{}, true
@@ -90,6 +108,7 @@ func retiredHome(ctx context.Context, name string, args []string) (retiredAgent,
 		Agents []struct {
 			Instances []struct {
 				Instance       string `json:"instance"`
+				Home           string `json:"home"`
 				Running        *bool  `json:"running"`
 				CapabilityMeta struct {
 					Messaging struct {
@@ -102,9 +121,11 @@ func retiredHome(ctx context.Context, name string, args []string) (retiredAgent,
 	if err != nil || exit != 0 || json.Unmarshal(stdout, &answer) != nil {
 		return retiredAgent{}, true
 	}
+	// --home names the one, and the framework retires no other.
+	at := frameworkFlag(args, "--home")
 	for _, agent := range answer.Agents {
 		for _, instance := range agent.Instances {
-			if instance.Instance == name {
+			if instance.Instance == name && (at == "" || samePath(at, instance.Home)) {
 				return retiredAgent{
 					permanent: instance.CapabilityMeta.Messaging.Kind == permanentRunKind,
 					stopped:   instance.Running != nil && !*instance.Running,
@@ -112,5 +133,15 @@ func retiredHome(ctx context.Context, name string, args []string) (retiredAgent,
 			}
 		}
 	}
-	return retiredAgent{}, false
+	return retiredAgent{}, at != ""
+}
+
+// samePath reports whether a and b are one place on this computer.
+func samePath(a, b string) bool {
+	one, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	other, err := os.Stat(b)
+	return err == nil && os.SameFile(one, other)
 }

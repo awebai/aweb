@@ -314,7 +314,8 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 		if err == nil {
 			return out, nil
 		}
-		again := addAgain{Person: personlocal.Selection{ID: person.ID, Domain: person.Domain, Registry: registry}, At: machineRemover{Terminal: person.Terminal, Confirm: person.Confirm},
+		adding := personlocal.Selection{ID: person.ID, Domain: person.Domain, Registry: registry}
+		again := addAgain{Person: adding, Standing: func(ctx context.Context) error { _, err := openOwnerStanding(ctx, adding, resolver); return err }, At: machineRemover{Terminal: person.Terminal, Confirm: person.Confirm},
 			Allows: fmt.Sprintf("Agents on it act for %s. aweb also runs in the background so mail reaches them, and Claude Code will trust their folders.", personAddress(person))}
 		if out, added, err := addStandingAgain(ctx, root, again, resolver, err); err != nil || added {
 			return out, err

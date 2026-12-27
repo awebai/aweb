@@ -29,7 +29,10 @@ const removedMachineRead = 3 * time.Second
 type addAgain struct {
 	// Person is who adds it now.
 	Person personlocal.Selection
-	At     machineRemover
+	// Standing checks at the registry that they are current, in the way that
+	// their open sign-in or key allows.
+	Standing func(context.Context) error
+	At       machineRemover
 	// Allows is what adding a computer allows, where the yes to add it again
 	// is the only one asked here.
 	Allows string
@@ -62,7 +65,7 @@ func addStandingAgain(ctx context.Context, root string, again addAgain, resolver
 		return out, err == nil, err
 	}
 	// The add has to be possible before anything is cleared for it.
-	if _, err := openOwnerStanding(ctx, again.Person, resolver); err != nil {
+	if err := again.Standing(ctx); err != nil {
 		return out, false, err
 	}
 	if err := custodyLetsMachineGo(); err != nil {
@@ -82,7 +85,8 @@ func addStandingAgain(ctx context.Context, root string, again addAgain, resolver
 	if !yes {
 		return out, false, machineNotAdded(errors.New("not confirmed"))
 	}
-	return out, false, clearMachineHome(root)
+	// The yes was to this computer as it was read, and to no later one.
+	return out, false, clearMachineHome(root, owner.standing)
 }
 
 // whyAddedAgain says why the computer has to be added again.

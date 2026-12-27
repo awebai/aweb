@@ -778,7 +778,10 @@ test("a listed agent whose files are not in place: the start says where they bel
   git("mv", "souls/proofreader", "souls/old"); git("commit", "-qm", "another folder's name");
   assert.deepEqual(check(), []);
   assert.equal(w.aweb(COMMAND.split(" ").slice(1)).error, undefined);
-  git("mv", "souls/old", "souls/proofreader"); git("commit", "-qm", "back");
+  mkdirSync(right); writeFileSync(join(right, "soul.yaml"), "schemaVersion: 2\nname: proofreader\nnonsense: 1\n"); git("add", "-A"); git("commit", "-qm", "and one that is not valid");
+  assert.deepEqual(check(), [], "a start takes the valid one");
+  assert.equal(w.aweb(COMMAND.split(" ").slice(1)).error, undefined);
+  git("rm", "-rq", "souls/proofreader"); git("mv", "souls/old", "souls/proofreader"); git("commit", "-qm", "back");
   // Each listed name is its own: one in place hides no other, and a name with another repository's is not listed.
   const beta = join(base, "beta"); execFileSync("git", ["init", "-q", "-b", "main", beta]); execFileSync("git", ["-C", beta, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "--allow-empty", "-m", "one"]);
   writeFileSync(join(w.dir, "aweb-org.yaml"), `organization: acme.example\nrepositories: [${repo}, ${beta}]\nteams:\n  admin: {}\n  product:\n    souls:\n      - souls/proofreader\n      - beta/proofreader\n`);

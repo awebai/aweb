@@ -113,6 +113,9 @@ func readMachineOwner(root string) (machineOwner, error) {
 	return machineOwner{Selection: person, machine: certificate, computer: leaf.ID()}, nil
 }
 
+// errAddedMeanwhile says that this computer is no longer the one that was read.
+var errAddedMeanwhile = errors.New("this computer was added again in the meantime, so nothing was changed on it. Run the same command again")
+
 // standing refuses once this computer is another's, or was added again.
 func (o machineOwner) standing() error {
 	root, err := machineHomePath()
@@ -124,7 +127,7 @@ func (o machineOwner) standing() error {
 		return err
 	}
 	if now.ID != o.ID || now.machine != o.machine {
-		return errors.New("this computer was added again while its background service ran")
+		return errAddedMeanwhile
 	}
 	return nil
 }

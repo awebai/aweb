@@ -452,6 +452,26 @@ func TestAPersonWhoseKeyTheServiceHoldsAddsTheirMachine(t *testing.T) {
 	if err != nil || again.Status != "already_added" || again.ID != out.ID || h.approvals != 1 {
 		t.Fatalf("add again: %+v, %v", again, err)
 	}
+
+	// Removed in the browser: one yes here, then the approval of a new one there.
+	removeThisMachineElsewhere(t, ctx, resolver)
+	prior := removerHere
+	t.Cleanup(func() { removerHere = prior })
+	var asked []string
+	removerHere = func() machineRemover {
+		return machineRemover{Terminal: func() error { return nil }, Confirm: func(question string) (bool, error) { asked = append(asked, question); return true, nil }}
+	}
+	h.mu.Lock()
+	h.invitation, h.request, h.key = "", "", ""
+	h.mu.Unlock()
+	shown.Reset()
+	back, err := executeHeldMachineAdd(ctx, selection, resolver, &shown, 10*time.Millisecond)
+	if err != nil || back.Status != "added" || back.ID == out.ID || back.HumanID != h.person.Person.StableID || h.approvals != 2 {
+		t.Fatalf("add it again after its removal: %+v, %v, approved %d times", back, err, h.approvals)
+	}
+	if len(asked) != 1 || !strings.HasPrefix(asked[0], "This computer was removed from your account.") || !strings.Contains(shown.String(), heldApproveURL) {
+		t.Fatalf("it asked %q and showed %q", asked, shown.String())
+	}
 }
 
 // The terminal's fingerprint is the machine's own key's; a service that names

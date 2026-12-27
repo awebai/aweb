@@ -175,6 +175,10 @@ func executeMachineRemove(ctx context.Context, at machineRemover, resolver awid.
 		return machineRemoveOutput{}, err
 	}
 	leaf := checked.Leaf()
+	confirmed, err := readMachineOwner(root)
+	if err != nil {
+		return machineRemoveOutput{}, err
+	}
 	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, "identity.yaml"))
 	if err != nil {
 		return machineRemoveOutput{}, err
@@ -215,7 +219,7 @@ func executeMachineRemove(ctx context.Context, at machineRemover, resolver awid.
 	if _, err := registry.RevokeIDCertificateAt(ctx, identity.RegistryURL, leaf.Domain(), leaf.ID(), awid.KeySigner(key), &head, nil); err != nil {
 		return machineRemoveOutput{}, fmt.Errorf("the registry did not revoke this machine, so nothing was removed: %w", err)
 	}
-	if err := clearMachineHome(root); err != nil {
+	if err := clearMachineHome(root, confirmed.standing); err != nil {
 		return out, err
 	}
 	out.Stopped, out.NotStopped = stopAgentsHere(ctx)
@@ -259,12 +263,17 @@ var removerHere = func() machineRemover {
 
 // clearMachineHome removes the whole machine home, and what is kept beside
 // it: a partial clear would let the next add reuse the old identity
-// (machineIdentity), its requests or the service it asked.
-func clearMachineHome(root string) error {
+// (machineIdentity), its requests or the service it asked. still answers, under
+// the lock that every writer of the home takes, whether it is what the person
+// said yes to; an error of it clears nothing.
+func clearMachineHome(root string, still func() error) error {
 	if root == "" || filepath.Base(root) != "machine" {
 		return fmt.Errorf("refusing to clear %q as the machine's home", root)
 	}
 	remove := func() error {
+		if err := still(); err != nil {
+			return err
+		}
 		if err := standinghome.RemoveBeside(root); err != nil {
 			return err
 		}
@@ -276,6 +285,27 @@ func clearMachineHome(root string) error {
 		return remove()
 	}
 	return withHomeLock(standinghome.Home{Root: root}, remove)
+}
+
+// stillUnfinished is an error once the add of the machine id that had stopped,
+// or that had made no identity, has gone on or another has begun.
+func stillUnfinished(root, id string) error {
+	chain, err := standinghome.LoadInstalledChain(root)
+	if err != nil {
+		return err
+	}
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, "identity.yaml"))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if id == "" && chain == nil {
+			return nil
+		}
+	case err != nil:
+		return err
+	case chain == nil && identity.StableID == id:
+		return nil
+	}
+	return errAddedMeanwhile
 }
 
 // removeUnfinishedMachine removes a machine whose add stopped before its
@@ -294,7 +324,7 @@ func removeUnfinishedMachine(ctx context.Context, root string, at machineRemover
 		if !ok {
 			return machineRemoveOutput{}, refuse("machine_remove_declined", "Nothing was removed.")
 		}
-		return machineRemoveOutput{Status: "removed"}, clearMachineHome(root)
+		return machineRemoveOutput{Status: "removed"}, clearMachineHome(root, func() error { return stillUnfinished(root, "") })
 	}
 	if err != nil {
 		return machineRemoveOutput{}, err
@@ -328,7 +358,7 @@ func removeUnfinishedMachine(ctx context.Context, root string, at machineRemover
 		}
 	}
 	out := machineRemoveOutput{Status: "removed", ID: identity.StableID}
-	if err := clearMachineHome(root); err != nil {
+	if err := clearMachineHome(root, func() error { return stillUnfinished(root, identity.StableID) }); err != nil {
 		return out, err
 	}
 	if head != "" {

@@ -56,7 +56,7 @@ func TestTheServiceIsChangedForWhoAddedTheComputer(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if err := clearMachineHome(root); !errors.Is(err, awconfig.ErrLockUnavailable) {
+		if err := clearMachineHome(root, func() error { return nil }); !errors.Is(err, awconfig.ErrLockUnavailable) {
 			t.Errorf("cleared under an effect: %v", err)
 		}
 		return owner.standing()
@@ -110,7 +110,7 @@ func TestTheServiceIsChangedForWhoAddedTheComputer(t *testing.T) {
 
 	// Added again, it has another certificate: what was begun for the last
 	// one goes no further.
-	if err := clearMachineHome(root); err != nil {
+	if err := clearMachineHome(root, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := personlocal.Choose(founder); err != nil {
@@ -118,6 +118,12 @@ func TestTheServiceIsChangedForWhoAddedTheComputer(t *testing.T) {
 	}
 	if added, err := executeMachineAdd(ctx, p, founder.Registry, resolver); err != nil || added.Status != "added" {
 		t.Fatalf("add again: %+v, %v", added, err)
+	}
+	if err := clearMachineHome(root, owner.standing); !errors.Is(err, errAddedMeanwhile) {
+		t.Fatalf("a yes to the last computer cleared the new one: %v", err)
+	}
+	if now, err := readMachineOwner(root); err != nil || now.computer == owner.computer {
+		t.Fatalf("the new computer after it: %+v, %v", now, err)
 	}
 	if err := owner.whileStanding(func() error { t.Error("an effect for the last add"); return nil }); err == nil {
 		t.Fatal("the last add still stands")

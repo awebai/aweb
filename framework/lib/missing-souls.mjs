@@ -87,6 +87,7 @@ function localPlace({ ref: repository }, soul) {
   const listing = gitRead(repository, ["ls-tree", "-r", "-t", "-z", "HEAD", "--", "souls"]);
   const entries = listing.out.split("\0").filter(Boolean).map((line) => { const [head, name] = line.split("\t"); return { file: /^100\d{3} blob /.test(head), name }; });
   const declaration = (name) => gitRead(repository, ["cat-file", "blob", `HEAD:${name}`]);
+  let problem = null;
   if (!listing.ok) {
     // Without a commit yet there is nothing in HEAD; any other failure says nothing of what it holds.
     const state = gitRead(repository, ["status", "--porcelain=v2", "--branch", "--untracked-files=no"]);
@@ -94,15 +95,15 @@ function localPlace({ ref: repository }, soul) {
   } else if (entries.some((e) => e.file && e.name === path)) {
     const blob = declaration(path);
     if (!blob.ok) return unread;
-    const problem = problemOf(Buffer.from(blob.out), expected, soul);
-    return problem ? { state: "invalid", repository, expected, problem } : null;
-  } else {
-    for (const { name } of entries.filter((e) => e.file && /^souls\/[^/]+\/soul\.yaml$/.test(e.name))) {
-      const blob = declaration(name);
-      if (!blob.ok) return unread;
-      if (!problemOf(Buffer.from(blob.out), name, soul)) return null;
-    }
+    problem = problemOf(Buffer.from(blob.out), expected, soul);
+    if (!problem) return null;
   }
+  for (const { name } of entries.filter((e) => e.file && e.name !== path && /^souls\/[^/]+\/soul\.yaml$/.test(e.name))) {
+    const blob = declaration(name);
+    if (!blob.ok) return unread;
+    if (!problemOf(Buffer.from(blob.out), name, soul)) return null;
+  }
+  if (problem) return { state: "invalid", repository, expected, problem };
   try {
     if (at(expected)?.isFile()) return { state: "uncommitted", repository, expected };
     const same = !at(folder) && !entries.some((e) => e.name === `souls/${soul}`) && at(join(near, "AGENTS.md"))?.isFile() && at(join(near, "soul.yaml"))?.isFile() && !problemOf(readFileSync(join(near, "soul.yaml")), near, soul);
