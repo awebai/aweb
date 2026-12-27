@@ -227,6 +227,7 @@ def _build_app(aweb_db) -> FastAPI:
     app.dependency_overrides[get_live_team_identity] = _live_identity
     app.dependency_overrides[grant_revoker] = _revoker
     app.state.db = _DbShim(aweb_db)
+    app.state.redis = None
     app.state.public_origin = "http://test"
     # Grant auth checks the issuing certificate against the registry's
     # revocations (aweb-abfn); default to none revoked.
@@ -1160,6 +1161,7 @@ def _build_real_messaging_app(aweb_db) -> FastAPI:
     app.dependency_overrides[get_live_team_identity] = _live_identity
     app.dependency_overrides[grant_revoker] = _revoker
     app.state.db = _DbShim(aweb_db)
+    app.state.redis = None
     app.state.public_origin = "http://test"
     app.state.redis = None
 

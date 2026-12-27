@@ -54,8 +54,7 @@ from aweb.coordination.workspace_registry import canonicalize_git_url
 from aweb.coordination.workspace_registry import ensure_repo
 from aweb.deps import get_db, get_redis
 from aweb.grant_liveness import (
-    cleanup_expired_grant_liveness,
-    grant_liveness_expiry,
+    record_grant_liveness,
     workspace_grant_liveness_join_sql,
 )
 from aweb.human_kind import (
@@ -91,7 +90,6 @@ from ..presence import (
     refresh_agent_presence,
     update_agent_presence,
 )
-from aweb.presence_due import note_presence
 from aweb.config import get_presence_ttl_seconds
 from aweb.workspace_activity import (
     PresenceStatus,
@@ -866,37 +864,13 @@ async def heartbeat(
         )
         if workspace is None:
             raise HTTPException(status_code=409, detail="Agent has no active workspace")
-        await cleanup_expired_grant_liveness(aweb_db)
-        row = await aweb_db.fetch_one(
-            """
-            INSERT INTO {{tables.identity_grant_liveness}} (
-                grant_id, team_id, subject_agent_id, workspace_id, alias,
-                session_did_key, last_seen_at, expires_at
-            )
-            VALUES ($1::UUID, $2, $3::UUID, $4::UUID, $5, $6, NOW(), $7)
-            ON CONFLICT (grant_id) DO UPDATE
-            SET team_id = EXCLUDED.team_id,
-                subject_agent_id = EXCLUDED.subject_agent_id,
-                workspace_id = EXCLUDED.workspace_id,
-                alias = EXCLUDED.alias,
-                session_did_key = EXCLUDED.session_did_key,
-                last_seen_at = EXCLUDED.last_seen_at,
-                expires_at = EXCLUDED.expires_at
-            RETURNING last_seen_at
-            """,
-            identity.grant.grant_id,
-            identity.team_id,
-            identity.agent_id,
-            workspace["workspace_id"],
-            identity.alias,
-            identity.grant.session_did_key,
-            grant_liveness_expiry(identity.grant),
+        seen = await record_grant_liveness(
+            aweb_db, redis, identity, workspace_id=workspace["workspace_id"]
         )
-        await note_presence(redis, team_id=identity.team_id, alias=identity.alias)
         return HeartbeatResponse(
             agent_id=identity.agent_id,
             alias=identity.alias,
-            last_seen_at=row["last_seen_at"].astimezone(timezone.utc).isoformat(),
+            last_seen_at=seen.astimezone(timezone.utc).isoformat(),
         )
 
     # Root/team-certificate heartbeat keeps today's workspace/Redis presence

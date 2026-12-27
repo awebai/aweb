@@ -464,3 +464,34 @@ async def test_a_revoked_grant_makes_its_team_due(due):
     assert revoked.status_code == 200, revoked.text
     assert TEAM in await due_teams(env.redis)
     await env.redis.delete(_snapshot_key(TEAM))
+
+
+@pytest.mark.asyncio
+async def test_a_tick_deletes_expired_grant_liveness_and_a_heartbeat_does_not(due):
+    env = due
+    old, new = [
+        await _send_grant_heartbeat(env, path=path)
+        for path in (GrantHeartbeatRoute.AGENT, GrantHeartbeatRoute.WORKSPACE)
+    ]
+    await env.db.execute(
+        "UPDATE {{tables.identity_grant_liveness}} SET last_seen_at = NOW() - INTERVAL"
+        " '2 hours', expires_at = NOW() - INTERVAL '1 hour' WHERE grant_id = $1",
+        old,
+    )
+
+    async def kept():
+        rows = await env.db.fetch_all(
+            "SELECT grant_id FROM {{tables.identity_grant_liveness}}"
+        )
+        return {row["grant_id"] for row in rows}
+
+    latest = await _send_grant_heartbeat(env, path=GrantHeartbeatRoute.AGENT)
+    assert await kept() == {old, new, latest}
+    await run_native_maintenance(
+        db_infra=env.infra,
+        redis=env.redis,
+        registry_client=env.app.state.awid_registry_client,
+        on_mutation=None,
+    )
+    assert await kept() == {new, latest}
+    await env.redis.delete(_snapshot_key(TEAM))

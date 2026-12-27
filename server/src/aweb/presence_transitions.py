@@ -20,6 +20,7 @@ from redis.exceptions import WatchError
 from starlette.requests import Request
 
 from aweb.events import TeamAgentOfflineEvent, TeamAgentOnlineEvent, queue_team_event
+from aweb.grant_liveness import workspace_grant_liveness_join_sql
 from aweb.grant_liveness_policy import GrantLivenessFailurePolicy
 from aweb.config import get_presence_ttl_seconds
 from aweb.human_kind import agent_listing_predicate_sql
@@ -95,19 +96,26 @@ async def _team_online(
     root/Redis/valid-grant activity used by lifecycle and displays."""
     rows = await db.fetch_all(
         f"""
-        SELECT w.workspace_id, a.alias
+        SELECT w.workspace_id, w.team_id, w.agent_id, w.last_seen_at, a.alias,
+               grant_liveness.*
         FROM {{{{tables.workspaces}}}} w
         JOIN {{{{tables.agents}}}} a ON a.agent_id=w.agent_id AND a.team_id=w.team_id
+        {workspace_grant_liveness_join_sql(workspace="w", ttl_seconds_parameter="$2")}
         WHERE w.team_id=$1 AND w.deleted_at IS NULL
           AND {current_member_sql("a")}
           AND {agent_listing_predicate_sql("a")}
+        ORDER BY w.workspace_id, grant_liveness.grant_liveness_last_seen_at DESC,
+                 grant_liveness.grant_liveness_grant_id
         """,
         team_id,
+        get_presence_ttl_seconds(),
     )
     activity = await workspace_activity_by_id(
         db,
         redis,
         workspace_ids=[str(row["workspace_id"]) for row in rows],
+        workspace_rows=rows,
+        presence_display_fields=(),
         registry_client=registry_client,
         failure_policy=failure_policy,
         request=request,

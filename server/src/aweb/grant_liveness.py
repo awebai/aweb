@@ -3,14 +3,18 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 from datetime import datetime, timedelta, timezone
+from uuid import UUID
+
+from redis.asyncio import Redis
 
 from .grant_liveness_policy import (
     GrantLivenessFailurePolicy as GrantLivenessFailurePolicy,
 )
-from .auth_context import GrantContext
+from .auth_context import GrantContext, TeamIdentity
 from .member_team_key import grant_issuer_current_sql, member_key_columns_sql
 from .identity_grant_status import GrantValidityState, grant_validities
 from .grant_expiry import never_expires
+from .presence_due import note_presence
 from starlette.requests import Request
 
 
@@ -27,26 +31,56 @@ def grant_liveness_expiry(grant: GrantContext) -> datetime:
     return grant.expires_at
 
 
-async def cleanup_expired_grant_liveness(
-    db, *, ttl_seconds: int = DEFAULT_GRANT_LIVENESS_TTL_SECONDS
-) -> int:
-    """Delete grant liveness rows that can no longer make a worker online."""
-    status = await db.execute(
+async def record_grant_liveness(
+    db, redis: Redis | None, identity: TeamIdentity, *, workspace_id: UUID
+) -> datetime:
+    """A grant's heartbeat in its subject's workspace; the time recorded."""
+    grant = identity.grant
+    assert grant is not None
+    seen = await db.fetch_value(
+        """
+        INSERT INTO {{tables.identity_grant_liveness}} (
+            grant_id, team_id, subject_agent_id, workspace_id, alias,
+            session_did_key, last_seen_at, expires_at
+        )
+        VALUES ($1::UUID, $2, $3::UUID, $4::UUID, $5, $6, NOW(), $7)
+        ON CONFLICT (grant_id) DO UPDATE
+        SET team_id = EXCLUDED.team_id,
+            subject_agent_id = EXCLUDED.subject_agent_id,
+            workspace_id = EXCLUDED.workspace_id,
+            alias = EXCLUDED.alias,
+            session_did_key = EXCLUDED.session_did_key,
+            last_seen_at = EXCLUDED.last_seen_at,
+            expires_at = EXCLUDED.expires_at
+        RETURNING last_seen_at
+        """,
+        grant.grant_id,
+        identity.team_id,
+        identity.agent_id,
+        workspace_id,
+        identity.alias,
+        grant.session_did_key,
+        grant_liveness_expiry(grant),
+    )
+    await note_presence(redis, team_id=identity.team_id, alias=identity.alias)
+    return seen
+
+
+async def delete_expired_grant_liveness(db, *, limit: int = 500) -> None:
+    """Delete one portion of the rows past their expiry. No reader counts them,
+    nor one that fell silent before it, so they can wait for the next portion."""
+    await db.execute(
         """
         DELETE FROM {{tables.identity_grant_liveness}}
-        WHERE expires_at <= NOW()
-           OR last_seen_at < NOW() - ($1::int * INTERVAL '1 second')
+        WHERE grant_id IN (
+            SELECT grant_id FROM {{tables.identity_grant_liveness}}
+            WHERE expires_at <= NOW()
+            ORDER BY expires_at
+            LIMIT $1
+        ) AND expires_at <= NOW()
         """,
-        ttl_seconds,
+        limit,
     )
-    if not isinstance(status, str) or not status.startswith("DELETE "):
-        raise ValueError("Grant liveness cleanup did not return a DELETE count")
-    try:
-        return int(status.removeprefix("DELETE "))
-    except ValueError as exc:
-        raise ValueError(
-            "Grant liveness cleanup returned an invalid DELETE count"
-        ) from exc
 
 
 _GRANT_CANDIDATE_FIELDS = (

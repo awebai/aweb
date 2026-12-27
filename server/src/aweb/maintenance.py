@@ -18,6 +18,7 @@ from awid.registry import RegistryClient
 from redis.asyncio import Redis
 
 from aweb.application_state import RegistryClientUnavailable
+from aweb.grant_liveness import delete_expired_grant_liveness
 from aweb.hooks import MutationCallback
 from aweb.outbox_recovery import OUTBOX_RECOVERY_INTERVAL_SECONDS, recover_outboxes
 from aweb.presence_transitions import (
@@ -184,6 +185,7 @@ async def run_native_maintenance(
         if started_at is not None:
             # Presence is a recomputable snapshot. A stopped claimant spends
             # the interval, and the next tick recomputes anything it missed.
+            await delete_expired_grant_liveness(db_infra.get_manager("aweb"))
             presence = await reconcile_presence(
                 db_infra, redis, registry_client=registry_client
             )

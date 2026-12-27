@@ -7,7 +7,6 @@ from aweb.application_state import (
     application_registry_client,
 )
 from aweb.grant_liveness_policy import GrantLivenessFailurePolicy
-from aweb.presence_due import note_presence
 from aweb.workspace_activity import WorkspaceActivity, workspace_activity_by_id
 
 
@@ -37,7 +36,7 @@ from ...input_validation import (
 )
 from awid.pagination import encode_cursor, validate_pagination_params
 from ...member_team_key import current_member_sql
-from ...grant_liveness import grant_liveness_expiry, cleanup_expired_grant_liveness
+from ...grant_liveness import record_grant_liveness
 from ...presence import (
     clear_workspace_presence,
     update_agent_presence,
@@ -192,33 +191,9 @@ async def heartbeat(
                 status_code=403,
                 detail="grant workspace metadata is not shared presence",
             )
-        await cleanup_expired_grant_liveness(aweb_db)
-        await aweb_db.fetch_one(
-            """
-            INSERT INTO {{tables.identity_grant_liveness}} (
-                grant_id, team_id, subject_agent_id, workspace_id, alias,
-                session_did_key, last_seen_at, expires_at
-            )
-            VALUES ($1::UUID, $2, $3::UUID, $4::UUID, $5, $6, NOW(), $7)
-            ON CONFLICT (grant_id) DO UPDATE
-            SET team_id = EXCLUDED.team_id,
-                subject_agent_id = EXCLUDED.subject_agent_id,
-                workspace_id = EXCLUDED.workspace_id,
-                alias = EXCLUDED.alias,
-                session_did_key = EXCLUDED.session_did_key,
-                last_seen_at = EXCLUDED.last_seen_at,
-                expires_at = EXCLUDED.expires_at
-            RETURNING last_seen_at
-            """,
-            identity.grant.grant_id,
-            identity.team_id,
-            identity.agent_id,
-            UUID(payload.workspace_id),
-            identity.alias,
-            identity.grant.session_did_key,
-            grant_liveness_expiry(identity.grant),
+        await record_grant_liveness(
+            aweb_db, redis, identity, workspace_id=UUID(payload.workspace_id)
         )
-        await note_presence(redis, team_id=team_id, alias=identity.alias)
         return WorkspaceHeartbeatResponse(ok=True, workspace_id=payload.workspace_id)
 
     # Root/team-certificate workspace heartbeat keeps today's shared workspace
