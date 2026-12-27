@@ -202,7 +202,7 @@ func (i *permanentRunIntent) sessionKey() (ed25519.PrivateKey, error) {
 	if err := standinghome.WriteMarker(seat); err != nil {
 		return nil, err
 	}
-	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(seat, standinghome.MarkerFile))
+	lock, err := lockHome(standinghome.Home{Root: seat})
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +263,7 @@ func (i *permanentRunIntent) sessionKey() (ed25519.PrivateKey, error) {
 
 func (i *permanentRunIntent) completeSeat(key ed25519.PrivateKey, signed standinghome.SignedService, state *awconfig.GrantHome) error {
 	seat := i.grantHome()
-	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(seat, standinghome.MarkerFile))
+	lock, err := lockHome(standinghome.Home{Root: seat})
 	if err != nil {
 		return err
 	}

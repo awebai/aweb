@@ -295,7 +295,7 @@ func clearPermanentSeat(seat string) error {
 	} else if err != nil {
 		return err
 	}
-	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(seat, standinghome.MarkerFile))
+	lock, err := lockHome(standinghome.Home{Root: seat})
 	if err != nil {
 		return err
 	}
