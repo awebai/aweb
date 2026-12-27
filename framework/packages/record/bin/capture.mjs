@@ -10,9 +10,9 @@
 //
 // Privacy: `<root>/ignore` lists glob patterns (paths, session ids,
 // accounts) whose sources are never captured — see lib/ignore.mjs.
-// Reconciliation is the capture; hooks and watch only decide when to run it.
+// Reconciliation is the capture.
 
-import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync, watch } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
@@ -31,12 +31,10 @@ import { IgnoreError, ignoreFilePath, loadIgnore } from "../lib/ignore.mjs";
 import { CAPTURE_SOURCES, captureHealth, resetSourceCursors, writeCaptureStatus } from "../lib/capture-state.mjs";
 import { acquireCaptureLock } from "../lib/capture-lock.mjs";
 import { captureHealthForDoctor } from "../lib/capture-health.mjs";
-import { captureDefaultRootPlan, resolveCaptureDefaultRoots } from "../lib/capture-default-roots.mjs";
+import { captureDefaultRootPlan } from "../lib/capture-default-roots.mjs";
 import { captureCommandPass, reportLockInitializationFailure, reportReclaimedLock, releaseDetail } from "../lib/capture-command-output.mjs";
 import { captureCommandEntry } from "../lib/capture-command.mjs";
 import { captureSignalPoll } from "../lib/capture-supervisor.mjs";
-import { captureWatchQueue } from "../lib/capture-watch.mjs";
-import { launchCaptureHook } from "../lib/capture-hook.mjs";
 
 // Fail closed but actionably: an unreadable ignore file must stop capture,
 // as one clear line naming the file — never an uncaught stack trace.
@@ -83,13 +81,10 @@ async function safePoint(after) {
 // it does not understand before anything can be written.
 const VALUE_FLAGS = new Set(["root", "owner", "home", "file", "format", "source"]);
 const BOOL_FLAGS = new Set([
-  "hook",
   "reset-cursors",
   "retry-set-aside",
   "health",
-  "watch",
   "status",
-  "install-hint",
   "help",
   "quiet",
   "sessions-only",
@@ -104,12 +99,8 @@ const USAGE = `capture — land sessions and aw client logs in the turn record.
   capture                      one reconciliation pass (sessions + aw logs)
   capture --sessions-only      only session transcripts (Claude Code, pi, codex)
   capture --aw-only            only aw client comm logs
-  capture --hook               launch detached capture; exit 0 acknowledges
-                               launch only, never capture completion
-  capture --watch              pass now, then re-pass on filesystem change
-                               (debounced) and every 15 minutes regardless
   capture --status             show store/stream summary, capture nothing
-  capture --health [--json]    read offline installation, run and issue diagnosis
+  capture --health [--json]    read offline run and issue diagnosis
   capture --reset-cursors [--source aw|cc|pi|codex]
                                reset selected source cursors and exit; the next
                                pass reprocesses them with journal deduplication
@@ -155,7 +146,6 @@ const USAGE = `capture — land sessions and aw client logs in the turn record.
                                excludes it; nothing read), E_NO_TURNS (no
                                records), E_FORMAT (no session header of that
                                format) and E_CAPTURE_FAILED (exit 1).
-  capture --install-hint       print the Claude Code hook snippet
   capture --help               this text
   capture --quiet              suppress per-pass progress
   capture --no-index           append turns without updating the derived index
@@ -164,14 +154,9 @@ const USAGE = `capture — land sessions and aw client logs in the turn record.
   --owner <name>               stream owner (else $TURN_RECORD_OWNER, else short hostname)
 
 Every invocation with no explicit subcommand WRITES. Reconciliation is the
-capture; hooks and watch only decide when to run it.`;
+capture.`;
 
 class UsageError extends Error {}
-const hookRequested = process.argv.slice(2).some(arg => arg === "--hook" || arg.startsWith("--hook="));
-function hookLaunchError(error) {
-  console.error(`capture hook launch failed: ${String(error.message).replace(/[\r\n]+/g, " ")}`);
-}
-
 function parseArgs(argv) {
   const args = {};
   for (let i = 0; i < argv.length; i++) {
@@ -183,7 +168,8 @@ function parseArgs(argv) {
     const name = a.slice(2);
     if (VALUE_FLAGS.has(name)) {
       const value = argv[++i];
-      if (value === undefined || hookRequested && value.startsWith("--")) throw new UsageError(`${a} needs a value`);
+      // An option where the value belongs is a missing value: taken as one, it would name an owner or a root.
+      if (value === undefined || value.startsWith("--")) throw new UsageError(`${a} needs a value`);
       if (name === "file" && args.file !== undefined) throw new UsageError("one --file per call");
       args[name] = value;
     } else if (BOOL_FLAGS.has(name)) {
@@ -197,8 +183,7 @@ function parseArgs(argv) {
 
 // Terminal branches return instead of forcing termination while stdout/stderr
 // may still contain queued pipe writes. Returning also prevents reporting from
-// falling through to capture. Lock/child owners finish before returning; watch
-// retains its signal lifecycle. No stream is closed or given an arbitrary delay.
+// falling through to capture. Lock/child owners finish before returning. No stream is closed or given an arbitrary delay.
 const finish = code => { process.exitCode = code; };
 async function main() {
 let args;
@@ -207,17 +192,9 @@ try {
   const recovery = ["reset-cursors", "retry-set-aside", "health"].filter(key => args[key]);
   if (recovery.length > 1) throw new UsageError("choose one recovery or health operation");
   if (args.source !== undefined && (!args["reset-cursors"] || !CAPTURE_SOURCES.includes(args.source))) throw new UsageError("--source requires --reset-cursors and aw|cc|pi|codex");
-  if (recovery.length && ["home", "file", "format", "watch", "status", "install-hint", "current-roots", "sessions-only", "aw-only"].some(key => args[key])) throw new UsageError("recovery/health cannot be combined with another capture mode");
-  if (args.hook && ["home", "file", "format", "watch", "status", "install-hint", "help", "current-roots", "json", ...recovery].some(key => args[key] !== undefined))
-    throw new UsageError("--hook cannot be combined with proof, recovery, JSON or another capture mode");
+  if (recovery.length && ["home", "file", "format", "status", "current-roots", "sessions-only", "aw-only"].some(key => args[key])) throw new UsageError("recovery/health cannot be combined with another capture mode");
 } catch (err) {
   if (!(err instanceof UsageError)) throw err;
-  // Claude treats hook exit2 as blocking/model feedback. Explicit hook usage
-  // failures report launch failure on stderr/exit1, never that special status.
-  if (hookRequested) {
-    hookLaunchError(err);
-    return finish(1);
-  }
   // --file --json answers JSON even for a usage error: it is for programs.
   if (process.argv.includes("--json")) {
     console.log(JSON.stringify({ status: "failed", complete: false, code: "E_USAGE", error: err.message }, null, 2));
@@ -236,7 +213,7 @@ const root = args.root ?? process.env.TURN_RECORD_ROOT ?? join(homedir(), ".turn
 const ownerExplicit = args.owner !== undefined || process.env.TURN_RECORD_OWNER !== undefined;
 const owner = args.owner ?? process.env.TURN_RECORD_OWNER ?? hostname().split(".")[0];
 const quiet = Boolean(args.quiet || args.json && (args["reset-cursors"] || args["retry-set-aside"]));
-const store = args.hook || args.health ? null : new RecordStore(root, { owner });
+const store = args.health ? null : new RecordStore(root, { owner });
 
 if (args.health) {
   try {
@@ -284,24 +261,11 @@ if (args["reset-cursors"] || args["retry-set-aside"]) {
   return;
 }
 
-if (args.hook) {
-  try {
-    await launchCaptureHook(root, { owner, plan: commandPlan(), indexEnabled: !args["no-index"], trigger: "hook", retrySetAside: false });
-    log("capture launched; launch is not completion (see capture --health)");
-  } catch (error) {
-    hookLaunchError(error);
-    process.exitCode = 1;
-  }
-  // No capture work or discovery in the harness process. The detached owner
-  // takes the lock and retains the existing worker lifetime/reaping contract.
-  return;
-}
-
 // The owner decides the stream namespace, and turn ids hash it into the
 // canonical core — so the same conversation captured under two owners yields
 // two sets of ids for identical content, which the index cannot dedupe. When
 // the derived owner is a stranger to a record that already has streams, say
-// so. A WARNING, never a refusal: capture runs on every agent's session hooks,
+// so. A WARNING, never a refusal: capture runs inside other programs,
 // and a guard that misjudges would stop capture everywhere — strictly worse
 // than the duplication it prevents. First run on a new machine sees an empty
 // root, no other owners, and nothing is printed.
@@ -478,7 +442,7 @@ async function fileCapture() {
     return code === "E_USAGE" ? 2 : 1;
   };
   if (args.file === undefined) return fail("E_USAGE", args.format !== undefined ? "--format needs --file" : "--json needs --file");
-  for (const mode of ["watch", "status", "install-hint", "sessions-only", "aw-only", "current-roots"]) {
+  for (const mode of ["status", "sessions-only", "aw-only", "current-roots"]) {
     if (args[mode]) return fail("E_USAGE", `--file does not combine with --${mode}`);
   }
   if (args.home === undefined) return fail("E_USAGE", "--file needs --home <instance home>: the instance the session belongs to");
@@ -562,28 +526,6 @@ async function fileCapture() {
 }
 
 if (args.file !== undefined || args.format !== undefined || args.json) return finish(await observingSignals(fileCapture));
-
-if (args["install-hint"]) {
-  const self = new URL("./capture-hook.mjs", import.meta.url).pathname;
-  console.log(`Add to Claude Code settings.json to capture on session stop/end:
-
-{
-  "hooks": {
-    "Stop":       [{"hooks": [{"type": "command", "command": "node ${self} --sessions-only --no-index --quiet", "async": false, "timeout": 10}]}],
-    "SessionEnd": [{"hooks": [{"type": "command", "command": "node ${self} --sessions-only --no-index --quiet", "async": false, "timeout": 10}]}]
-  }
-}
-
-Hook acknowledgement means capture launched, not capture completed. The
-harness waits only for the launcher (async:false, timeout:10); its detached
-supervisor inherits no harness output pipes. Hook failures exit 1, never 2.
-These hook passes append turns only (--no-index); the search index is updated by
-capture --watch (every 15 minutes and on change) or by a plain capture pass.
-One pass runs per record root at a time: the detached supervisor skips an
-overlap; launch acknowledgement does not report that later decision. A dropped
-hook is recovered by any later pass.`);
-  return finish(0);
-}
 
 if (args.status) {
   console.log(`root:  ${root}\nowner: ${owner}`);
@@ -672,48 +614,12 @@ if (args.home) await observingSignals(async () => {
 
 warnOnStrangerOwner();
 try {
-  await pass({ trigger: args.watch ? "watch" : "manual" });
+  await pass({ trigger: "manual" });
 } catch (err) {
   if (err instanceof PrintedCaptureFailure) throw err;
   // The lock's finally has run by now; one line, then the status.
   console.error(`capture pass failed: ${err.message}`);
   return finish(1);
-}
-
-if (args.watch) {
-  const queue = captureWatchQueue(() => pass({ trigger: "watch" }), {
-    onError: err => {
-      process.exitCode = 1;
-      // A privacy refusal used to terminate immediately. It still stops the
-      // watch, before child admission, but lets its already printed error drain.
-      if (err instanceof PrintedCaptureFailure) { stop(); return; }
-      console.error(`capture pass failed: ${err.message}`);
-    },
-  });
-  const watchers = [], plan = commandPlan();
-  // These are notification hints only. Their enumeration has parent metadata
-  // cost, supplies no capture authority, and may fail independently of a pass.
-  for (const source of plan.sources) {
-    try {
-      for (const dir of resolveCaptureDefaultRoots(plan, source)) {
-        try {
-          const watcher = watch(dir, { recursive: true }, () => queue.schedule());
-          watcher.on("error", err => { console.error(`cannot watch ${dir}: ${err.message}`); watcher.close(); });
-          watchers.push(watcher);
-          log(`watching ${dir}`);
-        } catch (err) { console.error(`cannot watch ${dir}: ${err.message}`); }
-      }
-    } catch (err) { console.error(`cannot select ${source} watch hints: ${err.message}`); }
-  }
-  const interval = setInterval(() => queue.schedule(), 15 * 60 * 1000);
-  const stop = () => {
-    queue.close(); clearInterval(interval);
-    for (const watcher of watchers) watcher.close();
-    process.off("SIGINT", stop); process.off("SIGTERM", stop);
-    // If a pass is active its supervisor also observes this signal and owns
-    // child termination/reaping and lock release. No new pass may start.
-  };
-  process.on("SIGINT", stop); process.on("SIGTERM", stop);
 }
 
 }

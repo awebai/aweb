@@ -1,0 +1,1 @@
+- The framework no longer carries the background session capture of OATS (`oats setup`, its hooks and its periodic service, `oats experimental`); no `aweb` command reached it. `oats capture` and `oats recall` stay.
