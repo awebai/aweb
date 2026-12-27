@@ -1,9 +1,12 @@
-"""Controls for walk.terminal_outcome, the screened record of a failed terminal call.
+"""Controls for walk.terminal_outcome, the screened record of a failed terminal call, and for the guide's copy.
 
 python3 -B scripts/e2e/own_servers/test_walk_outcome.py
 """
 
+import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -164,6 +167,28 @@ class AddedWithoutService(unittest.TestCase):
     def test_a_terminal_error_is_not(self):
         answer = failed(NO_SERVICE, error="terminal deadline; remote", exit=1)
         self.assertFalse(walk.added_without_service(answer))
+
+
+class Copy(unittest.TestCase):
+    def test_a_copy_that_fails_leaves_everything_that_was_there(self):
+        with tempfile.TemporaryDirectory() as made:
+            root = Path(made)
+            for name in ("bin", "copy-20260101-000000", "part-copy-20260101-000001"):
+                (root / name).mkdir()
+                (root / name / "mine").write_text("mine")
+            docker = root / "bin" / "docker"
+            docker.write_text("#!/bin/sh\necho half\nexit 1\n")
+            docker.chmod(0o755)
+            env = {**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}"}
+            done = subprocess.run(
+                ["bash", "-c", walk.block("pg_dump")], cwd=root, env=env
+            )
+            self.assertNotEqual(done.returncode, 0)
+            self.assertEqual(sorted(p.parent.name for p in root.glob("*copy-*/mine")),
+                             ["copy-20260101-000000", "part-copy-20260101-000001"])  # fmt: skip
+            self.assertEqual(
+                len(list(root.glob("copy-*"))), 1, "a half copy has no copy's name"
+            )
 
 
 if __name__ == "__main__":
