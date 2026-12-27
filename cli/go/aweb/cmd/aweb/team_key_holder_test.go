@@ -617,6 +617,13 @@ func TestAHeldCallForOneTeamKeepsNoOtherWaiting(t *testing.T) {
 	defer cancel()
 	w := newFoundedWorld(t, ctx)
 	selectedFounder(t, w)
+	previous := teamServiceResolver
+	teamServiceResolver = w.stack.TXTResolver()
+	defer func() { teamServiceResolver = previous }()
+	var made bytes.Buffer
+	if exit := runCLI([]string{"id", "team", "create", "--name", "crew", "--namespace", w.domain, "--founder-home", w.home}, &made, &made); exit != 0 {
+		t.Fatalf("a second team: exit %d: %s", exit, made.String())
+	}
 	teams, err := orgcreate.HeldTeams(chosenFounding())
 	if err != nil || len(teams) < 2 {
 		t.Fatalf("the founder holds %+v, %v", teams, err)
