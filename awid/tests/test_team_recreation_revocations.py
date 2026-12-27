@@ -15,7 +15,7 @@ from uuid import uuid4
 import pytest
 
 from awid.did import did_from_public_key, generate_keypair
-from conftest import controller_auth
+from conftest import controller_auth, dns_record_removed
 from test_namespaces import (
     _register_certificate,
     _register_namespace,
@@ -49,9 +49,10 @@ async def _delete_team(client, ns_key, ns_did, domain, name):
 
 async def _delete_namespace(client, ns_key, ns_did, domain):
     auth = controller_auth(ns_key, domain=domain, operation="delete_namespace")
-    resp = await client.request(
-        "DELETE", f"/v1/namespaces/{domain}", auth=auth, json={}
-    )
+    with dns_record_removed(client):
+        resp = await client.request(
+            "DELETE", f"/v1/namespaces/{domain}", auth=auth, json={}
+        )
     assert resp.status_code == 200, resp.text
 
 

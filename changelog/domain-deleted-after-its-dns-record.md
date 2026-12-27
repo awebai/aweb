@@ -1,0 +1,1 @@
+- The registry deletes a domain only after its DNS record is gone (aweb-aemi). `DELETE /v1/namespaces/{domain}` answers 409 `dns_record_present` while the domain has an `_awid` record of its own, so a stolen key alone cannot delete it. Remove the record first; then the deletion, `aw id namespace delete` included, works as before. A domain under a parent's record is not affected.
