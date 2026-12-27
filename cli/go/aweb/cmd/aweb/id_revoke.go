@@ -28,8 +28,14 @@ func newIDRevokeCmd() *cobra.Command {
 		Long: "Revoke an ID of your organization when its key is stolen or lost:\n\n" +
 			"  aweb id revoke did:aw:... --founder-home H --domain acme.com\n\n" +
 			"You sign as your organization, with the key in the founder home that\n" +
-			"`aweb org create --root-domain` made. Within a minute the ID stops\n" +
-			"counting: its teams refuse it, and every agent that answers to it.\n\n" +
+			"`aweb org create --root-domain` made. Within a minute its teams refuse the\n" +
+			"ID.\n\n" +
+			"The agents under it stay members of their teams. When a key is stolen, or\n" +
+			"a machine is lost or stolen, remove each of them from its team as well.\n" +
+			"The first command lists the team's members with their certificates, and the\n" +
+			"second removes one:\n\n" +
+			"  aweb id team members --team-id main:acme.com\n" +
+			"  aweb id team remove-member --team main --namespace acme.com --cert-id C --founder-home H\n\n" +
 			"The revocation takes effect now. If the key was stolen earlier, --cutoff\n" +
 			"names when (RFC 3339, such as 2026-10-30T08:00:00Z): an ID it registered\n" +
 			"from then on is revoked with it. A later run may move the cutoff earlier,\n" +

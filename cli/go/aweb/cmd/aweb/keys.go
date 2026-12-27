@@ -40,7 +40,11 @@ func (c *messaging) prepareToEncrypt(ctx context.Context) error {
 		return errReadingSeat
 	}
 	if c.Home.State == standinghome.StateGrantSeat {
-		return usage("a grant seat encrypts through its resident's custody service, which aweb does not serve yet; send in plaintext, or from the resident's own standing home")
+		// The resident's custody encrypts for the seat, with the resident's key.
+		if reason := c.E2EESendUnavailable(); reason != "" {
+			return usage("%s; send in plaintext, or from the resident's own standing home", reason)
+		}
+		return nil
 	}
 	out, assertion, err := c.prepareEncryptionKey(ctx, false, true)
 	if err != nil {
@@ -196,7 +200,7 @@ func prepareRegistryEncryptionKey(ctx context.Context, home standinghome.Home, s
 		}
 		return nil
 	}
-	if _, err := renewEncryptionKeyOf(home, signing, did, stableID, false, publish); err != nil && !shouldRefreshEncryptionKeyForIdentityBinding(err) {
+	if _, err := renewEncryptionKeyOf(home, signing, did, stableID, false, publish); err != nil && !errors.Is(err, awconfig.ErrLockUnavailable) && !shouldRefreshEncryptionKeyForIdentityBinding(err) {
 		return nil, err
 	}
 	_, assertion, err := prepareLocalEncryptionKey(ctx, home, signing, did, stableID, false)
@@ -301,6 +305,9 @@ func (c *messaging) renewEncryptionKey(ctx context.Context, force bool) error {
 		}
 		return err
 	})
+	if errors.Is(err, awconfig.ErrLockUnavailable) {
+		return nil
+	}
 	if err != nil || !renewed || c.Keys == nil {
 		return err
 	}
@@ -311,30 +318,6 @@ func (c *messaging) renewEncryptionKey(ctx context.Context, force bool) error {
 	configureE2EEForRead(c.Client, c.Home, true, &key)
 	c.Keys = &key
 	return nil
-}
-
-// renewEncryptionKeyOf is renewEncryptionKey for the identity of home that
-// signing, did and stableID are, published by publish. It reports whether a
-// renewal was saved.
-func renewEncryptionKeyOf(home standinghome.Home, signing ed25519.PrivateKey, did, stableID string, force bool, publish func(*awid.EncryptionKeyAssertion) error) (bool, error) {
-	var renewal *standinghome.Renewal
-	err := withHomeLock(home, func() error {
-		var err error
-		renewal, err = standinghome.PrepareRenewal(home.Root, signing, did, stableID, force, time.Now())
-		return err
-	})
-	if errors.Is(err, awconfig.ErrLockUnavailable) || (err == nil && renewal == nil) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if err := publish(renewal.Assertion); err != nil {
-		return false, err
-	}
-	return true, withHomeLock(home, func() error {
-		return standinghome.SaveRenewal(home.Root, renewal, time.Now())
-	})
 }
 
 // maybeRenewEncryptionKey is aw's best-effort renewal before a command that
@@ -369,15 +352,4 @@ func shouldRefreshEncryptionKeyForIdentityBinding(err error) bool {
 	msg := err.Error()
 	return strings.Contains(msg, "identity_stable_id") ||
 		strings.Contains(msg, "identity_did does not match current did:key")
-}
-
-// withHomeLock runs write holding the home's lock exclusively, as every
-// writer of a standing home does (docs/design/aweb-cli.md section 3.1).
-func withHomeLock(home standinghome.Home, write func() error) error {
-	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, standinghome.MarkerFile))
-	if err != nil {
-		return fmt.Errorf("lock %s: %w", filepath.ToSlash(home.Root), err)
-	}
-	defer lock.Close()
-	return write()
 }

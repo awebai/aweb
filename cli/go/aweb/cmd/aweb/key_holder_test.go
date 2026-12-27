@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -252,4 +255,74 @@ func newHolderWorld(t *testing.T, ctx context.Context) *holderWorld {
 	stack := startRealStack(t, ctx, domain, holder.DIDKey, "", "AW_COMMAND_SERVER_HOST=localhost")
 	holder.DNSPort, holder.Registry = stack.DNSPort, stack.RegistryURL
 	return &holderWorld{Stack: stack, Holder: holder, Domain: domain}
+}
+
+// signingFront stands before the key holder as a hosted issuer whose worker
+// signs after the route answers: it answers a post to an issuance route 503
+// `issuer_pending` with Retry-After while that route's count in Pending
+// lasts, and passes every other request to the holder. Unavailable has it
+// answer those posts 503 `issuer_unavailable`, with no Retry-After. Asked
+// counts the posts to each route.
+type signingFront struct {
+	mu          sync.Mutex
+	Pending     map[string]int
+	Unavailable bool
+	Asked       map[string]int
+}
+
+// set replaces what the front answers, and forgets what it was asked.
+func (f *signingFront) set(pending map[string]int, unavailable bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Pending, f.Unavailable, f.Asked = pending, unavailable, map[string]int{}
+}
+
+func (f *signingFront) asked(route string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.Asked[route]
+}
+
+// behindSigningFront puts a signingFront before the holder, whose origin
+// becomes the front's. It is called before the holder serves.
+func (h *keyHolder) behindSigningFront(t *testing.T) *signingFront {
+	t.Helper()
+	backend, err := url.Parse("http://" + h.port.Address())
+	if err != nil {
+		t.Fatal(err)
+	}
+	front := &signingFront{Asked: map[string]int{}}
+	holder := httputil.NewSingleHostReverseProxy(backend)
+	// A holder that is not serving answers nothing, as with no front.
+	holder.ErrorHandler = func(http.ResponseWriter, *http.Request, error) { panic(http.ErrAbortHandler) }
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		route := r.URL.Path[strings.LastIndex(r.URL.Path, "/"):]
+		if r.Method != http.MethodPost || (route != "/request" && route != "/address") {
+			holder.ServeHTTP(w, r)
+			return
+		}
+		front.mu.Lock()
+		front.Asked[route]++
+		unavailable, pending := front.Unavailable, front.Pending[route] > 0
+		if pending && !unavailable {
+			front.Pending[route]--
+		}
+		front.mu.Unlock()
+		switch {
+		case unavailable:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":"issuer_unavailable"}}`))
+		case pending:
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":"issuer_pending"}}`))
+		default:
+			holder.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	h.Origin = server.URL
+	return front
 }

@@ -200,15 +200,15 @@ func newMailSendCmd() *cobra.Command {
 				}
 			}
 			req.EncryptE2EE, req.E2EEInherited, req.E2EEAsked = encrypt, inherited, f.encrypt
-			resp, linesSent, err := sendMailWithLines(func(req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
+			resp, linesSent, err := sendMailWithLines(c, func(req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
 				if targetKind == "alias" {
 					return c.SendMessage(ctx, req)
 				}
 				return c.SendMessageByIdentity(ctx, req)
-			}, req, parent, task, bodyless)
+			}, req, parent, task, bodyless, sendAgain{mailbox: mailSelectionOf(cmd).flags(), plaintext: choice == awid.E2EEPlaintext})
 			if err != nil {
 				if targetKind == "conversation" || isChosenSendOutcome(err) {
-					return err
+					return chosenSendError(err)
 				}
 				return networkError(err, targetValue)
 			}
@@ -348,6 +348,9 @@ func resolveMailTarget(f mailSendFlags) (string, string, error) {
 	if count > 1 {
 		return "", "", errors.New("recipient flags are mutually exclusive: use only one of --to, --to-did, or --to-address")
 	}
+	if err := refuseSenderLabel(f.to + f.toAddress); err != nil {
+		return "", "", err
+	}
 	if value := awid.NormalizeHostedHandleAddress(f.to); value != "" {
 		switch {
 		case strings.HasPrefix(value, "did:"):
@@ -479,6 +482,11 @@ func recipientLookupError(c messaging, alias, source string, err error) error {
 	if ownCertificateRevoked(err) {
 		return removedSenderError{team: c.Service.Team, person: c.person != nil, err: err}
 	}
+	// Nobody can say it now, so no other spelling helps either.
+	var unread *awid.UnansweredReadError
+	if errors.As(err, &unread) {
+		return awid.NotSent(fmt.Sprintf("Whether %s is in your team could not be checked now.", termtext.Line(alias)), err)
+	}
 	return fmt.Errorf("cannot confirm recipient %q: %s lookup failed: %w; retry or use the recipient's full address or DID", alias, source, err)
 }
 
@@ -584,6 +592,9 @@ func resolveLiveTeamMemberAliasTarget(ctx context.Context, c messaging, targetAl
 func networkError(err error, target string) error {
 	if refused := humanMailOnlyRefusal(err); refused != err {
 		return refused
+	}
+	if settled := chosenSendError(err); settled != err {
+		return settled
 	}
 	var recipientErr *awid.RecipientResolutionError
 	if errors.As(err, &recipientErr) {

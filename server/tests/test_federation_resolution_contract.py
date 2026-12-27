@@ -35,7 +35,6 @@ async def _authority(env, monkeypatch, *, routed=True):
         )
     async with registry_listener(env) as (_, registry_origin):
         monkeypatch.setenv("AWEB_FEDERATION_TEST", "1")
-        monkeypatch.setenv("AWEB_FEDERATION_TEST_DEFAULT_REGISTRY", "1")
         monkeypatch.setenv("AWID_REGISTRY_URL", registry_origin)
         authority = build_federation_authority_activation(
             env.infra, public_origin=origin
@@ -396,8 +395,13 @@ async def test_a_sender_that_waited_for_the_evidence_publishes_no_refused_route(
         with pytest.raises(FederationAuthorityError) as refused:
             await _look_up_unrouted_bob(env, authority, "sender", "203.0.113.7")
         assert refused.value.reason == "sender_route_missing"
+        # It leaves what it took: the next lookup neither waits nor reads.
         left = await authority.work.get_result(discovery)
-        assert left is None or left.status != AuthorityResultState.FAILED
+        assert left is not None and left.status == AuthorityResultState.VERIFIED
+        held = await env.db.fetch_all(
+            "SELECT scope_key FROM {{tables.federation_authority_leases}}"
+        )
+        assert [row["scope_key"] for row in held] == [evidence]
 
 
 async def _alice_writes_to(env, address, channel):
@@ -454,7 +458,7 @@ async def test_a_nonresident_with_no_delivery_origin_is_refused_with_its_reason(
     privacy_app, monkeypatch, channel, domain
 ):
     """The refusal names its reason, whether or not this service serves the
-    address's namespace, and nothing is stored."""
+    address's namespace, and nothing is stored, as a message or to be sent."""
     env = privacy_app
     signing_key, _, did_key = _make_keypair()
     away = SimpleNamespace(sk=signing_key, did=did_key)
@@ -468,3 +472,57 @@ async def test_a_nonresident_with_no_delivery_origin_is_refused_with_its_reason(
         False,
     )
     assert await _stored_messages(env) == 0
+    waiting = "SELECT count(*) FROM {{tables.federation_mutation_outbox}}"
+    assert await env.db.fetch_value(waiting) == 0
+
+
+async def _discovery_of_bob_is_kept(env):
+    return float(
+        await env.db.fetch_value(
+            "SELECT EXTRACT(EPOCH FROM expires_at - clock_timestamp()) "
+            "FROM {{tables.federation_authority_results}} "
+            "WHERE scope_key='discovery:foreign.test/bob'"
+        )
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["mail", "chat"])
+async def test_a_route_that_is_set_after_a_refused_send_is_soon_found(
+    privacy_app, monkeypatch, channel
+):
+    """The refusal says to set the route. Who does so can soon be written to."""
+    env = privacy_app
+    async with _authority(env, monkeypatch, routed=False) as authority:
+        response = await _alice_writes_to(env, "foreign.test/bob", channel)
+        assert response.json()["reason"] == "recipient_route_missing"
+        origin = str(env.client.base_url).rstrip("/")
+        controller = await env.registry.ensure_namespace(domain="foreign.test")
+        await env.app.state.awid_registry_client.update_namespace_delivery_origin(
+            "foreign.test", controller, origin
+        )
+        kept = await _discovery_of_bob_is_kept(env)
+        assert kept <= 5
+        await env.db.fetch_value("SELECT pg_sleep($1)", max(0.0, kept))
+        found = await authority.resolve_contact(
+            "foreign.test/bob", source_ip="203.0.113.8"
+        )
+        assert found.delivery_origin == origin
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["mail", "chat"])
+async def test_a_send_to_a_resident_with_no_route_keeps_its_answer_whole(
+    privacy_app, monkeypatch, channel
+):
+    """Every new read is charged to the domain and to its registry, which all its
+    addresses share: a resident that is often written to must not spend it. Nor
+    does a sender's refusal shorten the answer."""
+    env = privacy_app
+    async with _authority(env, monkeypatch, routed=False) as authority:
+        await _global_actor(env, "bob")
+        response = await _alice_writes_to(env, "foreign.test/bob", channel)
+        assert response.status_code == 200, response.text
+        with pytest.raises(FederationAuthorityError):
+            await _look_up_unrouted_bob(env, authority, "sender", "203.0.113.9")
+        assert await _discovery_of_bob_is_kept(env) > 30

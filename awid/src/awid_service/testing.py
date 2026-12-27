@@ -45,7 +45,7 @@ from awid.external_authority import DNSLookup
 from awid.dns_verify import DomainAuthority, DnsVerificationError, DomainVerifier
 from awid.contract import normalize_identity_scope
 from awid.ratelimit import NoOpRateLimiter
-from awid.registry import RegistryClient
+from awid.registry import RegistryClient, RegistryDiscovery
 from awid.signing import canonical_json_bytes, sign_message
 from awid.team_server_record import record_signing_bytes
 
@@ -448,7 +448,9 @@ class Registry:
     def _client(self) -> RegistryClient:
         if self._registry_client is None:
             self._registry_client = RegistryClient(
-                registry_url=self.registry_url, transport=self.transport
+                registry_url=self.registry_url,
+                transport=self.transport,
+                discovery=RegistryDiscovery.OWN,
             )
         return self._registry_client
 

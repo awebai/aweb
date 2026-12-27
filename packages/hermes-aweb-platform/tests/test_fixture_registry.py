@@ -65,30 +65,14 @@ class FixtureRegistryTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(activation.txt_resolver.queries, [])
 
-    async def test_backend_registry_url_alone_does_not_override_public_discovery(self):
+    async def test_a_domain_with_no_record_is_the_servers_own_registrys(self):
         with patch.dict(os.environ, self.base_env(), clear=True):
-            authority = await self.activation()._discover_registry_authority(
+            activation = self.activation()
+            authority = await activation._discover_registry_authority(
                 "hermes-acft1.test"
             )
-        self.assertEqual(authority.registry_origin, "https://api.awid.ai")
-
-    def test_explicit_fixture_registry_keeps_both_development_guards(self):
-        for app_env, test in (("production", "1"), ("development", "0")):
-            with (
-                self.subTest(app_env=app_env, test=test),
-                patch.dict(
-                    os.environ,
-                    {
-                        **self.base_env(),
-                        "APP_ENV": app_env,
-                        "AWEB_FEDERATION_TEST": test,
-                        "AWEB_FEDERATION_TEST_DEFAULT_REGISTRY": "1",
-                    },
-                    clear=True,
-                ),
-                self.assertRaises(ValueError),
-            ):
-                self.activation()
+        self.assertEqual(authority.registry_origin, "http://awid:8010")
+        self.assertTrue(activation.txt_resolver.queries)
 
     def test_awid_origin_guards_are_retained(self):
         env = yaml.safe_load(OVERLAY.read_text())["services"]["awid"]["environment"]

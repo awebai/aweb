@@ -50,7 +50,7 @@ HANG_ON_EXTENSION_SECONDS = 300
 MAX_CHAT_MARK_READ_IDS = 1000
 
 
-def _json_object(value: Any) -> Any:
+def json_object(value: Any) -> Any:
     if isinstance(value, str):
         try:
             return json.loads(value)
@@ -592,6 +592,9 @@ async def get_pending_conversations(
             lm.from_address AS last_from_address,
             lm.from_did AS last_from_did,
             lm.from_agent_id AS last_from_agent_id,
+            lm.message_id AS last_message_id,
+            lm.signature AS last_signature,
+            lm.signed_payload AS last_signed_payload,
             lm.hang_on AS last_message_hang_on,
             p.last_message_at AS last_activity,
             p.unread_count,
@@ -635,7 +638,7 @@ async def get_pending_conversations(
             "last_message_content_mode": row.get("last_message_content_mode")
             or ContentMode.PLAINTEXT,
             "last_message_version": int(row.get("last_message_version") or 1),
-            "last_encrypted_envelope": _json_object(row.get("last_encrypted_envelope")),
+            "last_encrypted_envelope": json_object(row.get("last_encrypted_envelope")),
             "last_from": row["last_from"] or "",
             "last_from_address": row["last_from_address"],
             "last_from_did": row.get("last_from_did"),
@@ -644,6 +647,9 @@ async def get_pending_conversations(
                 if row.get("last_from_agent_id")
                 else None
             ),
+            "last_message_id": str(row["last_message_id"] or "") or None,
+            "last_signature": row["last_signature"],
+            "last_signed_payload": row["last_signed_payload"],
             "unread_count": int(row["unread_count"] or 0),
             "last_activity": row["last_activity"],
             "wait_seconds": int(row["wait_seconds"])
@@ -659,6 +665,24 @@ async def get_pending_conversations(
         }
         for row in rows
     ]
+
+
+def last_message_row(conversation: dict[str, Any]) -> dict[str, Any]:
+    """A pending conversation's last message, under a message row's own names."""
+    return {
+        "message_id": conversation["last_message_id"],
+        "conversation_id": conversation["session_id"],
+        "team_id": conversation["team_id"],
+        "from_agent_id": conversation["last_from_agent_id"],
+        "from_did": conversation["last_from_did"],
+        "from_address": conversation["last_from_address"],
+        "signature": conversation["last_signature"],
+        "signed_payload": conversation["last_signed_payload"],
+        "body": conversation["last_message"],
+        "content_mode": conversation["last_message_content_mode"],
+        "message_version": conversation["last_message_version"],
+        "encrypted_envelope": conversation["last_encrypted_envelope"],
+    }
 
 
 async def get_message_history(
@@ -779,10 +803,10 @@ async def get_message_history(
             else None,
             "signature": row.get("signature"),
             "signed_payload": row.get("signed_payload"),
-            "id_chain": _json_object(row.get("id_chain")),
+            "id_chain": json_object(row.get("id_chain")),
             "content_mode": row.get("content_mode") or ContentMode.PLAINTEXT,
             "message_version": int(row.get("message_version") or 1),
-            "encrypted_envelope": _json_object(row.get("encrypted_envelope")),
+            "encrypted_envelope": json_object(row.get("encrypted_envelope")),
         }
         for row in rows
     ]

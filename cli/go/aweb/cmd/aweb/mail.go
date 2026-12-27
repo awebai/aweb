@@ -29,6 +29,7 @@ func newMailCommand() *cobra.Command {
 	mail.AddCommand(newMailSendCmd())
 	mail.AddCommand(newMailStateCmd())
 	mail.AddCommand(newMailSyncCmd())
+	mail.AddCommand(newMailServeCmd())
 	mail.AddCommand(newMailInboxCmd())
 	mail.AddCommand(newMailThreadsCmd())
 	mail.AddCommand(newMailAckCmd())
@@ -82,6 +83,11 @@ func newMailShowCmd() *cobra.Command {
 			if before != "" && !cmd.Flags().Changed("newest") {
 				return errors.New("--before reads on from a message: pass --newest N with it")
 			}
+			if held, err := heldMailOf(cmd); err != nil {
+				return err
+			} else if held != nil {
+				return held.runShow(cmd, conversationID, newest, before)
+			}
 			ctx := commandContext(cmd)
 			c, err := newMessagingClient(ctx, cmd, keysForReading)
 			if err != nil {
@@ -102,13 +108,11 @@ func newMailShowCmd() *cobra.Command {
 				}
 				return printOutput(cmd, resp, func(v any) string { return formatMailShowResponse(v.(*awid.InboxResponse), "", mailSelectionOf(cmd)) })
 			}
-			resp, state, notice, err := showConversation(ctx, c, conversationID, limit, newest, before)
+			answer, notice, err := threadAnswer(ctx, c, conversationID, limit, newest, before)
 			if err != nil {
 				return err
 			}
-			if loop, _ := walkThreadParents(ctx, c, conversationID, state.ParentConversationID, nil); loop {
-				state.dropLoopParent()
-			}
+			resp, state := answer.InboxResponse, answer.Thread
 			// The text carries the notice inline; JSON stays a clean document,
 			// so the notice goes to stderr, as aw's does.
 			if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" && notice != "" {
@@ -121,7 +125,7 @@ func newMailShowCmd() *cobra.Command {
 			// A mail is left out of the text only when it counts as a line of
 			// this thread (lineCounts); --json keeps every mail.
 			isLine := threadLines(personID, state.partyPair(), c.identity())
-			return printOutput(cmd, mailThreadAnswer{resp, state}, func(any) string {
+			return printOutput(cmd, answer, func(any) string {
 				visible := *resp
 				visible.Messages = filterVisibleMessages(resp.Messages, isLine)
 				return formatMailShowResponse(&visible, notice, mailSelectionOf(cmd)) + formatThreadState(state)
@@ -137,6 +141,24 @@ func newMailShowCmd() *cobra.Command {
 	addPersonFlags(cmd, &human, &humanDomain, "Read")
 	return cmd
 }
+
+// threadAnswer is the answer of `aweb mail show --conversation-id`: the mail
+// of showConversation, and the thread's state without a parent that closes a
+// loop.
+func threadAnswer(ctx context.Context, c messaging, conversationID string, limit, newest int, before string) (mailThreadAnswer, string, error) {
+	resp, state, notice, err := showConversation(ctx, c, conversationID, limit, newest, before)
+	if err != nil {
+		return mailThreadAnswer{}, "", err
+	}
+	if loop, _ := walkThreadParents(ctx, c, conversationID, state.ParentConversationID, nil); loop {
+		state.dropLoopParent()
+	}
+	return mailThreadAnswer{resp, state}, notice, nil
+}
+
+// codeMailNotInThread is the code of a --before that names no mail of the
+// thread.
+const codeMailNotInThread = "mail_not_found_in_thread"
 
 // showConversation returns the requested window and the state of the whole thread.
 func showConversation(ctx context.Context, c messaging, conversationID string, limit, newest int, before string) (*awid.InboxResponse, threadState, string, error) {
@@ -154,7 +176,7 @@ func showConversation(ctx context.Context, c messaging, conversationID string, l
 		if before != "" {
 			end = slices.IndexFunc(messages, func(m awid.InboxMessage) bool { return m.MessageID == before })
 			if end < 0 {
-				return nil, state, "", fmt.Errorf("--before %s is not a message of conversation %s", before, conversationID)
+				return nil, state, "", withErrorCode(codeMailNotInThread, fmt.Errorf("--before %s is not a message of conversation %s", before, conversationID))
 			}
 		}
 		start := max(0, end-newest)
@@ -335,6 +357,12 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		return messaging{}, err
 	}
 	configureE2EEForRead(c, home, keyring, keys)
+	if home.Source == standinghome.SourceAgentDirectory {
+		// Nobody named the agent, and a person may stand here.
+		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "%s as %s in %s, the agent of this directory.\n", actingVerb(cmd), service.Alias, service.Team); err != nil {
+			return messaging{}, err
+		}
+	}
 	m := messaging{Client: c, Keys: keys, Service: service, Home: home, personCache: &personIDCache{}, parentStatus: &parentStatus{}}
 	m.maybeRenewEncryptionKey(ctx, cmd.ErrOrStderr())
 	return m, nil
@@ -366,9 +394,16 @@ type messaging struct {
 	// seatReadsOnly: that seat names no custody, so it sends nothing
 	// (errReadingSeat).
 	seatReadsOnly bool
+	// renewable: the seat is one that its reader may give a new grant
+	// (mailReader).
+	renewable bool
 	// parentStatus is the status evidence of this command's parent checks.
 	parentStatus *parentStatus
 }
+
+// readsAsPerson says whether the reader of a thread is a person: by their own
+// custody, or by a grant seat of theirs.
+func (m messaging) readsAsPerson() bool { return m.person != nil || m.seatPerson }
 
 // Close ends a person's signing session, wiping their unlocked key; a
 // standing home's client holds nothing to close.
@@ -437,7 +472,10 @@ func loadReadKeys(cmd *cobra.Command, home standinghome.Home, warn bool) (active
 
 // verifyReadKey checks the active key's assertion, its signature and its
 // identity and stable ID, for the identity the team client was checked for,
-// before any network use. It is checked as of just before its expiry, so an
+// before any network use. A registered identity is its stable ID: an
+// assertion that an earlier signing key of it signed still opens its mail,
+// and a send signs it again first (docs/e2e-messaging-contract.md, "Key Loss
+// And Rotation"). It is checked as of just before its expiry, so an
 // expired key still opens stored mail (docs/e2e-messaging-contract.md:223-230,
 // 256-268).
 func verifyReadKey(cmd *cobra.Command, active *standinghome.EncryptionKey, signingDID, stableID string) error {
@@ -448,6 +486,9 @@ func verifyReadKey(cmd *cobra.Command, active *standinghome.EncryptionKey, signi
 	if expiry, err := time.Parse(time.RFC3339Nano, active.Assertion.ExpiresAt); err == nil && !expiry.After(now) {
 		now = expiry.Add(-time.Nanosecond)
 		fmt.Fprintln(cmd.ErrOrStderr(), "Warning: local E2E encryption-key assertion is expired; existing messages remain decryptable.")
+	}
+	if stableID != "" {
+		signingDID = active.Assertion.IdentityDID
 	}
 	if err := awid.VerifyEncryptionKeyAssertion(active.Assertion, signingDID, stableID, now); err != nil {
 		return fmt.Errorf("the home's active encryption key is not this identity's: %w", err)

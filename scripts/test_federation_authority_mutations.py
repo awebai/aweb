@@ -267,10 +267,8 @@ def main() -> None:
         original_python_registry = python_registry.read_text(encoding="utf-8")
         replace_exact(
             python_registry,
-            '            authority.selection == "dns"\n'
-            "            and namespace_controller != authority.controller_did\n",
-            '            False\n            and authority.selection == "dns"\n'
-            "            and namespace_controller != authority.controller_did\n",
+            "return bool(authority.inherited) and namespace_authority_valid(",
+            "return not authority.inherited or namespace_authority_valid(",
         )
         require_killed(
             run_python_test(
@@ -281,8 +279,8 @@ def main() -> None:
         python_registry.write_text(original_python_registry, encoding="utf-8")
         replace_exact(
             python_registry,
-            "if not authority.inherited or not namespace_authority_valid(",
-            "if not authority.inherited or False and not namespace_authority_valid(",
+            "return bool(authority.inherited) and namespace_authority_valid(",
+            "return bool(authority.inherited) or namespace_authority_valid(",
         )
         require_killed(
             run_python_test(
@@ -477,7 +475,7 @@ def main() -> None:
         # Mail and chat first-contact authority now have this single resolver.
         replace_exact(
             recipients,
-            "            resolution = await authority.resolve_contact(address, source_ip=source)\n",
+            "            resolution = await authority.resolve_recipient(address, source_ip=source)\n",
             "            resolution = await registry.resolve_address(domain, name, did_key=auth.did_key)\n",
         )
         require_killed(

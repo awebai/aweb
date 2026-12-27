@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,14 +13,14 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 )
 
-// Against a server without sender_membership.member_did_key (one that
-// predates aweb-aegq.3.1), a same-team local sender takes the live roster
-// path: one authenticated roster read per command.
-func TestMailInboxBoundsAuthenticatedRosterReads(t *testing.T) {
+// Reading a teammate's mails makes no roster read: neither for a page of fifty,
+// nor for the histories of several threads, nor for a sender whose member row
+// the service has ended, who does not verify any more.
+func TestMailReadsOfTeammatesMakeNoRosterRead(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	receipts := filepath.Join(t.TempDir(), "requests.jsonl")
-	w := newOlderServerWorld(t, ctx, "AW_COMMAND_HTTP_RECEIPTS="+receipts)
+	w := newTeamWorld(t, ctx, "AW_COMMAND_HTTP_RECEIPTS="+receipts)
 	bin := buildAweb(t, ctx)
 
 	aliceKey := newKey(t)
@@ -29,23 +28,13 @@ func TestMailInboxBoundsAuthenticatedRosterReads(t *testing.T) {
 	connectMember(t, ctx, w.stack.ServerURL, aliceKey, aliceCert)
 	alice := boundMember(t, w, "alice", aliceKey, aliceCert, w.stack.ServerURL)
 
-	expectRosterReads := func(before int, want int, operation string) {
+	expectNoRosterRead := func(before int, operation string) {
 		t.Helper()
-		var hits int
-		for _, request := range readStandingReceipts(t, receipts)[before:] {
-			if request.Service == "server" && request.Method == http.MethodGet && request.Path == "/v1/agents" {
-				hits++
-				if request.Status != http.StatusOK {
-					t.Errorf("roster returned HTTP %d", request.Status)
-				}
-			}
-		}
-		t.Logf("%s made %d authenticated roster reads", operation, hits)
-		if hits != want {
-			t.Errorf("%s made %d roster reads, want %d", operation, hits, want)
+		if reads := rosterReads(t, receipts, before); reads != 0 {
+			t.Errorf("%s made %d roster reads, want 0", operation, reads)
 		}
 	}
-	readInbox := func(wantRows int, wantReads int) []awid.InboxMessage {
+	readInbox := func(wantRows int) []awid.InboxMessage {
 		t.Helper()
 		before := len(readStandingReceipts(t, receipts))
 		result := runAweb(t, ctx, bin, canonicalDir(t), w.stack.ServerURL, nil,
@@ -60,12 +49,10 @@ func TestMailInboxBoundsAuthenticatedRosterReads(t *testing.T) {
 		if len(inbox.Messages) != wantRows {
 			t.Fatalf("got %d messages, want %d", len(inbox.Messages), wantRows)
 		}
-		expectRosterReads(before, wantReads, "inbox")
-
+		expectNoRosterRead(before, "inbox")
 		return inbox.Messages
 	}
 
-	readInbox(0, 0)
 	var revoked *awid.TeamCertificate
 	for _, sender := range []struct {
 		alias string
@@ -92,7 +79,7 @@ func TestMailInboxBoundsAuthenticatedRosterReads(t *testing.T) {
 			conversation = message.ConversationID
 		}
 	}
-	for _, message := range readInbox(50, 1) {
+	for _, message := range readInbox(50) {
 		if message.VerificationStatus != awid.Verified {
 			t.Fatalf("active sender %s has status %s", message.FromAlias, message.VerificationStatus)
 		}
@@ -106,7 +93,7 @@ func TestMailInboxBoundsAuthenticatedRosterReads(t *testing.T) {
 	if threads.exit != 0 || json.Unmarshal(threads.stdout, &answer) != nil || len(answer.Conversations) != 2 {
 		t.Fatalf("read two thread states: exit %d, stdout %s, stderr %s", threads.exit, threads.stdout, threads.stderr)
 	}
-	expectRosterReads(before, 1, "two thread states")
+	expectNoRosterRead(before, "two thread states")
 
 	if err := w.registry.RevokeCertificate(ctx, w.stack.RegistryURL, w.domain, w.team, revoked.CertificateID, w.teamKey); err != nil {
 		t.Fatalf("revoke Bob's membership: %v", err)
@@ -124,7 +111,7 @@ func TestMailInboxBoundsAuthenticatedRosterReads(t *testing.T) {
 	if err != nil || strings.TrimSpace(string(out)) != "bob" {
 		t.Fatalf("remove Bob from the disposable roster: %q %v", out, err)
 	}
-	for _, message := range readInbox(50, 1) {
+	for _, message := range readInbox(50) {
 		want := awid.Verified
 		if message.FromAlias == "bob" {
 			want = awid.IdentityMismatch

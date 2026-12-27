@@ -18,6 +18,7 @@ from awid.did import did_from_public_key
 from awid.signing import canonical_json_bytes, sign_message
 from test_dashboard_privacy import privacy_app  # noqa: F401
 from member_rows import member_name_prefix
+from request_signing import signed_request_headers
 
 __all__ = ["privacy_app"]
 
@@ -81,24 +82,17 @@ async def _register_controller(env, team_did_key, team_id="backend:acme.com"):
     )
 
 
-def _signed_request(agent_sk, agent_did_key, team_id, body_bytes=b""):
-    """Build signed headers. Signs {body_sha256, team_id, timestamp}."""
-    import hashlib
-
-    timestamp = datetime.now(timezone.utc).isoformat()
-    body_sha256 = hashlib.sha256(body_bytes).hexdigest()
-    payload_bytes = canonical_json_bytes(
-        {
-            "body_sha256": body_sha256,
-            "team_id": team_id,
-            "timestamp": timestamp,
-        }
+def _signed_request(env, agent_sk, agent_did_key, team_id, body_bytes):
+    """The headers of a signed POST /v1/connect, without its certificate."""
+    return signed_request_headers(
+        agent_sk,
+        agent_did_key,
+        audience=env.app.state.public_origin,
+        method="POST",
+        path="/v1/connect",
+        body=body_bytes,
+        team_id=team_id,
     )
-    sig = sign_message(agent_sk, payload_bytes)
-    return {
-        "Authorization": f"DIDKey {agent_did_key} {sig}",
-        "X-AWEB-Timestamp": timestamp,
-    }
 
 
 @pytest.mark.asyncio
@@ -127,7 +121,9 @@ async def test_connect_http_first_time(connect_app):
     }
 
     body_bytes = json.dumps(body).encode()
-    headers = _signed_request(agent_sk, agent_did_key, "backend:acme.com", body_bytes)
+    headers = _signed_request(
+        connect_app, agent_sk, agent_did_key, "backend:acme.com", body_bytes
+    )
     headers["X-AWID-Team-Certificate"] = cert_header
 
     await _register_controller(connect_app, team_did_key)
@@ -212,7 +208,7 @@ async def test_reservation_stays_unseen_until_signed_connect_and_preserves_conta
     body = json.dumps(
         {**profile, "hostname": "terminal", "workspace_path": "/work"}
     ).encode()
-    headers = _signed_request(agent_sk, agent_did_key, team_id, body)
+    headers = _signed_request(connect_app, agent_sk, agent_did_key, team_id, body)
     headers["X-AWID-Team-Certificate"] = _encode_certificate(cert)
     headers["Content-Type"] = "application/json"
     response = await connect_app.client.post(
@@ -256,7 +252,9 @@ async def test_connect_http_invalid_repo_origin_returns_422(connect_app):
     }
 
     body_bytes = json.dumps(body).encode()
-    headers = _signed_request(agent_sk, agent_did_key, "backend:acme.com", body_bytes)
+    headers = _signed_request(
+        connect_app, agent_sk, agent_did_key, "backend:acme.com", body_bytes
+    )
     headers["X-AWID-Team-Certificate"] = cert_header
 
     await _register_controller(connect_app, team_did_key)
@@ -292,7 +290,9 @@ async def test_connect_http_idempotent(connect_app):
     await _register_controller(connect_app, team_did_key)
 
     client = connect_app.client
-    headers1 = _signed_request(agent_sk, agent_did_key, "backend:acme.com", body_bytes)
+    headers1 = _signed_request(
+        connect_app, agent_sk, agent_did_key, "backend:acme.com", body_bytes
+    )
     headers1["X-AWID-Team-Certificate"] = cert_header
     resp1 = await client.post(
         "/v1/connect",
@@ -300,7 +300,9 @@ async def test_connect_http_idempotent(connect_app):
         headers={**headers1, "Content-Type": "application/json"},
     )
 
-    headers2 = _signed_request(agent_sk, agent_did_key, "backend:acme.com", body_bytes)
+    headers2 = _signed_request(
+        connect_app, agent_sk, agent_did_key, "backend:acme.com", body_bytes
+    )
     headers2["X-AWID-Team-Certificate"] = cert_header
     resp2 = await client.post(
         "/v1/connect",
@@ -341,7 +343,7 @@ async def test_connect_http_ephemeral_agents_store_no_stable_identity(connect_ap
     await _register_controller(connect_app, team_did_key, "default:local")
     client = connect_app.client
     alice_headers = _signed_request(
-        alice_sk, alice_did_key, "default:local", body_bytes
+        connect_app, alice_sk, alice_did_key, "default:local", body_bytes
     )
     alice_headers["X-AWID-Team-Certificate"] = _encode_certificate(alice_cert)
     alice_resp = await client.post(
@@ -350,7 +352,9 @@ async def test_connect_http_ephemeral_agents_store_no_stable_identity(connect_ap
         headers={**alice_headers, "Content-Type": "application/json"},
     )
 
-    bob_headers = _signed_request(bob_sk, bob_did_key, "default:local", body_bytes)
+    bob_headers = _signed_request(
+        connect_app, bob_sk, bob_did_key, "default:local", body_bytes
+    )
     bob_headers["X-AWID-Team-Certificate"] = _encode_certificate(bob_cert)
     bob_resp = await client.post(
         "/v1/connect",
@@ -425,7 +429,9 @@ async def test_connect_http_reuses_existing_agent_for_same_alias(connect_app):
         "agent_type": "codex",
     }
     body_bytes = json.dumps(body).encode()
-    headers = _signed_request(agent_sk, agent_did_key, "backend:acme.com", body_bytes)
+    headers = _signed_request(
+        connect_app, agent_sk, agent_did_key, "backend:acme.com", body_bytes
+    )
     headers["X-AWID-Team-Certificate"] = _encode_certificate(existing_cert)
 
     await _register_controller(connect_app, team_did_key)
@@ -462,7 +468,9 @@ async def test_connect_http_missing_cert_returns_401(connect_app):
 
     body = {"hostname": "Mac.local"}
     body_bytes = json.dumps(body).encode()
-    headers = _signed_request(agent_sk, agent_did_key, "backend:acme.com", body_bytes)
+    headers = _signed_request(
+        connect_app, agent_sk, agent_did_key, "backend:acme.com", body_bytes
+    )
     # No X-AWID-Team-Certificate header
 
     await _register_controller(connect_app, team_did_key)
@@ -497,6 +505,7 @@ async def test_connect_http_invalid_signature_returns_401(connect_app, mismatch)
     body = {"hostname": "Mac.local"}
     body_bytes = json.dumps(body).encode()
     headers = _signed_request(
+        connect_app,
         other_sk if mismatch == "request_signer" else agent_sk,
         agent_did_key,
         "backend:acme.com",
@@ -573,7 +582,9 @@ async def test_connect_http_rejects_alias_collision_for_different_agent(connect_
 
     body = {"hostname": "Mac.local", "workspace_path": "/new-path"}
     body_bytes = json.dumps(body).encode()
-    headers = _signed_request(second_sk, second_did_key, "backend:acme.com", body_bytes)
+    headers = _signed_request(
+        connect_app, second_sk, second_did_key, "backend:acme.com", body_bytes
+    )
     headers["X-AWID-Team-Certificate"] = _encode_certificate(new_cert)
 
     await _register_controller(connect_app, team_did_key)
@@ -657,7 +668,9 @@ async def test_connect_http_rejects_alias_change_for_same_agent(connect_app):
 
     body = {"hostname": "Mac.local", "workspace_path": "/new-path"}
     body_bytes = json.dumps(body).encode()
-    headers = _signed_request(agent_sk, agent_did_key, "backend:acme.com", body_bytes)
+    headers = _signed_request(
+        connect_app, agent_sk, agent_did_key, "backend:acme.com", body_bytes
+    )
     headers["X-AWID-Team-Certificate"] = _encode_certificate(new_cert)
 
     await _register_controller(connect_app, team_did_key)
@@ -728,7 +741,9 @@ async def test_connect_http_allows_rejoin_after_soft_deleted_agent(connect_app):
 
     body = {"hostname": "Mac.local", "workspace_path": "/new-path"}
     body_bytes = json.dumps(body).encode()
-    headers = _signed_request(agent_sk, agent_did_key, "backend:acme.com", body_bytes)
+    headers = _signed_request(
+        connect_app, agent_sk, agent_did_key, "backend:acme.com", body_bytes
+    )
     headers["X-AWID-Team-Certificate"] = _encode_certificate(cert)
 
     await _register_controller(connect_app, team_did_key)
@@ -788,7 +803,7 @@ async def test_connect_http_restores_soft_deleted_repo(connect_app):
 
     async def connect():
         headers = _signed_request(
-            agent_sk, agent_did_key, "backend:acme.com", body_bytes
+            connect_app, agent_sk, agent_did_key, "backend:acme.com", body_bytes
         )
         headers["X-AWID-Team-Certificate"] = _encode_certificate(cert)
         return await client.post(

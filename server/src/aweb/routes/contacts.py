@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Security
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from awid.external_authority import canonical_protocol_domain
@@ -81,7 +81,7 @@ async def create_contact(
     request: Request,
     payload: CreateContactRequest,
     db=Depends(get_db),
-    identity: MessagingAuth = Depends(get_messaging_auth),
+    identity: MessagingAuth = Security(get_messaging_auth, scopes=["contacts.write"]),
 ) -> ContactView:
     owner_keys = _owner_dids(identity)
     owner_did = owner_keys[0] if owner_keys else ""
@@ -121,7 +121,7 @@ async def bind_contact_identity_route(
     contact_id: str,
     payload: BindContactIdentityRequest,
     db=Depends(get_db),
-    identity: MessagingAuth = Depends(get_messaging_auth),
+    identity: MessagingAuth = Security(get_messaging_auth, scopes=["contacts.write"]),
 ) -> ContactView:
     authority = getattr(request.app.state, "federation_authority", None)
     if authority is None:
@@ -208,7 +208,7 @@ async def publish_replacement_announcement(
     request: Request,
     payload: ReplacementAnnouncement,
     db=Depends(get_db),
-    identity: MessagingAuth = Depends(get_messaging_auth),
+    identity: MessagingAuth = Security(get_messaging_auth, scopes=["contacts.write"]),
 ) -> ReplacementAnnouncement:
     """The replacement key gives its service the controller's announcement.
 
@@ -259,7 +259,7 @@ async def publish_replacement_announcement(
 async def list_contacts_route(
     request: Request,
     db=Depends(get_db),
-    identity: MessagingAuth = Depends(get_messaging_auth),
+    identity: MessagingAuth = Security(get_messaging_auth, scopes=["contacts.read"]),
 ) -> ListContactsResponse:
     contacts = await list_contacts(db, owner_dids=_owner_dids(identity))
     return ListContactsResponse(contacts=[ContactView(**c) for c in contacts])
@@ -294,7 +294,7 @@ async def create_contact_domain(
     request: Request,
     payload: ContactDomain,
     db=Depends(get_db),
-    identity: MessagingAuth = Depends(get_messaging_auth),
+    identity: MessagingAuth = Security(get_messaging_auth, scopes=["contacts.write"]),
 ) -> ContactDomain:
     owner = _domain_contact_owner(identity)
     domain = _domain_for_contact(payload.domain)
@@ -317,7 +317,7 @@ async def create_contact_domain(
 @router.get("/domains", response_model=ContactDomainList)
 async def list_contact_domains_route(
     db=Depends(get_db),
-    identity: MessagingAuth = Depends(get_messaging_auth),
+    identity: MessagingAuth = Security(get_messaging_auth, scopes=["contacts.read"]),
 ) -> ContactDomainList:
     rows = await list_contact_domains(db, owner=_domain_contact_owner(identity))
     return ContactDomainList(domains=rows)
@@ -327,7 +327,7 @@ async def list_contact_domains_route(
 async def delete_contact_domain(
     domain: str,
     db=Depends(get_db),
-    identity: MessagingAuth = Depends(get_messaging_auth),
+    identity: MessagingAuth = Security(get_messaging_auth, scopes=["contacts.write"]),
 ) -> dict:
     removed = await remove_contact_domain(
         db, owner=_domain_contact_owner(identity), domain=_domain_for_contact(domain)
@@ -342,7 +342,7 @@ async def delete_contact(
     request: Request,
     contact_id: str,
     db=Depends(get_db),
-    identity: MessagingAuth = Depends(get_messaging_auth),
+    identity: MessagingAuth = Security(get_messaging_auth, scopes=["contacts.write"]),
 ) -> dict:
     await remove_contact(db, owner_dids=_owner_dids(identity), contact_id=contact_id)
     return {"deleted": True}

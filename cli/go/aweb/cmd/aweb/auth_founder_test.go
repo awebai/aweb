@@ -25,8 +25,9 @@ import (
 )
 
 // This executes the real detached native command route against a signature-
-// checking HTTP component peer. Issuance is unavailable, so no registered-ID
-// or hosted end-to-end success is claimed.
+// checking HTTP component peer. The sign-in makes an account only: it asks
+// the service for no ID, and any request beyond the sign-in's own fails the
+// test.
 func TestFounderEmailLoginRoutesWithoutDashboardOrTerminal(t *testing.T) {
 	for _, name := range []string{"aweb"} {
 		t.Run(name, func(t *testing.T) {
@@ -37,7 +38,7 @@ func TestFounderEmailLoginRoutesWithoutDashboardOrTerminal(t *testing.T) {
 			const session = "session_abcdefghijklmnopQRSTUV012"
 			const inputCode = "68195342"
 			var fixtureMu sync.Mutex
-			starts, completes, prepares := 0, 0, 0
+			starts, completes := 0, 0
 			var origin, originalKey string
 			sessionBody := func() map[string]any {
 				return map[string]any{"session": map[string]any{"session_id": session, "account_id": "c520bcc9-7fdb-4407-ab8e-465cb2b07058", "scopes": strings.Fields(founderauth.DefaultScope), "audience": origin, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "idle_expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}, "person": nil}
@@ -87,9 +88,9 @@ func TestFounderEmailLoginRoutesWithoutDashboardOrTerminal(t *testing.T) {
 						t.Error("positional address lost")
 					}
 					w.WriteHeader(202)
-					json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+					json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai", "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 				case "GET /api/v1/cli/sign-in/attempts/" + attempt:
-					json.NewEncoder(w).Encode(map[string]any{"state": "pending", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339)})
+					json.NewEncoder(w).Encode(map[string]any{"permissions": []string{"This code lets the computer that asked add your agents to your teams."}, "state": "pending", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339)})
 				case "POST /api/v1/cli/sign-in/complete":
 					completes++
 					var body map[string]string
@@ -100,10 +101,6 @@ func TestFounderEmailLoginRoutesWithoutDashboardOrTerminal(t *testing.T) {
 					json.NewEncoder(w).Encode(sessionBody())
 				case "GET /api/v1/cli/sessions/" + session:
 					json.NewEncoder(w).Encode(sessionBody())
-				case "POST /api/v1/cli/sessions/" + session + "/person/prepare":
-					prepares++
-					w.WriteHeader(503)
-					w.Write([]byte(`{"code":"issuer_unavailable"}`))
 				default:
 					t.Errorf("unexpected route %s %s", r.Method, r.URL)
 					w.WriteHeader(500)
@@ -113,7 +110,7 @@ func TestFounderEmailLoginRoutesWithoutDashboardOrTerminal(t *testing.T) {
 			fixtureMu.Lock()
 			origin = peer.URL
 			fixtureMu.Unlock()
-			run := func(input string) (map[string]any, string, string) {
+			run := func(input string, signedIn bool) (map[string]any, string, string) {
 				cmd := exec.Command(binary, "auth", "login", "alice@example.test", "--service", origin, "--auth-home", profile, "--json")
 				cmd.Dir = userHome
 				configureHumanInitWithoutTerminal(cmd)
@@ -121,8 +118,8 @@ func TestFounderEmailLoginRoutesWithoutDashboardOrTerminal(t *testing.T) {
 				cmd.Stdin = strings.NewReader(input)
 				var out, errOut bytes.Buffer
 				cmd.Stdout, cmd.Stderr = &out, &errOut
-				if err := cmd.Run(); err == nil {
-					t.Fatalf("unavailable issuer became successful login: %s", out.String())
+				if err := cmd.Run(); (err == nil) != signedIn {
+					t.Fatalf("auth login: %v, want signed in %v: %s%s", err, signedIn, out.String(), errOut.String())
 				}
 				raw := out.String()
 				var result map[string]any
@@ -139,27 +136,27 @@ func TestFounderEmailLoginRoutesWithoutDashboardOrTerminal(t *testing.T) {
 				}
 				return result, raw, errOut.String()
 			}
-			first, raw, stderr := run("")
+			first, raw, stderr := run("", false)
 			if first["status"] != "pending" || first["code"] != "sign_in_pending" || !strings.Contains(stderr, "We emailed an 8-digit code to") {
 				t.Fatalf("first sign-in: %s %s", raw, stderr)
 			}
-			second, raw, _ := run(inputCode + "\n")
-			if second["status"] != "failed" || second["code"] != "issuer_unavailable" {
-				t.Fatalf("email account mislabeled as enrolled: %s", raw)
-			}
-			third, raw, _ := run("")
-			if third["code"] != "issuer_unavailable" {
-				t.Fatalf("live session not reused: %s", raw)
+			// The code signs the account in, and the sign-in gives it no ID.
+			for _, input := range []string{inputCode + "\n", ""} {
+				signed, raw, _ := run(input, true)
+				if signed["status"] != founderauth.StatusAccount || signed["code"] != "signed_in_without_id" || signed["did_aw"] != "" || signed["did_key"] != "" || signed["domain"] != "" {
+					t.Fatalf("the sign-in: %s", raw)
+				}
 			}
 			saved, err := os.ReadFile(filepath.Join(profile, "login.json"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			fixtureMu.Lock()
-			gotStarts, gotCompletes, gotPrepares := starts, completes, prepares
+			gotStarts, gotCompletes := starts, completes
 			fixtureMu.Unlock()
-			if strings.Contains(string(saved), inputCode) || gotStarts != 1 || gotCompletes != 1 || gotPrepares != 2 {
-				t.Fatalf("lost original or retained code: starts=%d completes=%d prepares=%d", gotStarts, gotCompletes, gotPrepares)
+			// The second run reused the live session: one start, one code.
+			if strings.Contains(string(saved), inputCode) || gotStarts != 1 || gotCompletes != 1 {
+				t.Fatalf("lost original or retained code: starts=%d completes=%d", gotStarts, gotCompletes)
 			}
 		})
 	}

@@ -9,5 +9,6 @@ export default defineConfig({
     testTimeout: 60_000,
     hookTimeout: 60_000,
     setupFiles: ["test/scrub_identity_env.ts"],
+    globalSetup: ["test/own_temp_folder.mjs"],
   },
 });

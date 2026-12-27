@@ -123,7 +123,7 @@ class Docker:
 
 class Build(unittest.TestCase):
     def setUp(self):
-        self.out = Path(tempfile.mkdtemp()) / "images"
+        self.out = Path(self.enterContext(tempfile.TemporaryDirectory())) / "images"
 
     def test_every_image_is_built_once_from_the_committed_tree_and_named_by_its_own_id(
         self,
@@ -178,8 +178,8 @@ class Build(unittest.TestCase):
             build_all(Path("/repo"), self.out, run=Docker(arch="linux/arm64"))
         with self.assertRaises(images.BuildFailed):
             build_all(
-                Path(tempfile.mkdtemp()) / "x",
-                Path(tempfile.mkdtemp()) / "y",
+                Path(self.enterContext(tempfile.TemporaryDirectory())) / "x",
+                Path(self.enterContext(tempfile.TemporaryDirectory())) / "y",
                 run=Docker(wrong_id=True),
             )
 
@@ -248,7 +248,7 @@ class Build(unittest.TestCase):
         }
         for case, docker in cases.items():
             with self.subTest(case=case):
-                out = Path(tempfile.mkdtemp()) / "images"
+                out = Path(self.enterContext(tempfile.TemporaryDirectory())) / "images"
                 with self.assertRaises(images.BuildFailed) as raised:
                     build_all(Path("/repo"), out, run=docker)
                 self.assertIn("person", str(raised.exception))
@@ -272,7 +272,7 @@ class Build(unittest.TestCase):
         }
         for case, docker in cases.items():
             with self.subTest(case=case):
-                out = Path(tempfile.mkdtemp()) / "images"
+                out = Path(self.enterContext(tempfile.TemporaryDirectory())) / "images"
                 with self.assertRaises(images.BuildFailed) as raised:
                     build_all(Path("/repo"), out, run=docker)
                 self.assertIn("person", str(raised.exception))
@@ -290,7 +290,7 @@ class Build(unittest.TestCase):
         ):
             with self.subTest(case=case):
                 docker = Docker(raises=raises)
-                out = Path(tempfile.mkdtemp()) / "images"
+                out = Path(self.enterContext(tempfile.TemporaryDirectory())) / "images"
                 if unknown:
                     with self.assertRaises(images.BuildFailed) as raised:
                         build_all(Path("/repo"), out, run=docker)
@@ -366,7 +366,7 @@ class CommittedRecipes(unittest.TestCase):
     built, and the record names each recipe's digest and the source tree."""
 
     def setUp(self):
-        self.repo = Path(tempfile.mkdtemp()) / "repo"
+        self.repo = Path(self.enterContext(tempfile.TemporaryDirectory())) / "repo"
         recipes = self.repo / "scripts" / "e2e" / "installed"
         recipes.mkdir(parents=True)
         for name in ("person.Dockerfile", "operator.Dockerfile", "machine.Dockerfile"):
@@ -395,7 +395,7 @@ class CommittedRecipes(unittest.TestCase):
             )
         for name in ("person.Dockerfile", "operator.Dockerfile", "machine.Dockerfile"):
             (recipes / name).write_text("FROM uncommitted\n", encoding="utf-8")
-        self.out = Path(tempfile.mkdtemp()) / "images"
+        self.out = Path(self.enterContext(tempfile.TemporaryDirectory())) / "images"
 
     def runner(self):
         docker = Docker()
@@ -461,7 +461,7 @@ class Deadline(unittest.TestCase):
 
         build_all(
             Path("/repo"),
-            Path(tempfile.mkdtemp()) / "images",
+            Path(self.enterContext(tempfile.TemporaryDirectory())) / "images",
             run=run,
             deadline=100,
             clock=self.Clock(30),
@@ -474,7 +474,7 @@ class Deadline(unittest.TestCase):
         with self.assertRaises(images.BuildFailed):
             build_all(
                 Path("/repo"),
-                Path(tempfile.mkdtemp()) / "images",
+                Path(self.enterContext(tempfile.TemporaryDirectory())) / "images",
                 run=docker,
                 deadline=100,
                 clock=self.Clock(100),
@@ -500,7 +500,7 @@ class TimedOutBuild(unittest.TestCase):
                 )
             return docker(argv, **kwargs)
 
-        out = Path(tempfile.mkdtemp()) / "images"
+        out = Path(self.enterContext(tempfile.TemporaryDirectory())) / "images"
         with self.assertRaises(images.BuildFailed) as raised:
             build_all(Path("/repo"), out, run=run)
         self.assertIn("server", str(raised.exception))

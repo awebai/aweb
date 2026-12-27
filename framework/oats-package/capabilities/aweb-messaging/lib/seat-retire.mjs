@@ -185,7 +185,9 @@ function undo(receipt, home, env, run, now, sleep) {
         release?.effect === "retire_member" && release.outcome === "confirmed" && release.code === "retired_and_revoked" &&
         release.team_id === team.id && release.subject?.did === member.member_did_key &&
         release.target?.workspace_id === workspace && release.target?.certificate_id === certificate) {
-      return { meta: { retired: true } };
+      // The client says when the agent's own key was lost, so that it signed nothing of its end.
+      return { meta: { retired: true }, ...(answer.json.member_key_gone === true
+        ? { warning: "aweb.messaging: this agent's key was gone, so it was removed from the team with your authority" } : {}) };
     }
     const next = release?.next_step || answer.json?.error?.message || "exact workspace cleanup and revocation were not confirmed";
     return incomplete("seat_workspace_unsettled", `${next}; the home and its retirement evidence are kept`);

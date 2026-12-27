@@ -227,7 +227,7 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 	if err != nil {
 		return nil, err
 	}
-	kept, err := settledHostedAcceptRecord(home, b.BindingID)
+	kept, err := readHostedAcceptRecord(home.Root, b.BindingID)
 	if err != nil {
 		return nil, err
 	}

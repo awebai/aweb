@@ -72,6 +72,7 @@ func TestStreamBridgeOnTheRealStack(t *testing.T) {
 		"client": client,
 		"seat":   helper.Root,
 		"alias":  "helper",
+		"team":   op.teamID,
 		"asker":  asker.Root,
 		"person": map[string]string{"seat": reader.Root, "conversation_id": thread, "message_id": thanks, "waiting": waiting},
 		"env": map[string]string{

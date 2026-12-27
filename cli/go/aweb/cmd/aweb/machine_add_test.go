@@ -206,10 +206,17 @@ func TestAMachineAtAnotherRegistrySaysWhichSignInAddsIt(t *testing.T) {
 	keepsTheStandard(t, not.message)
 }
 
-// signInHostedAs signs address in at a hosted service, as `aweb auth login`
-// does, keeping the sign-in where `aweb auth login` keeps it
-// (founderauth.ProfileHome), and selects it.
+// signInHostedAs signs address in at a hosted service and has them make
+// their first organisation, which issues their ID (signInHosted), keeping
+// the sign-in where `aweb auth login` keeps it (founderauth.ProfileHome).
 func signInHostedAs(t *testing.T, ctx context.Context, w foundedWorld, address string) personlocal.Selection {
+	t.Helper()
+	return signInHosted(t, ctx, w, hostedLoginOptionsOf(t, w, address))
+}
+
+// hostedLoginOptionsOf is the sign-in of address at a hosted service of its
+// own, kept where `aweb auth login` keeps it.
+func hostedLoginOptionsOf(t *testing.T, w foundedWorld, address string) founderauth.Options {
 	t.Helper()
 	o := hostedFounderLoginOptions(t, w)
 	origin, err := awid.CanonicalRegistryServerOrigin(o.Origin)
@@ -220,25 +227,7 @@ func signInHostedAs(t *testing.T, ctx context.Context, w foundedWorld, address s
 	if o.Home, err = founderauth.ProfileHome(origin, address); err != nil {
 		t.Fatal(err)
 	}
-	p, err := founderauth.Open(o)
-	if err != nil {
-		t.Fatalf("open the sign-in of %s: %v", address, err)
-	}
-	defer p.Close()
-	if err := p.LoginSession(ctx, func(context.Context) (string, error) { return "68195342", nil }); err != nil {
-		t.Fatalf("the sign-in of %s: %v", address, err)
-	}
-	if enrolled, err := p.Enroll(ctx); err != nil || enrolled.Status != "registered" {
-		t.Fatalf("the ID of %s: %+v, %v", address, enrolled, err)
-	}
-	if err := p.Choose(ctx); err != nil {
-		t.Fatalf("select %s: %v", address, err)
-	}
-	selection, err := personlocal.Selected()
-	if err != nil || selection.ID != p.ID() || selection.Address != address {
-		t.Fatalf("the selection of %s: %+v, %v", address, selection, err)
-	}
-	return selection
+	return o
 }
 
 // The stop Juan hit (aweb-adyx.11.20): one sign-in added this machine, and
@@ -421,7 +410,7 @@ func TestAMachineAddedByAnotherSignInSaysHowToMakeItYours(t *testing.T) {
 	if !errors.As(err, &not) || not.code != "machine_not_yours" {
 		t.Fatalf("bob adds alice's machine: %v", err)
 	}
-	want := "To use it as bob@example.test instead, remove it first: every agent started on it stops working, alice@example.test's included.\n\n  aweb machine remove\n"
+	want := "To use it as bob@example.test instead, remove it first: the agents started on it, alice@example.test's included, cannot be started again.\n\n  aweb machine remove\n"
 	if !strings.Contains(not.message, want) {
 		t.Fatalf("the refusal does not say how bob makes the machine his:\n%s", not.message)
 	}

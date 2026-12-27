@@ -234,8 +234,28 @@ Signing-key continuity and encryption-key selection are separate checks:
 There is no separate TOFU pin for an X25519 encryption key. Global addressed
 identities publish assertions through AWID. Local/team identities publish them
 through the service-local team roster. Addressless reply continuity may use the
-signed sender assertion embedded in a previously verified envelope, but never
-as bare `did:aw` first-contact authority. A reply binds to the sender of the
+signed sender assertion embedded in an envelope, but never as bare `did:aw`
+first-contact authority, and only for a sender whom the reader has confirmed,
+by the status that its own check gives the message in that same read:
+
+- a sender with a `did:aw`: the message is `verified`. Otherwise nothing is
+  sent, and the refusal is `sender_not_confirmed`, which is final for that
+  message, or `sender_check_unavailable` when the evidence could not be read
+  (`verification_stale`): the same send can succeed later. A sender of whom
+  every question was answered and whom nothing confirms is also shown as
+  `verification_stale`, and reading again does not confirm them
+  (`docs/mail-and-chat.md`, the `withheld` line): `sender_not_confirmed`. So is a message signed by a key that its sender has
+  since replaced, though it is still `verified`: nothing is encrypted to a
+  replaced key;
+- a sender with a `did:key` alone: that key is the identity, and a reply goes to
+  it, also when nothing could check the sender, as for a local agent of another
+  service. Not when the message is `identity_mismatch` or `failed`
+  (`sender_not_confirmed`);
+- in a conversation, the sender is also the participant that the conversation
+  names by ID. A message from anybody else teaches nothing. Of the participant's
+  own messages the newest valid assertion is used.
+
+A reply binds to the sender of the
 specific verified and decrypted source message. Addressed senders use current
 address resolution, checked against the source stable ID (or signing DID when
 there is no stable ID). Addressless senders use that envelope's assertion only
@@ -592,7 +612,16 @@ Rules:
 - For addressable global senders or recipients, current AWID/service authority
   remains the source for first contact and same-service alias resolution. The
   learned sender assertion is used only as conversation-local reply continuity
-  for no-address local/team-scoped senders.
+  for a confirmed sender without an address (above).
+- An envelope holds its recipient by ID and key. The server asks it to name the
+  recipient's address only when the address that the message goes to, or that the
+  thread stored for them, is the one the registry gives that ID now. A teammate
+  without a registered address is reached and stored as `<team's domain>/<name>`:
+  that is a label, and an envelope may name it or no address. In a thread whose
+  recipient has changed address since it began, it may name the address that the
+  thread stored, the one registered now, or none. The server refuses any other
+  address: the recipient's client shows it as the "to" of a verified message.
+  A recipient with an address in each of their teams may be named by any of them.
 - `signing_key_id` must match `from.did`.
 - The sender signs the canonical JSON bytes of the full outer envelope with
   `signature` omitted.
@@ -730,9 +759,32 @@ conversation id, sender identity/key id, recipient identity/key id, and suite
 are unchanged.
 
 The recipient must choose the wrap whose `recipient_encryption_key_id` matches a
-local private key and whose recipient identity fields match the local identity.
-If no matching wrap exists, decryption fails with a structured "not a recipient"
-error and no information about other wraps beyond visible metadata.
+local private key and that names the reader's identity. If no such wrap exists,
+decryption fails with a structured "not a recipient" error and no information
+about other wraps beyond visible metadata.
+
+What names the reader is an ID, never an address:
+
+- A wrap with a `recipient_stable_id` is for the identity that has that
+  `did:aw`, whichever signing key it has now. `recipient_did` is the signing key
+  it had when the message was sent, and is not compared: an identity that has
+  since replaced its signing key still reads its earlier mail and its own copies
+  of what it sent.
+- A wrap without a `recipient_stable_id` is for the local identity whose
+  `did:key` is `recipient_did`.
+- A wrap with neither names nobody.
+
+`recipient_address` is the address the sender wrote to. An identity may hold
+several and may have given one up since, so the reader does not compare it with
+its own, needs no registry read, and shows it as the sender's word, never as
+proof that the address is the reader's. The sender resolves the address to the
+identity before sending, and the sending service checks the wrap against what it
+resolved.
+
+The chosen wrap must name its reader exactly as the signed envelope does: a
+delivery wrap has the address, `did`, `stable_id` and encryption key ID of one
+entry of `recipients`, and a sender copy those of `from`. A wrap that differs is
+refused. `docs/vectors/e2ee-key-wrap-reader-v1.json` has the cases.
 
 `key_wraps_hash` is `sha256:` plus SHA-256 over the canonical JSON bytes of the
 `key_wraps` array exactly as transmitted, excluding no fields.
@@ -1153,6 +1205,11 @@ private keys locally for old messages. New sends use the newest valid key.
 Recipients should attempt decryption with the key id named by the matching wrap,
 not by trying every key silently.
 
+Replacing the identity's *signing* key changes no encryption key. The active
+encryption key and the archived ones still open earlier messages, also before
+its assertion is signed again with the new signing key; a send signs and
+publishes it again first.
+
 Assertion times have one-second resolution, so a rotation creates its assertion
 in a whole second strictly after its predecessor's `created_at`, reading the
 real clock and never dating ahead of it. If the clock cannot pass that second,
@@ -1193,7 +1250,8 @@ Current public implementations are anchored in:
 - `cli/go/awid/e2ee_keys.go`, `cli/go/awid/e2ee_messages.go`, and
   `cli/go/cmd/aw/id_encryption_key.go` for self-custodial key lifecycle and
   local encryption/decryption;
-- `docs/vectors/e2ee-v2-cross-language.json` for Python↔Go interoperability.
+- `docs/vectors/e2ee-v2-cross-language.json` for Python↔Go interoperability, and
+  `docs/vectors/e2ee-key-wrap-reader-v1.json` for which messages a reader opens.
 
 Every implementation change must include tests or review evidence for the parts
 of this contract it touches. Minimum conformance and release controls include:

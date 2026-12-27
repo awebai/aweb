@@ -19,6 +19,59 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 )
 
+// mintReadingSeat has a person mint a grant with the scopes that a service takes,
+// for a session key of its own, and gives the seat as `aweb id grant seat`
+// reads it. revoke is the person's revocation of that grant.
+func mintReadingSeat(t *testing.T, ctx context.Context, personID, domain, alias, teamID string) (seat map[string]any, revoke func()) {
+	t.Helper()
+	return mintReadingSeatFor(t, ctx, personID, domain, alias, teamID, 600)
+}
+
+// mintReadingSeatFor is mintReadingSeat for a grant that ends after seconds.
+func mintReadingSeatFor(t *testing.T, ctx context.Context, personID, domain, alias, teamID string, seconds int) (seat map[string]any, revoke func()) {
+	t.Helper()
+	selected := &personSelection{ID: personID, Domain: domain, Show: &bytes.Buffer{}}
+	personAt(selected)
+	retainSelection(selected)
+	own, err := personMessaging(ctx, selected, teamID, "mint a reading grant")
+	if err != nil {
+		t.Fatalf("%s's client: %v", alias, err)
+	}
+	defer own.Close()
+	public, session, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scopes := []string{"mail.read", "events.read", "contacts.read"}
+	grant, err := own.Client.MintIdentityGrant(ctx, &aweb.IdentityGrantMintRequest{
+		GrantDIDKey: awid.ComputeDIDKey(public), Scopes: scopes, TTLSeconds: seconds, Label: "https://service.test",
+	})
+	if err != nil {
+		t.Fatalf("%s mints: %v", alias, err)
+	}
+	seat = map[string]any{
+		"v": 1, "grant_id": grant.GrantID, "team_id": teamID, "aweb_url": own.Service.Base,
+		"registry_url": own.Service.Registry, "identity_registry_url": own.Service.IdentityRegistry,
+		"expires_at": grant.ExpiresAt, "scopes": scopes,
+		"subject":     map[string]any{"did_aw": personID, "did_key": own.DID(), "alias": alias, "kind": "human"},
+		"session_key": base64.RawStdEncoding.EncodeToString(session.Seed()),
+	}
+	return seat, func() {
+		t.Helper()
+		again := &personSelection{ID: personID, Domain: domain, Show: &bytes.Buffer{}}
+		personAt(again)
+		retainSelection(again)
+		own, err := personMessaging(ctx, again, teamID, "revoke a reading grant")
+		if err != nil {
+			t.Fatalf("%s's client: %v", alias, err)
+		}
+		defer own.Close()
+		if err := own.Client.RevokeIdentityGrant(ctx, grant.GrantID); err != nil {
+			t.Fatalf("%s revokes: %v", alias, err)
+		}
+	}
+}
+
 // A person lets a service read their mail with a grant (docs/identity.md, "A
 // grant held by a service"). The holder of the grant's session key writes a
 // seat with `aweb id grant seat`, and the client runs from it as the person:
@@ -63,35 +116,10 @@ func TestMailSyncFromAPersonsGrantSeatReadsAsThePerson(t *testing.T) {
 	a2, _ := sends("the founder's reply", append([]string{"mail", "reply", a1, "--body", "From the founder"}, asFounder...)...)
 
 	// The founder mints a reading grant for a session key she does not hold,
-	// with the scopes a service takes, and the key's holder writes the seat.
-	selected := &personSelection{ID: founder.ID, Domain: founder.Domain, Show: &bytes.Buffer{}}
-	personAt(selected)
-	retainSelection(selected)
-	own, err := personMessaging(ctx, selected, teamID, "mint a reading grant")
-	if err != nil {
-		t.Fatalf("the founder's client: %v", err)
-	}
-	public, session, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	scopes := []string{"mail.read", "events.read", "contacts.read", "contacts.write"}
-	grant, err := own.Client.MintIdentityGrant(ctx, &aweb.IdentityGrantMintRequest{
-		GrantDIDKey: awid.ComputeDIDKey(public), Scopes: scopes, TTLSeconds: 600, Label: "https://service.test",
-	})
-	service, founderKey := own.Service, own.DID()
-	own.Close()
-	if err != nil {
-		t.Fatalf("the founder mints: %v", err)
-	}
+	// and the key's holder writes the seat.
+	described, _ := mintReadingSeat(t, ctx, founder.ID, founder.Domain, "founder", teamID)
+	raw, _ := json.Marshal(described)
 	seatFile := filepath.Join(t.TempDir(), "seat.json")
-	raw, _ := json.Marshal(map[string]any{
-		"v": 1, "grant_id": grant.GrantID, "team_id": teamID, "aweb_url": service.Base,
-		"registry_url": service.Registry, "identity_registry_url": service.IdentityRegistry,
-		"expires_at": grant.ExpiresAt, "scopes": scopes,
-		"subject":     map[string]any{"did_aw": founder.ID, "did_key": founderKey, "alias": "founder", "kind": "human"},
-		"session_key": base64.RawStdEncoding.EncodeToString(session.Seed()),
-	})
 	if err := os.WriteFile(seatFile, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -21,7 +21,7 @@ Metadata:
 Please review the latest skills draft.
 
 [Awakening hint: appended by channel]
-Use the aw CLI to respond when appropriate.
+Answer in this chat, by its session and not by the sender's name: aw chat send --session-id <session_id> --body-file <file>.
 ```
 
 The exact fields vary by event type. The important pattern is: inspect metadata first, trust warnings second, message content third, then respond in the existing thread when appropriate.

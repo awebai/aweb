@@ -387,22 +387,49 @@ func requestAs(custody *personCustody, p *personSelection, id, personDomain, ope
 
 func (r *personRequest) close() { r.session.close() }
 
+// holderAnswer is one answer of a key holder: its status, its bounded body,
+// and its Retry-After header as sent.
+type holderAnswer struct {
+	status     int
+	body       []byte
+	retryAfter string
+}
+
+// readHolderAnswer reads response as a holderAnswer and closes it.
+func readHolderAnswer(response *http.Response) (holderAnswer, error) {
+	defer response.Body.Close()
+	body, err := awid.ReadAllBounded(response.Body, maxResponseBytes)
+	return holderAnswer{status: response.StatusCode, body: body, retryAfter: response.Header.Get("Retry-After")}, err
+}
+
 // do sends one v2 identity request, signed by the person's current key with
 // their chain, and returns the status and the bounded answer.
 func (r *personRequest) do(ctx context.Context, method string, target *url.URL, body []byte) (int, []byte, error) {
+	send, err := r.signed(ctx, method, target, body)
+	if err != nil {
+		return 0, nil, err
+	}
+	answer, err := send()
+	return answer.status, answer.body, err
+}
+
+// signed signs that request once and returns the sending of it. Each call sends
+// the same bytes and headers, so a request that is sent again is signed, and
+// shown to the person, once.
+func (r *personRequest) signed(ctx context.Context, method string, target *url.URL, body []byte) (func() (holderAnswer, error), error) {
 	record := r.selected.record
 	timestamp := time.Now().UTC().Format(time.RFC3339)
 	signature, payload, err := awid.SignRequestCredentialWithSigner(record.DIDKey, r.sign, method, target, "did_aw", record.StableID, timestamp, body, nil, method+" "+target.String())
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	header, err := r.chain.Header()
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	request, err := http.NewRequestWithContext(ctx, method, target.String(), bytes.NewReader(body))
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	request.Header.Set("Authorization", "DIDKey "+record.DIDKey+" "+signature)
 	request.Header.Set(awid.HeaderIdentityID, record.StableID)
@@ -415,13 +442,15 @@ func (r *personRequest) do(ctx context.Context, method string, target *url.URL, 
 	if len(body) > 0 {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	response, err := awid.NewNoRedirectClient().Do(request)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer response.Body.Close()
-	answer, err := awid.ReadAllBounded(response.Body, maxResponseBytes)
-	return response.StatusCode, answer, err
+	return func() (holderAnswer, error) {
+		again := request.Clone(ctx)
+		again.Body = io.NopCloser(bytes.NewReader(body))
+		response, err := awid.DoNoRedirect(awid.NewNoRedirectClient(), again)
+		if err != nil {
+			return holderAnswer{}, err
+		}
+		return readHolderAnswer(response)
+	}, nil
 }
 
 // issuerOrigin is --issuer as a canonical origin.
@@ -479,7 +508,9 @@ var holderSays = map[string]string{
 	"request_binding_mismatch":      "the request is not for this invitation's domain and parent",
 	"policy_requires_comparison":    "this invitation requires the inviter to compare fingerprints; mailbox evidence cannot replace that",
 	"policy_not_comparison":         "this invitation completes by verified email; there is nothing to approve",
+	"id_is_an_agents":               "this key has claimed the address of an agent, so no person's ID is issued for it: enrol with another key",
 	"mailbox_verification_required": "this invitation requires mailbox verification through the issuer's verifier",
+	"issuer_unavailable":            "the issuer cannot sign now, and waiting will not change that; its operator has to look",
 }
 
 func executeIDInvite(ctx context.Context, p *personSelection, in idInviteRequest, resolver awid.TXTResolver) (idInviteOutput, error) {

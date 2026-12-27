@@ -19,6 +19,11 @@ commit.
 Manifest-backed tags must equal the version in their package manifest. CLI,
 `aweb` and A2A gateway versions are explicit in their tags.
 
+Do not push a final `server-v`, `awid-service-v` or `awid-v` tag from
+`one-organisation`. The released older server installs from those channels, and a
+new final version would become its default. Take the new server and registry from
+their commit.
+
 The naapp applications and their packages (`aweb-naapp`, the Secrets and Logs
 images, the Secrets runner) release from `github.com/awebai/naapp`, not from
 this repository: the release tools refuse their tags before any gate runs.
@@ -137,8 +142,9 @@ after fetching the annotated tag object from the gate host.
 
 The command requires a clean commit on `origin/main`. It runs the explicit
 product-test list in `scripts/candidate-suite.sh`—all unit, integration,
-packaging, image, audit, and E2E journeys—in isolated local Docker. There is no
-artifact scoping. The Docker entry point locks the source tree before allocating
+packaging, image, audit, and E2E journeys—in isolated local Docker. It does not
+run the tests of `cli/go/aweb/cmd/aweb`; run `make test-aweb-cli` for those. There
+is no artifact scoping. The Docker entry point locks the source tree before allocating
 resources and records stage verdicts (checks, user-paths, unit, artifacts,
 integration) and their `stage/target` results in one host ledger,
 `~/.cache/aweb-oss/candidate-gate-ledger.tsv`. The run's `summary.tsv` has both
@@ -432,6 +438,24 @@ No other release on `awebai/aweb` made by hand (`awid-service-v*`,
 If one did take the mark, put it back at once with
 `gh release edit aweb-vX.Y.Z --repo awebai/aweb --latest`, naming the newest
 client release.
+
+### After a final client release
+
+The pages where people copy the install command name one installer by its commit
+and its checksum. Nothing renews them, so do it once the release is Latest. This
+says whether they are behind; no output means that the installer is the same:
+
+```sh
+git fetch origin --tags
+page=$(grep -oE 'aweb/[0-9a-f]{40}/scripts/install-aweb.sh' docs/native-aweb-install.md | head -1 | cut -d/ -f2)
+git diff --stat "$page" aweb-vX.Y.Z -- scripts/install-aweb.sh
+```
+
+When it differs, name the tag's commit and the SHA-256 of its installer in
+`docs/native-aweb-install.md`, in each block, and in the install command that the
+hosted service shows. `node --test scripts/test-aweb-install-pin.mjs` checks the
+first. Then run the page's command once from the public address in an empty home,
+on macOS and on Linux, there also with Node.js from nvm.
 
 ### Signing the aweb client
 

@@ -24,7 +24,7 @@ from awid.ratelimit import NoOpRateLimiter
 from awid_service import id_status
 from awid_service.deps import get_domain_verifier
 
-from conftest import build_signed_headers
+from conftest import controller_auth
 from identity_support import request_rotation
 from id_tree_support import (
     DOMAIN,
@@ -194,6 +194,9 @@ async def test_status_service_token_skips_only_the_ip_budget(
     tree, monkeypatch, one_rate_window, credential
 ):
     app = tree.client.app
+    monkeypatch.setitem(
+        ratelimit_module._BUCKET_DEFAULTS, "id_certificate_status", (60, 60)
+    )
     monkeypatch.setattr(
         app.state,
         "awid_service_token",
@@ -243,8 +246,13 @@ async def test_status_service_token_keeps_body_validation(tree, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_rate_limited_request_does_no_dns_lookup(tree, one_rate_window):
-    for _ in range(60):
+async def test_a_rate_limited_request_does_no_dns_lookup(
+    tree, monkeypatch, one_rate_window
+):
+    monkeypatch.setitem(
+        ratelimit_module._BUCKET_DEFAULTS, "id_certificate_status", (2, 60)
+    )
+    for _ in range(2):
         assert (await _status(tree, _request("alice"))).status_code == 200
     answer = tree.client.app.dependency_overrides[get_domain_verifier]()
     lookups = []
@@ -288,9 +296,8 @@ async def test_public_chain_not_private_team_read_authority(case, tree):
             "team_did_key": did_from_public_key(team_public),
             "visibility": "private",
         },
-        headers=build_signed_headers(
+        auth=controller_auth(
             seed("root"),
-            did_key("root"),
             domain=DOMAIN,
             operation="create_team",
             team_did_key=did_from_public_key(team_public),

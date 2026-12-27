@@ -100,7 +100,7 @@ func TestE2EEEnvelopeWithEscapedLineSeparatorsDecrypts(t *testing.T) {
 		t.Fatal(err)
 	}
 	inner, err := DecryptE2EEMessage(&fixture.Envelope, E2EEDecryptIdentity{
-		Address: fixture.Recipient.Address, DID: fixture.Recipient.DID, StableID: fixture.Recipient.StableID,
+		DID: fixture.Recipient.DID, StableID: fixture.Recipient.StableID,
 		EncryptionKeyID: fixture.Recipient.EncryptionKeyID, PrivateKey: private,
 	})
 	if err != nil {

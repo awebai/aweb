@@ -2,6 +2,7 @@ package awid
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -166,21 +167,10 @@ func mergePins(base, ours, current *Pin) (*Pin, bool) {
 // verified sequence, or the later reading of the same entry; the same
 // sequence with another entry is a fork.
 func mergeIdentityCheckpoints(base, ours, current any, conflicts *[]string) (any, bool, bool) {
-	decode := func(raw any) (map[string]map[string]*VerifiedLogHead, bool) {
-		heads := map[string]map[string]*VerifiedLogHead{}
-		if raw == nil {
-			return heads, true
-		}
-		data, err := json.Marshal(raw)
-		if err != nil || json.Unmarshal(data, &heads) != nil || heads == nil {
-			return nil, false
-		}
-		return heads, true
-	}
-	b, bok := decode(base)
-	o, ook := decode(ours)
-	c, cok := decode(current)
-	if !bok || !ook || !cok {
+	b, baseErr := decodeIdentityHeads(base)
+	o, oursErr := decodeIdentityHeads(ours)
+	c, currentErr := decodeIdentityHeads(current)
+	if baseErr != nil || oursErr != nil || currentErr != nil {
 		*conflicts = append(*conflicts, receivedHeadsField)
 		return nil, false, false
 	}
@@ -195,6 +185,13 @@ func mergeIdentityCheckpoints(base, ours, current any, conflicts *[]string) (any
 				continue
 			}
 			if head == nil {
+				continue
+			}
+			if b[registry][stableID] == nil && c[registry][stableID] == nil && hasStateElsewhere(c, registry, stableID) {
+				// Another writer has made another registry the home of the
+				// identity: a second one is never added (homeState).
+				*conflicts = append(*conflicts, receivedHeadsField+" "+registry+" "+stableID)
+				ok = false
 				continue
 			}
 			if merged[registry] == nil {
@@ -221,6 +218,32 @@ func mergeIdentityCheckpoints(base, ours, current any, conflicts *[]string) (any
 		return nil, false, false
 	}
 	return plain, true, true
+}
+
+func hasStateElsewhere(heads map[string]map[string]*VerifiedLogHead, registry, stableID string) bool {
+	for other, ids := range heads {
+		if other != registry && ids[stableID] != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// decodeIdentityHeads reads the checkpoint map of a store's metadata, empty
+// when it has none.
+func decodeIdentityHeads(raw any) (map[string]map[string]*VerifiedLogHead, error) {
+	heads := map[string]map[string]*VerifiedLogHead{}
+	if raw == nil {
+		return heads, nil
+	}
+	data, err := json.Marshal(raw)
+	if err == nil {
+		err = json.Unmarshal(data, &heads)
+	}
+	if err != nil || heads == nil {
+		return nil, fmt.Errorf("invalid identity checkpoints")
+	}
+	return heads, nil
 }
 
 func higherCheckpoint(_, ours, current *VerifiedLogHead) (*VerifiedLogHead, bool) {
@@ -253,4 +276,149 @@ func unionKeys[V any](maps ...map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// JoinPinStores makes one store of several of the same reader that grew apart
+// and whose common ancestor is not at hand, for example what two connections
+// of one person remembered. Nothing that any of them learned is forgotten, and
+// their order does not matter:
+//   - of the registry heads of one identity the latest stays. Two different
+//     entries at one sequence are a fork: the identity is marked
+//     (IdentityForked), and its marks stay in every later join;
+//   - of two pins of one identity that differ, the one whose key is the current
+//     key of the latest head stays, else the one seen last. It keeps the
+//     earlier first_seen;
+//   - an address that two identities claim stays with the one seen last.
+func JoinPinStores(stores ...*PinStore) (*PinStore, error) {
+	joined := NewPinStore()
+	for _, store := range stores {
+		for _, field := range unionKeys(store.unknown) {
+			if joined.unknown == nil {
+				joined.unknown = map[string]any{}
+			}
+			joined.unknown[field] = store.unknown[field]
+		}
+	}
+	if err := joined.joinIdentityHeads(stores); err != nil {
+		return nil, err
+	}
+	current, err := currentHeadKeys(joined.unknown[receivedHeadsField])
+	if err != nil {
+		return nil, err
+	}
+	for _, store := range stores {
+		for _, key := range unionKeys(store.Pins) {
+			pin, held := *store.Pins[key], joined.Pins[key]
+			if held != nil {
+				pin = laterPin(*held, pin, current[key])
+			}
+			joined.Pins[key] = &pin
+		}
+	}
+	for _, key := range unionKeys(joined.Pins) {
+		address := joined.Pins[key].Address
+		if other, claimed := joined.Addresses[address]; claimed {
+			if joined.Pins[other].LastSeen >= joined.Pins[key].LastSeen {
+				delete(joined.Pins, key)
+				continue
+			}
+			delete(joined.Pins, other)
+		}
+		joined.Addresses[address] = key
+	}
+	// The joined store must be one a reader accepts.
+	data, err := joined.Encode()
+	if err != nil {
+		return nil, err
+	}
+	return ParsePinStore(data)
+}
+
+// joinIdentityHeads sets the registry heads and the marks of forks that stores
+// have together.
+func (ps *PinStore) joinIdentityHeads(stores []*PinStore) error {
+	type entry struct {
+		registry, id string
+		seq          int
+	}
+	entries := map[entry]string{}
+	heads := map[string]map[string]*VerifiedLogHead{}
+	forks := map[string]map[string]int{}
+	for _, store := range stores {
+		theirs, err := decodeIdentityHeads(store.unknown[receivedHeadsField])
+		if err != nil {
+			return err
+		}
+		marked, err := store.forkedIdentities()
+		if err != nil {
+			return err
+		}
+		for registry, ids := range marked {
+			for id, seq := range ids {
+				markFork(forks, registry, id, seq)
+			}
+		}
+		for registry, ids := range theirs {
+			for id, head := range ids {
+				if head == nil {
+					return fmt.Errorf("invalid identity checkpoints")
+				}
+				at := entry{registry, id, head.Seq}
+				if other, seen := entries[at]; seen && other != head.EntryHash {
+					markFork(forks, registry, id, head.Seq)
+				}
+				entries[at] = head.EntryHash
+				if heads[registry] == nil {
+					heads[registry] = map[string]*VerifiedLogHead{}
+				}
+				if held := heads[registry][id]; held == nil || laterHead(head, held) {
+					heads[registry][id] = head
+				}
+			}
+		}
+	}
+	return errors.Join(ps.setRootField(receivedHeadsField, heads, len(heads)), ps.setRootField(forkedIdentitiesField, forks, len(forks)))
+}
+
+// laterHead says whether a joined store keeps a rather than b. Of a fork, whose
+// mark decides, it keeps the same one whichever comes first.
+func laterHead(a, b *VerifiedLogHead) bool {
+	switch {
+	case a.Seq != b.Seq:
+		return a.Seq > b.Seq
+	case a.EntryHash != b.EntryHash:
+		return a.EntryHash < b.EntryHash
+	}
+	return a.FetchedAt.After(b.FetchedAt)
+}
+
+// currentHeadKeys is the current key of each identity by its latest head.
+func currentHeadKeys(raw any) (map[string]string, error) {
+	heads, err := decodeIdentityHeads(raw)
+	if err != nil {
+		return nil, err
+	}
+	keys, latest := map[string]string{}, map[string]int{}
+	for _, registry := range unionKeys(heads) {
+		for id, head := range heads[registry] {
+			if head != nil && head.Seq > latest[id] {
+				latest[id], keys[id] = head.Seq, head.CurrentDIDKey
+			}
+		}
+	}
+	return keys, nil
+}
+
+// laterPin is the one of two pins of one identity that a joined store keeps;
+// currentKey is the identity's current key by its latest head, or empty.
+func laterPin(a, b Pin, currentKey string) Pin {
+	kept := a
+	aCurrent, bCurrent := currentKey != "" && a.DIDKey == currentKey, currentKey != "" && b.DIDKey == currentKey
+	if bCurrent && !aCurrent || aCurrent == bCurrent && b.LastSeen > a.LastSeen {
+		kept = b
+	}
+	if first := min(a.FirstSeen, b.FirstSeen); first != "" {
+		kept.FirstSeen = first
+	}
+	return kept
 }

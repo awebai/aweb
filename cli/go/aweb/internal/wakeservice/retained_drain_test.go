@@ -17,13 +17,14 @@ type drainCalls struct {
 	recorded   bool
 	underLease func(d *drainCalls)
 	began      []bool
+	kept       []bool
 	completed  []bool
 }
 
 func (d *drainCalls) service() Service {
 	return Service{
 		CustodyDrainRecorded: func(context.Context) (bool, error) { return d.recorded, nil },
-		CustodyDrain: func(_ context.Context, initialize bool, confirm func(bool) error) (func(bool) error, error) {
+		CustodyDrain: func(_ context.Context, initialize, keepRuns bool, confirm func(bool) error) (func(bool) error, error) {
 			if d.underLease != nil {
 				d.underLease(d)
 			}
@@ -33,6 +34,7 @@ func (d *drainCalls) service() Service {
 				}
 			}
 			d.began = append(d.began, initialize)
+			d.kept = append(d.kept, keepRuns)
 			return func(completed bool) error {
 				d.completed = append(d.completed, completed)
 				return nil
@@ -52,7 +54,7 @@ func TestInstallWithNothingToChangeEndsARetainedDrain(t *testing.T) {
 	if err := retained.service().endRetainedDrain(ctx, unit, 41, same); err != nil {
 		t.Fatal(err)
 	}
-	if len(retained.began) != 1 || retained.began[0] || len(retained.completed) != 1 || !retained.completed[0] {
+	if len(retained.began) != 1 || retained.began[0] || !retained.kept[0] || len(retained.completed) != 1 || !retained.completed[0] {
 		t.Fatalf("a retained drain under a healthy custody unit was not taken over and completed: %+v", retained)
 	}
 

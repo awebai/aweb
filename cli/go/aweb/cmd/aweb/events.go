@@ -53,6 +53,7 @@ func newEventsCommand() *cobra.Command {
 	stream.Flags().Bool("keepalive", false, "With --json, print {\"type\":\"keepalive\"} when the server is heard and no line was printed for "+eventsKeepaliveEvery.String())
 	addPersonFlags(stream, &human, &humanDomain, "Listen")
 	events.AddCommand(stream)
+	addSubscriptionCommands(events)
 	return events
 }
 
@@ -74,12 +75,17 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 	if keepalive && !asJSON {
 		return errors.New("--keepalive is for --json: its line is a JSON object")
 	}
+	lines := &eventOutput{out: out, enc: json.NewEncoder(out)}
+	if held, err := heldMailOf(cmd); err != nil {
+		return err
+	} else if held != nil {
+		return held.runEvents(ctx, lines, asJSON, keepalive, out, errOut)
+	}
 	source, err := newEventsSource(ctx, cmd)
 	if err != nil {
 		return err
 	}
 
-	lines := &eventOutput{out: out, enc: json.NewEncoder(out)}
 	return followEvents(ctx, eventsFollow{source: source, lines: lines, asJSON: asJSON, keepalive: keepalive, out: out, errOut: errOut, name: "aweb events stream"})
 }
 
@@ -461,6 +467,23 @@ type eventOutput struct {
 	enc      *json.Encoder
 	last     time.Time
 	writeErr error
+	// ended says that the subscription said its end (end).
+	ended bool
+}
+
+// errOutputEnded is a line after the end, which nobody is told.
+var errOutputEnded = errors.New("the subscription said its end")
+
+// end writes v as the line that says the end: no line of the subscription is
+// written after it, by whichever act. Only an answer is (answer).
+func (l *eventOutput) end(v any) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.writeErr != nil || l.ended {
+		return l.writeErr
+	}
+	l.ended = true
+	return l.enc.Encode(v)
 }
 
 // event writes ev as one line. A live draft's line is the server's event as
@@ -468,6 +491,9 @@ type eventOutput struct {
 func (l *eventOutput) event(ev *awid.AgentEvent) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.ended {
+		return errOutputEnded
+	}
 	l.last = time.Now()
 	if ev.Type == awid.AgentEventMessageDraft {
 		var line bytes.Buffer
@@ -482,11 +508,20 @@ func (l *eventOutput) event(ev *awid.AgentEvent) error {
 }
 
 // line writes v as one line: a line of the subscription that is no event.
-func (l *eventOutput) line(v any) error {
+func (l *eventOutput) line(v any) error { return l.write(v, false) }
+
+// answer writes v, the answer to what the subscription was asked, which is
+// owed after its end too.
+func (l *eventOutput) answer(v any) error { return l.write(v, true) }
+
+func (l *eventOutput) write(v any, afterEnd bool) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.writeErr != nil {
 		return l.writeErr
+	}
+	if l.ended && !afterEnd {
+		return errOutputEnded
 	}
 	l.last = time.Now()
 	return l.enc.Encode(v)
@@ -497,7 +532,7 @@ func (l *eventOutput) line(v any) error {
 func (l *eventOutput) keepalive() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.writeErr != nil || time.Since(l.last) < eventsKeepaliveEvery {
+	if l.writeErr != nil || l.ended || time.Since(l.last) < eventsKeepaliveEvery {
 		return
 	}
 	l.last = time.Now()

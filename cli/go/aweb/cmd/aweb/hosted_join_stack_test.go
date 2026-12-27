@@ -30,7 +30,9 @@ type hostedCloud struct {
 	// unnamed is an invitation that leaves the name to the person.
 	unnamed bool
 	// taken is a name another member of the team has.
-	taken   string
+	taken string
+	// fixed is a service that takes no name but the invitation's.
+	fixed   bool
 	accepts int
 	// unsettled is an acceptance the service has not settled yet.
 	unsettled bool
@@ -51,10 +53,10 @@ func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method + " " + r.URL.Path {
 	case "POST /api/v1/cli/sign-in/start":
-		reply(202, map[string]any{"attempt_id": hostedIssuerAttempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+		reply(202, map[string]any{"attempt_id": hostedIssuerAttempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "permissions": []string{"This code lets the computer that asked add your agents to your teams."}, "code_digits": 8, "issuer_domain": "aweb.ai"})
 	case "GET /api/v1/cli/sign-in/attempts/" + hostedIssuerAttempt:
 		// A join rerun before its code was taken asks after its attempt.
-		reply(200, map[string]any{"state": "pending", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339)})
+		reply(200, map[string]any{"permissions": []string{"This code lets the computer that asked add your agents to your teams."}, "state": "pending", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339)})
 	case "POST /api/v1/cli/sign-in/complete":
 		var asked struct {
 			Code string `json:"code"`
@@ -80,6 +82,10 @@ func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
 		json.Unmarshal(body, &accept)
 		if c.taken != "" && accept["name"] == c.taken {
 			reply(409, map[string]any{"code": "name_taken"})
+			return
+		}
+		if c.fixed && accept["name"] != c.name {
+			reply(409, map[string]any{"code": "commitment_mismatch"})
 			return
 		}
 		if c.unsettled {
@@ -162,17 +168,29 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 	if err := root.Execute(); err == nil || out.String() != "You were not let in to "+teamID+".\n"+teamID+" already has a member named taken. Run the same join again with --name and another name in place of that one, and paste the same invitation.\n" || strings.Contains(errOut.String(), "already has") {
 		t.Fatalf("joining under a taken name: %v\nOUT %q\nERR %q", err, out.String(), errOut.String())
 	}
-	// Where the invitation gives the name, another cannot be given.
+	// A name the invitation proposes is taken: they join again under another,
+	// with the same invitation.
 	cloud.unnamed, cloud.taken = false, cert.Alias
 	out.Reset()
 	errOut.Reset()
 	root = newRootCommand(&out, &errOut)
 	root.SetIn(strings.NewReader(token + "\n12345678\n"))
 	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test"})
-	if err := root.Execute(); err == nil || !strings.Contains(out.String(), "Ask the person who invited you for an invitation with another name.") || strings.Contains(out.String()+errOut.String(), "--name") {
+	if err := root.Execute(); err == nil || !strings.Contains(out.String(), "already has a member named "+cert.Alias+". Run the same join again with --name and another name") {
 		t.Fatalf("an invitation under a taken name: %v\n%s%s", err, out.String(), errOut.String())
 	}
-	cloud.unnamed, cloud.taken, cloud.accepts = true, "", 0
+	// A service that still fixes the name refuses another, which leaves the
+	// invitation open to the one it gives.
+	cloud.taken, cloud.fixed = "", true
+	out.Reset()
+	errOut.Reset()
+	root = newRootCommand(&out, &errOut)
+	root.SetIn(strings.NewReader(token + "\n12345678\n"))
+	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test", "--name", "another"})
+	if err := root.Execute(); err == nil || !strings.Contains(out.String(), "Run the same join again without --name") {
+		t.Fatalf("another name at a service that fixes it: %v\n%s%s", err, out.String(), errOut.String())
+	}
+	cloud.unnamed, cloud.fixed, cloud.accepts = true, false, 0
 	out.Reset()
 	errOut.Reset()
 	root = newRootCommand(&out, &errOut)

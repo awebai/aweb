@@ -77,6 +77,8 @@ def create_app(holder):
             "policy_not_comparison",
             "name_taken",
             "id_not_registered",
+            "id_already_registered",
+            "id_is_an_agents",
             "organisation_unpublished",
             "organisation_already_founded",
             "namespace_under_another_key",

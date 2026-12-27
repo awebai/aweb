@@ -64,7 +64,7 @@ func TestOnlyExplicitPendingErrorsAreReportedAsPending(t *testing.T) {
 		cmd.SetOut(&output)
 		var err error = errors.New("local protected state is unreadable")
 		if pending {
-			err = &founderauth.Error{Status: 202, Code: "issuance_pending", Message: "retained request awaits signing"}
+			err = &founderauth.Error{Status: 202, Code: "sign_in_pending", Message: "the emailed code is still to be entered"}
 		}
 		_ = writeAuth(cmd, "alice@example.com", founderauth.IdentityResult{}, err)
 		var answer map[string]any
