@@ -214,7 +214,7 @@ def test_the_agents_section_refuses_quantity_spellings_a_raw_team_id_as_a_name_a
 
 
 def app(name: str) -> dict:
-    return {
+    section = {
         "image": f"ghcr.io/awebai/aweb-{name}@sha256:" + "3" * 64,
         "appId": f"{name}-devteam",
         "publicOrigin": f"https://{name}.example.com",
@@ -223,6 +223,10 @@ def app(name: str) -> dict:
         "emailFrom": f"{name}@example.com",
         "egressDeniedNetworks": ["169.254.0.0/16"],
     }
+    if name == "secrets":
+        # The longest a content backup is kept: the operator's policy, no default.
+        section["maxBackupAgeSeconds"] = 604800
+    return section
 
 
 APPS = {name: app(name) for name in ("secrets", "logs")}
@@ -254,6 +258,7 @@ def test_secrets_and_logs_render_the_settings_each_app_reads():
         "SECRETS_BIND_ADDRESS": "127.0.0.1",
         "SECRETS_PORT": "8770",
         "SECRETS_CUSTODY_KEY_FILE": "/run/secrets/secrets/custody-key",
+        "SECRETS_MAX_BACKUP_AGE_SECONDS": "604800",
     }
     assert (
         rendered["COMPOSE_FILE"]
@@ -368,6 +373,32 @@ def test_a_kms_key_takes_the_place_of_the_mounted_custody_key():
 def test_an_app_section_refuses_plain_origins_plain_smtp_and_credentials(key, value):
     with pytest.raises(render_env.Refused):
         render_env.render({**EXAMPLE, "secrets": {**app("secrets"), key: value}})
+
+
+def test_secrets_requires_its_maximum_backup_age_with_no_default():
+    """Secrets with the custody restore ledger does not start without
+    SECRETS_MAX_BACKUP_AGE_SECONDS (naapp secrets/deploy/OPERATIONS.md,
+    "Upgrading to the release with the custody restore ledger")."""
+    secrets = app("secrets")
+    del secrets["maxBackupAgeSeconds"]
+    with pytest.raises(render_env.Refused) as refused:
+        render_env.render({**EXAMPLE, "secrets": secrets})
+    assert "maxBackupAgeSeconds" in str(refused.value)
+
+
+@pytest.mark.parametrize("value", [0, -1, "604800", 1.5, True])
+def test_secrets_refuses_a_maximum_backup_age_that_is_not_positive_seconds(value):
+    with pytest.raises(render_env.Refused):
+        render_env.render(
+            {**EXAMPLE, "secrets": {**app("secrets"), "maxBackupAgeSeconds": value}}
+        )
+
+
+def test_logs_takes_no_maximum_backup_age():
+    with pytest.raises(render_env.Refused):
+        render_env.render(
+            {**EXAMPLE, "logs": {**app("logs"), "maxBackupAgeSeconds": 604800}}
+        )
 
 
 def test_normalize_fills_every_default_and_leaves_absent_components_absent():

@@ -108,3 +108,15 @@ func TestFormatChatPendingSaysWhenMoreRemain(t *testing.T) {
 		t.Fatal("a complete list says more remain")
 	}
 }
+
+func TestASendersNameIsOneLine(t *testing.T) {
+	for _, at := range []string{"\n", "\r", "\u0085", " "} {
+		name := "carol" + at + "  CHAT: bob"
+		pending := formatChatPending(&chat.PendingResult{Pending: []chat.PendingConversation{{LastFrom: name, UnreadCount: 1}}})
+		for _, shown := range []string{pending, senderLabel(name, "", "did:aw:2CiZ88hVpMFhHrXFhRrpsxVwYqMg", ""), senderLabel(name, "", "", "")} {
+			if strings.Contains(shown, "carol"+at) || !strings.Contains(shown, `carol\`) {
+				t.Errorf("a name with %q in it: %q", at, shown)
+			}
+		}
+	}
+}

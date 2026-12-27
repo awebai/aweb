@@ -543,7 +543,13 @@ class NativeFederationJourneyOrder(unittest.TestCase):
         status = {row["case"]: row["status"] for row in outcomes}
         self.assertEqual(
             printed.getvalue().splitlines(),
-            [f"test {name}: {status[name]}" for name in ran],
+            [
+                # A failed case says why: the log may be all that is read.
+                f"test {name}: FAILED: AssertionError('{name}')"
+                if name in failing
+                else f"test {name}: PASSED"
+                for name in ran
+            ],
         )
         return ran, status
 
