@@ -449,21 +449,29 @@ what is registered before you stop or delete anything:
   `systemctl --user cat turn-record-capture.timer`: each file's path and the
   service's `ExecStart`. The older form has no timer.
 
-It is the one `oats setup` installed only when the arguments are one of these:
+The service (on macOS, the job) is the one `oats setup` installed only when its
+arguments are one of these:
 
 - the periodic service: `<node> <path>/lib/capture-service-runner.mjs` and one
   JSON argument with `root`, `owner` and `plan`;
 - the older watcher: `<node> <path>/bin/capture.mjs --watch --owner <name>`.
 
-Anything else, or a `path` other than
+Judge the Linux timer by itself, whatever the service is. It is OATS's only when
+it holds the line `# oats-turn-record-service:1` and exactly these settings:
+`Description=turn-record periodic capture`, `OnBootSec=1min`,
+`OnUnitActiveSec=15min`, `Unit=turn-record-capture.service` and
+`WantedBy=timers.target`.
+
+Anything else, a file with settings added or changed (a drop-in too), or a `path` other than
 `~/Library/LaunchAgents/ai.aweb.turn-record-capture.plist` or
 `~/.config/systemd/user/`, is not OATS's: leave it. If nothing is registered,
 read the file at that path in the same way before you delete it. Then:
 
 - on macOS, `launchctl bootout gui/$(id -u)/ai.aweb.turn-record-capture` if it is
   registered, and delete that plist;
-- on Linux, `systemctl --user disable --now` with the names that exist, delete
-  their files, and run `systemctl --user daemon-reload`.
+- on Linux, for each of the two that you found to be OATS's, and only for it:
+  `systemctl --user disable --now <its name>`, and delete its file. Then run
+  `systemctl --user daemon-reload`.
 
 ## Which pi folders
 
