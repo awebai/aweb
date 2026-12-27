@@ -95,7 +95,7 @@ func (c *Client) toAddressForSession(ctx context.Context, sessionID string, pref
 			s.ParticipantAddresses,
 			c.stableID,
 			c.did,
-			c.address,
+			c.listedAddress(),
 		)
 		if preferAddress {
 			if len(otherDIDs) == 1 && isLocalDIDKey(otherDIDs[0]) {
@@ -328,7 +328,7 @@ func (c *Client) prepareE2EEChatCreate(ctx context.Context, payload *ChatCreateS
 	if err != nil {
 		return err
 	}
-	if err := refuseCustodialRecipients(recipients, time.Now().UTC()); err != nil {
+	if err := refuseCustodialRecipients(recipients, time.Now().UTC(), false); err != nil {
 		return err
 	}
 	messageID, err := GenerateUUID4()
@@ -411,7 +411,7 @@ func (c *Client) prepareE2EEChatSend(ctx context.Context, sessionID string, payl
 		payload.EncryptE2EE = false
 		return nil
 	}
-	if err := refuseCustodialRecipients(recipients, now); err != nil {
+	if err := refuseCustodialRecipients(recipients, now, false); err != nil {
 		return err
 	}
 	messageID, err := GenerateUUID4()
@@ -506,7 +506,7 @@ func (c *Client) addressedSessionParticipant(ctx context.Context, sessionID stri
 		if session.SessionID != sessionID {
 			continue
 		}
-		otherDIDs, otherAddresses := OtherConversationParticipants(session.ParticipantDIDs, session.ParticipantAddresses, c.stableID, c.did, c.address)
+		otherDIDs, otherAddresses := OtherConversationParticipants(session.ParticipantDIDs, session.ParticipantAddresses, c.stableID, c.did, c.listedAddress())
 		if len(otherDIDs) != 1 || len(otherAddresses) != 1 || !isLocalDIDKey(otherDIDs[0]) {
 			return E2EERecipientKey{}, false, nil
 		}

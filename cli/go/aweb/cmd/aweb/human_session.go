@@ -10,6 +10,7 @@ package main
 // or interruption. aw's app participation is not carried.
 
 import (
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"fmt"
 	"io"
@@ -58,17 +59,20 @@ type humanSigningSession struct {
 	// command has already said what it does and as whom; both are a selected
 	// custody's only, which is shown one line where the keychain shows each
 	// signature.
-	name        string
-	told        bool
-	record      *awconfig.HumanRecord
-	sign        func(payload []byte, description string) (string, []byte, error)
-	output      io.Writer
-	signMu      sync.Mutex
-	keyMu       sync.Mutex
-	unlockedKey ed25519.PrivateKey
-	unlockErr   error
-	closed      bool
-	stopSignals func()
+	name   string
+	told   bool
+	record *awconfig.HumanRecord
+	sign   func(payload []byte, description string) (string, []byte, error)
+	// encryptionKey derives the person's encryption key of a custody and counter from
+	// their signing key, which it never yields (awid.DerivePersonEncryptionKey).
+	encryptionKey func(custody string, counter uint32) (*ecdh.PrivateKey, error)
+	output        io.Writer
+	signMu        sync.Mutex
+	keyMu         sync.Mutex
+	unlockedKey   ed25519.PrivateKey
+	unlockErr     error
+	closed        bool
+	stopSignals   func()
 	// release, when set, releases the selected custody the session signs
 	// through, on close.
 	release func()
@@ -137,24 +141,27 @@ func newHumanSigningSession(rec *awconfig.HumanRecord, store awid.HumanKeyStore,
 	id := rec.StableID
 	n := 0
 	h := &humanSigningSession{record: rec, output: output}
-	h.sign = func(payload []byte, description string) (string, []byte, error) {
+	// unlocked runs use with the person's key, which it unlocks at the
+	// terminal the first time; announce, when given, runs before the unlock.
+	unlocked := func(announce func() error, use func(ed25519.PrivateKey) error) error {
 		h.signMu.Lock()
 		defer h.signMu.Unlock()
 		h.keyMu.Lock()
 		if h.closed {
 			h.keyMu.Unlock()
-			return "", nil, fmt.Errorf("human command has ended")
+			return fmt.Errorf("human command has ended")
 		}
 		if h.unlockErr != nil {
 			err := h.unlockErr
 			h.keyMu.Unlock()
-			return "", nil, err
+			return err
 		}
 		needsUnlock := h.unlockedKey == nil
 		h.keyMu.Unlock()
-		n++
-		if _, err := fmt.Fprintf(h.output, "Sign as %s to signature %d: %s; %s.\n", id, n, h.operation, description); err != nil {
-			return "", nil, err
+		if announce != nil {
+			if err := announce(); err != nil {
+				return err
+			}
 		}
 		if needsUnlock {
 			// Do not hold keyMu while waiting on the terminal: an interrupt
@@ -185,7 +192,7 @@ func newHumanSigningSession(rec *awconfig.HumanRecord, store awid.HumanKeyStore,
 				}
 				h.unlockErr = err
 				h.keyMu.Unlock()
-				return "", nil, err
+				return err
 			}
 			h.unlockedKey = key
 			h.keyMu.Unlock()
@@ -193,9 +200,27 @@ func newHumanSigningSession(rec *awconfig.HumanRecord, store awid.HumanKeyStore,
 		h.keyMu.Lock()
 		defer h.keyMu.Unlock()
 		if h.closed {
-			return "", nil, fmt.Errorf("human command has ended")
+			return fmt.Errorf("human command has ended")
 		}
-		return awid.KeySigner(h.unlockedKey)(payload)
+		return use(h.unlockedKey)
+	}
+	h.sign = func(payload []byte, description string) (signer string, signature []byte, err error) {
+		err = unlocked(func() error {
+			n++
+			_, err := fmt.Fprintf(h.output, "Sign as %s to signature %d: %s; %s.\n", id, n, h.operation, description)
+			return err
+		}, func(key ed25519.PrivateKey) error {
+			signer, signature, err = awid.KeySigner(key)(payload)
+			return err
+		})
+		return signer, signature, err
+	}
+	h.encryptionKey = func(custody string, counter uint32) (derived *ecdh.PrivateKey, err error) {
+		err = unlocked(nil, func(key ed25519.PrivateKey) error {
+			derived, err = awid.DerivePersonEncryptionKey(key, custody, counter)
+			return err
+		})
+		return derived, err
 	}
 	return h
 }
@@ -207,19 +232,26 @@ func newHumanSigningSession(rec *awconfig.HumanRecord, store awid.HumanKeyStore,
 // and never yields the key.
 func newSelectedSigningSession(rec *awconfig.HumanRecord, signer founderauth.PersonSigner, output io.Writer) *humanSigningSession {
 	h := &humanSigningSession{record: rec, output: output, release: signer.Close, name: rec.StableID}
+	// whileOpen keeps the custody for one use of it. It is taken under keyMu
+	// while the session is open, so close, which marks it closed under keyMu,
+	// then waits for this use before release.
+	whileOpen := func() (done func(), err error) {
+		h.keyMu.Lock()
+		defer h.keyMu.Unlock()
+		if h.closed {
+			return nil, fmt.Errorf("human command has ended")
+		}
+		h.inFlight.RLock()
+		return h.inFlight.RUnlock, nil
+	}
 	h.sign = func(payload []byte, description string) (string, []byte, error) {
 		h.signMu.Lock()
 		defer h.signMu.Unlock()
-		h.keyMu.Lock()
-		if h.closed {
-			h.keyMu.Unlock()
-			return "", nil, fmt.Errorf("human command has ended")
+		done, err := whileOpen()
+		if err != nil {
+			return "", nil, err
 		}
-		// Taken under keyMu while the session is open, so close, which marks
-		// it closed under keyMu, then waits for this signature before release.
-		h.inFlight.RLock()
-		h.keyMu.Unlock()
-		defer h.inFlight.RUnlock()
+		defer done()
 		if !h.told {
 			if _, err := fmt.Fprintf(h.output, "Signing as %s: %s.\n", h.name, h.operation); err != nil {
 				return "", nil, err
@@ -227,6 +259,14 @@ func newSelectedSigningSession(rec *awconfig.HumanRecord, signer founderauth.Per
 			h.told = true
 		}
 		return signer.Sign(payload, description)
+	}
+	h.encryptionKey = func(custody string, counter uint32) (*ecdh.PrivateKey, error) {
+		done, err := whileOpen()
+		if err != nil {
+			return nil, err
+		}
+		defer done()
+		return signer.EncryptionKey(custody, counter)
 	}
 	return h
 }

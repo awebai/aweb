@@ -23,7 +23,7 @@ teams:
 `), {
     valid: true, problems: [],
     definition: {
-      organization: "acme.com", everyAgentAnswersToAPerson: true, reportAgents: true, repositories: [], packages: [], defaultCapabilities: [],
+      organization: "acme.com", everyAgentAnswersToAPerson: true, reportAgents: true, reportAutomations: false, repositories: [], packages: [], defaultCapabilities: [],
       teams: [{ name: "admin", teamId: "admin:acme.com", repositories: [], souls: [], machines: [], permanentAgents: [], automations: [], operations: [] }],
     },
   });
@@ -33,6 +33,10 @@ test("a file that does not say report-agents says no, and nothing but true or fa
   const file = (rules) => parse(`organization: acme.com\n${rules}teams:\n  admin: {}\n`);
   assert.equal(file("").definition.reportAgents, false);
   assert.equal(file("rules:\n  report-agents: false\n").definition.reportAgents, false);
+  // A yes to the agents is none to the automations; whoever turns the agents off has a file that still reads.
+  assert.equal(file("rules:\n  report-agents: true\n").definition.reportAutomations, false);
+  assert.equal(file("rules:\n  report-agents: false\n  report-automations: true\n").definition.reportAutomations, true);
+  assert.equal(file("rules:\n  report-automations: \"yes\"\n").valid, false);
   const { valid, problems } = file("rules:\n  report-agents: \"yes\"\n");
   assert.equal(valid, false);
   assert.equal(problems[0].pointer, "/rules/report-agents");

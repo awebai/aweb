@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -29,24 +30,52 @@ func TestAWriterWaitsForTheHomesLock(t *testing.T) {
 		}
 		return lock
 	}
-	lock := held()
-	waited := make(chan error, 1)
 	wrote := false
-	go func() { waited <- withHomeLock(home, func() error { wrote = true; return nil }) }()
-	select {
-	case err := <-waited:
-		t.Fatalf("it didn't wait: %v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	lock.Close()
-	if err := <-waited; err != nil || !wrote {
-		t.Fatalf("after the other was done: %v, written: %v", err, wrote)
-	}
+	for name, writer := range map[string]struct {
+		write func() error
+		// after is what the writer answers once it has the lock: this home has
+		// a marker and nothing else, so only the first has something to write.
+		after func(error) bool
+	}{
+		"a write": {func() error { return withHomeLock(home, func() error { wrote = true; return nil }) },
+			func(err error) bool { return err == nil && wrote }},
+		"a connect, before its request": {func() error {
+			_, _, err := lockedSelection(home, "main:example.test", "https://service.example.test", nil)
+			return err
+		}, notTheLock},
+		"a connect, recording its answer": {func() error {
+			return recordConnect(home, connectSelection{teamID: "main:example.test"}, "https://service.example.test", "host", &connectResponse{TeamID: "main:example.test"}, nil)
+		}, notTheLock},
+		"an install of a certificate": {func() error {
+			_, _, err := commitTeamCertificate(home, &awid.TeamCertificate{Team: "main:example.test"}, "install", certificateReplacement(0), certificateMember{}, "https://registry.example.test")
+			return err
+		}, notTheLock},
+	} {
+		lock, waited := held(), make(chan error, 1)
+		go func() { waited <- writer.write() }()
+		select {
+		case err := <-waited:
+			t.Errorf("%s didn't wait: %v", name, err)
+			lock.Close()
+			continue
+		case <-time.After(100 * time.Millisecond):
+		}
+		lock.Close()
+		if err := <-waited; !writer.after(err) {
+			t.Errorf("%s, after the other was done: %v", name, err)
+		}
 
-	lock = held()
-	defer lock.Close()
-	err := withHomeLock(home, func() error { t.Error("two wrote at once"); return nil })
-	if !errors.Is(err, awconfig.ErrLockUnavailable) || !strings.Contains(err.Error(), "run the same command again") {
-		t.Fatalf("a home that stays held: %v", err)
+		lock = held()
+		wrote = false
+		err := writer.write()
+		lock.Close()
+		if wrote || !errors.Is(err, awconfig.ErrLockUnavailable) || !strings.Contains(err.Error(), "run the same command again") {
+			t.Errorf("%s in a home that stays held: %v, written: %v", name, err, wrote)
+		}
 	}
+}
+
+// notTheLock holds of what a writer refuses once it has the lock.
+func notTheLock(err error) bool {
+	return err != nil && !errors.Is(err, awconfig.ErrLockUnavailable)
 }

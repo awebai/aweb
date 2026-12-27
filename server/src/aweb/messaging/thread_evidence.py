@@ -75,6 +75,8 @@ class _Pointers:
     question: _Question | None = None
     answer: UUID | None = None
     resolve: UUID | None = None
+    # The thread holds an encrypted mail, set with that mail and never cleared.
+    # The conversation read and the draft route answer `encrypted` from it.
     opaque: bool = False
 
 

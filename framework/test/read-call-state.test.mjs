@@ -28,6 +28,10 @@ const OUTSIDE = [
   { module: "lib/servers.mjs", binding: "probeCaches" },
 ];
 
+/** The files of the record package that the reads may load, one by one: the process identity that the kernel's
+ *  locks are judged by, and what tells from Codex's own record whether its agent works (lib/turn-activity.mjs). */
+const RECORD_FILES = new Set(["process-identity", "last-conversation", "formats", "file-lines", "native-history", "sessions-for-home", "session-roots", "directory-identity", "session-snapshot", "capture-scratch", "private-files"].map((name) => `packages/record/lib/${name}.mjs`));
+
 /** Every module the two reads can load: the hot-read leaves, then their imports, transitively. */
 function readClosure() {
   const roots = new Set();
@@ -99,8 +103,8 @@ test("every module-level state the deployment reads write has its row in READ_ST
   assert.ok(closure.size > 20, "the closure was read");
   const modules = new Set([...closure.keys()].map(rel));
   for (const leaf of ["lib/roster-read.mjs", "lib/workspace-read.mjs", "lib/read-call.mjs", "lib/member-clone.mjs", "lib/drift.mjs", "lib/deployments.mjs"]) assert.ok(modules.has(leaf), `${leaf} is in the closure`);
-  // Leaves: never core.mjs, nor bin. Of the packages, only the process identity the kernel's locks are judged by.
-  for (const m of modules) assert.ok(m === "packages/record/lib/process-identity.mjs" || (m.startsWith("lib/") && m !== "lib/core.mjs"), `${m} may not be in the reads' closure`);
+  // Leaves: never core.mjs, nor bin. Of the packages, only the files named here.
+  for (const m of modules) assert.ok(RECORD_FILES.has(m) || (m.startsWith("lib/") && m !== "lib/core.mjs"), `${m} may not be in the reads' closure`);
   const rows = new Map(READ_STATE.map((row) => [`${row.module} ${row.binding}`, row]));
   const found = new Set(closureState(closure));
   const missing = [...found].filter((key) => !rows.has(key));

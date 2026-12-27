@@ -188,7 +188,7 @@ func TestInItsSessionAnAgentSendsOnlyItsOwnFiles(t *testing.T) {
 // Nothing on the line of an unasked command chooses for the agent but what is
 // known here; a new flag has to be looked at before it is added.
 func TestTheUnaskedCommandsHaveNoOtherChoice(t *testing.T) {
-	known := strings.Fields("before body body-file by choice conversation-id count-only cursor domains draft-message-id dropped e2ee envelope final help human human-domain identity-home in-reply-to json kind leave limit message-id newest offset on parent plaintext priority reason registry rows-only seq session session-id show-all start-conversation state status stdin subject task team text title to to-address to-did unread unread-only wait")
+	known := strings.Fields("before body body-file by choice conversation-id count-only cursor domains draft-message-id dropped e2ee encrypt envelope final help human human-domain identity-home in-reply-to json kind leave limit message-id newest offset on parent plaintext priority reason registry rows-only seq session session-id show-all start-conversation state status stdin subject task team text title to to-address to-did unread unread-only wait")
 	for command := range unaskedCommands {
 		cmd, _, err := newRootCommand(io.Discard, io.Discard).Find(strings.Fields(command)[1:])
 		if err != nil {

@@ -107,8 +107,7 @@ func (p *Profile) MachinePrepare(ctx context.Context, subjectID, subjectKey stri
 		Invitation MachineInvitation `json:"invitation"`
 		Registry   string            `json:"registry_origin"`
 	}
-	held := p.Held()
-	if held == nil {
+	if p.Held() == nil {
 		return answer.Invitation, errNotHeld
 	}
 	path, err := p.sessionPath("/machine/prepare")
@@ -119,10 +118,16 @@ func (p *Profile) MachinePrepare(ctx context.Context, subjectID, subjectKey stri
 		return answer.Invitation, err
 	}
 	i := answer.Invitation
-	if !i.For(subjectID, subjectKey) || i.Parent.ID != held.ID || i.Domain != p.state.Domain || !awid.SameRegistryOrigin(answer.Registry, p.state.Registry) {
+	if !p.invited(i, answer.Registry, subjectID, subjectKey) {
 		return i, refusal("invitation_binding_invalid", "The service returned an invitation for another machine, person or kind, or an expired one; nothing was requested.")
 	}
 	return i, nil
+}
+
+// invited reports whether i, which registry's service answered, is exactly for
+// subjectID with key subjectKey, to the held person as its parent.
+func (p *Profile) invited(i MachineInvitation, registry, subjectID, subjectKey string) bool {
+	return i.For(subjectID, subjectKey) && i.Parent.ID == p.Held().ID && i.Domain == p.state.Domain && awid.SameRegistryOrigin(registry, p.state.Registry)
 }
 
 // For reports whether the invitation is exactly for the machine subjectID
@@ -175,6 +180,11 @@ func (p *Profile) machineIssue(ctx context.Context, method string, body any) (Ma
 	if err := p.do(ctx, method, path, body, false, &answer); err != nil {
 		return out, err
 	}
+	return answer.issue()
+}
+
+func (answer machineIssueAnswer) issue() (MachineIssue, error) {
+	var out MachineIssue
 	switch answer.State {
 	case "pending":
 		expires, err := time.Parse(time.RFC3339Nano, answer.ExpiresAt)

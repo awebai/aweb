@@ -30,7 +30,9 @@ Final authorization always calls `install_admin_policy(tx, subject, *, action,
 app_id, verified_origin=fetched.origin)` inside the writing transaction, after
 the server verifies the fetched manifest. A preliminary allowance cannot
 authorize the write. Final refusal leaves the installation and success audit
-unchanged. Other actions retain their existing policy calls. See the
+unchanged. What a policy has to ask of the network it asks before, through
+the optional `app.state.install_authority_evidence(subject, *, action)`, which
+the server calls with no transaction open. Other actions retain their existing policy calls. See the
 [host policy contract](app-registry.md#host-installation-policy-interface).
 
 Before final authorization, install/update and request approval acquire the

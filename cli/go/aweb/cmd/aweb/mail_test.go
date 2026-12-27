@@ -444,7 +444,7 @@ func TestMailShowReadsAConversation(t *testing.T) {
 		return answer.HasMore
 	}
 	newest := show("--conversation-id", first.ConversationID, "--newest", "2")
-	if got := bodies(newest); strings.Join(got, ",") != "two,three" || !hasMore(newest) || !strings.Contains(string(newest.stderr), "NEWEST 2 of 3") {
+	if got := bodies(newest); strings.Join(got, ",") != "two,three" || !hasMore(newest) || !strings.Contains(string(newest.stderr), "NEWEST 2 messages") {
 		t.Fatalf("the newest two: %v, has_more %v; stderr=%s", got, hasMore(newest), newest.stderr)
 	}
 	all := show("--conversation-id", first.ConversationID, "--newest", "5")

@@ -71,10 +71,10 @@ test("every spawn form the docs and skills show still gets past the argument che
   }
 });
 
-/** The source of `name` in bin/oats.mjs: from its declaration to the next top-level function. */
+/** The source of `name` in `src`: from its declaration to the next top-level function. */
 function functionSource(src, name) {
   const start = src.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
-  assert.ok(start >= 0, `bin/oats.mjs declares ${name}`);
+  assert.ok(start >= 0, `the source declares ${name}`);
   const next = src.slice(start + 1).search(/^(?:async )?function /m);
   return src.slice(start, next < 0 ? undefined : start + 1 + next);
 }
@@ -83,8 +83,11 @@ test("the flags spawn accepts are exactly the flags its code path reads", () => 
   const src = readFileSync(new URL("../bin/oats.mjs", import.meta.url), "utf8");
   // spawnCmd and the readers it calls; `--json` is read once, globally (JSON_MODE), and `--max-age`
   // once, at dispatch (maxAgeRefusal, then maxAgeGiven: the preview's read session and observation block).
-  const path = ["spawnCmd", "dirFlag", "harnessFlag", "yoloFlag", "herdrSpawnFlag", "launchChoiceFlags"].map((f) => functionSource(src, f)).join("\n")
+  const path = ["spawnCmd", "dirFlag", "harnessFlag", "yoloFlag", "herdrSpawnFlag", "launchChoiceFlags"].map((f) => functionSource(src, f))
+    // harnessFlag hands its reader on to the one reading of --harness that other commands have too (lib/argv.mjs).
+    .concat(functionSource(readFileSync(new URL("../lib/argv.mjs", import.meta.url), "utf8").replace(/^export /gm, ""), "harnessOfFlags")).join("\n")
     .replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, ""); // code only: comments name readers too
+  assert.match(functionSource(src, "harnessFlag"), /\bharnessOfFlags\(get\)/);
   // `--server` once, at dispatch too: a spawn given it is sent to that server (serverRouteCmd).
   const read = new Set(["json", "max-age", "server"]);
   for (const [, name] of path.matchAll(/\b(?:flag|valueFlag|get)\("([a-z][a-z-]*)"\)/g)) read.add(name);

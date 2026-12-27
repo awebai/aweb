@@ -312,3 +312,18 @@ func TestOneYesAddsAnAgentThatTheFileDoesNotName(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(line []byte) (int, error) { return f(line) }
+
+// The file that org create left is taken for its own at the first permanent
+// agent, whichever aweb wrote it; one line that a person changed makes it theirs.
+func TestTheFileOfAnyOrgCreateTakesAPermanentAgent(t *testing.T) {
+	created := orgcreate.Definition("acme", "acme.example", true)
+	for generation, file := range orgcreate.Generations(created) {
+		if !createdDefinition(&orgDefinition{Organization: "acme.example", source: file}) {
+			t.Errorf("generation %d is taken for a person's:\n%s", generation, file)
+		}
+	}
+	theirs := bytes.Replace(created, []byte("\n  # report-automations: true"), []byte("\n  report-automations: true"), 1)
+	if createdDefinition(&orgDefinition{Organization: "acme.example", source: theirs}) {
+		t.Error("a file that a person changed is taken for org create's")
+	}
+}

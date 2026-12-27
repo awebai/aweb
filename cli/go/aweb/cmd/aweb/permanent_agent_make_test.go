@@ -337,19 +337,22 @@ func TestOnlyAStartThatCanBeMakesAPermanentAgent(t *testing.T) {
 	const takenUp = "permanent_agent_not_made"
 	file(owner.ID)
 	for args, want := range map[string]string{
-		"reviewer --team main --permanent librarian":                 takenUp,
-		"reviewer --team=main --permanent=librarian --harness codex": takenUp,
-		"reviewer --team main --permanent librarian --preview":       "",
-		"reviewer --team main --permanent librarian --help":          "",
-		"reviewer --team main --permanent librarian --no-launch":     "",
-		"reviewer --team main --permanent librarian --name other":    "",
-		"reviewer --team main --permanent librarian --harness none":  "",
-		"reviewer --team main --permanent librarian --unknown":       "",
-		"reviewer --team main --permanent librarian --base":          "",
-		"other --team main --permanent librarian":                    "",
-		"reviewer --team second --permanent librarian":               "permanent_agent_name_taken",
-		"reviewer --team admin --permanent librarian":                "",
-		"reviewer --team main --permanent nobody":                    "permanent_agent_not_declared",
+		"reviewer --team main --permanent librarian":                    takenUp,
+		"reviewer --team=main --permanent=librarian --harness codex":    takenUp,
+		"reviewer --team main:" + org.domain + " --permanent librarian": takenUp,
+		"reviewer --team=main:" + org.domain + " --permanent=librarian": takenUp,
+		"reviewer --team main:elsewhere.test --permanent librarian":     "",
+		"reviewer --team main --permanent librarian --preview":          "",
+		"reviewer --team main --permanent librarian --help":             "",
+		"reviewer --team main --permanent librarian --no-launch":        "",
+		"reviewer --team main --permanent librarian --name other":       "",
+		"reviewer --team main --permanent librarian --harness none":     "",
+		"reviewer --team main --permanent librarian --unknown":          "",
+		"reviewer --team main --permanent librarian --base":             "",
+		"other --team main --permanent librarian":                       "",
+		"reviewer --team second --permanent librarian":                  "permanent_agent_name_taken",
+		"reviewer --team admin --permanent librarian":                   "",
+		"reviewer --team main --permanent nobody":                       "permanent_agent_not_declared",
 	} {
 		err := makeDeclaredPermanentAgent(newSpawnTestCommand(t), strings.Fields(args))
 		if want == "" && err != nil || want != "" && refusalCode(err) != want {

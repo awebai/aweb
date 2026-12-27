@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -45,12 +46,27 @@ func applyHostedOrg(ctx context.Context, out io.Writer, resolver awid.TXTResolve
 	if err != nil {
 		return err
 	}
+	domain := plan.record["domain"].(string)
+	held, _, err := heldSignIn(ctx, p.ID, p.Domain, resolver)
+	if err != nil {
+		return heldRefusal(err)
+	}
+	if held != nil {
+		defer held.Close()
+		show := out
+		if asJSON {
+			show = os.Stderr
+		}
+		if err := applyHeldOrg(ctx, held, show, plan); err != nil {
+			return err
+		}
+		return confirmHostedApply(ctx, out, resolver, plan, asJSON)
+	}
 	custody, err := openPersonCustody(ctx, p)
 	if err != nil {
 		return err
 	}
 	defer custody.close()
-	domain := plan.record["domain"].(string)
 	personDomain := awconfig.NormalizeDomain(p.Domain)
 	selected, err := loadHumanParent(personDomain, strings.TrimSpace(p.ID))
 	if err != nil {
@@ -125,8 +141,13 @@ func applyHostedOrg(ctx context.Context, out io.Writer, resolver awid.TXTResolve
 		case <-time.After(hostedApplyEvery):
 		}
 	}
+	return confirmHostedApply(ctx, out, resolver, plan, asJSON)
+}
 
-	now, err := readOrgRecord(ctx, resolver, domain)
+// confirmHostedApply says that plan is applied once the registry's own record is
+// plan's.
+func confirmHostedApply(ctx context.Context, out io.Writer, resolver awid.TXTResolver, plan *orgPlan, asJSON bool) error {
+	now, err := readOrgRecord(ctx, resolver, plan.record["domain"].(string))
 	if err != nil {
 		return withErrorClassification("apply_unconfirmed", fmt.Errorf("The service says it applied aweb-org.yaml, and the registry could not confirm it. Once the registry answers, run aweb org plan to see whether the change is in.\nDetail: %w", err))
 	}

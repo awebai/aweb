@@ -122,6 +122,66 @@ func TestAComputerSaysItsAutomationsAndTheirRuns(t *testing.T) {
 	}
 }
 
+// `report-agents: true` said yes to the agents and whether they work: what the
+// automations add to a report needs its own line (docs/automation-runs.md, "Who
+// decides"). A file that cannot be read now turns nothing off.
+func TestAutomationsAreToldOnlyByTheirOwnLine(t *testing.T) {
+	w := newStatesWorld(t)
+	home, did := w.agent()
+	domain, team, err := awid.ParseTeamID(w.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, filepath.Join(w.acts.directory, "aweb-org.yaml"), "organization: "+domain+"\n", 0o644)
+	w.answer("runs.json", map[string]any{
+		"automations": []any{map[string]any{"organization": domain, "team": team, "name": "nightly", "commit": "c1", "soul": "librarian", "soul_description": "Keeps the books.", "owner": "did:aw:ana",
+			"when": map[string]any{"kind": "trigger", "event": "opened", "repositories": []string{"github.com/acme/secret"}}}},
+		"runs": []any{map[string]any{"organization": domain, "team": team, "automation": "nightly", "id": "r1", "started_at": "2026-12-26T05:00:00Z", "agent": did,
+			"cause": map[string]any{"kind": "trigger", "event": "opened", "url": "https://github.com/acme/secret/pull/12"}}},
+	})
+	w.actWorld.status(working(home))
+	w.desk.answer = deskTakesRuns("")
+	expect := func(what string, reports []sentReport, want string, reported string) {
+		t.Helper()
+		last := ""
+		for _, report := range reports {
+			if report.Reported != nil {
+				last = fmt.Sprint(report.Reported)
+			}
+		}
+		if got := runsSaid(reports); got != want || last != reported {
+			t.Fatalf("%s: reports %q and says %q, want %q and %q; it logged %q", what, got, last, want, reported, w.said)
+		}
+	}
+
+	w.quiet = true
+	reports := append(w.after(0), w.after(time.Minute)...)
+	reports = append(reports, w.after(6*time.Minute)...)
+	expect("the line of 0.1.11 alone", reports, "true -; true []; false -", "map["+w.teamID+":false]")
+	for _, report := range reports {
+		for _, word := range []string{"nightly", "librarian", "books", "acme/secret", "pull", "r1", "c1"} {
+			if strings.Contains(report.text, word) {
+				t.Fatalf("%q is told without its line: %s", word, report.text)
+			}
+		}
+	}
+	w.quiet = false
+	expect("with its line", w.after(time.Minute), "false [nightly] r1:agent", "map["+w.teamID+":true]")
+	w.away = true
+	expect("a file that cannot be read now", w.after(time.Minute), "true -", "")
+	w.away = false
+	expect("and read again", w.after(time.Minute), "false -", "")
+	w.quiet = true
+	expect("the line is gone", w.after(time.Minute), "true []", "map["+w.teamID+":false]")
+	expect("and nothing after it", w.after(time.Minute), "", "")
+	w.quiet = false
+	expect("on again", w.after(time.Minute), "false [nightly] r1:agent", "map["+w.teamID+":true]")
+	// Nothing may be told of the team any more: the service drops what it knew.
+	w.private = map[string]bool{domain: true}
+	expect("not even the agents", w.after(time.Minute), "true []", "map[]")
+	expect("and nothing after that", w.after(time.Minute), "", "")
+}
+
 // A service that refuses what a computer says of its runs still gets the
 // states of its agents.
 func TestRunsThatAServiceRefusesHoldNoStateBack(t *testing.T) {

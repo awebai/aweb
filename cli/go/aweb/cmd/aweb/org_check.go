@@ -25,6 +25,7 @@ type orgDefinition struct {
 	Organization               string       `json:"organization"`
 	EveryAgentAnswersToAPerson bool         `json:"everyAgentAnswersToAPerson"`
 	ReportAgents               bool         `json:"reportAgents"`
+	ReportAutomations          bool         `json:"reportAutomations"`
 	Repositories               []string     `json:"repositories"`
 	Packages                   []orgPackage `json:"packages"`
 	DefaultCapabilities        []string     `json:"defaultCapabilities"`

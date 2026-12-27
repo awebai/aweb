@@ -185,7 +185,7 @@ func checkHostedOrgPlan(t *testing.T, hosted hostedOrganization) {
 	}
 	me := "did:aw:36BhQPTiSs6zPR3yMoBoPQ5zJQXL"
 	maker := permanentAgentMaker{resolver: hosted.stack.TXTResolver(), person: func() *personSelection { t.Error("asked for a person"); return nil }}
-	if err := maker.start(t.Context(), definition, "product", orgPermanentAgent{Name: "librarian", Address: hosted.domain + "/librarian", Soul: "s", Owner: &me}); refusalCode(err) != "permanent_agent_not_declared" || !strings.Contains(err.Error(), "Ask an administrator of "+hosted.domain) {
+	if err := maker.start(t.Context(), definition, "product", orgPermanentAgent{Name: "librarian", Address: hosted.domain + "/librarian", Soul: "s", Owner: &me}); refusalCode(err) != "permanent_agent_not_declared" || !strings.Contains(err.Error(), "You hold your own key, and aweb holds the key of "+hosted.domain) {
 		t.Fatalf("a missing entry in a hosted organization: %v", err)
 	}
 	if _, err := hosted.plan(t); err == nil || !strings.Contains(err.Error(), "aweb id team create --name product, or") || strings.Contains(err.Error(), "founder-home") {

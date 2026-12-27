@@ -145,6 +145,16 @@ class RecipientLeftTeam(DeliveryRefusal):
         )
 
 
+def refuse_removed_members(
+    *, names: Sequence[str], team_id: str, caller_team_id: str | None
+) -> None:
+    """Tell a member of the team that these names are not current members. Who
+    the team has removed is told to nobody else: this then returns, and the
+    caller answers as for a name that nobody ever held."""
+    if caller_team_id == team_id:
+        raise RecipientLeftTeam(names=names, team_id=team_id)
+
+
 class RecipientNotCurrentMember(DeliveryRefusal):
     """A name or an ID that no current member of the team has: nobody ever had
     it, its member retired, or its agent has yet to reconnect."""

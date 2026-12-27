@@ -59,6 +59,11 @@ func (a AgentView) VerifyEncryptionKey(now time.Time) error {
 	)
 }
 
+// IsPerson reports whether the team's service lists this member as a verified
+// human: it gives the type "human" only to a member whose current key its
+// verified ID chain names as a person's (server: aweb.human_kind).
+func (a AgentView) IsPerson() bool { return strings.TrimSpace(a.AgentType) == "human" }
+
 func (a AgentView) RequireEncryptionKey(now time.Time) (*EncryptionKeyAssertion, error) {
 	if a.EncryptionKey == nil {
 		return nil, fmt.Errorf("agent %s has no E2E encryption key; ask them to publish one (`aweb id encryption-key setup`, or their own client's equivalent), or explicitly send a server-readable upgrade note with --plaintext", a.Alias)
@@ -69,9 +74,19 @@ func (a AgentView) RequireEncryptionKey(now time.Time) (*EncryptionKeyAssertion,
 	return a.EncryptionKey, nil
 }
 
+// e2eeRecipientFromAgent is the key that mail to the team member agent is
+// encrypted to, and whether the member is a person.
 func (c *Client) e2eeRecipientFromAgent(ctx context.Context, agent AgentView) (E2EERecipientKey, error) {
+	recipient, err := c.e2eeRecipientKeyOfAgent(ctx, agent)
+	// Also beside an error: a person who has published no key is still a
+	// person to the sender.
+	recipient.Person = agent.IsPerson()
+	return recipient, err
+}
+
+func (c *Client) e2eeRecipientKeyOfAgent(ctx context.Context, agent AgentView) (E2EERecipientKey, error) {
 	if strings.TrimSpace(agent.DIDAW) != "" {
-		if agent.sameServiceParticipant || strings.TrimSpace(agent.Address) == "" {
+		if agent.sameServiceParticipant || agent.IsPerson() || strings.TrimSpace(agent.Address) == "" {
 			return c.recipientByID(ctx, agent)
 		}
 		return c.e2eeGlobalRecipientFromAgent(ctx, agent)

@@ -94,12 +94,16 @@ type teamRuns struct {
 	runs        []saidRun
 	// over are the runs in which nothing goes on.
 	over map[string]bool
+	// reported says of each team whether its automations are told at all.
+	reported map[string]bool
 }
 
 // toldRuns is what one service was told of them: each entry as it was sent.
 type toldRuns struct {
 	automations map[automationName]string
 	runs        map[string]string
+	// reported is teamRuns.reported as the service knows it.
+	reported map[string]bool
 	// againAutomations and againRuns are when what it did not take is said
 	// again.
 	againAutomations map[automationName]retryAt
@@ -121,7 +125,7 @@ func (t *toldRuns) leftOut(now teamRuns, at time.Time) bool {
 	return at.Before(t.held) && t.refused == now.words()
 }
 
-func (r teamRuns) words() string { return wordsOf([]any{r.automations, r.runs}) }
+func (r teamRuns) words() string { return wordsOf([]any{r.automations, r.runs, r.reported}) }
 
 func newToldRuns() toldRuns {
 	return toldRuns{
@@ -168,13 +172,13 @@ func (l *agentStateLoop) asksForRuns(root string) bool {
 // runs is what each service is to be told of the automations here, and
 // whether the framework answered for all of them: a list that is not known is
 // not said to be empty.
-func (l *agentStateLoop) runs(root string, allows func(team string) bool) (found map[string]*teamRuns, known bool) {
+func (l *agentStateLoop) runs(root string, allows func(team string) reportsAllowed) (found map[string]*teamRuns, known bool) {
 	found, known = map[string]*teamRuns{}, true
 	services := l.teamServices(root)
 	of := func(organization, team string) (string, *teamRuns) {
 		id := awid.BuildTeamID(organization, team)
 		service := services[id]
-		if service == "" || !allows(id) {
+		if service == "" || !allows(id).automations {
 			return id, nil
 		}
 		if found[service] == nil {
@@ -207,6 +211,24 @@ func (l *agentStateLoop) runs(root string, allows func(team string) bool) (found
 		of.automations = of.automations[:min(len(of.automations), automationsMost)]
 	}
 	return found, known
+}
+
+// reported says of each team of service that had an agent here, and whose
+// agents may be told of, whether its automations are told too: a team that is
+// shown none can know why. sure is false when it is not known of one of them.
+func (l *agentStateLoop) reported(root, service string, allows func(team string) reportsAllowed) (found map[string]bool, sure bool) {
+	found, sure = map[string]bool{}, true
+	for team, its := range l.teamServices(root) {
+		if its != service {
+			continue
+		}
+		may := allows(team)
+		sure = sure && !may.unknown
+		if may.agents {
+			found[team] = may.automations
+		}
+	}
+	return found, sure
 }
 
 // teamServices is the service of each team that this machine ran an agent in.
@@ -246,6 +268,17 @@ func (l *agentStateLoop) keepServices(root string, named map[string]string) {
 func (t *toldRuns) gone(now teamRuns) bool {
 	for name := range t.automations {
 		if !slices.ContainsFunc(now.automations, func(one saidAutomation) bool { return name == automationName{one.Team, one.Name} }) {
+			return true
+		}
+	}
+	return false
+}
+
+// leaves reports whether the service was told of a team that is told nothing
+// any more: only a whole report takes that back.
+func (t *toldRuns) leaves(now teamRuns) bool {
+	for team := range t.reported {
+		if _, told := now.reported[team]; !told {
 			return true
 		}
 	}
