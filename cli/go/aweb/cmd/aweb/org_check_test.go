@@ -141,8 +141,9 @@ func TestOrgCheckSaysWhatTheFileDeclaresOrWhatIsWrongAndWhere(t *testing.T) {
 	c.write(t, "aweb-org.yaml", string(orgcreate.Definition("Acme", "acme.com", true)))
 	code, out, errOut = c.run(t, "org", "check")
 	// This host has read nothing, so whether main has a soul that may hold top-level threads is not known.
-	if code != 0 || out != "aweb-org.yaml is valid: acme.com, 2 teams (admin, main).\nNot checked: whether the souls it names exist.\n"+
-		"Not checked: whether team main has a soul that may hold top-level threads: this host has not read package oats.framework (not locked here).\n" || errOut != "" {
+	if code != 0 || out != "aweb-org.yaml is valid: acme.com, 2 teams (admin, main).\n"+
+		"Not checked: whether team main has a soul that may hold top-level threads: this host has not read package oats.framework (not locked here).\n"+
+		"Not checked: whether the files of aweb-agent, listed under main, are in place: this host has not read package oats.framework.\n" || errOut != "" {
 		t.Fatalf("the file org create writes: exit %d, %q, %q", code, out, errOut)
 	}
 	code, out, errOut = c.run(t, "org", "check", "--json")
@@ -243,7 +244,8 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 
 	// Not read on this host yet: neither team is known, and nothing is warned of.
 	code, out, errOut := c.runIn(t, env, "org", "check")
-	if code != 0 || errOut != "" || strings.Contains(out, "Warning:") ||
+	if code != 0 || errOut != "" || strings.Contains(out, "Warning:") || strings.Contains(out, "whether the souls") ||
+		!strings.Contains(out, "\nNot checked: whether the files of souls/coord, listed under coordination, are in place: this host has not read file://"+bare+".\n") ||
 		!strings.Contains(out, "\nNot checked: whether team product has a soul that may hold top-level threads: this host has not read local/"+bare+" (cannot-read") ||
 		!strings.Contains(out, "\nNot checked: whether team coordination has a soul that may hold top-level threads: ") {
 		t.Fatalf("not read yet: exit %d, %q, %q", code, out, errOut)
@@ -256,7 +258,7 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 		t.Fatalf("souls --json: %v\n%s", err, raw)
 	}
 	code, out, errOut = c.runIn(t, env, "org", "check")
-	want := "aweb-org.yaml is valid: acme.com, 4 teams (admin, product, coordination, quiet).\nNot checked: whether the souls it names exist.\n" +
+	want := "aweb-org.yaml is valid: acme.com, 4 teams (admin, product, coordination, quiet).\n" +
 		"Warning: team product: no soul may hold top-level threads.\n"
 	if code != 0 || out != want || errOut != "" {
 		t.Fatalf("read: exit %d, %q, %q", code, out, errOut)
@@ -276,16 +278,19 @@ func TestOrgCheckFailsForAListedSoulThatIsNotThere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo := canonicalDir(t)
+	repo := filepath.Join(canonicalDir(t), "agents")
+	if err := os.Mkdir(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "--allow-empty", "-m", "empty"}} {
 		if out, err := exec.Command(gitPath, append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	c.write(t, "aweb-org.yaml", "organization: acme.com\nrepositories: [\""+repo+"\"]\nteams:\n  admin: {}\n  main:\n    souls: [helper]\n")
+	c.write(t, "aweb-org.yaml", "organization: acme.com\nrepositories: [\""+repo+"\"]\nteams:\n  admin: {}\n  main:\n    souls: [agents/helper]\n")
 	env := []string{"PATH=" + c.path + string(os.PathListSeparator) + filepath.Dir(gitPath), "HOME=" + t.TempDir(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 	code, out, errOut := c.runIn(t, env, "org", "check")
-	want := "aweb-org.yaml:6  helper is listed under main. Missing " + repo + "/souls/helper/soul.yaml.\n1 problem. Nothing was changed.\n"
+	want := "aweb-org.yaml:6  agents/helper is listed under main. Missing " + repo + "/souls/helper/soul.yaml.\n1 problem. Nothing was changed.\n"
 	if code != 2 || errOut != "" || out != want {
 		t.Fatalf("exit %d, %q, %q", code, out, errOut)
 	}

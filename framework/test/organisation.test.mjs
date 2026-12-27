@@ -717,6 +717,9 @@ test("a listed agent whose files are not in place: the start says where they bel
   const START = "aweb couldn't start proofreader. It's listed under product in aweb-org.yaml";
   mkdirSync(repo); git("init", "-q", "-b", "main"); soulIn(near); git("add", "-A"); git("commit", "-qm", "one folder off"); list(repo);
 
+  // aweb's own package may hold a soul of any name, and nothing is said of one before the first start reads it.
+  assert.deepEqual([check(), w.orgSouls().soulsUnread], [[], [{ team: "product", soul: "proofreader", repository: "package oats.framework" }]]);
+  start();
   assert.deepEqual(check(), [[...AT, `proofreader is listed under product. Expected ${right}/soul.yaml but found it at ${near}/soul.yaml.`]]);
   assert.equal(start(), `${START}, but this file is missing:\n\n    ${right}/soul.yaml\n\nMove the whole proofreader folder\n  from ${near}\n    to ${right}\n\nCommit the move in ${repo}. Then, in your organization's folder, run:\n\n    aweb org check\n\n${AGAIN}`);
 
@@ -734,15 +737,42 @@ test("a listed agent whose files are not in place: the start says where they bel
   const bare = join(base, "online.git"); execFileSync("git", ["clone", "-q", "--bare", repo, bare], { stdio: "pipe" });
   list(`file://${bare}`);
   assert.deepEqual(check(), [], "not read yet: not said to be missing");
+  assert.deepEqual(w.orgSouls().soulsUnread, [{ team: "product", soul: "proofreader", repository: `file://${bare}` }]);
   const online = start();
   assert.match(online, /but this file is missing in \S*online\.git\S*:\n\n {4}souls\/proofreader\/soul\.yaml\n\nMove the whole proofreader folder\n {2}from proofreader\n {4}to souls\/proofreader\n/);
   assert.match(check()[0]?.[2] ?? "", /Expected souls\/proofreader\/soul\.yaml in \S*online\.git\S* but found it at proofreader\/soul\.yaml\.$/);
+  // Another soul's folder of that name is not to be moved, nor is one moved over a folder of links only.
+  const other = (change) => { const clone = mkdtempSync(join(base, "clone-")); execFileSync("git", ["clone", "-q", bare, clone], { stdio: "pipe" }); change(clone); const g = (...a) => execFileSync("git", ["-C", clone, "-c", "user.name=t", "-c", "user.email=t@example.test", ...a], { stdio: "pipe" }); g("add", "-A"); g("commit", "-qm", "changed"); g("push", "-q", "origin", "HEAD:main"); };
+  const yaml = readFileSync(join(right, "soul.yaml"), "utf8");
+  other((c) => writeFileSync(join(c, "proofreader", "soul.yaml"), yaml.replace("name: proofreader", "name: somebody")));
+  assert.match(start(), /soul\.yaml\n\nAsk your aweb agent to create proofreader in souls\/proofreader of /);
+  other((c) => { writeFileSync(join(c, "proofreader", "soul.yaml"), yaml); mkdirSync(join(c, "souls", "proofreader"), { recursive: true }); symlinkSync("../../proofreader/AGENTS.md", join(c, "souls", "proofreader", "AGENTS.md")); });
+  assert.match(start(), /soul\.yaml\n\nAsk your aweb agent to create proofreader /);
+  // One that is there and is not valid is not missing, whatever else is in its folder.
+  other((c) => { const d = join(c, "souls", "proofreader"); for (let i = 0; i < 205; i++) writeFileSync(join(d, `a${i}.md`), "x\n"); writeFileSync(join(d, "soul.yaml"), "schemaVersion: 2\nname: proofreader\nnonsense: 1\n"); });
+  assert.match(start(), /but this file in \S+ isn't valid:\n\n {4}souls\/proofreader\/soul\.yaml\n {4}.*nonsense/);
+  assert.match(check()[0]?.[2] ?? "", /soul\.yaml in \S+ isn't valid: .*nonsense/);
   // A repository that cannot be read shows nothing to be missing.
   list(join(base, "nowhere"));
   assert.deepEqual(check(), []);
   assert.match(start(), /^aweb couldn't start proofreader\. It's listed under product in aweb-org\.yaml, but aweb couldn't read \S+nowhere, where it may be\./);
 
+  // Nor is one missing that may be in a place not read, though its files are here and not committed.
+  list(`${repo}, ${join(base, "elsewhere")}`);
+  assert.deepEqual([check(), w.orgSouls().soulsUnread], [[], [{ team: "product", soul: "proofreader", repository: join(base, "elsewhere") }]]);
+  // A last commit that cannot be read shows nothing.
+  const head = join(repo, ".git", "refs", "heads", "main"), was = readFileSync(head); writeFileSync(head, `${"1".repeat(40)}\n`); list(repo);
+  assert.deepEqual([check(), w.orgSouls().soulsUnread?.length], [[], 1]);
+  writeFileSync(head, was);
   git("add", "-A"); git("commit", "-qm", "in place"); list(repo);
+  // Each listed name is its own: one in place hides no other, and a name with another repository's is not listed.
+  const beta = join(base, "beta"); execFileSync("git", ["init", "-q", "-b", "main", beta]); execFileSync("git", ["-C", beta, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "--allow-empty", "-m", "one"]);
+  writeFileSync(join(w.dir, "aweb-org.yaml"), `organization: acme.example\nrepositories: [${repo}, ${beta}]\nteams:\n  admin: {}\n  product:\n    souls:\n      - souls/proofreader\n      - beta/proofreader\n`);
+  assert.deepEqual(check(), [["/teams/product/souls/1", 8, `beta/proofreader is listed under product. Missing ${beta}/souls/proofreader/soul.yaml.`]]);
+  const named = (soul) => w.aweb(["spawn", soul, "--team", "product", "--no-launch", "--harness", "claude"]).error?.message;
+  assert.match(named("beta/proofreader"), /^aweb couldn't start beta\/proofreader\. It's listed under product/);
+  assert.match(named("other/proofreader"), /^No agent called "other\/proofreader" can be started/);
+  list(repo);
   assert.deepEqual(check(), []);
   assert.equal(w.aweb(COMMAND.split(" ").slice(1)).error, undefined);
   w.untouched();

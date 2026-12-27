@@ -141,7 +141,8 @@ A soul is a folder, `souls/<name>/`, with two files:
    `/Users/dora/agents`, or its address online. List the soul's name under the
    team's `souls:`.
 5. Run `aweb org check` in `./work`. It looks for the soul's files too. Say
-   that the agent is ready only after it passes.
+   that the agent is ready only after it passes, with no line `Not checked`
+   that names the soul. If one does, tell the person what wasn't checked.
 6. Tell the person how to start it: `aweb spawn <name> --team <team>`, in the
    organisation's directory. A new soul needs no `aweb org plan` and no
    `aweb org apply`. The start gives the agent a name of its own, the soul's
