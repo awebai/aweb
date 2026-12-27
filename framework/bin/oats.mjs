@@ -3973,7 +3973,7 @@ async function triggerFromPackage(T, from, sets, idFlag) {
 async function sessionCmd(home = flag("home")) {
   try {
     if (flag("native-record") !== undefined) throw Object.assign(new Error(NATIVE_RECORD_REFUSED), { code: "E_BAD_ARGS" });
-    let result;
+    let result, ranBefore = false;
     if (args[1] === "attach") {
       if (JSON_MODE) throw Object.assign(new Error("session attach is interactive; omit --json"), { code: "E_BAD_ARGS" });
       // --detach-key (feature session-attach-detach-key): the one key that leaves this viewer, with
@@ -4036,6 +4036,7 @@ async function sessionCmd(home = flag("home")) {
       if (!resume && !upgradeHoldsClaim(home)) assertNoPartialUpgrade(home);
       // Feature launch-choices: this start's own choices, over the ones the home records.
       const launchChoices = (resume || cont) ? undefined : launchChoiceFlags();
+      ranBefore = readHomeRecord(home).meta?.launched === true;
       const opts = { model: model || undefined, launchConfig, harness, yolo: yoloFlag(), ...(launchChoices !== undefined ? { launchChoices } : {}), ...((resume || cont) ? {} : await homeSandboxSourceOf(home)), ...(reselectLaunch ? { reselectLaunch: true, launchOffered: await homeLaunchOffered(home, { named: harness !== undefined }) } : {}), ...(resume ? { resume: true } : {}), ...(cont ? { continue: true } : {}), env: process.env, ...(await homeLiveTeams(home)) };
       if (args[1] === "restart") {
         const grace = flag("stop-grace");
@@ -4062,7 +4063,7 @@ async function sessionCmd(home = flag("home")) {
     } else throw Object.assign(new Error(usageOf(`usage: ${clientCommand()} session inspect|input|attach|start|restart|receive|upload --home /absolute/home [--text-file path] [--detach-key key] [--no-status-line] [--model id] [--launch-config name|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--yolo|--no-yolo] [--stop-grace seconds] [--name file] [--file path] [--json]`)), { code: "E_BAD_ARGS" });
     if (JSON_MODE) jsonOk(result);
     else {
-      console.log(cmd === "start" ? `${result.instance}: started` : JSON.stringify(result, null, 2));
+      console.log(cmd === "start" ? `${result.instance}: started${result.resume?.resumed ? ", in its last conversation" : ranBefore ? ", in a new conversation" : ""}` : JSON.stringify(result, null, 2));
       // A start's launch-hook warnings, as spawn prints its own (stderr keeps stdout one JSON document).
       for (const w of isFrameworkPair() ? personsWarnings(result?.warnings) : result?.warnings || []) console.error(`  WARNING: ${terminalText(w)}`);
       if (result?.drift?.length && !isFrameworkPair()) {

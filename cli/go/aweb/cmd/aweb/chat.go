@@ -7,6 +7,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/chat"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/spf13/cobra"
 )
 
@@ -19,7 +20,40 @@ func newChatCommand() *cobra.Command {
 	chatCmd.AddCommand(newChatSendCmd())
 	chatCmd.AddCommand(newChatReadCmd())
 	chatCmd.AddCommand(newChatExtendWaitCmd())
+	for _, command := range chatCmd.Commands() {
+		run, toRecipient := command.RunE, strings.Contains(command.Use, "<recipient>")
+		command.RunE = func(cmd *cobra.Command, args []string) error {
+			recipient := "NAME"
+			if toRecipient {
+				recipient = args[0]
+			}
+			if err := personWritesByMail(cmd, recipient); err != nil {
+				return err
+			}
+			return run(cmd, args)
+		}
+	}
 	return chatCmd
+}
+
+// personWritesByMail refuses chat to a person: signed in, at a terminal of
+// their own, where no agent is selected. Chat needs an agent's identity, so
+// the way to an agent that they already have is mail; the refusal of any
+// other command that needs one (noAgentHere) would tell them to start one.
+func personWritesByMail(cmd *cobra.Command, recipient string) error {
+	home, err := resolveHome(cmd)
+	if err != nil || !noHome(home) || agentRuntimeMarker() != "" {
+		return nil
+	}
+	if _, err := personlocal.Selected(); err != nil {
+		return nil
+	}
+	team := ""
+	if named := selectedTeam(cmd); named != "" {
+		team = " --team " + shellQuoteIfNeeded(named)
+	}
+	return fmt.Errorf("Only agents chat with each other. You write to an agent by mail:\n\n"+
+		"  aweb mail send%s --to %s --subject \"...\" --body \"...\"\n\nThe answer comes by mail too: aweb mail inbox%s", team, shellQuoteIfNeeded(recipient), team)
 }
 
 // newChatPendingCmd is aw's `chat pending` (cli/go/cmd/aw/chat.go:401-421):

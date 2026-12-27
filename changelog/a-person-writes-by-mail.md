@@ -1,0 +1,1 @@
+- A person who tries `aweb chat` is told that they write to an agent by mail, with the command. They were told to add their computer and start an agent, which they may have done.

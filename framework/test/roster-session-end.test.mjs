@@ -111,7 +111,7 @@ test("CLI: oats server roster carries sessionEnd in --json and prints LOST with 
   assert.equal(r.status, 0, r.stderr);
   assert.equal(rowLine(r.stdout, "r-lost"), "      • r-lost  LOST", r.stdout);
   assert.equal(lineAfter(r.stdout, "r-lost"), `          lost: on build-host, run oats session start --resume --home ${home["r-lost"]} there, or its next oats session resume`);
-  assert.equal(rowLine(r.stdout, "r-stopped"), "      • r-stopped  idle", r.stdout);
-  assert.equal(rowLine(r.stdout, "r-never"), "      • r-never  idle", r.stdout);
+  assert.equal(rowLine(r.stdout, "r-stopped"), "      • r-stopped  stopped", r.stdout);
+  assert.equal(rowLine(r.stdout, "r-never"), "      • r-never  not started yet", r.stdout);
   assert.equal(r.stdout.split("\n").filter((l) => l.includes("lost:")).length, 1, "the way back once, under the lost row only");
 });

@@ -1102,7 +1102,7 @@ test("spawn and status say nothing that means something only to OATS", async (t)
   const run = (...args) => { const r = spawnSync(process.execPath, [LAUNCHER, ...args], { cwd: w.dir, env: w.fx.env, encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout; };
   // The first-run analysis, T4f: each line ends in a command to paste.
   assert.equal(run("spawn", "helper", "--team", "product", "--no-launch"), "helper-1 is ready but not running. To start it, run:\n\n  aweb start helper-1\n");
-  assert.equal(run("status"), "  helper\n      helper in souls.\n      • helper-1  idle\n");
+  assert.equal(run("status"), "  helper\n      helper in souls.\n      • helper-1  not started yet\n");
   const said = run("spawn", "helper", "--team", "product");
   const home = join(w.dir, "agents", "helper", "instances", "helper-2");
   const { startId, tmux } = JSON.parse(readFileSync(join(home, "instance.json"), "utf8"));

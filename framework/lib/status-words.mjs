@@ -2,7 +2,7 @@
  *  row in text, and the way back they print under a row whose session was lost (#1617, #1628). Rows
  *  in, strings out: the row is a `status --json` instance row, this kernel's or a host's (the roster
  *  relays its `sessionEnd`), read as it is. A host on a kernel before `sessionEnd` (feature
- *  session-resume) sends none, and its rows read `idle` as before. The JSON is never changed here.
+ *  session-resume) sends none, and its rows read `not running`. The JSON is never changed here.
  *  Rows in, strings out, but for one read: a local lost row's reason (wayBackLine). Dependency-free. */
 import { isFrameworkPair } from "./framework-pair.mjs";
 import { terminalText } from "./refused-text.mjs";
@@ -15,10 +15,12 @@ const isLost = (i) => i.running === false && i.sessionEnd === SESSION_END.LOST;
 const hasEnded = (i) => i.running === false && i.sessionEnd === SESSION_END.EXITED;
 
 /** `running` true is RUNNING; false is LOST when the session was lost (`sessionEnd: "lost"`, the
- *  judgement the resume sweep acts on), ENDED when its harness ended on its own, else idle (stopped,
- *  never launched, or not said);
- *  null (a server that cannot be read, a Herdr home) is unknown, never idle. */
-export const livenessWord = (i) => i.running === true ? "RUNNING" : i.running === false ? (isLost(i) ? "LOST" : hasEnded(i) ? "ENDED" : "idle") : "unknown";
+ *  judgement the resume sweep acts on), ENDED when its harness ended on its own, `stopped` when
+ *  somebody stopped it, `not started yet` when it never ran, else `not running` (not said how it ended);
+ *  null (a server that cannot be read, a Herdr home) is unknown. None is `idle`: that is an agent that
+ *  runs and rests (`activity`). */
+const restingWord = (i) => i.sessionEnd === SESSION_END.STOPPED ? "stopped" : i.startedAt === null ? "not started yet" : "not running";
+export const livenessWord = (i) => i.running === true ? "RUNNING" : i.running === false ? (isLost(i) ? "LOST" : hasEnded(i) ? "ENDED" : restingWord(i)) : "unknown";
 
 /** A row's word: a retire under way wins over its liveness, and so does a start or a
  *  retire that did not finish, whose home is kept only for what its retire must clean up. */
