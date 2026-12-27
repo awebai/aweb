@@ -54,6 +54,7 @@ import { sameDirectory, unconfirmedRemount } from "../packages/record/lib/direct
 import { noteRuntimeName } from "./deprecation.mjs";
 import { RETIRE_DELETE_BRANCH_REFUSED, SAME_WORK_OPTION_RENAMED } from "./command-flags.mjs";
 import { attachSessionTarget, requireDetachKey } from "./session-viewer.mjs";
+import { harnessPrompt, nothingTells } from "./harness-prompt.mjs";
 import { AGENT_PANE_OPTION, inspectSessionTarget, inputSessionTarget, resolveAgentPane } from "./session-input.mjs";
 import { RETIRE_HOOK_WARNING_KIND, appendEvent, incarnationOf, recordStartBoundary, retireRefusedReason } from "./instance-events.mjs";
 import { killGroup } from "./process-group.mjs";
@@ -171,7 +172,7 @@ import { canonicalDeploymentPath, isDeployment } from "./deployment-path.mjs";
 import { INSTANCE_NAME_RE, RESERVED, capabilityAgentDirs, enclosingInstanceHome, findInstanceHomes, listAgents, logicalCwd, readSoul, soulOf, stripInternalAnnotations, withConfigFile, yamlKey } from "./soul-listing.mjs";
 import { endpointAgrees, providerHomeOf } from "./session-inspect.mjs";
 import { RETIRE_BASELINE_VERSION, authorityMismatch, findRetirementBaseline, inspectInstanceSession, instanceSessionTarget, instancesRetirementRoot, isPlainObject, launchStateAgrees, missingSessionReceipt, readJsonOrUndefined, receiptHomeIdentity, receiptRecordsHome, recordsHerdr, refuseHerdrHome, retirementBaselinePath, runtimeAuthorityOf } from "./session-inspect.mjs";
-import { CLAIM_VERBS, DEFAULT_TMUX_SESSION, LAUNCH_RECIPE_VERSION, claimAction, completionLiveness, defaultTmuxWindows, deferredRetireResultPath, directoryRollbackPath, hostProcesses, isCapturedHome, lookupOnPath, missingSocketUnestablished, namedProcesses, parseLaunchCommand, procReadable, processesWorkingIn, readHomeRecord, readRetirePending, redactLaunchCommand, redactLaunchRecipe, retireCarried, retireClaimPath, retirePendingMarkerPath, retireStateOf, subdirs, tmuxFailure, tmuxOn, tmuxServerAbsence, upgradeHomeMeta, upgradeLaunchRecipe } from "./instance-listing.mjs";
+import { CLAIM_VERBS, lastStartOf, DEFAULT_TMUX_SESSION, LAUNCH_RECIPE_VERSION, claimAction, completionLiveness, defaultTmuxWindows, deferredRetireResultPath, directoryRollbackPath, hostProcesses, isCapturedHome, lookupOnPath, missingSocketUnestablished, namedProcesses, parseLaunchCommand, procReadable, processesWorkingIn, readHomeRecord, readRetirePending, redactLaunchCommand, redactLaunchRecipe, retireCarried, retireClaimPath, retirePendingMarkerPath, retireStateOf, subdirs, tmuxFailure, tmuxOn, tmuxServerAbsence, upgradeHomeMeta, upgradeLaunchRecipe } from "./instance-listing.mjs";
 import { LAYERS, PACKAGE_ID_RE } from "./package-catalog.mjs";
 import { RESERVED_LAUNCH_ENV } from "./reserved-launch-env.mjs";
 import { INSTANCE_IDENTITY_ENV, callerInstance } from "./caller-instance.mjs";
@@ -7742,6 +7743,9 @@ export function inputInstanceSession(home, text) {
   if (!s.target) throw oatsError("E_SESSION_NOT_RUNNING", "instance was not launched");
   const name = basename(s.home), lock = inputLock(s.home);
   const notSent = (why) => oatsError("E_SESSION_INPUT_FAILED", `cannot submit session input: ${why}; nothing was sent`);
+  // An agy home is told by its screen (below); any other only by its harness's own word.
+  const untold = s.meta?.harness === "antigravity" ? null : nothingTells(s.meta?.harness);
+  if (untold) throw notSent(`${untold}. ${isFrameworkPair() ? "Type in the agent's own terminal" : `Type in its terminal yourself (oats session attach --home ${shellWord(s.home)})`}`);
   const busy = (why, { found }) => notSent(found === "running"
     ? `another input to ${name} was still being sent after ${INPUT_LOCK_WAIT_MS / 1000} s (${why}, the lock ${lock}); send it again`
     : `the input lock of ${name}, ${lock}, could not be taken (${why}); ${stuckLockRemedy(lock, found, `${clientCommand()} session input`)}`);
@@ -7752,7 +7756,10 @@ export function inputInstanceSession(home, text) {
       try { permission = permissionClaim(s.home); } catch (e) { if (isKernelCode(e?.code) || isDefect(e)) throw e; }
       if (permission) throw oatsError("E_SESSION_PROMPT_OPEN", `${name} has a permission prompt open (the ${permission.producer} claim): an input's Enter would answer it, so nothing was sent. ${isFrameworkPair() ? "Answer it in the agent's own terminal, then send the input again." : `Answer it in the agent's terminal (oats session attach --home ${shellWord(s.home)}) or in your client's own prompt card, then send the input again. If no prompt is on its screen (a dialog that was refused leaves its claim), send a prompt in that terminal or clear the claim: oats instance waiting clear --producer ${permission.producer} --home ${shellWord(s.home)}`}`);
       const screen = s.meta?.harness === "antigravity" ? (shown, after) => antigravityScreenRefusal(s.home, name, shown, after) : undefined;
-      try { return { home: s.home, ...inputSessionTarget(s.target, text, undefined, { unsubmitted: unsubmittedPaste(s.home), screen }) }; }
+      // What tells whether the harness waits for a message: an agy home's screen, any other's own
+      // word (lib/harness-prompt.mjs); where nothing tells, nothing is typed.
+      const prompt = screen ? undefined : harnessPrompt(s.meta, { home: s.home, startedAt: lastStartOf(s.meta) });
+      try { return { home: s.home, ...inputSessionTarget(s.target, text, undefined, { unsubmitted: unsubmittedPaste(s.home), screen, prompt }) }; }
       catch (e) {
         if (e?.code === "E_SESSION_PROMPT_OPEN" || e?.code === "E_SESSION_INPUT_FAILED") throw e;
         throw oatsError("E_SESSION_INPUT_FAILED", `cannot submit session input: ${e.message}`);
