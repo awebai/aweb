@@ -1376,6 +1376,8 @@ test("retire with an agent's identity directory ends that agent and no other, an
   assert.equal(as("helper-2", "did:aw:desk", "--home", other).error?.code, "E_ANOTHER_AGENT");
   assert.deepEqual([desk, other, ordinary].map((home) => readFileSync(join(home, "instance.json"), "utf8")), before);
 
-  // Its own goes past this check: what its retirement needs of the client is not here.
-  assert.notEqual(as("helper-1", "did:aw:desk").error?.code, "E_ANOTHER_AGENT");
+  // Its own is ended, and the others stand.
+  const ended = spawnSync(process.execPath, [LAUNCHER, "retire", "helper-1"], { cwd: w.dir, env: { ...w.fx.env, AWEB_RETIRE_AGENT: "did:aw:desk" }, encoding: "utf8" });
+  assert.doesNotMatch(ended.stdout + ended.stderr, /E_ANOTHER_AGENT|Nothing was ended/);
+  assert.deepEqual([desk, other, ordinary].map((home) => existsSync(home)), [false, true, true], ended.stdout + ended.stderr);
 });
