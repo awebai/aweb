@@ -28,7 +28,7 @@ func newChatCommand() *cobra.Command {
 			if toRecipient {
 				recipient = args[0]
 			}
-			if err := personWritesByMail(cmd, recipient); err != nil {
+			if err := personWritesByMail(cmd, recipient, toRecipient || cmd.Name() == "send"); err != nil {
 				return err
 			}
 			return run(cmd, args)
@@ -41,7 +41,7 @@ func newChatCommand() *cobra.Command {
 // their own, where no agent is selected. Chat needs an agent's identity, so
 // the way to an agent that they already have is mail; the refusal of any
 // other command that needs one (noAgentHere) would tell them to start one.
-func personWritesByMail(cmd *cobra.Command, recipient string) error {
+func personWritesByMail(cmd *cobra.Command, recipient string, sends bool) error {
 	home, err := resolveHome(cmd)
 	if err != nil || !noHome(home) || agentRuntimeMarker() != "" {
 		return nil
@@ -51,7 +51,7 @@ func personWritesByMail(cmd *cobra.Command, recipient string) error {
 		return nil
 	}
 	if founderauth.KeyIsHeld(person) {
-		return errors.New(writesInTheBrowser(person.Origin, recipient, selectedTeam(cmd)))
+		return errors.New(writesInTheBrowser(person.Origin, recipient, selectedTeam(cmd), sends))
 	}
 	if recipient == "" {
 		recipient = "NAME"
@@ -66,16 +66,18 @@ func personWritesByMail(cmd *cobra.Command, recipient string) error {
 
 // writesInTheBrowser is the same for a person whose key their service holds:
 // nothing here sends as them, and their mail is at origin. recipient is whom
-// they tried to write to, or empty.
-func writesInTheBrowser(origin, recipient, team string) string {
-	if recipient == "" {
+// they tried to write to, or empty; sends, whether they tried to.
+func writesInTheBrowser(origin, recipient, team string, sends bool) string {
+	if !sends {
 		return "Only agents chat with each other. To read your messages, open this page in your browser and sign in if asked.\n\n    " + origin + "\n\nOpen Messages."
 	}
-	where := ""
-	if domain, name, err := awid.ParseTeamID(team); err == nil {
+	to, choose, where := recipient, recipient, ""
+	if recipient == "" {
+		to, choose = "an agent", "the agent"
+	} else if domain, name, err := awid.ParseTeamID(team); err == nil {
 		where = fmt.Sprintf(" in %s at %s", name, domain)
 	}
-	return fmt.Sprintf("Only agents chat with each other. No message was sent.\nTo write to %s%s, open this page in your browser and sign in if asked.\n\n    %s\n\nOpen Messages and choose New thread. In “To”, choose %s.", recipient, where, origin, recipient)
+	return fmt.Sprintf("Only agents chat with each other. No message was sent.\nTo write to %s%s, open this page in your browser and sign in if asked.\n\n    %s\n\nOpen Messages and choose New thread. In “To”, choose %s.", to, where, origin, choose)
 }
 
 // newChatPendingCmd is aw's `chat pending` (cli/go/cmd/aw/chat.go:401-421):

@@ -452,9 +452,11 @@ func TestAPersonWhoseKeyTheServiceHoldsReadsTheirMailAndSendsNone(t *testing.T) 
 	for want, chat := range map[string][]string{
 		"No message was sent.\nTo write to founder in " + team + " at " + domain + ", open this page": {"chat", "send-and-wait", "--start-conversation", "--team", teamID, "founder", "hello"},
 		"To read your messages, open this page":                                                       {"chat", "pending"},
+		"No message was sent.\nTo write to an agent, open this page":                                  {"chat", "send", "--session-id", "00000000-0000-4000-8000-000000000000", "--body", "hello"},
 	} {
 		out := run(chat...)
-		if said := string(out.stdout) + string(out.stderr); out.exit == 0 || !strings.Contains(said, want) || !strings.Contains(said, "\n\n    "+h.origin+"\n\nOpen Messages") || strings.Contains(said, "aweb mail send") {
+		if said := string(out.stdout) + string(out.stderr); out.exit == 0 || !strings.Contains(said, want) || !strings.Contains(said, "\n\n    "+h.origin+"\n\nOpen Messages") || strings.Contains(said, "aweb mail send") ||
+			strings.Contains(said, "New thread") != strings.Contains(want, "To write to") || strings.Contains(said, "NAME") {
 			t.Errorf("%v: exit %d, %s", chat, out.exit, said)
 		}
 	}
