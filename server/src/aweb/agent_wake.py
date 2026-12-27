@@ -303,6 +303,8 @@ class AgentWakeBatch:
     kinds: frozenset[str]
     resync: bool
     drafts: tuple[dict, ...] = ()
+    # Something other than a draft arrived, also a change that wakes no kind.
+    changed: bool = False
 
 
 class AgentWakeSubscription:
@@ -319,15 +321,18 @@ class AgentWakeSubscription:
         self.sequenced = sequenced
         self._kinds: set[str] = set()
         self._resync = False
+        self._changed = False
         self._drafts = DraftBuffer()
         self._event = asyncio.Event()
 
     def _notify(self, kinds: Iterable[str]) -> None:
         self._kinds.update(kinds)
+        self._changed = True
         self._event.set()
 
     def _notify_resync(self) -> None:
         self._resync = True
+        self._changed = True
         self._event.set()
 
     def _notify_draft(self, data: str) -> None:
@@ -344,9 +349,11 @@ class AgentWakeSubscription:
             kinds=frozenset(self._kinds),
             resync=self._resync,
             drafts=self._drafts.take(),
+            changed=self._changed,
         )
         self._kinds.clear()
         self._resync = False
+        self._changed = False
         self._event.clear()
         return batch
 

@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 func tempStore(t *testing.T) *Store {
@@ -311,15 +310,11 @@ func TestStoreLayoutMatchesTheNote(t *testing.T) {
 	if err := store.SaveInstance(InstanceState{Home: home}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SaveStatus(Status{StateDir: store.Dir(), UpdatedAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
 
 	key := HomeKey(home)
 	for _, path := range []string{
 		filepath.Join(store.Dir(), "registry.d", key+".json"),
 		filepath.Join(store.Dir(), "instances.d", key+".json"),
-		filepath.Join(store.Dir(), "status.json"),
 	} {
 		info, err := os.Stat(path)
 		if err != nil {

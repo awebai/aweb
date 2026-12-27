@@ -49,9 +49,12 @@ func TestWriteAppliesTheExactModeUnderAnyUmask(t *testing.T) {
 func TestTempFileCarriesTheRequestedModeBeforeCommit(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "signing.key")
-	var tempName string
-	err := Options{Mode: 0o600, TempName: &tempName, BeforeCommit: func() {
-		assertMode(t, tempName, 0o600)
+	err := Options{Mode: 0o600, BeforeCommit: func() {
+		written, err := filepath.Glob(filepath.Join(dir, ".tmp.*"))
+		if err != nil || len(written) != 1 {
+			t.Fatalf("the file being written: %q, %v", written, err)
+		}
+		assertMode(t, written[0], 0o600)
 	}}.Write(path, []byte("secret"))
 	if err != nil {
 		t.Fatal(err)

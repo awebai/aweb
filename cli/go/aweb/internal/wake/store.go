@@ -11,7 +11,6 @@ import (
 	"reflect"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/awebai/aw/aweb/internal/atomicfile"
@@ -60,14 +59,7 @@ var wakeReadFile = os.ReadFile
 // complete and before it replaces the file at path.
 var wakeBeforeCommit func(path string)
 
-type Store struct {
-	dir string
-
-	// A status writer reuses its own private scratch name. Unique names on every
-	// periodic refresh otherwise accumulate reclaimable VFS metadata while idle.
-	statusMu   sync.Mutex
-	statusTemp string
-}
+type Store struct{ dir string }
 
 // NewStore returns a Store rooted at dir, creating the directory tree.
 func NewStore(dir string) (*Store, error) {
@@ -101,7 +93,6 @@ func (s *Store) LockPath() string { return filepath.Join(s.dir, "daemon.lock") }
 func (s *Store) SocketPath() string {
 	return custodypath.Shorten(filepath.Join(s.dir, "control.sock"), maxSocketPath)
 }
-func (s *Store) StatusPath() string           { return filepath.Join(s.dir, "status.json") }
 func (s *Store) registryPath(k string) string { return filepath.Join(s.dir, "registry.d", k+".json") }
 func (s *Store) instancePath(k string) string { return filepath.Join(s.dir, "instances.d", k+".json") }
 
@@ -820,27 +811,13 @@ func (s *Store) ResetInstanceLifecycle(home string) error {
 	return s.SaveInstance(state)
 }
 
-// SaveStatus writes the status snapshot the CLI reads when the daemon is down.
-func (s *Store) SaveStatus(status Status) error {
-	s.statusMu.Lock()
-	defer s.statusMu.Unlock()
-	return writeJSONAtomicWithTempName(s.StatusPath(), status, &s.statusTemp)
-}
-
 func writeJSONAtomic(path string, value any) error {
-	return writeJSONAtomicWithTempName(path, value, nil)
-}
-
-// reusable is owned by a serialized writer, never shared between Store objects.
-// Recreate exclusively: an unexpected file or symlink is a failure, not a path
-// to truncate or remove. Only files created by this call enter cleanup.
-func writeJSONAtomicWithTempName(path string, value any, reusable *string) error {
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	options := atomicfile.Options{Mode: 0o600, ParentMode: 0o700, TempName: reusable}
+	options := atomicfile.Options{Mode: 0o600, ParentMode: 0o700}
 	if wakeBeforeCommit != nil {
 		options.BeforeCommit = func() { wakeBeforeCommit(path) }
 	}

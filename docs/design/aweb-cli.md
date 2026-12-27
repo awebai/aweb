@@ -661,7 +661,7 @@ already held, run `aweb wake service install` on a supported service manager
 and check `aweb wake service status`, which also shows what the running
 holder reports: the teams whose keys it holds and the registry it reads each
 at, or why it holds none, and its last error with its time. The holder logs
-the same once as it starts, and the broker keeps it in `status.json` as
+the same once as it starts, and the broker gives it with its status as
 `key_holder`. Without a supported manager, supervise
 `aweb wake run --framework-node <absolute-node-path>` with the installed
 pair and an initialized standing wake store. The service carries the

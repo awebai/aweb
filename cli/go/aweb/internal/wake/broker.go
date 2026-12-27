@@ -193,7 +193,6 @@ func (b *Broker) Run(ctx context.Context) error {
 	b.mu.Unlock()
 	b.Reconcile()
 	b.startReconciledRunners(ctx)
-	b.writeStatus()
 
 	reconcile := time.NewTicker(b.cfg.Reconcile)
 	defer reconcile.Stop()
@@ -212,7 +211,6 @@ func (b *Broker) Run(ctx context.Context) error {
 		case <-reconcile.C:
 			b.Reconcile()
 		case <-status.C:
-			b.writeStatus()
 			if ears != nil {
 				ears.look(ctx, b.Status().Instances)
 			}
@@ -265,7 +263,6 @@ func (b *Broker) shutdown() {
 	for _, s := range streams {
 		s.stop()
 	}
-	b.writeStatus()
 }
 
 // Reconcile brings the running set in line with registry.d. It is called on
@@ -1009,23 +1006,21 @@ func (b *Broker) Status() Status {
 	}
 }
 
-// SetKeyHolder records the key holder's state and writes it into status.json,
-// so that a running holder can be asked what it holds.
+// SetKeyHolder records the key holder's state, so that a running holder can be
+// asked what it holds.
 func (b *Broker) SetKeyHolder(state KeyHolderStatus) {
 	state.Teams = append([]KeyHolderTeam{}, state.Teams...)
 	b.mu.Lock()
 	b.keyHolder = &state
 	b.mu.Unlock()
-	b.writeStatus()
 }
 
-// SetMachineActs records the machine act loop's state and writes it into
-// status.json, as SetKeyHolder does the key holder's.
+// SetMachineActs records the machine act loop's state, as SetKeyHolder does the
+// key holder's.
 func (b *Broker) SetMachineActs(state MachineActsStatus) {
 	b.mu.Lock()
 	b.machineActs = &state
 	b.mu.Unlock()
-	b.writeStatus()
 }
 
 // SetAgentStates records which services are told what the agents do, as
@@ -1034,7 +1029,6 @@ func (b *Broker) SetAgentStates(states []AgentStatesStatus) {
 	b.mu.Lock()
 	b.agentStates = slices.Clone(states)
 	b.mu.Unlock()
-	b.writeStatus()
 }
 
 func enrichInstancesWithStreamStatus(instances []InstanceStatus, streams []StreamStatus) {
@@ -1066,12 +1060,6 @@ func enrichInstancesWithStreamStatus(instances []InstanceStatus, streams []Strea
 			instances[i].ReceiveIdentities[j].UnreadCount = stream.UnreadCount
 			instances[i].ReceiveIdentities[j].ConnectedAt = stream.ConnectedAt
 		}
-	}
-}
-
-func (b *Broker) writeStatus() {
-	if err := b.cfg.Store.SaveStatus(b.Status()); err != nil {
-		b.cfg.Log("status write failed err=%v", err)
 	}
 }
 

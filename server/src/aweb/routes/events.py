@@ -646,6 +646,10 @@ async def _sequenced_events(
     resume_positions = positions.copy() if positions is not None else None
     last_checkpoint = None
     next_waiting_poll = monotonic() + EVENTS_RECONCILE_INTERVAL
+    # The journal is read when a wake says so, or a counter moved whose wake was
+    # lost: an idle stream asks Redis alone.
+    due, marks = True, None
+    next_marks = monotonic() + EVENTS_RECONCILE_INTERVAL
     bootstrap_closed = False
 
     async def chat_state(session_id: UUID):
@@ -748,87 +752,93 @@ async def _sequenced_events(
         if reason:
             yield grant_terminal_sse(reason)
             return
-        page = await read_recipient_changes(aweb_db, positions)
-        if page.reset:
-            resume_positions = None
-            positions = page.heads
-            async for frame in bootstrap(positions):
-                yield frame
-            if bootstrap_closed:
-                return
-            last_checkpoint = encode_change_cursor(positions)
-            continue
-        if resume_positions is not None:
-            # Apply the correction frames before any newer journal checkpoint.
-            # A disconnect between frames must resume with the original bound.
-            if agent_event_allowed(identity, {"type": "actionable_chat"}):
-                anchor = await oldest_change_position_time(aweb_db, resume_positions)
-                retained_since = datetime.now(timezone.utc) - timedelta(
-                    days=CHANGE_RETENTION_DAYS
-                )
-                # A checkpoint can arrive after a wait expires and before the
-                # stream reconciles it. Include waits from that stream's lifetime.
-                after_wait = max(anchor or retained_since, retained_since) - timedelta(
-                    seconds=STREAM_MAX_DURATION_SECONDS
-                )
-                async for current in resume_chat(after_wait):
-                    reason = await guard.reason()
-                    if reason:
-                        yield grant_terminal_sse(reason)
-                        return
-                    if datetime.now(timezone.utc) >= deadline:
-                        return
-                    for event in _new_or_changed_events(
-                        current, previous["chat"], key_field="session_id"
-                    ):
-                        if agent_event_allowed(identity, event):
-                            yield _sse_frame(event)
-                    previous["chat"].update(
-                        _index_events(current, key_field="session_id")
+        if due:
+            # Before the journal, so that a change in between is read again.
+            marks = await _read_stream_marks(redis, keys)
+            page = await read_recipient_changes(aweb_db, positions)
+            if page.reset:
+                resume_positions = None
+                positions = page.heads
+                async for frame in bootstrap(positions):
+                    yield frame
+                if bootstrap_closed:
+                    return
+                last_checkpoint = encode_change_cursor(positions)
+                continue
+            if resume_positions is not None:
+                # Apply the correction frames before any newer journal checkpoint.
+                # A disconnect between frames must resume with the original bound.
+                if agent_event_allowed(identity, {"type": "actionable_chat"}):
+                    anchor = await oldest_change_position_time(
+                        aweb_db, resume_positions
                     )
-            resume_positions = None
-        for change in page.changes:
+                    retained_since = datetime.now(timezone.utc) - timedelta(
+                        days=CHANGE_RETENTION_DAYS
+                    )
+                    # A checkpoint can arrive after a wait expires and before the
+                    # stream reconciles it. Include waits from that stream's lifetime.
+                    after_wait = max(
+                        anchor or retained_since, retained_since
+                    ) - timedelta(seconds=STREAM_MAX_DURATION_SECONDS)
+                    async for current in resume_chat(after_wait):
+                        reason = await guard.reason()
+                        if reason:
+                            yield grant_terminal_sse(reason)
+                            return
+                        if datetime.now(timezone.utc) >= deadline:
+                            return
+                        for event in _new_or_changed_events(
+                            current, previous["chat"], key_field="session_id"
+                        ):
+                            if agent_event_allowed(identity, event):
+                                yield _sse_frame(event)
+                        previous["chat"].update(
+                            _index_events(current, key_field="session_id")
+                        )
+                resume_positions = None
+            for change in page.changes:
+                reason = await guard.reason()
+                if reason:
+                    yield grant_terminal_sse(reason)
+                    return
+                if datetime.now(timezone.utc) >= deadline:
+                    return
+                events = await project(change)
+                reason = await guard.reason()
+                if reason:
+                    yield grant_terminal_sse(reason)
+                    return
+                if datetime.now(timezone.utc) >= deadline:
+                    return
+                cursor = encode_change_cursor(
+                    {**positions, change.recipient_key: change.seq}
+                )
+                visible = [evt for evt in events if agent_event_allowed(identity, evt)]
+                for index, event in enumerate(visible):
+                    frame = {
+                        **event,
+                        "recipient_key": change.recipient_key,
+                        "seq": change.seq,
+                    }
+                    # A subscription can yield several events. Commit its cursor
+                    # only after the last event, never across a partial delivery.
+                    if index == len(visible) - 1:
+                        frame["cursor"] = cursor
+                    yield _sse_frame(frame)
+                positions[change.recipient_key] = change.seq
+                if visible:
+                    last_checkpoint = cursor
+            if any(positions[key] < seq for key, seq in page.heads.items()):
+                continue
             reason = await guard.reason()
             if reason:
                 yield grant_terminal_sse(reason)
                 return
-            if datetime.now(timezone.utc) >= deadline:
-                return
-            events = await project(change)
-            reason = await guard.reason()
-            if reason:
-                yield grant_terminal_sse(reason)
-                return
-            if datetime.now(timezone.utc) >= deadline:
-                return
-            cursor = encode_change_cursor(
-                {**positions, change.recipient_key: change.seq}
-            )
-            visible = [evt for evt in events if agent_event_allowed(identity, evt)]
-            for index, event in enumerate(visible):
-                frame = {
-                    **event,
-                    "recipient_key": change.recipient_key,
-                    "seq": change.seq,
-                }
-                # A subscription can yield several events. Commit its cursor
-                # only after the last event, never across a partial delivery.
-                if index == len(visible) - 1:
-                    frame["cursor"] = cursor
-                yield _sse_frame(frame)
-            positions[change.recipient_key] = change.seq
-            if visible:
+            cursor = encode_change_cursor(positions)
+            if cursor != last_checkpoint:
+                yield _sse_frame({"type": "cursor", "cursor": cursor})
                 last_checkpoint = cursor
-        if any(positions[key] < seq for key, seq in page.heads.items()):
-            continue
-        reason = await guard.reason()
-        if reason:
-            yield grant_terminal_sse(reason)
-            return
-        cursor = encode_change_cursor(positions)
-        if cursor != last_checkpoint:
-            yield _sse_frame({"type": "cursor", "cursor": cursor})
-            last_checkpoint = cursor
+            due = False
 
         remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
         if remaining <= 0:
@@ -840,11 +850,17 @@ async def _sequenced_events(
             return
         if datetime.now(timezone.utc) >= deadline:
             return
-        if subscription is not None:
+        if subscription is None:
+            due = True
+        else:
             batch = subscription.take()
             for draft in batch.drafts:
                 if agent_event_allowed(identity, draft):
                     yield _sse_frame(draft)
+            due = batch.changed
+            if not due and monotonic() >= next_marks:
+                next_marks = monotonic() + EVENTS_RECONCILE_INTERVAL
+                due = bool(_moved_kinds(marks, await _read_stream_marks(redis, keys)))
         if chat_waiting and monotonic() >= next_waiting_poll:
             next_waiting_poll = monotonic() + EVENTS_RECONCILE_INTERVAL
             waiting = await _chat_waiting_state(

@@ -130,26 +130,6 @@ func TestWriteFailureBeforeRenameLeavesDestinationAndNoTempFile(t *testing.T) {
 		assertOnlyEntries(t, dir, "occupied")
 	})
 
-	t.Run("temp name already taken", func(t *testing.T) {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "status.json")
-		mustWriteFile(t, path, []byte("old"), 0o600)
-		taken := filepath.Join(dir, ".tmp.taken")
-		mustWriteFile(t, taken, []byte("not ours"), 0o600)
-
-		tempName := taken
-		err := Options{Mode: 0o600, TempName: &tempName}.Write(path, []byte("new"))
-		if !errors.Is(err, os.ErrExist) {
-			t.Fatalf("want an already-exists error, got %v", err)
-		}
-		if !strings.Contains(err.Error(), path) {
-			t.Fatalf("error does not name the destination %s: %v", path, err)
-		}
-		assertContent(t, path, []byte("old"))
-		assertContent(t, taken, []byte("not ours"))
-		assertOnlyEntries(t, dir, ".tmp.taken", "status.json")
-	})
-
 	t.Run("missing parent directory", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "absent", "file")
@@ -169,32 +149,6 @@ func TestParentModeCreatesMissingDirectories(t *testing.T) {
 	}
 	assertContent(t, path, []byte("x"))
 	assertOnlyEntries(t, filepath.Dir(path), "file")
-}
-
-func TestTempNameIsChosenOnceAndReused(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "status.json")
-	var tempName string
-	var seen []string
-	options := Options{Mode: 0o600, TempName: &tempName, BeforeCommit: func() {
-		if _, err := os.Lstat(tempName); err != nil {
-			t.Fatalf("the recorded temp name is not the file being written: %v", err)
-		}
-		seen = append(seen, tempName)
-	}}
-	for _, content := range []string{"one", "two", "three"} {
-		if err := options.Write(path, []byte(content)); err != nil {
-			t.Fatal(err)
-		}
-		assertContent(t, path, []byte(content))
-		assertOnlyEntries(t, dir, "status.json")
-	}
-	if len(seen) != 3 || seen[0] == "" || seen[0] != seen[1] || seen[1] != seen[2] {
-		t.Fatalf("temp names across writes: %q; want one name reused", seen)
-	}
-	if filepath.Dir(tempName) != dir {
-		t.Fatalf("temp file %s is not in the destination directory %s", tempName, dir)
-	}
 }
 
 func TestWriteExclusiveCreatesAbsentDestination(t *testing.T) {

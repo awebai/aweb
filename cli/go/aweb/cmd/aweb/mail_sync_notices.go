@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	streampolicy "github.com/awebai/aw/aweb/run"
 )
 
 // The notice follower of `aweb mail sync`. An agent's `aweb mail resolve` and
@@ -66,8 +68,8 @@ import (
 //     past it (noticeTried).
 //
 // It fails alone: the event stream and the catch-up go on as before. A stream
-// that fails opens again after mailSyncRetryInitial, twice as long each time,
-// up to mailSyncRetryMax; a stream that ended by itself sooner than
+// that fails opens again as every stream of the client does, not all at once
+// (streampolicy.StreamTransientDelay); a stream that ended by itself sooner than
 // mailSyncRetryInitial after it opened is renewed only then. Only a refusal
 // that holds (401, 403, 404, or a stream that the service closed for the
 // person's authority) stops it, with one error line that has no id
@@ -169,7 +171,8 @@ func readNoticeFrames(ctx context.Context, changes *awid.SSEStream) <-chan arriv
 // followNotices follows the person's participant stream until ctx ends, or
 // until a refusal that holds.
 func (s *mailSync) followNotices(ctx context.Context, src syncNoticeSource) {
-	f, wait := &noticeFollow{}, mailSyncRetryInitial
+	f := &noticeFollow{}
+	var delay streampolicy.StreamTransientDelay
 	for ctx.Err() == nil {
 		began := time.Now()
 		opened, moved, err := s.noticeStream(ctx, src, f)
@@ -182,7 +185,7 @@ func (s *mailSync) followNotices(ctx context.Context, src syncNoticeSource) {
 			// mailSyncRetryInitial after it began opens again only then,
 			// so a service or a proxy that ends each stream at once makes
 			// no loop of requests.
-			wait = mailSyncRetryInitial
+			delay.Reset()
 			if !noticeWait(ctx, mailSyncRetryInitial-time.Since(began)) {
 				return
 			}
@@ -208,17 +211,17 @@ func (s *mailSync) followNotices(ctx context.Context, src syncNoticeSource) {
 			return
 		}
 		if opened && moved {
-			wait = mailSyncRetryInitial
+			delay.Reset()
 		}
+		wait := delay.Next(err, time.Now(), rand.Float64())
 		// Until it opens again nobody hears of a quiet line. A catch-up that
 		// comes meanwhile looks for them itself: its cursor goes past them,
 		// and the process may end before the stream says them.
 		s.dueLines()
-		fmt.Fprintf(s.errOut, "aweb mail sync: the stream of resolves and reopens failed, and opens again in %s: %s\n", wait, syncErrorText(err))
+		fmt.Fprintf(s.errOut, "aweb mail sync: the stream of resolves and reopens failed, and opens again in %s: %s\n", wait.Round(time.Millisecond), syncErrorText(err))
 		if !noticeWait(ctx, wait) {
 			return
 		}
-		wait = min(wait*2, mailSyncRetryMax)
 	}
 }
 

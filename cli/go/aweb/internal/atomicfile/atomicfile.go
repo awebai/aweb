@@ -28,14 +28,6 @@ type Options struct {
 	// destination. The occupant is left untouched.
 	Exclusive bool
 
-	// TempName lets one serialized writer reuse a private temp file name
-	// instead of leaving a new name in the directory cache on every write.
-	// When it points at an empty string, Write stores the unique name it
-	// chose there. When it points at a name, Write creates exactly that file,
-	// and refuses with an error matching os.ErrExist, removing nothing, if a
-	// file or symlink already has the name. Two writers must never share one.
-	TempName *string
-
 	// BeforeCommit, when set, runs after the temp file is complete, synced
 	// and closed, and before it takes the destination's name.
 	BeforeCommit func()
@@ -88,7 +80,7 @@ func (o Options) write(path string, data []byte) error {
 		}
 	}
 
-	tmp, err := o.createTemp(dir)
+	tmp, err := os.CreateTemp(dir, ".tmp.*")
 	if err != nil {
 		return err
 	}
@@ -125,17 +117,6 @@ func (o Options) write(path string, data []byte) error {
 		return fmt.Errorf("sync directory: %w", err)
 	}
 	return nil
-}
-
-func (o Options) createTemp(dir string) (*os.File, error) {
-	if o.TempName != nil && *o.TempName != "" {
-		return os.OpenFile(*o.TempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	}
-	tmp, err := os.CreateTemp(dir, ".tmp.*")
-	if err == nil && o.TempName != nil {
-		*o.TempName = tmp.Name()
-	}
-	return tmp, err
 }
 
 // fill sets the mode, writes and syncs data, and closes the file.
