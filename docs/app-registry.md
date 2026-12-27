@@ -427,7 +427,9 @@ is verified through the existing proxy trust/HMAC verifier.
 The serving application's `app.state.install_admin_policy` implements
 `InstallAdminPolicy`:
 `async __call__(tx, subject, *, action, app_id, verified_origin: str | None = None) -> bool`.
-It reads current authority inside the passed mutation transaction. A standalone
+What the host keeps itself it reads inside the passed mutation transaction. What
+it has to ask of the network comes from the evidence below, which is under 30
+seconds old at the commit: no registry call is made under a lock. A standalone
 operator configures authority rooted in its team controller and explicit
 delegations; an embedding host supplies its authoritative policy. A configured
 host policy is the only source: its denial never falls back to standalone grants.
@@ -471,6 +473,23 @@ and request approval have two separate policy phases:
   guarded fetch and manifest reader, never the submitted `origin` string.
   Authority is read again; an admission decision is not reused. Final refusal
   leaves no installation mutation or success audit record.
+
+A host whose policy needs the network sets
+`app.state.install_authority_evidence`, implementing `InstallAuthorityEvidence`:
+`async __call__(subject, *, action) -> HostEvidence | None`. The server calls it
+with no transaction open, before every transaction that asks the policy, and
+again after the fetch: the evidence that admitted a fetch is never used for the
+write. It names no app: who may does not depend on it, and an approval learns
+its app only from the request's row.
+
+- The answer goes to `install_admin_policy`, and to `install_admission_policy`
+  where there is one, as the keyword `evidence`. The policy compares it with the
+  subject and with its own tables, and permits nothing on a difference.
+- It is opaque to the server but for `require_current()`, which raises when it is
+  30 seconds old or older. The routes call it last before the commit.
+- A hook that raises is answered as a policy that raises, and never permits.
+- Without the hook no `evidence` keyword is passed: such a host, and the
+  standalone policy, are called as before.
 
 Both phases use the same verified subject and require exactly `True` to permit.
 Unexpected policy exceptions return `503 install_policy_unavailable` without
