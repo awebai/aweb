@@ -498,7 +498,7 @@ func TestAPersonsOwnKeyIsNeverOneThatAServiceHas(t *testing.T) {
 		t.Fatal(err)
 	}
 	var refused *refusal
-	if err := third.preparePersonKey(ctx); !errors.As(err, &refused) || refused.code != "person_key_unknown" {
+	if err := third.preparePersonKey(ctx, true); !errors.As(err, &refused) || refused.code != "person_key_unknown" {
 		t.Fatalf("a shared key published with custody self: %v, want person_key_unknown", err)
 	}
 

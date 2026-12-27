@@ -2203,7 +2203,9 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 		}
 	}
 	if err == nil && req.EncryptE2EE {
-		err = m.prepareToEncrypt(ctx)
+		if err = m.prepareToContinue(ctx, req.E2EEInherited); errors.Is(err, errPersonNeedsKey) {
+			err = errSyncNeedsKey
+		}
 	}
 	if err == nil {
 		err = ctx.Err()
@@ -2275,6 +2277,10 @@ type syncThreadReader interface {
 	AddressMailConversationFrom(req *awid.SendMessageRequest, thread awid.ConversationItem) (bool, error)
 }
 
+// errSyncNeedsKey is a send into an encrypted thread from a person who has no
+// published encryption key.
+var errSyncNeedsKey = refuse(encryptedNeedsKeyCode, "this conversation is end-to-end encrypted, and you have no published encryption key; no mail was sent")
+
 // errSyncNotTold is a send into a thread whose encryption the service does
 // not say: it is sent neither way.
 var errSyncNotTold = errors.New("whether the conversation is encrypted could not be verified; no mail was sent")
@@ -2283,6 +2289,8 @@ var errSyncNotTold = errors.New("whether the conversation is encrypted could not
 // only the message says.
 func syncErrorReason(err error) string {
 	switch {
+	case errors.Is(err, errSyncNeedsKey):
+		return encryptedNeedsKeyCode
 	case isOtherPerson(err):
 		return otherPersonCode
 	case errors.Is(err, errReadingSeat):

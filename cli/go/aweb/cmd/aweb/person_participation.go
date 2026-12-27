@@ -601,7 +601,7 @@ func connectPerson(ctx context.Context, p *personSelection, serviceURL, teamID s
 	// the next encrypted send prepares the key again.
 	keys := messaging{Client: &aweb.Client{Client: client}, Service: standinghome.Service{IdentityRegistry: membership.identityRegistry}, person: session}
 	keys.readWithPersonKeys(record.StableID, record.DIDKey)
-	if err := keys.preparePersonKey(ctx); err != nil {
+	if err := keys.preparePersonKey(ctx, true); err != nil {
 		fmt.Fprintf(personOutput(p), "You are connected to %s, but you can't be sent encrypted mail yet.\nDetail: %s\n", termtext.Line(membership.teamID), termtext.Line(err.Error()))
 	}
 	return connectOutput{

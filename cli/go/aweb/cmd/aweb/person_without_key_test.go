@@ -86,16 +86,21 @@ func (w keylessPerson) hasNoKey(t *testing.T, ctx context.Context, when string, 
 	}
 }
 
+// stored counts the mails and chat messages that the service holds.
+func (w keylessPerson) stored(t *testing.T, ctx context.Context) string {
+	t.Helper()
+	return stackSQL(t, ctx, w.world.stack, "SELECT (SELECT count(*) FROM aweb.messages) + (SELECT count(*) FROM aweb.chat_messages);")
+}
+
 // person runs a mail command as the person.
 func (w keylessPerson) person(args ...string) commandRun {
 	return w.run(append(append([]string{"mail"}, args...), w.asFounder...)...)
 }
 
-// syncSend is a send of `aweb mail sync` as the app writes it, and the ID of
-// its mail.
-func (w keylessPerson) syncSend(t *testing.T, sync *syncRun, op syncOp) string {
+// syncAnswer is what `aweb mail sync` answers to a send as the app writes it.
+func (w keylessPerson) syncAnswer(t *testing.T, sync *syncRun, op syncOp) map[string]any {
 	t.Helper()
-	op.Op, op.MessageID = "send", newMessageID(t)
+	op.Op = "send"
 	line, err := json.Marshal(op)
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +109,14 @@ func (w keylessPerson) syncSend(t *testing.T, sync *syncRun, op syncOp) string {
 	lines := sync.until("the answer to "+op.ID, func(line map[string]any) bool {
 		return (line["type"] == "sent" || line["type"] == "error") && line["id"] == op.ID
 	})
-	answer := lines[len(lines)-1]
+	return lines[len(lines)-1]
+}
+
+// syncSend is syncAnswer for a mail that is sent, and the ID of the mail.
+func (w keylessPerson) syncSend(t *testing.T, sync *syncRun, op syncOp) string {
+	t.Helper()
+	op.MessageID = newMessageID(t)
+	answer := w.syncAnswer(t, sync, op)
 	if answer["type"] != "sent" || answer["message_id"] != op.MessageID || op.ConversationID != "" && answer["conversation_id"] != op.ConversationID {
 		t.Fatalf("the send %s was answered %v", op.ID, answer)
 	}
@@ -160,7 +172,7 @@ func TestAPersonsReplyInPlaintextPublishesNoKey(t *testing.T) {
 // The client starts no encrypted thread with a person for whom no key is
 // published, and makes no thread with them one: it refuses the send, and
 // nothing is stored. The person's next reply is plaintext and publishes no key.
-func TestNoThreadWithAPersonWithoutAKeyIsEncrypted(t *testing.T) {
+func TestOurClientSendsNothingEncryptedToAPersonWithoutAKey(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	w := newKeylessPerson(t, ctx)
@@ -170,11 +182,7 @@ func TestNoThreadWithAPersonWithoutAKeyIsEncrypted(t *testing.T) {
 	firstID := w.syncSend(t, sync, syncOp{ID: "s-1", To: "helper", Subject: "Plan", Body: "Please look"})
 	w.receivedPlain(t, firstID, "Please look")
 	thread := message(t, w.agent("inbox", "--show-all").inbox(t), firstID).ConversationID
-	stored := func() string {
-		t.Helper()
-		return stackSQL(t, ctx, w.world.stack, "SELECT (SELECT count(*) FROM aweb.messages) + (SELECT count(*) FROM aweb.chat_messages);")
-	}
-	before := stored()
+	before := w.stored(t, ctx)
 	for _, args := range [][]string{
 		{"mail", "send", "--to", "founder", "--subject", "Secret", "--body", "No", "--encrypt"},
 		{"mail", "send", "--to", "founder", "--subject", "Secret", "--body", "No", "--e2ee"},
@@ -188,7 +196,7 @@ func TestNoThreadWithAPersonWithoutAKeyIsEncrypted(t *testing.T) {
 		if said := string(run.stdout) + string(run.stderr); run.exit == 0 || !strings.Contains(said, "published E2E encryption key; ask them to publish one") {
 			t.Errorf("%v: exit %d: %s; want a refusal that names the missing key", args, run.exit, said)
 		}
-		if now := stored(); now != before {
+		if now := w.stored(t, ctx); now != before {
 			t.Fatalf("%v stored a message: %s, want %s", args, now, before)
 		}
 	}
@@ -196,4 +204,62 @@ func TestNoThreadWithAPersonWithoutAKeyIsEncrypted(t *testing.T) {
 
 	w.receivedPlain(t, w.syncSend(t, sync, syncOp{ID: "s-2", ConversationID: thread, Body: "Any news?"}), "Any news?")
 	w.hasNoKey(t, ctx, "after the reply", sent)
+}
+
+// A reply into an encrypted thread is refused while the person has no published
+// key, by each way to answer there: a send of `aweb mail sync`, `mail reply`,
+// `mail send --conversation-id` and `mail state`. Nothing is stored, and no key
+// is published. The person's own --encrypt publishes their first key, and from
+// then on their reply is encrypted as the thread is.
+func TestAReplyIntoAnEncryptedThreadIsRefusedWithoutAPublishedKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	defer cancel()
+	w := newKeylessPerson(t, ctx)
+	started := w.person("send", "--to", "helper", "--subject", "Review", "--body", "Please review", "--encrypt").thread(t)
+	thread := started.ConversationID
+	answered := w.agent("reply", started.MessageID, "--body", "Reviewed").thread(t).MessageID
+	w.withoutKey(t, ctx)
+	sent, before := w.keysSent(t), w.stored(t, ctx)
+	unchanged := func(what string) {
+		t.Helper()
+		if now := w.stored(t, ctx); now != before {
+			t.Fatalf("%s stored a message: %s, want %s", what, now, before)
+		}
+		w.hasNoKey(t, ctx, "after "+what, sent)
+	}
+
+	sync := startMailSync(t, w.asFounder...)
+	sync.until("synced line", lineIs("synced"))
+	unchanged("the sync's start")
+	refused := w.syncAnswer(t, sync, syncOp{ID: "s-1", ConversationID: thread, Body: "Thanks", MessageID: newMessageID(t)})
+	if refused["type"] != "error" || refused["code"] != syncNotSent || refused["reason"] != encryptedNeedsKeyCode ||
+		refused["message"] != errSyncNeedsKey.Error() {
+		t.Fatalf("a send of mail sync was answered %v", refused)
+	}
+	unchanged("a send of mail sync")
+	for _, args := range [][]string{
+		{"reply", answered, "--body", "Thanks"},
+		{"send", "--conversation-id", thread, "--body", "Thanks"},
+		{"state", "working", "--conversation-id", thread},
+	} {
+		run := w.person(args...)
+		run.refused(t, encryptedNeedsKeyCode)
+		if !strings.Contains(string(run.stdout), "you have no published encryption key") {
+			t.Errorf("%v: %s; want the reason", args, run.stdout)
+		}
+		unchanged("mail " + args[0])
+	}
+
+	sealed := func(id, body string) {
+		t.Helper()
+		mail := message(t, w.agent("inbox", "--show-all").inbox(t), id)
+		if mail.ContentMode != awid.ContentModeEncryptedV2 || mail.Body != body || mail.VerificationStatus != awid.Verified {
+			t.Fatalf("the agent received %+v, want the person's verified encrypted mail %q", mail, body)
+		}
+	}
+	sealed(w.person("send", "--conversation-id", thread, "--body", "Thanks", "--encrypt").thread(t).MessageID, "Thanks")
+	if w.publishedKey(t, ctx) == nil {
+		t.Fatal("a mail with --encrypt published no key")
+	}
+	sealed(w.syncSend(t, sync, syncOp{ID: "s-2", ConversationID: thread, Body: "One more"}), "One more")
 }

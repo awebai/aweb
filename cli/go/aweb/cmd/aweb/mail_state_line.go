@@ -576,7 +576,7 @@ func newMailStateCmd() *cobra.Command {
 				return err
 			}
 			if encrypt {
-				if err := c.prepareToEncrypt(ctx); err != nil {
+				if err := c.prepareToContinue(ctx, inherited); err != nil {
 					return err
 				}
 			}

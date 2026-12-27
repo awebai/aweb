@@ -228,7 +228,7 @@ func newMailSendCmd() *cobra.Command {
 				}
 			}
 			if encrypt {
-				if err := c.prepareToEncrypt(ctx); err != nil {
+				if err := c.prepareToContinue(ctx, inherited); err != nil {
 					return err
 				}
 			}

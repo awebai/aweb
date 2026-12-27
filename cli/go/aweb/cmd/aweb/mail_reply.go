@@ -139,7 +139,7 @@ func newMailReplyCmd() *cobra.Command {
 				return errors.New(draftsWerePlaintext)
 			}
 			if decision.Encrypt {
-				if err := c.prepareToEncrypt(ctx); err != nil {
+				if err := c.prepareToContinue(ctx, decision.Inherited); err != nil {
 					return err
 				}
 			}
@@ -208,8 +208,8 @@ func e2eeFlagChoice(cmd *cobra.Command, e2ee, plaintext bool) awid.E2EEChoice {
 }
 
 // encryptedNeedsKeyCode is the code of a plaintext mail that is refused because
-// its conversation is end-to-end encrypted (mailContinuation, and the sync's
-// continueThread).
+// its conversation is end-to-end encrypted (mailContinuation, and
+// prepareToContinue for a person).
 const encryptedNeedsKeyCode = "encrypted_conversation_needs_key"
 
 // mailContinuation is aw's (cli/go/cmd/aw/mail.go:567-576): the one

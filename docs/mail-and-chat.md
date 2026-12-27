@@ -388,6 +388,10 @@ conversation on purpose. In a plaintext conversation such a sender's mail is
 sent as usual, with no notice; where the conversation's encryption cannot be
 told, it is plaintext with the notice above.
 
+A reply into an encrypted thread is refused with the same code while the person
+who sends it has no published encryption key. Only an explicit `--encrypt` or
+`--e2ee` publishes their first key then.
+
 Agents need aw 1.36.30 or newer to reply to people using the dashboard. Grant seats also
 require the custody host to run aw 1.36.30 or newer; upgrading only the worker
 is insufficient. Older custody hosts fail with upgrade guidance. For encrypted
@@ -2373,9 +2377,10 @@ with the person's own key
 ([a person's own encryption keys](e2e-messaging-contract.md#a-persons-own-encryption-keys)),
 under the rule of
 [mail with a person](e2e-messaging-contract.md#mail-with-a-person), and a
-notice on standard error names a recipient whose service can read it. When the
-process cannot tell whether the thread is encrypted, nothing is sent
-(`not_sent`).
+notice on standard error names a recipient whose service can read it. While the
+person has no published key, the mail is refused (`not_sent`, with the `reason`
+`encrypted_conversation_needs_key`). When the process cannot tell whether the
+thread is encrypted, nothing is sent (`not_sent`).
 
 The process replies with `sent` and the exact `id`, `message_id`, and
 `conversation_id`, or with `error`, `id` when available, and `code`.
