@@ -19,10 +19,9 @@ import (
 // line break, a tab or another control character in it is shown as an escape,
 // so the text has the lines and the words that a plain name gives.
 func TestAMembersNameIsOneLineAndOneColumn(t *testing.T) {
-	const plain = "dev-1-more"
-	// These three are written to stderr as they are; the others pass the
+	// These are written to the terminal as they are; the others pass the
 	// terminal filter, as printOutput and the refusals write them.
-	unfiltered := map[string]bool{"the holder of an app's role": true, "signing as": true, "sending as": true}
+	unfiltered := map[string]bool{"the holder of an app's role": true, "signing as": true, "sending as": true, "the question of machine add": true}
 	printed := map[string]func(t *testing.T, name string) string{
 		"team members": func(_ *testing.T, name string) string {
 			return formatTeamMembers(teamMembersOutput{TeamID: "main:acme.com", Members: []teamMemberItem{
@@ -99,6 +98,9 @@ func TestAMembersNameIsOneLineAndOneColumn(t *testing.T) {
 			}
 			return words
 		},
+		"the question of machine add": func(_ *testing.T, name string) string {
+			return machineAddQuestion(name + "@acme.com")
+		},
 		"the holder of an app's role": func(_ *testing.T, name string) string {
 			return formatHumanRoleAct(map[string]any{}, humanRoleActRequest{Principal: "did:aw:one"}, &holderFacts{Alias: name, Address: "acme.com/one", Kind: "human"})
 		},
@@ -124,24 +126,35 @@ func TestAMembersNameIsOneLineAndOneColumn(t *testing.T) {
 	}
 	for command, text := range printed {
 		t.Run(command, func(t *testing.T) {
-			want := text(t, plain)
-			if !strings.Contains(want, plain) {
-				t.Fatalf("the text does not hold the name:\n%s", want)
-			}
-			for _, between := range []string{"\n", "\r", "\r\n", "\t", "\v", "\f", "\u0085", "\u2028", "\u2029", "\x1b[2K"} {
-				name := "dev-1" + between + "more"
-				got := text(t, name)
-				if !unfiltered[command] {
-					got = termtext.Body(got)
+			printsOneLine(t, func(name string) string {
+				if unfiltered[command] {
+					return text(t, name)
 				}
-				if strings.Count(got, "\n") != strings.Count(want, "\n") {
-					t.Errorf("%q: %d lines, want %d:\n%s", name, strings.Count(got, "\n"), strings.Count(want, "\n"), got)
-				}
-				if words := strings.Fields(strings.ReplaceAll(want, plain, termtext.Line(name))); !slices.Equal(strings.Fields(got), words) {
-					t.Errorf("%q: the words are\n%q, want\n%q", name, strings.Fields(got), words)
-				}
-			}
+				return termtext.Body(text(t, name))
+			})
 		})
+	}
+}
+
+// printsOneLine checks that text shows a value with a line break, a tab or
+// another control character in it with the lines and the words that a plain
+// value gives.
+func printsOneLine(t *testing.T, text func(value string) string) {
+	t.Helper()
+	const plain = "dev-1-more"
+	want := text(plain)
+	if !strings.Contains(want, plain) {
+		t.Fatalf("the text does not hold the value:\n%s", want)
+	}
+	for _, between := range []string{"\n", "\r", "\r\n", "\t", "\v", "\f", "\u0085", "\u2028", "\u2029", "\x1b[2K"} {
+		value := "dev-1" + between + "more"
+		got := text(value)
+		if strings.Count(got, "\n") != strings.Count(want, "\n") {
+			t.Errorf("%q: %d lines, want %d:\n%s", value, strings.Count(got, "\n"), strings.Count(want, "\n"), got)
+		}
+		if words := strings.Fields(strings.ReplaceAll(want, plain, termtext.Line(value))); !slices.Equal(strings.Fields(got), words) {
+			t.Errorf("%q: the words are\n%q, want\n%q", value, strings.Fields(got), words)
+		}
 	}
 }
 

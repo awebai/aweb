@@ -17,6 +17,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/awebai/aw/aweb/internal/wakeservice"
 	"github.com/spf13/cobra"
 )
@@ -319,12 +320,8 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 	// whether the machine is theirs.
 	confirm := *person
 	confirm.Show = io.Discard
-	name := person.Address
-	if name == "" {
-		name = "you"
-	}
 	confirm.Confirm = func(string) (bool, error) {
-		return person.Confirm(fmt.Sprintf("Add this machine, so the agents on it act for %s? aweb will also run in the background so mail reaches them, and Claude Code will trust their folders. [y/N] ", name))
+		return person.Confirm(machineAddQuestion(person.Address))
 	}
 	response, read, err := approveIDChild(ctx, issuerSelection{Person: &confirm}, requestID, resolver, nil)
 	if err != nil {
@@ -334,6 +331,15 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 		return machineAddOutput{}, err
 	}
 	return machineAddOutput{Status: "added", ID: machineID, HumanID: person.ID}, nil
+}
+
+// machineAddQuestion asks the person at address whether the machine is theirs.
+func machineAddQuestion(address string) string {
+	name := termtext.Line(address)
+	if name == "" {
+		name = "you"
+	}
+	return fmt.Sprintf("Add this machine, so the agents on it act for %s? aweb will also run in the background so mail reaches them, and Claude Code will trust their folders. [y/N] ", name)
 }
 
 // machineRequest is the request the machine makes of the person, and the
