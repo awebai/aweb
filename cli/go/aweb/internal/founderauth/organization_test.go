@@ -53,7 +53,20 @@ func TestServiceActiveDoesNotReplaceIndependentOrganisationAuthority(t *testing.
 	if requests != 0 || original.Certificate != nil || original.Record != nil {
 		t.Fatal("missing independent authority reached a registry request or retained completion")
 	}
-	for _, mode := range []string{"domain", "registry", "creator", "team", "unknown_state", "epoch", "missing_namespace"} {
+	// Before the organisation is active the service may not have read who its
+	// first admin is. That is nobody else, and a named one is this person.
+	for _, state := range []string{"creating", "frozen"} {
+		c := coordinatesFor(t, p)
+		c.State, c.Namespace, c.AdminTeam, c.FirstAdmin.ID = state, nil, nil, nil
+		if err := p.checkCoordinates(c, "acme.aweb.ai"); err != nil {
+			t.Errorf("%s with no first admin yet: %v", state, err)
+		}
+		other := "did:aw:other"
+		if c.FirstAdmin.ID = &other; p.checkCoordinates(c, "acme.aweb.ai") == nil {
+			t.Errorf("%s with another first admin was accepted", state)
+		}
+	}
+	for _, mode := range []string{"domain", "registry", "creator", "no_creator", "team", "unknown_state", "epoch", "missing_namespace"} {
 		t.Run(mode, func(t *testing.T) {
 			c := coordinatesFor(t, p)
 			switch mode {
@@ -62,7 +75,10 @@ func TestServiceActiveDoesNotReplaceIndependentOrganisationAuthority(t *testing.
 			case "registry":
 				c.Registry = "https://other.example.test"
 			case "creator":
-				c.FirstAdmin.ID = "did:aw:other"
+				other := "did:aw:other"
+				c.FirstAdmin.ID = &other
+			case "no_creator":
+				c.FirstAdmin.ID = nil
 			case "team":
 				team := "builders:acme.aweb.ai"
 				c.AdminTeam = &team

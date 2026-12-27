@@ -87,6 +87,9 @@ type Result struct {
 	// DefinitionMissing is whether the directory has no aweb-org.yaml, and the
 	// organisation has changed since its founding, whose file would undo that.
 	DefinitionMissing bool `json:"definition_missing,omitempty"`
+	// Directory is the one given to an organisation the person had already,
+	// which nothing was made of.
+	Directory string `json:"directory,omitempty"`
 	// KeysDirectory holds an own-domain organisation's keys.
 	KeysDirectory string `json:"keys_directory,omitempty"`
 	// Holder is the key holder that keeps the organisation's namespace key,
@@ -107,6 +110,18 @@ type Result struct {
 type Error struct {
 	Code, Message string
 	Cause         error
+}
+
+// MemberNameInvalid is what an organization create says to a --member-name
+// that ValidMemberName refuses, here and at a hosted service (founderauth).
+const MemberNameInvalid = "--member-name must start with a lowercase letter or a digit, and hold only lowercase letters, digits, underscores and hyphens."
+
+// ValidMemberName reports whether name can be a founder's name as given. A
+// name is lower case as given: the registry refuses another, and the
+// founder's address is this name, never a changed one.
+func ValidMemberName(name string) bool {
+	lower, ok := agentinvitation.GlobalName(name)
+	return ok && lower == name
 }
 
 // DefinitionConflict is what an organization create says in a directory
@@ -208,12 +223,8 @@ func ResolveOptions(o Options) (Options, error) {
 	if err != nil {
 		return o, err
 	}
-	if o.MemberName != "" {
-		name, ok := agentinvitation.GlobalName(o.MemberName)
-		if !ok {
-			return o, refuse("member_name_invalid", "--member-name must start with a letter or digit, and hold only letters, digits, underscores and hyphens.")
-		}
-		o.MemberName = name
+	if o.MemberName != "" && !ValidMemberName(o.MemberName) {
+		return o, refuse("member_name_invalid", MemberNameInvalid)
 	}
 	if o.Registry != "" {
 		o.Registry, err = awid.CanonicalRegistryServerOrigin(o.Registry)

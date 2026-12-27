@@ -42,6 +42,14 @@ func newMailThreadsCmd() *cobra.Command {
 					return usage("--started is only for an agent's or a program's identity, not --human")
 				}
 			}
+			if held, err := heldMailOf(cmd); err != nil {
+				return err
+			} else if held != nil {
+				if started {
+					return usage("--started is only for an agent's or a program's identity")
+				}
+				return held.runThreads(cmd, limit, withState)
+			}
 			ctx := commandContext(cmd)
 			c, err := newMessagingClient(ctx, cmd, keysForReading)
 			if err != nil {
@@ -67,7 +75,7 @@ func newMailThreadsCmd() *cobra.Command {
 					return printOutput(cmd, mailThreadRows{ConversationsResponse: resp, RowsOnly: true}, nil)
 				}
 				return printOutput(cmd, threadsWithoutSelf(resp, c.DID(), c.StableID()), func(v any) string {
-					return formatMailThreadsWith(v, nil) + rowsOnlyNote
+					return formatMailThreadsWith(v, nil, "") + rowsOnlyNote
 				})
 			}
 			states := map[string]threadState{}
@@ -89,7 +97,7 @@ func newMailThreadsCmd() *cobra.Command {
 			if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" {
 				return printOutput(cmd, resp, formatMailThreads)
 			}
-			return printOutput(cmd, threadsWithoutSelf(resp, c.DID(), c.StableID()), func(v any) string { return formatMailThreadsWith(v, states) })
+			return printOutput(cmd, threadsWithoutSelf(resp, c.DID(), c.StableID()), func(v any) string { return formatMailThreadsWith(v, states, "") })
 		},
 	}
 	cmd.Flags().IntVar(&limit, "limit", 50, "Max threads per page")
@@ -206,11 +214,12 @@ func threadsWithoutSelf(resp *awid.ConversationsResponse, dids ...string) *awid.
 
 // formatMailThreads is aw's (cli/go/cmd/aw/format.go:145-180), naming this
 // client in its continuation lines.
-func formatMailThreads(v any) string { return formatMailThreadsWith(v, nil) }
+func formatMailThreads(v any) string { return formatMailThreadsWith(v, nil, "") }
 
 // formatMailThreadsWith is formatMailThreads with the state of each thread
-// that states has.
-func formatMailThreadsWith(v any, states map[string]threadState) string {
+// that states has. browser is where a person whose key their service holds
+// answers (mailSelection).
+func formatMailThreadsWith(v any, states map[string]threadState, browser string) string {
 	resp := v.(*awid.ConversationsResponse)
 	var sb strings.Builder
 	if len(resp.Conversations) == 0 {
@@ -244,6 +253,9 @@ func formatMailThreadsWith(v any, states map[string]threadState) string {
 	if cursor := strings.TrimSpace(resp.NextCursor); cursor != "" {
 		sb.WriteString("\nMore threads are not shown on this page.\n")
 		sb.WriteString("Continue with: aweb mail threads --cursor " + termtext.Line(cursor) + "\n")
+	}
+	if browser != "" {
+		return sb.String() + answerInBrowser(browser)
 	}
 	sb.WriteString("\n" + mailThreadTeaching + "\n")
 	if len(resp.Conversations) > 0 {

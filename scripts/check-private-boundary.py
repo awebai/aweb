@@ -115,6 +115,7 @@ HOSTED_ENDPOINT_BASELINE = {
     # proofs, never hosted account schemas.
     "/api/v1/organisations/member-invitations",
     "/api/v1/organisations/member-invitations/{invite_id}",
+    "/api/v1/cli/sessions/{session_id}/team-invitations/identity",
     "/api/v1/cli/sessions/{session_id}/team-invitations/inspect",
     "/api/v1/cli/sessions/{session_id}/team-invitations/accept",
     # A person whose key the service holds adds their machine (aweb-aeie,
@@ -139,6 +140,17 @@ HOSTED_ENDPOINT_BASELINE = {
     # proves the certificate and the invitation itself. No hosted account
     # schema crosses.
     "/api/v1/cli/sessions/{session_id}/teams/{team_id}",
+    # A person whose key the service holds reads their mail on their own
+    # computer (decided by aweb-fable, 24 December 2026, 110b9698: exactly
+    # these three). The service runs the person's client and gives its lines,
+    # as docs/mail-and-chat.md, "A held person's own computer", and
+    # docs/design/aweb-cli.md state them. No hosted account schema crosses.
+    # The path the two reads share, as the design page names it:
+    "/api/v1/cli/sessions/{session_id}/teams/{team_id}/mail",
+    # the person's mail in the team, followed as `aweb mail sync --json`:
+    "/api/v1/cli/sessions/{session_id}/teams/{team_id}/mail/stream",
+    # and one thread of it, as `aweb mail show --json`:
+    "/api/v1/cli/sessions/{session_id}/teams/{team_id}/mail/threads/{conversation_id}",
     # A machine the service rents is added at its first boot, with nobody
     # signed in on it (aweb-aein.4, Protocol's ruling of 22 December 2026;
     # docs/design/oats-machine-identity.md §3.2.1, "The enrolment service's

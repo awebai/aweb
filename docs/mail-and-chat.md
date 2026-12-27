@@ -267,8 +267,9 @@ never changes `read_at`. Existing participant arrays and previews remain
 available. `participants` lists the thread's participant labels from its
 participant records, in `participant_details` order. Over HTTP each mail item
 also has `state_evidence`: the stored signed mails that hold the thread's
-state ("A thread's state in the list", below). MCP `list_threads` leaves it
-out, because its reader verifies no signature.
+state ("A thread's state in the list", below), and `team_id` ("A thread's
+team", below). MCP `list_threads` leaves both out: its reader verifies no
+signature, and sends in the one team it runs for.
 
 `participant_details` binds each participant's display metadata to its identity:
 `{participant_ref: {kind: "native", did: "did:aw:…"}, alias, address}`.
@@ -539,6 +540,7 @@ the draft, not that a reader got it.
 
 | Refusal | When |
 | --- | --- |
+| `403` | The request is under a session grant of a verified person, which sends no drafts ([the server's rule for a person's grant](identity.md#a-grant-held-by-a-service)): `detail.code` is `person_grant_no_drafts`. |
 | `404` | The conversation does not exist, or the caller is not a participant. The answer is the same for both. |
 | `409` | The conversation is end-to-end encrypted (the server would read the text): `detail.code` is `encrypted_conversation_no_drafts`. Or a mail with this `message_id` is stored in this conversation: `detail.code` is `mail_already_sent`. `detail.message` is the sentence. A program matches the code. |
 | `429` | The same sender sent a draft of this `message_id` less than 100 ms ago, or more than 30 drafts across its mails in this second (with `Retry-After`). The server checks both before it reads anything. Wait, then send the newest draft. `aweb mail draft --stdin` starts each send 100 ms after the last one ended. On the server path, `aweb mail draft` paces its drafts by the server's window, and a `final` draft or a `step` that gets a `429` is sent one time again after the window. |
@@ -2094,12 +2096,12 @@ resolve or reopen, the notice's `mail` line comes, and then the thread's line
 with the thread's state under `thread`, as `aweb mail threads --state --json`
 prints it.
 
-**A thread's team** (agreed 24 December 2026, not built: until it is, no line
-has the field and no operation takes it). A thread's row has `team_id`: the
+**A thread's team.** A thread's row has `team_id`: the
 team the thread was started in, when the person is a current member of it, else
 `null`. The service never names a team that the person is not in. The value is
-the same on every stream of that person. A row with no `team_id` comes from an
-older service and says nothing of the team.
+the same on every stream of that person. A row with no `team_id` says nothing of
+the team: it comes from an older service, or the service could not read just now
+whether the person is still in that team.
 
 - *One row for a thread.* The list of threads is the person's, so with several
   connected teams each team's stream brings a thread. The program keeps one row
@@ -2503,10 +2505,11 @@ the service's own; the JSON of each line is this contract.
 
 #### A held person's own computer
 
-Reading there is not built, and not yet agreed: until both, every command that
-reads there is refused `service_custody`. The pages in the browser that this
-section names, where a person allows, sees, ends and removes, are not built
-either.
+Agreed on 25 December 2026. `aweb` reads there once a service gives it the
+mail; until one does, every command that reads there is refused
+`service_custody`. Not built yet: how the computer asks for the reading, and
+the pages in the browser that this section names, where a person allows, sees,
+ends and removes.
 
 A person whose key a service holds may also sign in on the command line of
 their own computer. Agents run there too, and a request from that session

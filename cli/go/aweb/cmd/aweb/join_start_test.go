@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/foundercli"
 )
 
 // Somebody who joins a team is left a directory their agents start in, as
@@ -53,7 +54,7 @@ func TestWhoJoinsCanStartAnAgent(t *testing.T) {
 	if found := treeOf(t, mine); len(found) != len(treeOf(t, canonicalDir(t))) {
 		t.Fatalf("left %v", found)
 	}
-	if said := start(main); said != "To run agents of yours on this computer:\n\n  aweb machine add\n  aweb spawn aweb-agent\n\n" {
+	if said := start(main); said != "To run agents of yours on this computer:\n\n  aweb machine add\n"+foundercli.FirstAgent()+"\n" {
 		t.Fatalf("said %q", said)
 	}
 	if left, err := os.ReadFile(orgDefinitionFile); err != nil || !bytes.Equal(afterFirstLine(left), afterFirstLine(founders)) {

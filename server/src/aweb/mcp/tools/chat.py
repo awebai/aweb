@@ -669,13 +669,7 @@ async def check_chats(
         content = await _decrypt_chat_row_for_hosted(
             auth=auth,
             hosted_decryptor=hosted_decryptor,
-            row={
-                "content_mode": row.get("last_message_content_mode")
-                or ContentMode.PLAINTEXT,
-                "message_version": row.get("last_message_version") or 1,
-                "encrypted_envelope": row.get("last_encrypted_envelope"),
-                "body": row.get("last_message") or "",
-            },
+            row=last_message_row(row),
         )
         row["last_message"] = content["body"]
         row["last_message_decryptable"] = content["decryptable"]

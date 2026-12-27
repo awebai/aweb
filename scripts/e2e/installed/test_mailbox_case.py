@@ -47,6 +47,7 @@ def invitation(**over):
         "verifier": m.B,
         "expires_at": "2026-12-09T00:00:00Z",
         "name": "bob",
+        "show_command": "aweb id invite show i-1",
     }
     answer.update(over)
     return answer

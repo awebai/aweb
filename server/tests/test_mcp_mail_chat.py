@@ -3011,6 +3011,10 @@ async def test_mcp_read_chat_decrypts_hosted_custodial_encrypted_chat(
             hosted_decryptor=_decryptor,
         )
     )
+    # Custody opens only a message that the row names, as read_chat's rows do.
+    [asked] = seen
+    assert asked["row"]["message_id"] == str(message_id)
+    assert asked["row"]["conversation_id"] == str(session_id)
     assert pending["pending"][0]["last_message"] == "decrypted chat"
     assert pending["pending"][0]["last_message_decryptable"] is True
 

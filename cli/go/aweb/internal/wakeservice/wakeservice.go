@@ -638,6 +638,10 @@ WantedBy=default.target
 `, nil
 }
 
+// HarnessFound is whether this computer has the command name, where the
+// unit or a person's own terminal finds it.
+func HarnessFound(name string) bool { return harnessDir(name) != "" }
+
 // harnessDir is the directory the unit will find the command name in: where
 // the install finds it on its own PATH, or a directory every unit's PATH
 // ends with. It is empty when the unit will not find it.

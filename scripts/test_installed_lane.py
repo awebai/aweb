@@ -215,7 +215,7 @@ class Lane(Base):
                 world.shapes[case]["server_image"],
                 BUILT["images"]["server"]["image_id"],
             )
-        for case in ("w3", "w4", "m"):
+        for case in ("w3", "w4"):
             self.assertIsNone(world.shapes[case]["server_image"])
         self.assertEqual(world.shapes["m"]["services"], "alice-org.test")
         self.assertEqual(world.shapes["c"]["services"], "alice-org.test")

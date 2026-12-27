@@ -158,3 +158,18 @@ func checkActVectors(t *testing.T, file string) map[string]int {
 	}
 	return read
 }
+
+// Words is a body for an act that says no more than itself. The answers to
+// several questions are not one: their sender writes the body.
+func TestTheWordsOfAThreadAct(t *testing.T) {
+	for want, act := range map[string]ThreadAct{
+		"2. Blue":   {Act: ThreadAnswer, Question: "q", Choice: 2, Text: "Blue"},
+		"Resolved.": {Act: ThreadResolve},
+		"Reopened.": {Act: ThreadReopen},
+		"":          {Act: ThreadAnswer, Question: "q", Answers: []ThreadQuestionAnswer{{Choice: 2, Text: "Blue"}, {Text: "Medium."}}},
+	} {
+		if got := act.Words(); !act.Valid() || got != want {
+			t.Errorf("%+v: valid %t, words %q, want %q", act, act.Valid(), got, want)
+		}
+	}
+}

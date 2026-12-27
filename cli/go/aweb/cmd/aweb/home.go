@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
@@ -46,7 +47,7 @@ func notSignedInText(err error, msg string) string {
 // on the site or on another computer, which status lists; org create makes a
 // hosted one, or gives one the person has its directory here.
 func noAgentHere(selection personlocal.Selection) string {
-	const agent = "in your organization's directory, add this machine once with: aweb machine add, and start an agent with: aweb spawn aweb-agent"
+	agent := "in your organization's directory, add this machine once with: aweb machine add, and start an agent with: " + foundercli.FirstAgentCommand()
 	if selection.Kind == "founder" {
 		return "there is no agent in this directory; you are signed in, so next, " + agent
 	}

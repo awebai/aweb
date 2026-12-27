@@ -91,6 +91,10 @@ class Terminal(unittest.TestCase):
             adapter.json_answer({"stdout": 'public progress\n{"ok":true}\n'}),
             {"ok": True},
         )
+        self.assertEqual(
+            adapter.json_answer({"stdout": '{"ok":true}\nTo go on:\n\n  aweb\n'}),
+            {"ok": True},
+        )
         with self.assertRaises(RuntimeError):
             adapter.json_answer({"stdout": '{"ok":true}\n{"ok":false}\n'})
 

@@ -60,16 +60,18 @@ func connectAgain(p *personSelection, teamID string) string {
 }
 
 // askPassphraseOnce makes p's passphrase, once given, serve every signature
-// of one command, until forget wipes it.
+// of one command, until forget wipes it. A new passphrase is still typed
+// again, to find a slip.
 func askPassphraseOnce(p *personSelection) (forget func()) {
 	var given []byte
 	if ask := p.Prompt; ask != nil {
 		p.Prompt = func(prompt string) ([]byte, error) {
-			if given == nil {
+			if given == nil || prompt == passphraseAgain {
 				answer, err := ask(prompt)
 				if err != nil {
 					return nil, err
 				}
+				wipeBytes(given)
 				given = append([]byte{}, answer...)
 				return answer, nil
 			}

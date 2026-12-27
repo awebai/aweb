@@ -84,12 +84,17 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 	if localDrafts && !asJSON {
 		return errors.New("--local-drafts is for --json: its line is a JSON object")
 	}
+	lines := &eventOutput{out: out, enc: json.NewEncoder(out)}
+	if held, err := heldMailOf(cmd); err != nil {
+		return err
+	} else if held != nil {
+		return held.runEvents(ctx, lines, asJSON, keepalive, out, errOut)
+	}
 	source, err := newEventsSource(ctx, cmd)
 	if err != nil {
 		return err
 	}
 
-	lines := &eventOutput{out: out, enc: json.NewEncoder(out)}
 	if localDrafts {
 		// For the whole subscription, also between two streams: a local draft
 		// needs no server.

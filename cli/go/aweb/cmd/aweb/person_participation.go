@@ -46,7 +46,7 @@ func personRequested(cmd *cobra.Command) bool {
 
 // addPersonFlags gives cmd the person selectors.
 func addPersonFlags(cmd *cobra.Command, human, humanDomain *string, use string) {
-	cmd.Flags().StringVar(human, "human", "", use+" as this self-held person (did:aw) on this machine")
+	cmd.Flags().StringVar(human, "human", "", use+" as this person (did:aw), signed in on this machine")
 	cmd.Flags().StringVar(humanDomain, "human-domain", "", "The person's domain, with --human")
 }
 

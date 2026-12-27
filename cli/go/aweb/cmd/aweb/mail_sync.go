@@ -275,6 +275,8 @@ type syncOp struct {
 	// MessageID is the mail's message ID, chosen by the program: a send
 	// given again under it never makes a second mail.
 	MessageID string `json:"message_id"`
+	// TeamID is the team that the program sends in, when it says it.
+	TeamID string `json:"team_id"`
 }
 
 // syncArrival is a mail to read: one that the event stream said waits, one
@@ -312,7 +314,10 @@ type senderAsker interface {
 var _ senderAsker = messaging{}
 
 type mailSync struct {
-	person          *personSelection
+	person *personSelection
+	// service, when set, is the mail of a person whose key their service holds:
+	// the service reads, and nothing here sends (runHeld).
+	service         *heldMail
 	team, operation string
 	lines           *eventOutput
 	errOut          io.Writer
@@ -458,6 +463,10 @@ func runMailSync(cmd *cobra.Command, since string) error {
 		return usage("aweb mail sync prints JSON lines for a program: add --json")
 	}
 	keepalive, _ := cmd.Flags().GetBool("keepalive")
+	held, err := heldMailOf(cmd)
+	if err != nil {
+		return err
+	}
 	person, err := actingPerson(cmd)
 	if err != nil {
 		return err
@@ -486,6 +495,10 @@ func runMailSync(cmd *cobra.Command, since string) error {
 	s := newMailSync(ctx, cancel, cmd.OutOrStdout(), transport)
 	s.person, s.seat, s.team, s.operation, s.errOut = person, seat, selectedTeam(cmd), cmd.CommandPath(), cmd.ErrOrStderr()
 	s.localDrafts, _ = cmd.Flags().GetBool("local-drafts")
+	if s.service = held; held != nil {
+		s.team = held.team
+		return s.runHeld(ctx, cmd.InOrStdin(), since, keepalive)
+	}
 	return s.run(ctx, cmd.InOrStdin(), since, keepalive)
 }
 
@@ -2096,6 +2109,8 @@ func (s *mailSync) readLine(ctx context.Context, line []byte, sends chan<- syncO
 			bad("a thread's title is fixed: a send with conversation_id has no subject")
 		case op.MessageID != "" && !conversationUUID.MatchString(op.MessageID):
 			bad("a send's message_id is a lowercase UUID, as aweb prints one")
+		case op.TeamID != "" && op.TeamID != s.team:
+			bad("a send's team_id is the team of this process, %s", s.team)
 		default:
 			select {
 			case sends <- op:
@@ -2152,6 +2167,10 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 		}
 		s.emit(syncErrorLine{Type: "error", ID: op.ID, Code: code, Reason: syncErrorReason(err), Message: syncErrorText(err)})
 	}
+	if s.service != nil {
+		failed(syncNotSent, errNeedsBrowser)
+		return
+	}
 	if err := ctx.Err(); err != nil {
 		failed(syncNotSent, err)
 		return
@@ -2172,7 +2191,9 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 	chooseMessageID(req, op.MessageID)
 	recipient := value
 	if kind == "conversation" {
-		err = s.continueThread(ctx, m, req)
+		if err = s.continueThread(ctx, m, req); err == nil && op.TeamID != "" {
+			err = threadInTeam(ctx, m, req.ConversationID, op.TeamID)
+		}
 	} else {
 		if err = startNewThread(req); err == nil {
 			// A stable ID takes the strict path of `mail send --to-did`; the
@@ -2271,8 +2292,32 @@ func syncErrorReason(err error) string {
 		return codeSendNeedsOwnClient
 	case awid.RecipientRegistryUnavailable(err):
 		return awid.ErrorCodeRecipientRegistryUnavailable
+	case errors.Is(err, errNeedsBrowser):
+		return codeNeedsBrowser
+	case errors.Is(err, errThreadInOtherTeam):
+		return codeThreadInOtherTeam
 	}
 	return ""
+}
+
+// codeThreadInOtherTeam is why a send that names its team is not sent into a
+// thread of another one.
+const codeThreadInOtherTeam = "thread_in_other_team"
+
+var errThreadInOtherTeam = refuse(codeThreadInOtherTeam, "this thread is in another of your teams; no mail was sent")
+
+// threadInTeam refuses a mail in team into a thread that the service says is
+// in another team. A thread of no team of the person's, or whose team the
+// service does not say, takes it.
+func threadInTeam(ctx context.Context, m messaging, conversationID, team string) error {
+	thread, err := m.GetConversation(ctx, conversationID, false)
+	if err != nil {
+		return err
+	}
+	if in := thread.TeamID.Named(); in != "" && in != team {
+		return errThreadInOtherTeam
+	}
+	return nil
 }
 
 // continueThread names whom req, a mail into an existing thread, goes to, and

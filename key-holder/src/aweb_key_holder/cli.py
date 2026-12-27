@@ -25,7 +25,6 @@ async def operate(args, parser):
     from awid.registry import RegistryClient
 
     from .enrollment import Holder
-    from .founding import name_founder
 
     if not all((args.registry_origin, args.origin)):
         parser.error("runtime commands require --registry-origin and --origin")
@@ -112,8 +111,6 @@ async def operate(args, parser):
             )
             await uvicorn.Server(config).serve()
             return None
-        if args.command == "found":
-            return name_founder(holder, args.person, args.identity_key)
         if args.command == "bootstrap":
             holder.require_approval()
             return await holder.bootstrap(args.person, args.identity_key)
@@ -327,6 +324,11 @@ def main():
             )
             store.migrate(policy=policy)
             result = {"state": "migrated"}
+        elif args.command == "found":
+            from .founding import name_founder
+
+            store = KeyStore.open(args.state)
+            result = name_founder(store, args.person, args.identity_key)
         elif args.command in {"descriptor", "create-team-key", "backup"}:
             store = KeyStore.open(args.state)
             if args.command == "descriptor":

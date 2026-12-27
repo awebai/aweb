@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -179,6 +180,24 @@ func (a ThreadAct) MarshalJSON() ([]byte, error) {
 		return nil, errors.New("awid: not a thread act")
 	}
 	return []byte(canonicaljson.Object(fields)), nil
+}
+
+// Words is the body of an act that says no more than the act: an answer to one
+// question, a resolve or a reopen. It is empty for an act whose sender writes
+// the body, as for the answers to several questions.
+func (a ThreadAct) Words() string {
+	switch a.Act {
+	case ThreadAnswer:
+		if len(a.Answers) != 0 {
+			return ""
+		}
+		return strconv.Itoa(a.Choice) + ". " + a.Text
+	case ThreadResolve:
+		return "Resolved."
+	case ThreadReopen:
+		return "Reopened."
+	}
+	return ""
 }
 
 // threadChoices reports whether choices are those of one question.

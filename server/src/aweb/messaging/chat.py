@@ -678,7 +678,9 @@ def last_message_row(conversation: dict[str, Any]) -> dict[str, Any]:
         "from_address": conversation["last_from_address"],
         "signature": conversation["last_signature"],
         "signed_payload": conversation["last_signed_payload"],
+        "body": conversation["last_message"],
         "content_mode": conversation["last_message_content_mode"],
+        "message_version": conversation["last_message_version"],
         "encrypted_envelope": conversation["last_encrypted_envelope"],
     }
 
