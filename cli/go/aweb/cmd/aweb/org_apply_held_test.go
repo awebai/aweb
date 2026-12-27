@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
@@ -102,6 +103,15 @@ func TestAHeldPersonAppliesTheFileByAYesInTheBrowser(t *testing.T) {
 
 	o.define(t, "  admin: { machines: { build-1: {} } }\n")
 	before := o.published(t)
+	// The page names the commit, so there has to be one before anybody is asked.
+	if _, err := apply(); refusalCode(err) != "definition_not_committed" || len(applies.asked) != 0 {
+		t.Fatalf("a file in no commit: %v, asked %d times", err, len(applies.asked))
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "aweb-org.yaml"}, {"-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "the organization"}} {
+		if said, err := exec.CommandContext(t.Context(), "git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, said)
+		}
+	}
 	for _, c := range []struct {
 		refuses, code, says string
 		states              []map[string]any
