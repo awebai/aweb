@@ -207,10 +207,10 @@ func TestOurClientSendsNothingEncryptedToAPersonWithoutAKey(t *testing.T) {
 }
 
 // A reply into an encrypted thread is refused while the person has no published
-// key, by each way to answer there: a send of `aweb mail sync`, `mail reply`,
-// `mail send --conversation-id` and `mail state`. Nothing is stored, and no key
-// is published. The person's own --encrypt publishes their first key, and from
-// then on their reply is encrypted as the thread is.
+// key, by each way to answer there: a send of `aweb mail sync`, `mail reply`
+// and `mail send --conversation-id`. Nothing is stored, and no key is published.
+// The person's own --encrypt publishes their first key, and from then on their
+// reply is encrypted as the thread is.
 func TestAReplyIntoAnEncryptedThreadIsRefusedWithoutAPublishedKey(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
@@ -240,7 +240,6 @@ func TestAReplyIntoAnEncryptedThreadIsRefusedWithoutAPublishedKey(t *testing.T) 
 	for _, args := range [][]string{
 		{"reply", answered, "--body", "Thanks"},
 		{"send", "--conversation-id", thread, "--body", "Thanks"},
-		{"state", "working", "--conversation-id", thread},
 	} {
 		run := w.person(args...)
 		run.refused(t, encryptedNeedsKeyCode)

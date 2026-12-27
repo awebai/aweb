@@ -598,7 +598,7 @@ func connectPerson(ctx context.Context, p *personSelection, serviceURL, teamID s
 	// (docs/e2e-messaging-contract.md, "Mail with a person"): their current
 	// key is published here, the first one when none is. Without it they are
 	// connected all the same: their mail is plaintext unless somebody asks, and
-	// the next encrypted send prepares the key again.
+	// the next send with an explicit --encrypt or --e2ee prepares the key again.
 	keys := messaging{Client: &aweb.Client{Client: client}, Service: standinghome.Service{IdentityRegistry: membership.identityRegistry}, person: session}
 	keys.readWithPersonKeys(record.StableID, record.DIDKey)
 	if err := keys.preparePersonKey(ctx, true); err != nil {
