@@ -841,6 +841,7 @@ async def test_mcp_refusals_of_an_unknown_chat_recipient_read_as_the_routes_do(
     ) == {
         "error": "Recipient name does not identify a current member of the team: nobody. "
         "Check the name; if the agent exists, ask it to reconnect with a current team certificate.",
+        "reason": "recipient_identity_not_found",
     }
     assert await server.mcp_chat(
         "pilot", to="did:aw:nobody", message="hello", plaintext=True

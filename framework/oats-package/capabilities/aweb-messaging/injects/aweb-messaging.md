@@ -1,8 +1,10 @@
 ## Messaging: aweb
 
-Your messaging client is the aweb executable this deployment pins. Run it
-only as `"$AWEB_STANDING_CLIENT"`, never as a bare command name, so every
-call uses that exact executable. Your identity is the seat home in
+Your messaging client is the aweb executable this deployment pins. The texts
+here write it as `"$AWEB_STANDING_CLIENT"`. Where the start of your session
+tells you its path, write that path instead: your mail and chat then run
+without a question, and with the variable a command can stop and wait for a
+person. Never use a bare command name, which could be another program. Your identity is the seat home in
 `$AWEB_STANDING_IDENTITY_HOME`, and the client selects it from there.
 
 - When mail is presented in your session, read its metadata first
