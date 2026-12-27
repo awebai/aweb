@@ -427,12 +427,10 @@ truncate clear; the content-storing FTS table is dropped and recreated using the
 owning schema instead of deleting text rows individually. Readers retain the
 existing old-union/empty-union semantics, including already-open connections.
 An interrupted transaction rolls back the entire reset. Successful timing alone
-does not establish remaining deadline budget; the operator-only
-[reset benchmark](../../../scripts/benchmark-record-reset.md) measures the full
-commit separately from sampled reader blocking on a disposable SQLite backup.
+does not establish remaining deadline budget.
 
 The [operator's real-index qualification](https://github.com/awebai/oats/issues/1108#issuecomment-6165193608)
-used benchmark commit `16c62e39aaa43c2bb510cc446c7528359a9a4bd2` on two fresh
+used a reset benchmark, since removed, at commit `16c62e39aaa43c2bb510cc446c7528359a9a4bd2` on two fresh
 online backups with identical counts: 4.82 GB, 2,286,985 turns and 1,313 streams.
 On macOS ARM/APFS internal SSD, Node 26.11.1/SQLite 3.54.0 with DELETE/FULL,
 the original reset took 45,291 ms and atomic drop/recreate took 824 ms, including
