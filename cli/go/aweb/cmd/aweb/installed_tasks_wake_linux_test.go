@@ -102,8 +102,11 @@ func TestInstalledPairAgentsWakeByTasks(t *testing.T) {
 	if screen, exit := p.answering(permanent, "y", "--harness", "claude"); exit != 0 {
 		t.Fatalf("start the permanent agent: exit %d\n%s", exit, screen)
 	}
-	results := map[string]tasksWakeReceipt{}
-	p.receipt["task_wakes"] = results
+	type receiver struct {
+		name, instance, resource string
+		receipt                  tasksWakeReceipt
+	}
+	var receivers []receiver
 	for _, name := range []string{ordinary, permanent} {
 		instance := filepath.Join(p.w.directory, "agents", "aweb-agent", "instances", name)
 		seat := tasksWakeSeat(t, p, instance)
@@ -132,38 +135,54 @@ func TestInstalledPairAgentsWakeByTasks(t *testing.T) {
 		}
 		resource := "wake-" + name
 		subscriptionID := subscribeToTasksWake(t, p.ctx, client.Client, resource)
-		waitTasksWake(t, p.ctx, "the "+name+" stream to be accepted", func() bool {
-			_, open := connections.Load(connection)
+		receivers = append(receivers, receiver{
+			name: name, instance: instance, resource: resource,
+			receipt: tasksWakeReceipt{Subscription: subscriptionID, Stream: connection},
+		})
+	}
+
+	// Both agents opt in before either write. Each emission must exclude the
+	// other agent, which is listening for the same type with a different resource.
+	for _, r := range receivers {
+		waitTasksWake(t, p.ctx, "the "+r.name+" stream to be accepted", func() bool {
+			_, open := connections.Load(r.receipt.Stream)
 			return open
 		})
-
-		ownerCommand("lane-tasks", "lock", "--resource", resource)
+	}
+	storedEventIDs := func(resource string) string {
+		return stackSQL(t, p.ctx, stack, `SELECT event_id FROM aweb.app_events
+			WHERE team_id = :'team' AND event_type = :'kind' AND resource_ref = :'resource';`,
+			"team="+teamID, "kind="+tasksLockWake, "resource="+resource)
+	}
+	results := map[string]tasksWakeReceipt{}
+	p.receipt["task_wakes"] = results
+	for _, r := range receivers {
+		ownerCommand("lane-tasks", "lock", "--resource", r.resource)
 		var eventID string
-		waitTasksWake(t, p.ctx, "Tasks to emit "+resource, func() bool {
-			eventID = stackSQL(t, p.ctx, stack, `SELECT event_id FROM aweb.app_events
-				WHERE team_id = :'team' AND event_type = :'kind' AND resource_ref = :'resource';`,
-				"team="+teamID, "kind="+tasksLockWake, "resource="+resource)
+		waitTasksWake(t, p.ctx, "Tasks to emit "+r.resource, func() bool {
+			eventID = storedEventIDs(r.resource)
 			return eventID != ""
 		})
 		if strings.Contains(eventID, "\n") {
-			t.Fatalf("one Tasks write emitted multiple events for %s", resource)
+			t.Fatalf("one Tasks write emitted multiple events for %s", r.resource)
 		}
 		var observed []tasksWakeNotification
-		waitTasksWake(t, p.ctx, "the "+name+" harness to hear "+eventID, func() bool {
+		waitTasksWake(t, p.ctx, "the "+r.name+" harness to hear "+eventID, func() bool {
 			observed = tasksWakeNotifications(t, p.markers, eventID)
 			return len(observed) != 0
 		})
-		want := tasksLockWake + " — " + resource + " — revision=1"
-		if len(observed) != 1 || canonicalOrSame(observed[0].Instance) != canonicalOrSame(instance) ||
-			observed[0].Content != want || observed[0].Meta["resource_ref"] != resource ||
+		want := tasksLockWake + " — " + r.resource + " — revision=1"
+		if len(observed) != 1 || canonicalOrSame(observed[0].Instance) != canonicalOrSame(r.instance) ||
+			observed[0].Content != want || observed[0].Meta["resource_ref"] != r.resource ||
 			observed[0].Meta["producer_delivery_intent"] != "wake" {
-			t.Fatalf("%s heard %+v, want one wake with %q", name, observed, want)
+			t.Fatalf("%s heard %+v, want one wake with %q", r.name, observed, want)
 		}
-		results[name] = tasksWakeReceipt{Event: eventID, Contents: want, Subscription: subscriptionID, Stream: connection}
+		r.receipt.Event, r.receipt.Contents = eventID, want
+		results[r.name] = r.receipt
 	}
 
-	// A second read after both events have arrived catches repeats or cross
-	// delivery during the observation, without making a crash-delivery claim.
+	// Recheck the event rows and harness output after both wakes have arrived,
+	// so an emission with a different ID cannot escape the notification count.
 	timer := time.NewTimer(3 * time.Second)
 	defer timer.Stop()
 	select {
@@ -171,9 +190,13 @@ func TestInstalledPairAgentsWakeByTasks(t *testing.T) {
 	case <-p.ctx.Done():
 		t.Fatal(p.ctx.Err())
 	}
-	for name, result := range results {
-		if count := len(tasksWakeNotifications(t, p.markers, result.Event)); count != 1 {
-			t.Fatalf("%s: %d harness notifications for event %s", name, count, result.Event)
+	for _, r := range receivers {
+		eventID := results[r.name].Event
+		if stored := storedEventIDs(r.resource); stored != eventID {
+			t.Fatalf("%s: stored event IDs %q, want only %s", r.resource, stored, eventID)
+		}
+		if count := len(tasksWakeNotifications(t, p.markers, eventID)); count != 1 {
+			t.Fatalf("%s: %d harness notifications for event %s", r.name, count, eventID)
 		}
 	}
 }
