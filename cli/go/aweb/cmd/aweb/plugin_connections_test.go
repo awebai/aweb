@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -50,7 +51,9 @@ func TestAFounderUpdatesAnAppAndItsConnectionsByOneYes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	address := hostAddress(t)
-	front, appListener := bindFixtureTLS(t, "127.0.0.1", "localhost"), bindFixtureTLS(t, address, address)
+	// A team's server record names no loopback host over https; the stack's own
+	// name leads to this port too (startLoopbackProxy).
+	front, appListener := bindFixtureTLS(t, "127.0.0.1", teamRegistryHost), bindFixtureTLS(t, address, address)
 	internal, err := json.Marshal([]string{appListener.origin})
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +77,13 @@ func TestAFounderUpdatesAnAppAndItsConnectionsByOneYes(t *testing.T) {
 		if strings.HasSuffix(r.URL.Path, activateSetPath) && how != "" {
 			body, _ := io.ReadAll(r.Body)
 			r.Body = io.NopCloser(bytes.NewReader(body))
-			acts := bytes.Contains(body, []byte(`"act"`))
+			plain, err := gzip.NewReader(bytes.NewReader(body))
+			if err != nil {
+				t.Errorf("the client's body: %v", err)
+				return
+			}
+			said, _ := io.ReadAll(plain)
+			acts := bytes.Contains(said, []byte(`"act"`))
 			switch {
 			case how == "missing":
 				http.NotFound(rw, r)
@@ -206,7 +215,7 @@ func TestAFounderUpdatesAnAppAndItsConnectionsByOneYes(t *testing.T) {
 	app.publish(hookedManifest(t, appListener.origin, "4.0.0"))
 	atTerminal = false
 	scopes := strings.Join(lost.GrantedScopes, ",")
-	if _, refused, exit := asks("--grant-scope", scopes); exit == 0 || refused.Code != "confirmation_required" || strings.Contains(refused.Message, "--grant-scope") {
+	if _, refused, exit := asks("--grant-scope", scopes, "--human", founder.ID, "--human-domain", founder.Domain); exit == 0 || refused.Code != "confirmation_required" || strings.Contains(refused.Message, "--grant-scope") {
 		t.Fatalf("no terminal: exit %d %+v", exit, refused)
 	}
 	atTerminal = true
