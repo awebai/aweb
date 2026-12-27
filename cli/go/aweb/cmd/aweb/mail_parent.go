@@ -493,9 +493,29 @@ func (state *threadState) dropLoopParent() {
 	state.ParentConversationID = ""
 }
 
-// walkThreadParents only uses the existing participant-authorized read. A
+// threadParentOf is the parent of a thread, "" for none.
+type threadParentOf func(ctx context.Context, c messaging, conversationID string) (string, error)
+
+// parentByRow reads a thread's parent from its row, which carries the newest
+// parent line (threadStateOfRow), and from its whole mail only when the row
+// does not settle it.
+func parentByRow(ctx context.Context, c messaging, conversationID string) (string, error) {
+	if state, ok := threadStateOfRow(ctx, c, conversationID); ok {
+		return state.ParentConversationID, nil
+	}
+	return parentByWholeRead(ctx, c, conversationID)
+}
+
+// parentByWholeRead reads a thread's parent from its whole mail: a parent line
+// without the typed field counts too.
+func parentByWholeRead(ctx context.Context, c messaging, conversationID string) (string, error) {
+	_, state, err := readThread(ctx, c, conversationID, nil)
+	return state.ParentConversationID, err
+}
+
+// walkThreadParents only uses participant-authorized reads (parentOf). A
 // parent unavailable to this participant ends the walk without exposing it.
-func walkThreadParents(ctx context.Context, c messaging, child, parent string, known map[string]string) (bool, error) {
+func walkThreadParents(ctx context.Context, c messaging, child, parent string, known map[string]string, parentOf threadParentOf) (bool, error) {
 	seen := make(map[string]bool)
 	for hop := 0; parent != "" && hop < maxParentWalk; hop++ {
 		if parent == child {
@@ -507,14 +527,14 @@ func walkThreadParents(ctx context.Context, c messaging, child, parent string, k
 		seen[parent] = true
 		next, ok := known[parent]
 		if !ok {
-			_, state, err := readThread(ctx, c, parent, nil)
+			above, err := parentOf(ctx, c, parent)
 			if err != nil {
 				if code, ok := awid.HTTPStatusCode(err); ok && (code == http.StatusForbidden || code == http.StatusNotFound) {
 					return false, nil
 				}
 				return false, err
 			}
-			next = state.ParentConversationID
+			next = above
 			if known != nil {
 				known[parent] = next
 			}
@@ -565,7 +585,7 @@ func checkThreadParent(ctx context.Context, c messaging, child, parent string) e
 	if parent == child {
 		return refuse("parent_is_thread", "a thread cannot be its own parent; nothing was sent")
 	}
-	loop, err := walkThreadParents(ctx, c, child, parent, nil)
+	loop, err := walkThreadParents(ctx, c, child, parent, nil, parentByWholeRead)
 	if err != nil {
 		return fmt.Errorf("read parent chain: %w; nothing was sent", err)
 	}

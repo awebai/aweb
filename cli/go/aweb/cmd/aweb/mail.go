@@ -108,7 +108,13 @@ func newMailShowCmd() *cobra.Command {
 				}
 				return printOutput(cmd, resp, func(v any) string { return formatMailShowResponse(v.(*awid.InboxResponse), "", mailSelectionOf(cmd)) })
 			}
-			answer, notice, err := threadAnswer(ctx, c, conversationID, limit, newest, before)
+			// A program's JSON has every question of the thread, and so its whole
+			// mail; the text of the newest mails has what it shows.
+			read := threadAnswer
+			if flag := cmd.Flag("json"); newest > 0 && (flag == nil || flag.Value.String() != "true") {
+				read = newestAnswer
+			}
+			answer, notice, err := read(ctx, c, conversationID, limit, newest, before)
 			if err != nil {
 				return err
 			}
@@ -150,10 +156,76 @@ func threadAnswer(ctx context.Context, c messaging, conversationID string, limit
 	if err != nil {
 		return mailThreadAnswer{}, "", err
 	}
-	if loop, _ := walkThreadParents(ctx, c, conversationID, state.ParentConversationID, nil); loop {
+	return withoutLoop(ctx, c, conversationID, resp, state), notice, nil
+}
+
+// newestAnswer is threadAnswer for the newest mails with only what its text
+// shows: those mails, and the state by the thread's row (threadStateOfRow),
+// which has its last question. The row is read after the mails, so that the
+// state never calls a question open beside the mail that closes it. It reads
+// the whole thread when the row does not settle the state.
+func newestAnswer(ctx context.Context, c messaging, conversationID string, limit, newest int, before string) (mailThreadAnswer, string, error) {
+	if !conversationUUID.MatchString(conversationID) {
+		return threadAnswer(ctx, c, conversationID, limit, newest, before)
+	}
+	resp, err := readNewest(ctx, c, conversationID, newest, before)
+	if err != nil {
+		return mailThreadAnswer{}, "", err
+	}
+	state, ok := threadStateOfRow(ctx, c, conversationID)
+	if !ok {
+		return threadAnswer(ctx, c, conversationID, limit, newest, before)
+	}
+	return withoutLoop(ctx, c, conversationID, resp, state), mailNewestNotice(resp, before != ""), nil
+}
+
+// withoutLoop is the answer without a parent that closes a loop.
+func withoutLoop(ctx context.Context, c messaging, conversationID string, resp *awid.InboxResponse, state threadState) mailThreadAnswer {
+	if loop, _ := walkThreadParents(ctx, c, conversationID, state.ParentConversationID, nil, parentByRow); loop {
 		state.dropLoopParent()
 	}
-	return mailThreadAnswer{resp, state}, notice, nil
+	return mailThreadAnswer{resp, state}
+}
+
+// readNewest is the newest mails of a conversation, or the newest before the
+// mail before, oldest first. It reads from the end no further than they go.
+func readNewest(ctx context.Context, c messaging, conversationID string, newest int, before string) (*awid.InboxResponse, error) {
+	params := awid.MailConversationParams{ConversationID: conversationID, Limit: newest, Order: "desc", KeepUndecryptable: true}
+	if before != "" {
+		params.Limit = max(newest+1, checkedNewestPage)
+	}
+	params.Limit = min(params.Limit, mailSyncThreadPage)
+	var rows []awid.InboxMessage // newest first
+	start := 0                   // of the window, after before
+	for {
+		page, err := c.MailConversationWithParams(ctx, params)
+		if err != nil {
+			return nil, mailShowConversationError(err, conversationID)
+		}
+		rows = append(rows, page.Messages...)
+		if before != "" {
+			start = 1 + slices.IndexFunc(rows, func(m awid.InboxMessage) bool { return m.MessageID == before })
+		}
+		found := before == "" || start > 0
+		if found && len(rows)-start >= newest || !page.HasMore {
+			if !found {
+				return nil, mailNotInThread(before, conversationID)
+			}
+			window := rows[start:min(start+newest, len(rows))]
+			more := page.HasMore || start+len(window) < len(rows)
+			slices.Reverse(window)
+			return &awid.InboxResponse{Messages: window, HasMore: more}, nil
+		}
+		next := strings.TrimSpace(page.NextCursor)
+		if next == "" || next == params.Cursor {
+			return nil, errors.New("mail conversation: invalid continuation")
+		}
+		params.Cursor = next
+	}
+}
+
+func mailNotInThread(before, conversationID string) error {
+	return withErrorCode(codeMailNotInThread, fmt.Errorf("--before %s is not a message of conversation %s", before, conversationID))
 }
 
 // codeMailNotInThread is the code of a --before that names no mail of the
@@ -176,12 +248,12 @@ func showConversation(ctx context.Context, c messaging, conversationID string, l
 		if before != "" {
 			end = slices.IndexFunc(messages, func(m awid.InboxMessage) bool { return m.MessageID == before })
 			if end < 0 {
-				return nil, state, "", withErrorCode(codeMailNotInThread, fmt.Errorf("--before %s is not a message of conversation %s", before, conversationID))
+				return nil, state, "", mailNotInThread(before, conversationID)
 			}
 		}
 		start := max(0, end-newest)
 		resp := &awid.InboxResponse{Messages: messages[start:end], HasMore: start > 0}
-		return resp, state, mailNewestNotice(resp.Messages, start, len(messages), before != ""), nil
+		return resp, state, mailNewestNotice(resp, before != ""), nil
 	}
 	resp, err := c.MailConversationWithParams(ctx, awid.MailConversationParams{ConversationID: conversationID, Limit: limit, KeepUndecryptable: true})
 	if err != nil {
@@ -250,18 +322,17 @@ func mailWindowNotice(returned int, hasMore bool) string {
 	)
 }
 
-// mailNewestNotice reports how much older mail the window omits and how to
-// read on from it.
-func mailNewestNotice(shown []awid.InboxMessage, older, total int, readingOn bool) string {
-	if older == 0 || len(shown) == 0 {
+// mailNewestNotice says that the window omits older mail and how to read on
+// from it.
+func mailNewestNotice(shown *awid.InboxResponse, readingOn bool) string {
+	if !shown.HasMore || len(shown.Messages) == 0 {
 		return ""
 	}
-	next := "  Read on with --newest N --before " + shown[0].MessageID + "."
+	next := "  Read on with --newest N --before " + shown.Messages[0].MessageID + "."
 	if readingOn {
-		return fmt.Sprintf("  NOTE: %d older messages of %d are not shown.\n%s", older, total, next)
+		return "  NOTE: older messages are not shown.\n" + next
 	}
-	return fmt.Sprintf("  NOTE: these are the NEWEST %d of %d messages; the %d older ones are not shown.\n%s",
-		len(shown), total, older, next)
+	return fmt.Sprintf("  NOTE: these are the NEWEST %d messages; older ones are not shown.\n%s", len(shown.Messages), next)
 }
 
 // selectedTeam is the root --team selection, or "" for the home's active team.

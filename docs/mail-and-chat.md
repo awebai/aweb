@@ -1061,6 +1061,14 @@ following the service's opaque cursors in pages of up to 500. Pass a
 positive `N`. `--newest` cannot be used with `--limit` or `--message-id`,
 and `--before` needs `--newest`.
 
+The text of `--newest` asks the service for the mails that it shows and then for
+the thread's row (`GET /v1/conversations/{id}`), whose signed mails say the last
+question, the resolution, the state and the parent. The row comes after the
+mails, so that no question is called open beside the mail that closes it. Where
+the row does not settle the state, as in an encrypted thread, the thread is read
+whole. `--json` has every question of the thread, and reads it whole. A line that
+an older client sent without the typed field is in no row; a whole read finds it.
+
 No thread read ends without saying whether mail was left out: every answer
 has `has_more`, from the service for `--limit` and from the whole read for
 `--newest`, and the note the client prints follows it. A window that the
