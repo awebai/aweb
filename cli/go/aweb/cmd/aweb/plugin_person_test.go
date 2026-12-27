@@ -374,6 +374,9 @@ func TestTheInstallReceiptSaysHowConnectionsStand(t *testing.T) {
 	out := teamInstallOutput{TeamID: "main:acme.example", AppID: "secrets", Origin: "https://secrets.example", name: "Secrets", updated: true, connections: connectionsStarting}
 	rest := "\n  " + shellCommand("aweb", "plugin", "install", "https://secrets.example", "--team", "main:acme.example") + "\n\nAddress: https://secrets.example\nNo team permissions were granted.\n"
 	kept := &recording{recorder: "Logs", stops: []string{"Secrets"}}
+	missing := &recording{recorder: "Logs", stops: []string{"Secrets"}, other: &offeredApp{AppID: "logs", Origin: "https://logs.example"}, missing: true, stands: connectionsOff}
+	off := &recording{recorder: "Logs", stops: []string{"Secrets"}, other: missing.other, stands: connectionsOff}
+	logs := shellCommand("aweb", "plugin", "install", "https://logs.example", "--team", "main:acme.example")
 	for _, c := range []struct {
 		stand     appConnections
 		recording *recording
@@ -386,8 +389,31 @@ func TestTheInstallReceiptSaysHowConnectionsStand(t *testing.T) {
 		{connectionsOff, nil, "no", "Secrets was updated for main at acme.example. Some connections aren't active. Features that need those connections are unavailable.\nIt couldn't be turned on: no\n\nTo turn them on, run:"},
 	} {
 		of := out
-		of.connections, of.recording, of.Refused = c.stand, c.recording, c.refused
+		of.connections, of.own, of.canTurnOn, of.recording, of.Refused = c.stand, c.stand, true, c.recording, c.refused
 		if got := formatTeamInstall(of); got != c.want+rest {
+			t.Fatalf("%+v: %q", c, got)
+		}
+	}
+	// Where the same command can't help, it isn't given: the app that records is
+	// what is missing or off, or the team's key isn't here.
+	facts := "\n\nAddress: https://secrets.example\nNo team permissions were granted.\n"
+	own := shellCommand("aweb", "plugin", "install", "https://secrets.example", "--team", "main:acme.example")
+	const isOff = "Secrets was updated for main at acme.example. Recording is off. No agent in main can use Secrets.\n\n"
+	for _, c := range []struct {
+		own                  appConnections
+		recording            *recording
+		canTurnOn, elsewhere bool
+		want                 string
+	}{
+		{connectionsStarting, missing, true, false, "main at acme.example doesn't have Logs, which records the use of Secrets. Until that changes, no agent in main can use Secrets. To add it, run:\n  " + logs},
+		{connectionsOn, off, true, false, "Recording in main's Logs is off. Until that changes, no agent in main can use Secrets. To turn it on, run:\n  " + logs},
+		{connectionsOff, off, true, false, "Recording in main's Logs is off. Until that changes, no agent in main can use Secrets. To turn it on, run:\n  " + logs + "\nTo turn recording back on, run:\n  " + own},
+		{connectionsOff, kept, false, false, "It can't be turned on from here yet."},
+		{connectionsOff, kept, false, true, "Whoever keeps the key of main at acme.example turns it on, on the computer that has it, with:\n  " + own},
+	} {
+		of := out
+		of.connections, of.own, of.recording, of.canTurnOn, of.elsewhere = connectionsOff, c.own, c.recording, c.canTurnOn, c.elsewhere
+		if got := formatTeamInstall(of); got != isOff+c.want+facts {
 			t.Fatalf("%+v: %q", c, got)
 		}
 	}

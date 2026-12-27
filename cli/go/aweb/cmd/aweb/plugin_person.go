@@ -38,8 +38,12 @@ type teamInstallOutput struct {
 	// Refused why the team's service would not turn that on.
 	Connections string `json:"connections,omitempty"`
 	Refused     string `json:"connections_refused,omitempty"`
-	connections appConnections
-	recording   *recording
+	// connections is the worse of the app's own, own, and those of the app that
+	// records it. canTurnOn is that the team's key is here, elsewhere that
+	// somebody else keeps it.
+	connections, own     appConnections
+	recording            *recording
+	canTurnOn, elsewhere bool
 }
 
 // installingPerson is actingPerson, and in an agent's session with no agent
@@ -212,7 +216,7 @@ func installForTeam(cmd *cobra.Command, person *personSelection, source string, 
 		return err
 	}
 	if turn != nil {
-		out.recording = turn.recording
+		out.recording, out.canTurnOn, out.elsewhere = turn.recording, turn.key != nil, turn.elsewhere
 	}
 	if already && turn != nil {
 		if err := turn.confirmAgain(person, team, name, app.origin); err != nil {
@@ -236,9 +240,14 @@ func installForTeam(cmd *cobra.Command, person *personSelection, source string, 
 	out.InstallationID, out.Generation = installed.InstallationID, installed.Generation
 	out.GrantedScopes = append([]string{}, installed.GrantedScopes...)
 	// The app is installed: what can't be read now is no error of that.
-	out.connections = connectionsUnread
+	out.own = connectionsUnread
 	if err := s.open(ctx); err == nil {
-		out.connections = readConnections(ctx, s.m.Client, team, app.name, installed)
+		out.own = readConnections(ctx, s.m.Client, team, app.name, installed)
+		out.recording.look(ctx, s.m.Client, team)
+	}
+	out.connections = out.own
+	if out.recording != nil && out.recording.other != nil {
+		out.connections = max(out.own, out.recording.stands)
 	}
 	out.Connections = out.connections.word()
 	return printOutput(cmd, out, formatTeamInstall)

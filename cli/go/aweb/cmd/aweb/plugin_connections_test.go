@@ -54,7 +54,8 @@ func TestAFounderUpdatesAnAppAndItsConnectionsByOneYes(t *testing.T) {
 	// A team's server record names no loopback host over https; the stack's own
 	// name leads to this port too (startLoopbackProxy).
 	front, appListener := bindFixtureTLS(t, "127.0.0.1", teamRegistryHost), bindFixtureTLS(t, address, address)
-	internal, err := json.Marshal([]string{appListener.origin})
+	recorderListener := bindFixtureTLS(t, address, address)
+	internal, err := json.Marshal([]string{appListener.origin, recorderListener.origin})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,13 +68,18 @@ func TestAFounderUpdatesAnAppAndItsConnectionsByOneYes(t *testing.T) {
 	// The way to the server, on which one act can be refused, its answer lost,
 	// or the route missing as at an older service.
 	var mu sync.Mutex
-	way := ""
+	way, offers := "", []offeredApp{}
 	goes := func(how string) { mu.Lock(); defer mu.Unlock(); way = how }
 	proxy := httputil.NewSingleHostReverseProxy(backend)
 	front.serve(t, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		how := way
+		how, offered := way, offers
 		mu.Unlock()
+		// The list of a service that offers apps by name (docs/app-installation-api.md).
+		if strings.HasSuffix(r.URL.Path, "/v1/apps/offered") {
+			_ = json.NewEncoder(rw).Encode(map[string]any{"apps": offered})
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, activateSetPath) && how != "" {
 			body, _ := io.ReadAll(r.Body)
 			r.Body = io.NopCloser(bytes.NewReader(body))
@@ -104,6 +110,9 @@ func TestAFounderUpdatesAnAppAndItsConnectionsByOneYes(t *testing.T) {
 	app := &hookOrigin{version: 2}
 	app.publish(hookedManifest(t, appListener.origin, "1.0.0"))
 	appListener.serve(t, app)
+	recorder := &hookOrigin{version: 2, appID: "recorder"}
+	recorder.publish(bytes.ReplaceAll(hookedManifest(t, recorderListener.origin, "1.0.0"), []byte("fixture"), []byte("recorder")))
+	recorderListener.serve(t, recorder)
 
 	founder, teamID, run := w.mailing(t, ctx)
 	noHomeSelected(t)
@@ -131,10 +140,10 @@ func TestAFounderUpdatesAnAppAndItsConnectionsByOneYes(t *testing.T) {
 		p.Confirm = func(question string) (bool, error) { questions = append(questions, question); return answer, nil }
 	}
 	t.Cleanup(func() { personAt = previous })
-	asks := func(flags ...string) (teamInstallOutput, cliErrorBody, int) {
+	asksFor := func(origin string, flags ...string) (teamInstallOutput, cliErrorBody, int) {
 		t.Helper()
 		questions = nil
-		out := run(append([]string{"plugin", "install", appListener.origin, "--team", teamID}, flags...)...)
+		out := run(append([]string{"plugin", "install", origin, "--team", teamID}, flags...)...)
 		var done teamInstallOutput
 		var refused cliErrorEnvelope
 		if err := errors.Join(json.Unmarshal(out.stdout, &done), json.Unmarshal(out.stdout, &refused)); err != nil {
@@ -142,7 +151,11 @@ func TestAFounderUpdatesAnAppAndItsConnectionsByOneYes(t *testing.T) {
 		}
 		return done, refused.Error, out.exit
 	}
-	const turnsOn = "Your yes turns this on:\n  fixture receives post-command-hook\n  fixture sends post-manifest-command-hook\n"
+	asks := func(flags ...string) (teamInstallOutput, cliErrorBody, int) {
+		t.Helper()
+		return asksFor(appListener.origin, flags...)
+	}
+	const turnsOn = "Your yes turns this on:\n  fixture receives post-command-hook (permissions: fixture:append, fixture:write)\n  fixture sends post-manifest-command-hook (reads: workspace-list, workspace-read)\n"
 	const pause = "fixture's connections with other apps will pause for about a minute or two. During that time, features that need them are unavailable.\n"
 	place := "fixture (" + appListener.origin + ")"
 
@@ -222,6 +235,44 @@ func TestAFounderUpdatesAnAppAndItsConnectionsByOneYes(t *testing.T) {
 	app.publish(hookedManifest(t, appListener.origin, "3.0.0"))
 	if still, _, exit := asks(); exit != 0 || !still.AlreadyInstalled || still.Generation != lost.Generation {
 		t.Fatalf("after the refusals: exit %d %+v, was %+v", exit, still, lost)
+	}
+
+	// The service names another app that records each use of this one. While the
+	// team doesn't have that one, or has it off, this one's own connections are
+	// not enough: it says so before the yes and after, with the other's command.
+	mu.Lock()
+	offers = []offeredApp{
+		{AppID: "fixture", Name: "Secrets", Origin: appListener.origin, RecordsIn: "recorder"},
+		{AppID: "recorder", Name: "Logs", Origin: recorderListener.origin},
+	}
+	mu.Unlock()
+	other := "\n  " + shellCommand("aweb", "plugin", "install", recorderListener.origin, "--team", teamID) + "\n"
+	app.publish(hookedManifest(t, appListener.origin, "5.0.0"))
+	alone, _, exit := asks()
+	if exit != 0 || alone.Connections != "off" || alone.Refused != "" {
+		t.Fatalf("without the app that records: exit %d %+v", exit, alone)
+	}
+	if len(questions) != 1 || !strings.Contains(questions[0], teamInWords(teamID)+" doesn't have Logs, which records the use of Secrets.") || !strings.Contains(questions[0], other+"Update ") || strings.Contains(questions[0], "will pause") {
+		t.Fatalf("the question: %q", questions)
+	}
+	goes("refused")
+	if there, _, exit := asksFor(recorderListener.origin); exit != 0 || there.Connections != "off" {
+		t.Fatalf("the app that records, its act refused: exit %d %+v", exit, there)
+	}
+	goes("")
+	app.publish(hookedManifest(t, appListener.origin, "6.0.0"))
+	if beside, _, exit := asks(); exit != 0 || beside.Connections != "off" || !strings.Contains(questions[0], "Recording in admin's Logs is off.") || !strings.Contains(questions[0], other+"Update ") {
+		t.Fatalf("the app that records is off: exit %d %+v, %q", exit, beside, questions)
+	}
+	if there, _, exit := asksFor(recorderListener.origin); exit != 0 || there.Connections != "starting" || !there.AlreadyInstalled || !strings.Contains(questions[0], "Turn recording back on for ") {
+		t.Fatalf("the app that records, turned on: exit %d %+v, %q", exit, there, questions)
+	}
+	if both, _, exit := asks(); exit != 0 || both.Connections != "starting" || len(questions) != 0 {
+		t.Fatalf("both: exit %d %+v, %q", exit, both, questions)
+	}
+	app.publish(hookedManifest(t, appListener.origin, "7.0.0"))
+	if _, _, exit := asks(); exit != 0 || !strings.Contains(questions[0], "\nRecording in admin's Logs will pause for about a minute or two. During that time, no agent in admin can use Secrets.\nUpdate ") {
+		t.Fatalf("an update with both there: exit %d, %q", exit, questions)
 	}
 }
 

@@ -69,6 +69,50 @@ type recording struct {
 	recorder string
 	stops    []string
 	says     []string
+	// other is the recorder where that isn't the app that is asked about: the
+	// team may not have it, or have it with its own connections off, and then
+	// nothing is recorded whatever this app does.
+	other *offeredApp
+	// missing is that the team doesn't have other, and stands how its
+	// connections stand.
+	missing bool
+	stands  appConnections
+}
+
+// look reads how the other app that records stands in team.
+func (r *recording) look(ctx context.Context, client *aweb.Client, team string) {
+	if r == nil || r.other == nil {
+		return
+	}
+	has, _, err := readTeamInstallation(ctx, client, team, r.other.AppID)
+	r.missing, r.stands = false, connectionsUnread
+	switch {
+	case err != nil:
+	case has.State != "active" || has.Origin != r.other.Origin:
+		r.missing, r.stands = true, connectionsOff
+	default:
+		// One that receives nothing records nothing.
+		if r.stands = readConnections(ctx, client, team, r.other.AppID, has); r.stands == connectionsNone {
+			r.stands = connectionsOff
+		}
+	}
+}
+
+// first is what has to be done about the other app before this one can be used,
+// with its command, empty when nothing has.
+func (r *recording) first(team string) string {
+	if r == nil || r.other == nil || r.stands < connectionsOff {
+		return ""
+	}
+	if r.stands == connectionsUnread {
+		return fmt.Sprintf("We couldn't check whether %s records in %s. While it doesn't, no agent in %s can use %s.\n", r.recorder, teamInWords(team), shortTeamName(team), r.stopped())
+	}
+	lacks, does := fmt.Sprintf("Recording in %s's %s is off", shortTeamName(team), r.recorder), "To turn it on, run"
+	if r.missing {
+		lacks, does = fmt.Sprintf("%s doesn't have %s, which records the use of %s", teamInWords(team), r.recorder, r.stopped()), "To add it, run"
+	}
+	return fmt.Sprintf("%s. Until that changes, no agent in %s can use %s. %s:\n  %s\n", lacks, shortTeamName(team), r.stopped(), does,
+		shellCommand("aweb", "plugin", "install", r.other.Origin, "--team", team))
 }
 
 // recordingOf is app's recording, nil where the service names none.
@@ -111,6 +155,10 @@ func recordingOf(ctx context.Context, client *aweb.Client, team string, app *ins
 		return nil
 	}
 	known := &recording{recorder: named(*recorder)}
+	if recorder != ours {
+		known.other = recorder
+		known.look(ctx, client, team)
+	}
 	for _, offer := range of {
 		known.stops = append(known.stops, named(offer))
 		// The words were written for one version of the app that is asked about.
@@ -129,8 +177,11 @@ type connectionsTurn struct {
 	key       *ownTeamKey
 	audience  string
 	recording *recording
-	// sends and receives are the hooks of the version that is asked about.
+	// sends and receives are the hooks of the version that is asked about, with
+	// what it reads for them and the permissions that it gets.
 	sends, receives []string
+	// elsewhere is that the team's key would turn them on, and isn't here.
+	elsewhere bool
 }
 
 // planConnections is the turn that goes with app in the place of current, nil
@@ -164,10 +215,10 @@ func planConnections(ctx context.Context, s *teamSession, person *personSelectio
 	}
 	turn := &connectionsTurn{recording: recordingOf(ctx, client, team, app, offers)}
 	for _, one := range app.resolved.Hooks.Registrations {
-		turn.receives = append(turn.receives, one.Hook)
+		turn.receives = append(turn.receives, one.Hook+" (permissions: "+namesOrNone(one.Scopes)+")")
 	}
 	for _, one := range app.resolved.Hooks.Productions {
-		turn.sends = append(turn.sends, one.Hook)
+		turn.sends = append(turn.sends, one.Hook+" (reads: "+namesOrNone(one.Reads)+")")
 	}
 	audience, err := ownerActAudience(s.m.Service.Base)
 	if err == nil {
@@ -181,12 +232,21 @@ func planConnections(ctx context.Context, s *teamSession, person *personSelectio
 				return nil, err
 			}
 			turn.audience = audience
+			domain, _, _ := awid.ParseTeamID(team)
+			turn.elsewhere = turn.key == nil && !isAwebHostedNamespace(domain)
 		}
 	}
 	if turn.key == nil && has && !already {
 		return nil, updateWithheld(name, team, app, current)
 	}
 	return turn, nil
+}
+
+func namesOrNone(names []string) string {
+	if len(names) == 0 {
+		return "none"
+	}
+	return strings.Join(ownerActNames(names), ", ")
 }
 
 func isPending(binding hookBinding) bool { return binding.State == "pending" }
@@ -256,11 +316,17 @@ func (t *connectionsTurn) says(team, name string, updates bool) string {
 	var b strings.Builder
 	b.WriteString("\n")
 	if t.key == nil {
-		fmt.Fprintf(&b, "%s works together with other apps. That can't be turned on from here yet, so it stays off.\n", name)
+		if t.elsewhere {
+			fmt.Fprintf(&b, "%s works together with other apps. That stays off until whoever keeps the key of %s turns it on.\n", name, teamInWords(team))
+		} else {
+			fmt.Fprintf(&b, "%s works together with other apps. That can't be turned on from here yet, so it stays off.\n", name)
+		}
 		return b.String()
 	}
 	b.WriteString(t.turnsOn(team, name))
-	if updates {
+	first := t.recording.first(team)
+	b.WriteString(first)
+	if updates && first == "" {
 		if t.recording != nil {
 			fmt.Fprintf(&b, "Recording in %s's %s will pause for about a minute or two. During that time, no agent in %s can use %s.\n", shortTeamName(team), t.recording.recorder, shortTeamName(team), t.recording.stopped())
 		} else {
@@ -305,7 +371,7 @@ func (t *connectionsTurn) confirmAgain(person *personSelection, team, name, orig
 	if t.recording != nil {
 		what, stands = "recording back", t.off(team)
 	}
-	shown := fmt.Sprintf("%s already has this version of %s. %s\n\n%s", teamInWords(team), name, stands, t.turnsOn(team, name))
+	shown := fmt.Sprintf("%s already has this version of %s. %s\n\n%s%s", teamInWords(team), name, stands, t.turnsOn(team, name), t.recording.first(team))
 	terminal := person.Terminal
 	if terminal == nil {
 		terminal = humanAtTerminal
@@ -461,6 +527,20 @@ func (out teamInstallOutput) connectionsReceipt(team, granted string) string {
 			stands += "\nIt couldn't be turned on: " + out.Refused
 		}
 	}
-	return did + " " + stands + "\n\n" + next + "\n  " + shellCommand("aweb", "plugin", "install", out.Origin, "--team", out.TeamID) +
-		"\n\nAddress: " + out.Origin + "\n" + granted + "\n"
+	// The same command helps only where the key is, and only where it is this
+	// app's own part that is off.
+	then := next + "\n  " + shellCommand("aweb", "plugin", "install", out.Origin, "--team", out.TeamID) + "\n"
+	if out.own == connectionsOff && !out.canTurnOn {
+		then = "It can't be turned on from here yet.\n"
+		if out.elsewhere {
+			then = "Whoever keeps the key of " + team + " turns it on, on the computer that has it, with:\n  " + shellCommand("aweb", "plugin", "install", out.Origin, "--team", out.TeamID) + "\n"
+		}
+	}
+	if first := out.recording.first(out.TeamID); first != "" {
+		if out.own != connectionsOff {
+			then = ""
+		}
+		then = first + then
+	}
+	return did + " " + stands + "\n\n" + then + "\nAddress: " + out.Origin + "\n" + granted + "\n"
 }
