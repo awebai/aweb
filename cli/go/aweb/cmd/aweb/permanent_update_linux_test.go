@@ -119,14 +119,14 @@ func TestInstalledPairChangesItsServiceUnderPermanentAgents(t *testing.T) {
 	another := func(change func()) {
 		t.Helper()
 		guest := personlocal.Selection{Version: 1, Kind: "founder", ID: "did:aw:guest", Domain: "guest.example", Home: filepath.Join(p.home, "guest"), Registry: owner.Registry}
-		if err := personlocal.Select(guest); err != nil {
+		if err := personlocal.Choose(guest); err != nil {
 			t.Fatal(err)
 		}
 		change()
 		if now, err := personlocal.Selected(); err != nil || now != guest {
 			t.Fatalf("the change selected %+v, %v", now, err)
 		}
-		if err := personlocal.Select(owner); err != nil {
+		if err := personlocal.Choose(owner); err != nil {
 			t.Fatal(err)
 		}
 	}

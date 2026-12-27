@@ -99,6 +99,9 @@ func TestTheServiceIsChangedForWhoAddedTheComputer(t *testing.T) {
 	if err := clearMachineHome(root); err != nil {
 		t.Fatal(err)
 	}
+	if err := personlocal.Choose(founder); err != nil {
+		t.Fatal(err)
+	}
 	if added, err := executeMachineAdd(ctx, p, founder.Registry, resolver); err != nil || added.Status != "added" {
 		t.Fatalf("add again: %+v, %v", added, err)
 	}
