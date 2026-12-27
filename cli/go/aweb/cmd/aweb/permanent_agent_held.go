@@ -238,8 +238,9 @@ func (m heldAgentMaker) signed(ctx context.Context, home standinghome.Home, agen
 	}
 	issue, err = approvedInBrowser(ctx, issue, heldApproval{
 		fingerprint: fingerprint, show: m.show, poll: m.poll,
-		asks:    fmt.Sprintf("To make %s, and to put aweb-org.yaml into effect as it is at commit %s, say yes in your browser", agent.Address, m.commit),
-		subject: agent.Address, again: "the same command", ended: heldAgentEnds,
+		asks:     fmt.Sprintf("To make %s and put aweb-org.yaml into effect, say yes in your browser", agent.Address),
+		compares: heldCompares(m.commit, fingerprint),
+		subject:  agent.Address, again: "the same command", ended: heldAgentEnds,
 		read: func(ctx context.Context) (founderauth.MachineIssue, error) {
 			now, err := m.held.PermanentAgentIssued(ctx, invitation.ID)
 			if err != nil {
@@ -373,6 +374,7 @@ func (m permanentAgentMaker) heldWaiting(ctx context.Context, definition *orgDef
 	}
 	others := beyondAgent(fileChanges(applied, definition), team, agent)
 	if len(others) == 0 {
+		fmt.Fprintln(m.out, onlyTheAgent)
 		return nil
 	}
 	if commit != "" {

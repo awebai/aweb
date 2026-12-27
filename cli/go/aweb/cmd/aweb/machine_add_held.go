@@ -86,10 +86,12 @@ func executeHeldMachineAdd(ctx context.Context, selection personlocal.Selection,
 // heldApproval is a request that a held person approves in their browser: what
 // it is for, how it is read again, and the words for it.
 type heldApproval struct {
-	fingerprint    string
-	show           io.Writer
-	poll           time.Duration
-	asks           string
+	fingerprint string
+	show        io.Writer
+	poll        time.Duration
+	asks        string
+	// compares is what the person compares with the page: the key, when empty.
+	compares       string
 	subject, again string
 	ended          map[string]string
 	read           func(context.Context) (founderauth.MachineIssue, error)
@@ -106,7 +108,11 @@ func approvedInBrowser(ctx context.Context, issue founderauth.MachineIssue, a he
 	if issue.KeyFingerprint != a.fingerprint {
 		return issue, refuse("machine_fingerprint_mismatch", "The service names key %s for %s, which is %s: nothing was approved. Run %s again; if it says the same, the service is not answering for %s.", issue.KeyFingerprint, a.subject, a.fingerprint, a.again, a.subject)
 	}
-	fmt.Fprintf(a.show, "%s:\n  %s\nCheck that the page shows this key: %s\nWaiting for your approval…\n", a.asks, issue.ApproveURL, a.fingerprint)
+	compares := a.compares
+	if compares == "" {
+		compares = "Check that the page shows this key: " + a.fingerprint + "\nWaiting for your approval…\n"
+	}
+	fmt.Fprintf(a.show, "%s:\n  %s\n%s", a.asks, issue.ApproveURL, compares)
 	for issue.State == "pending" {
 		if !time.Now().Before(issue.ExpiresAt) {
 			return issue, refuse("request_expired", "%s", a.ended["request_expired"])

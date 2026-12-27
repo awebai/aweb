@@ -152,6 +152,9 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 	}
 	yes := inBrowser
 	if inBrowser {
+		if len(effects) == 0 {
+			question += onlyTheAgent + "\n"
+		}
 		fmt.Fprint(m.out, question)
 	} else if yes, err = person.Confirm(question + asWhom(person.ID) + fmt.Sprintf("Create and start %s in %s on this computer, %s? You'll be responsible for what it does. [y/N] ", agent.Address, team.Name, strings.TrimSuffix(computer, ".local"))); err != nil {
 		return err

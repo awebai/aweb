@@ -122,7 +122,7 @@ func TestAHeldPersonAppliesTheFileByAYesInTheBrowser(t *testing.T) {
 	if err != nil || len(applies.asked) != 1 || applies.reads != 3 {
 		t.Fatalf("apply: %q, %v, asked %d times and read %d times", out, err, len(applies.asked), applies.reads)
 	}
-	if page := h.origin + "/applies/" + heldApplyID; strings.Count(out, page) != 1 || !strings.HasSuffix(out, "Applied.\n") {
+	if page := h.origin + "/applies/" + heldApplyID; strings.Count(out, page) != 1 || !strings.Contains(out, "Compare with the page:\n  Commit ") || !strings.HasSuffix(out, "Applied.\n") {
 		t.Fatalf("the terminal shows:\n%s", out)
 	}
 	if after := o.published(t); !sameJSON(t, after, applies.asked[0]["record"]) || reflect.DeepEqual(after, before) {
