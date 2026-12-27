@@ -132,6 +132,57 @@ func (f frameworkActs) spawnOn(name string) (out []byte, exit int, left string) 
 	return out, exit, string(code)
 }
 
+// founderActs signs the acts of w's founder, who is selection, on their
+// machine machineID, in the organisation's team. What answers them, acts, is
+// the caller's to set.
+func founderActs(t *testing.T, ctx context.Context, w foundedWorld, selection personlocal.Selection, team, machineID string) *actWorld {
+	t.Helper()
+	resolver := w.stack.TXTResolver()
+	ownerKey, err := orgcreate.LoadProtectedKey(filepath.Join(w.home, "founder.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if awid.ComputeStableID(ownerKey.Public().(ed25519.PublicKey)) != selection.ID {
+		t.Fatal("the founding's founder key is not the selected person's")
+	}
+	root, err := machineHomePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := loadStandingIdentity(resolvedHome(t, root), resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	founder := *w.person.Person
+	founder.StableID = selection.ID
+	a := &actWorld{t: t, ownerKey: ownerKey, machineID: machineID, machineKeyDID: self.record.DID, teamID: awid.BuildTeamID(w.domain, team)}
+	// The founder's certificate in the team, as its registry serves it to
+	// them: what a service gives with a start.
+	registry, err := registrysel.Client(resolver, selection.Registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := registry.ListCertificates(ctx, selection.Registry, w.domain, team, true, ownerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, member := range members {
+		if member.MemberDIDAW != selection.ID {
+			continue
+		}
+		_, a.membership, err = registry.FetchTeamCertificateHeaderWithSigner(ctx, selection.Registry, w.domain, team, member.CertificateID, member.MemberDIDKey,
+			func(payload []byte, _ string) (string, []byte, error) { return awid.KeySigner(ownerKey)(payload) })
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a.membership == "" {
+		t.Fatalf("the founder holds no certificate of %s among %+v", team, members)
+	}
+	a.person.Person, a.person.Domain = &founder, w.domain
+	return a
+}
+
 func newFrameworkActs(t *testing.T) frameworkActs {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
@@ -171,13 +222,6 @@ func newFrameworkActs(t *testing.T) frameworkActs {
 	root, err := machineHomePath()
 	if err != nil {
 		t.Fatal(err)
-	}
-	ownerKey, err := orgcreate.LoadProtectedKey(filepath.Join(w.home, "founder.key"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if awid.ComputeStableID(ownerKey.Public().(ed25519.PublicKey)) != selection.ID {
-		t.Fatal("the founding's founder key is not the selected person's")
 	}
 
 	// The soul's harness, a stand-in that stays up.
@@ -247,37 +291,8 @@ func newFrameworkActs(t *testing.T) frameworkActs {
 	go func() { defer close(held); newTeamKeyHolder(resolver, t.Logf).run(holderCtx) }()
 	t.Cleanup(func() { stop(); <-held })
 
-	self, err := loadStandingIdentity(resolvedHome(t, root), resolver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	founder := *w.person.Person
-	founder.StableID = selection.ID
-	a := &actWorld{t: t, ownerKey: ownerKey, machineID: added.ID, machineKeyDID: self.record.DID, teamID: "product:" + w.domain}
-	// The founder's certificate in the team, as its registry serves it to
-	// them: what a service gives with a start.
-	registry, err := registrysel.Client(resolver, selection.Registry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	members, err := registry.ListCertificates(ctx, selection.Registry, w.domain, "product", true, ownerKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, member := range members {
-		if member.MemberDIDAW != selection.ID {
-			continue
-		}
-		_, a.membership, err = registry.FetchTeamCertificateHeaderWithSigner(ctx, selection.Registry, w.domain, "product", member.CertificateID, member.MemberDIDKey,
-			func(payload []byte, _ string) (string, []byte, error) { return awid.KeySigner(ownerKey)(payload) })
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if a.membership == "" {
-		t.Fatalf("the founder holds no certificate of product among %+v", members)
-	}
-	a.person.Person, a.person.Domain = &founder, w.domain
+	a := founderActs(t, ctx, w, selection, "product", added.ID)
+	ownerKey := a.ownerKey
 	// The machine's wake service keeps the acts it has seen in its store,
 	// where the client a start runs looks for the act it was handed.
 	store, err := wakeStore("", true)
@@ -339,7 +354,7 @@ func newFrameworkActs(t *testing.T) frameworkActs {
 	// the start, and admits the seat the machine states it is for, with the
 	// team's key, as that service does.
 	founderTeam := founderTeamController(w.home, resolver)
-	service.holds(a.team(), added.ID, self.record.DID, selection.ID, func(ctx context.Context, seatKey, name string) (*awid.TeamCertificate, error) {
+	service.holds(a.team(), added.ID, a.machineKeyDID, selection.ID, func(ctx context.Context, seatKey, name string) (*awid.TeamCertificate, error) {
 		controller, _, done, err := founderTeam(ctx, w.domain, "product")
 		if err != nil {
 			return nil, err

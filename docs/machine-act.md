@@ -131,11 +131,31 @@ Then the act runs.
    `team_not_allowed`.
 
 3. **The agent.** No agent of that name: the framework's `spawn`, with the
-   `request_id` as its idempotency key. One of that name, stopped, that this
-   machine started with the same soul, harness and team: the framework's
-   `start`. One that is running: `already_running`. Any other of that name:
-   `name_taken`. The framework's own refusals `soul_unknown` and
-   `harness_unsupported` are passed on. The outcome is `started`.
+   `request_id` as its idempotency key. One of that name, stopped, that is
+   the owner's here ("Whose agent it is", below) with the same soul, harness
+   and team: the framework's `start`, with the checks of any other start. One
+   that is running: `already_running`. Any other of that name: `name_taken`,
+   and so is a name that the directory's definition gives a permanent agent of
+   the team with no home here: a spawn would make an ordinary agent under it.
+   The framework's own refusals `soul_unknown` and `harness_unsupported` are
+   passed on. The outcome is `started`.
+
+#### Whose agent it is
+
+An act reaches two kinds of agent in the machine's directory, each only in the
+act's `team_id`:
+
+- an agent whose seat this machine issued;
+- a permanent agent with its home here that answers directly to the act's
+  owner. The machine reads that at that moment at the registry: the address
+  `DOMAIN/NAME` names the ID that the home runs as, and the parent in that
+  ID's current chain is the owner. What the home itself says of its owner
+  counts for nothing. A registry that does not answer says neither yes nor no:
+  the act is `failed`, `status_unavailable`, nothing is started or stopped,
+  and it can be asked again.
+
+Any other agent is as if it were not the owner's: `name_taken` to a start,
+`not_running` to a stop, and not in a describe.
 
 #### A start with nobody signed in
 
@@ -313,11 +333,11 @@ did not answer), or when the seat's request has no final answer.
 
 ### `agent.stop`
 
-The agent of that name that this machine started in that team is stopped
-through the framework's `stop`; the outcome is `stopped`. One that is down
-answers `not_running`, and its stop is recorded all the same: nothing starts it
-again but a start. None of that name, one this machine did not start, or one of
-another team: `not_running`. A team the directory's definition does not list:
+The agent of that name that is the owner's here ("Whose agent it is", above) is
+stopped through the framework's `stop`; the outcome is `stopped`. One that is
+down answers `not_running`, and its stop is recorded all the same: nothing
+starts it again but a start, also not an automation that keeps a permanent agent
+on. None of that name, or one that is not the owner's here: `not_running`. A team the directory's definition does not list:
 `team_not_allowed`. A machine with no directory: `no_organization_directory`.
 
 ### `machine.describe`
@@ -338,8 +358,9 @@ canonical JSON before sealing:
 ```
 
 - `agents` are the agents the framework's status lists in the machine's
-  directory whose seat this machine issued: the same test `agent.stop`
-  applies. An empty array means none.
+  directory that are the owner's here: the same test `agent.stop` applies,
+  except that what the registry said of a permanent agent is used again for a
+  minute. An empty array means none.
 - `souls` are the souls the framework offers there. `team_ids`, sorted, is
   the teams that offer the soul; a soul no team offers is not listed.
   `harnesses` is every harness an `agent.start` of the soul would take on

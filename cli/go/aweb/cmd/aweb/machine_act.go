@@ -109,6 +109,9 @@ type machineActs struct {
 	// described is what the framework last said the machine runs and
 	// offers, by owner.
 	described map[string]machineDescribed
+	// permanents is what the registry last said of whose the permanent
+	// agents here are, for a describe alone: a start and a stop ask anew.
+	permanents map[permanentAsked]permanentSaid
 	// logins is the sign-ins of harnesses this machine runs for its owner.
 	logins *harnessLogins
 }
@@ -455,10 +458,17 @@ func (m *machineActs) runFramework(ctx context.Context, args ...string) framewor
 	return answer
 }
 
-// seatHere is what the framework records of an agent's seat.
+// seatHere is what the framework records of an agent's seat, or of a
+// permanent agent's run.
 type seatHere struct {
 	Messaging struct {
+		Kind    string `json:"kind"`
 		Binding struct {
+			// A permanent agent's: its address, ID and team.
+			Address string `json:"address"`
+			DIDAW   string `json:"did_aw"`
+			TeamID  string `json:"team_id"`
+			// An ordinary agent's.
 			ID     string `json:"binding_id"`
 			Issuer struct {
 				ID string `json:"id"`
@@ -547,27 +557,105 @@ func (m *machineActs) agent(ctx context.Context, name string) (found *agentHere,
 	return nil, ok
 }
 
-// teamLabel is the framework's name, in the organisation's directory, for
-// the team teamID: the team must be one its aweb-org.yaml declares. What the
-// owner's standing allows in it is the framework's own admission to check.
-func (m *machineActs) teamLabel(ctx context.Context, teamID string) (string, bool) {
+// permanent reports whether the home is a permanent agent's: the agent's ID
+// is its person's to give, and not this machine's.
+func (a agentHere) permanent() bool { return a.CapabilityMeta.Messaging.Kind == "permanent-run" }
+
+type permanentAsked struct{ owner, team, name, id string }
+
+type permanentSaid struct {
+	theirs bool
+	at     time.Time
+}
+
+// theirs reports whether agent is one that act's owner starts and stops here
+// in the team teamID: one this machine made, or a permanent agent with its
+// home here that answers directly to that person. known is false when the
+// registry did not say.
+func (m *machineActs) theirs(ctx context.Context, agent *agentHere, act *awid.MachineAct, teamID string) (theirs, known bool) {
+	binding := agent.CapabilityMeta.Messaging.Binding
+	if !agent.permanent() {
+		return binding.Issuer.ID == act.Machine && binding.Team.ID == teamID, true
+	}
+	domain, _, err := awid.ParseTeamID(teamID)
+	if err != nil || binding.TeamID != teamID || binding.Address != domain+"/"+agent.Instance {
+		return false, true
+	}
+	theirs, err = m.answersTo(ctx, domain, teamID, agent.Instance, binding.DIDAW, act.Owner)
+	if err != nil {
+		m.logf("machine act %s: whose %s is could not be read: %v", act.RequestID, binding.Address, err)
+	}
+	return theirs, err == nil
+}
+
+// lately is theirs, for a describe: what the registry said of a permanent
+// agent is used again for as long as the owner's key is.
+func (m *machineActs) lately(ctx context.Context, agent *agentHere, act *awid.MachineAct, teamID string) (theirs, known bool) {
+	if !agent.permanent() {
+		return m.theirs(ctx, agent, act, teamID)
+	}
+	asked := permanentAsked{act.Owner, teamID, agent.Instance, agent.CapabilityMeta.Messaging.Binding.DIDAW}
+	if said, ok := m.permanents[asked]; ok && m.now().Sub(said.at) < machineActOwnerKeyKept {
+		return said.theirs, true
+	}
+	theirs, known = m.theirs(ctx, agent, act, teamID)
+	if known {
+		if m.permanents == nil {
+			m.permanents = map[permanentAsked]permanentSaid{}
+		}
+		m.permanents[asked] = permanentSaid{theirs, m.now()}
+	}
+	return theirs, known
+}
+
+// answersTo reports whether the permanent agent id has the address
+// domain/name and answers directly to owner, by its address and its ID's
+// chain as the registry gives them now. Nothing the agent's home says of its
+// owner is read: the agent can write there.
+func (m *machineActs) answersTo(ctx context.Context, domain, teamID, name, id, owner string) (bool, error) {
+	self, err := loadStandingIdentity(m.home, m.resolver)
+	if err != nil {
+		return false, err
+	}
+	pin, err := registrysel.DomainRegistry(ctx, m.resolver, domain, self.record.RegistryURL)
+	if err != nil {
+		return false, err
+	}
+	client, err := registrysel.Client(m.resolver, pin)
+	if err != nil {
+		return false, err
+	}
+	// hosted: an address that is not there is said without looking on this
+	// computer for the keys that would make it.
+	registry := &orgPlan{registryURL: pin, client: client, hosted: true}
+	resolved, err := registry.resolvePermanentAgent(ctx, m.resolver, domain, teamID, orgPermanentAgent{Name: name, Address: domain + "/" + name, Owner: &owner})
+	if errors.As(err, new(unsignedAgent)) || slices.Contains([]string{"owner_conflict", "agent_identity_ineligible", "agent_unresolved"}, refusalCode(err)) {
+		return false, nil
+	}
+	return err == nil && resolved.agent.ID == id, err
+}
+
+// team is the team teamID as the aweb-org.yaml of the organisation's
+// directory declares it. What the owner's standing allows in it is the
+// framework's own admission to check.
+func (m *machineActs) team(ctx context.Context, teamID string) (orgTeam, bool) {
 	source, err := os.ReadFile(filepath.Join(m.directory, orgDefinitionFile))
 	if err != nil {
 		m.logf("machine act: %v", err)
-		return "", false
+		return orgTeam{}, false
 	}
 	definition, err := standingOrgDefinition(ctx, m.framework, source)
 	if err != nil {
 		m.logf("machine act: the organisation's definition in %s could not be read: %v", m.directory, err)
-		return "", false
+		return orgTeam{}, false
 	}
 	for _, team := range definition.Teams {
 		if team.TeamID == teamID {
-			return team.Name, true
+			return team, true
 		}
 	}
 	m.logf("machine act: %s in %s declares no team %s", orgDefinitionFile, m.directory, teamID)
-	return "", false
+	return orgTeam{}, false
 }
 
 // The framework's refusals of a start before it creates anything, as the
@@ -581,9 +669,9 @@ var machineActStartRefusals = map[string]string{
 }
 
 // startAgent starts the agent the act names: a new one with the framework's
-// spawn, or, when this machine already started it in that team with that
-// soul and harness and it is stopped, with the framework's start. It never
-// takes over a home another machine, team, soul or harness holds.
+// spawn, or, when it is the owner's here already (theirs), in that team with
+// that soul and harness, and it is stopped, with the framework's start. It never
+// takes over a home another machine, person, team, soul or harness holds.
 func (m *machineActs) startAgent(ctx context.Context, act *awid.MachineAct, given signedMachineAct) awid.MachineActAnswer {
 	// Who: the act's owner, a member of the act's team now.
 	if _, check := m.ownerMembership(ctx, act, given.Membership); check != "" {
@@ -673,13 +761,18 @@ func machineMadeDefinition(directory string) bool {
 // member of its team.
 func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAct, handed string) (string, string) {
 	name, soul, harness, teamID := act.String("name"), act.String("soul"), act.String("harness"), act.String("team_id")
-	label, ok := m.teamLabel(ctx, teamID)
+	team, ok := m.team(ctx, teamID)
 	if !ok {
 		return awid.MachineActRefused, awid.MachineActTeamNotAllowed
 	}
 	existing, ok := m.agent(ctx, name)
 	if !ok {
 		return awid.MachineActFailed, machineActUnanswered
+	}
+	if (existing == nil || existing.Kept != nil) && slices.ContainsFunc(team.PermanentAgents, func(agent orgPermanentAgent) bool { return agent.Name == name }) {
+		// The name is a permanent agent's that has no home here. A spawn
+		// would make an ordinary agent under it.
+		return awid.MachineActRefused, awid.MachineActNameTaken
 	}
 	if existing != nil && existing.Kept != nil {
 		// A home the framework kept holds the name. The machine clears it
@@ -710,14 +803,21 @@ func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAc
 	}
 	var started frameworkAnswer
 	spawned := existing == nil
+	if !spawned {
+		if existing.Soul != soul[strings.LastIndex(soul, "/")+1:] || existing.Harness != harness {
+			return awid.MachineActRefused, awid.MachineActNameTaken
+		}
+		if theirs, known := m.theirs(ctx, existing, act, teamID); !known {
+			return awid.MachineActFailed, awid.MachineActStatusUnavailable
+		} else if !theirs {
+			return awid.MachineActRefused, awid.MachineActNameTaken
+		}
+	}
 	switch {
 	case spawned:
 		// The request_id is the framework's idempotency key: a spawn
 		// interrupted before its answer is not made twice.
-		started = m.runFramework(ctx, "spawn", soul, "--name", name, "--harness", harness, "--team", label, "--idempotency-key", act.RequestID, "--owner-act", handed, "--json")
-	case existing.CapabilityMeta.Messaging.Binding.Issuer.ID != act.Machine || existing.CapabilityMeta.Messaging.Binding.Team.ID != teamID ||
-		existing.Soul != soul[strings.LastIndex(soul, "/")+1:] || existing.Harness != harness:
-		return awid.MachineActRefused, awid.MachineActNameTaken
+		started = m.runFramework(ctx, "spawn", soul, "--name", name, "--harness", harness, "--team", team.Name, "--idempotency-key", act.RequestID, "--owner-act", handed, "--json")
 	case existing.Running == nil:
 		return awid.MachineActFailed, machineActUnanswered
 	case *existing.Running:
@@ -781,7 +881,7 @@ func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAc
 }
 
 // stopAgent stops the agent the act names with the framework's stop, when
-// this machine started it in that team. One that is down is not running, and
+// it is the owner's here in that team (theirs). One that is down is not running, and
 // is stopped all the same: the framework records it, so that nothing starts the
 // agent again but a start.
 func (m *machineActs) stopAgent(ctx context.Context, act *awid.MachineAct) (string, string) {
@@ -789,14 +889,19 @@ func (m *machineActs) stopAgent(ctx context.Context, act *awid.MachineAct) (stri
 	if m.directory == "" {
 		return awid.MachineActRefused, awid.MachineActNoOrganizationDirectory
 	}
-	if _, ok := m.teamLabel(ctx, teamID); !ok {
+	if _, ok := m.team(ctx, teamID); !ok {
 		return awid.MachineActRefused, awid.MachineActTeamNotAllowed
 	}
 	existing, ok := m.agent(ctx, name)
 	if !ok {
 		return awid.MachineActFailed, machineActUnanswered
 	}
-	if existing == nil || existing.CapabilityMeta.Messaging.Binding.Issuer.ID != act.Machine || existing.CapabilityMeta.Messaging.Binding.Team.ID != teamID {
+	if existing == nil {
+		return awid.MachineActRefused, awid.MachineActNotRunning
+	}
+	if theirs, known := m.theirs(ctx, existing, act, teamID); !known {
+		return awid.MachineActFailed, awid.MachineActStatusUnavailable
+	} else if !theirs {
 		return awid.MachineActRefused, awid.MachineActNotRunning
 	}
 	stopped := m.runFramework(ctx, "stop", name, "--json")
@@ -863,7 +968,7 @@ func (m *machineActs) describe(ctx context.Context, act *awid.MachineAct) awid.M
 	last, read := m.described[act.Owner]
 	if !read || m.now().Sub(last.at) >= machineDescribeEvery {
 		last = machineDescribed{at: m.now()}
-		last.body, last.code = m.description(ctx, act.Machine)
+		last.body, last.code = m.description(ctx, act)
 		if m.described == nil {
 			m.described = map[string]machineDescribed{}
 		}
@@ -879,11 +984,11 @@ func (m *machineActs) describe(ctx context.Context, act *awid.MachineAct) awid.M
 	return awid.MachineActAnswer{Outcome: awid.MachineActAnswered, Sealed: sealed}
 }
 
-// description is the body of a describe, as canonical JSON: the agents this
-// machine started in the organisation's directory, and the souls the
-// framework offers there, each with the harnesses it can start. Or the code
+// description is the body of a describe, as canonical JSON: the agents in the
+// organisation's directory that the act's owner starts and stops here, and
+// the souls the framework offers there, each with the harnesses it can start. Or the code
 // of why it cannot be given: what could not be read is never an empty list.
-func (m *machineActs) description(ctx context.Context, machine string) ([]byte, string) {
+func (m *machineActs) description(ctx context.Context, act *awid.MachineAct) ([]byte, string) {
 	body := map[string]any{"agents": []any{}, "souls": []any{}}
 	if m.directory == "" {
 		body["reason"] = awid.MachineActNoOrganizationDirectory
@@ -894,14 +999,18 @@ func (m *machineActs) description(ctx context.Context, machine string) ([]byte, 
 		}
 		agents := []any{}
 		for _, agent := range found {
-			binding := agent.CapabilityMeta.Messaging.Binding
-			if binding.Issuer.ID != machine {
+			teamID := agent.CapabilityMeta.Messaging.Binding.Team.ID
+			if agent.permanent() {
+				teamID = agent.CapabilityMeta.Messaging.Binding.TeamID
+			}
+			theirs, known := m.lately(ctx, &agent, act, teamID)
+			if known && !theirs {
 				continue
 			}
-			if agent.Running == nil {
+			if !known || agent.Running == nil {
 				return nil, awid.MachineActStatusUnavailable
 			}
-			agents = append(agents, map[string]any{"name": agent.Instance, "soul": agent.Soul, "harness": agent.Harness, "team_id": binding.Team.ID, "running": *agent.Running})
+			agents = append(agents, map[string]any{"name": agent.Instance, "soul": agent.Soul, "harness": agent.Harness, "team_id": teamID, "running": *agent.Running})
 		}
 		souls, ok := m.souls(ctx)
 		if !ok {

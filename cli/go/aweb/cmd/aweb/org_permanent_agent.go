@@ -164,11 +164,18 @@ func registeredIDChain(ctx context.Context, resolver awid.TXTResolver, client *a
 func agentUnsigned(agent orgPermanentAgent, id string) error {
 	const said = "The address registry supplied no identity issuer candidate for %s."
 	if agent.Owner == nil {
-		return refuse("agent_identity_unverified", said, agent.Address)
+		return unsignedAgent{refuse("agent_identity_unverified", said, agent.Address)}
 	}
-	return refuse("agent_identity_unverified", said+" Its owner has not signed for it yet. The owner starts with %s.",
-		agent.Address, ownerInvite(*agent.Owner, id, agent.Name))
+	return unsignedAgent{refuse("agent_identity_unverified", said+" Its owner has not signed for it yet. The owner starts with %s.",
+		agent.Address, ownerInvite(*agent.Owner, id, agent.Name))}
 }
+
+// unsignedAgent is the refusal of an agent that nobody has signed for, which
+// the registry said; the other refusals of its code are of one that could not
+// be verified.
+type unsignedAgent struct{ error }
+
+func (u unsignedAgent) Unwrap() error { return u.error }
 
 // ownerInvite is the command a person starts with to sign for the registered
 // agent id, filled in for the person in use here when they are owner, or when

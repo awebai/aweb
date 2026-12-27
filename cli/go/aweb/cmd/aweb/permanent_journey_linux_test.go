@@ -18,6 +18,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
 )
 
 // The permanent agent's journey (aweb-aegi.2, .3, .13, .16), by the commands
@@ -138,7 +139,8 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 	person := noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{})
 	person.Terminal = func() error { return nil }
 	person.Confirm = func(string) (bool, error) { return true, nil }
-	if _, err := executeMachineAdd(ctx, person, selection.Registry, w.stack.TXTResolver()); err != nil {
+	added, err := executeMachineAdd(ctx, person, selection.Registry, w.stack.TXTResolver())
+	if err != nil {
 		t.Fatalf("add the machine: %v", err)
 	}
 	cmd := exec.CommandContext(ctx, bin, "wake", "service", "install", "--json")
@@ -448,10 +450,46 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 	ended("the stop of one that is kept on", kept)
 	step("kept on: killed, it went on in the same conversation with a new grant and read its mail; and stopped for as long as its owner wants")
 
+	// Its owner starts and stops it with signed acts, as the website sends
+	// them: the same home, name and mail, and a stop that holds as their own.
+	shim := filepath.Join(canonicalDir(t), "oats")
+	words := []string{"exec", "env"}
+	for _, word := range append(slices.Clone(env), "node", filepath.Join(pair, "framework", frameworkbundle.LauncherName)) {
+		words = append(words, shellQuote(word))
+	}
+	writeFileMode(t, shim, "#!/bin/sh\n"+strings.Join(words, " ")+" \"$@\"\n", 0o700)
+	root, err := machineHomePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	acts := founderActs(t, ctx, w, selection, d.team, added.ID)
+	acts.acts = &machineActs{home: resolvedHome(t, root), directory: w.directory, seen: filepath.Join(canonicalDir(t), "machine-acts"),
+		resolver: w.stack.TXTResolver(), framework: frameworktest.Write(t, shim), now: time.Now, logf: t.Logf}
+	asked := func(name string, own map[string]any, outcome, code string) {
+		t.Helper()
+		own["team_id"], own["name"] = d.teamID, d.name
+		if answer := acts.asks(ctx, acts.signed(acts.ownerKey, acts.act(name, own, nil))); answer.Outcome != outcome || answer.Code != code {
+			t.Fatalf("%s: answered %s %s, want %s %s", name, answer.Outcome, answer.Code, outcome, code)
+		}
+	}
+	started := func() map[string]any { return map[string]any{"soul": "aweb-agent", "harness": "claude"} }
+	asked("agent.start", started(), awid.MachineActStarted, "")
+	site := current()
+	if site.id == kept.id || site.grant.GrantID == kept.grant.GrantID {
+		t.Fatalf("a start from the website goes on with the last grant: %+v after %+v", site, kept)
+	}
+	received(site.grantHome, third, meanwhile)
+	asked("agent.start", started(), awid.MachineActRefused, awid.MachineActAlreadyRunning)
+	keptOn("skipped", "it runs")
+	asked("agent.stop", map[string]any{}, awid.MachineActStopped, "")
+	keptOn("skipped", d.name+" was stopped, and stays so")
+	ended("the stop from the website", site)
+	step("started and stopped by its owner's signed acts, in its own home, and the stop held over a tick")
+
 	// 9. Its owner ends it here: the run, its grant and its files. The agent
 	// keeps its identity and its mail, and can be started afresh.
 	must("retire the agent", installed(t, "retire", d.name, "--json"), nil)
-	ended("the retire", kept)
+	ended("the retire", site)
 	if _, err := os.Stat(place); !os.IsNotExist(err) {
 		t.Fatalf("the retired agent's home is still there: %v", err)
 	}
@@ -464,7 +502,7 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 	receipt["harness_starts"] = len(starts)
 	receipt["runs"] = []map[string]string{
 		{"run": one.id, "grant": one.grant.GrantID}, {"run": two.id, "grant": two.grant.GrantID},
-		{"run": three.id, "grant": three.grant.GrantID}, {"run": nightly.id, "grant": nightly.grant.GrantID}, {"run": kept.id, "grant": kept.grant.GrantID}, {"run": four.id, "grant": four.grant.GrantID},
+		{"run": three.id, "grant": three.grant.GrantID}, {"run": nightly.id, "grant": nightly.grant.GrantID}, {"run": kept.id, "grant": kept.grant.GrantID}, {"run": site.id, "grant": site.grant.GrantID}, {"run": four.id, "grant": four.grant.GrantID},
 	}
 	done = true
 }

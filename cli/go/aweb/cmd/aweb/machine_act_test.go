@@ -10,9 +10,11 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/strictjson"
 	"os"
 	"path/filepath"
@@ -1430,10 +1432,153 @@ func TestAnActsTeamIsReadFromAFileWithAnOwnerlessPermanentAgent(t *testing.T) {
 	source := "organization: acme.test\nrules: { every-agent-answers-to-a-person: false }\nteams:\n  admin: {}\n  crew:\n    souls: [developer]\n    permanent-agents: { librarian: { soul: developer } }\n"
 	writeFileMode(t, filepath.Join(directory, orgDefinitionFile), source, 0o644)
 	acts := &machineActs{directory: directory, framework: framework, logf: t.Logf}
-	if label, ok := acts.teamLabel(t.Context(), "crew:acme.test"); !ok || label != "crew" {
-		t.Fatalf("the team of an act: %q, %v", label, ok)
+	if team, ok := acts.team(t.Context(), "crew:acme.test"); !ok || team.Name != "crew" {
+		t.Fatalf("the team of an act: %q, %v", team.Name, ok)
 	}
 	if _, problems, err := readDefinitionBy(t.Context(), framework, []byte(source)); err != nil || len(problems) != 1 || problems[0].Pointer != "/teams/crew/permanent-agents/librarian" {
 		t.Fatalf("aweb org check of that file: %+v, %v", problems, err)
 	}
+}
+
+// permanentHere is the status row of a permanent agent with its home here, as
+// the framework records its run.
+func (w *actWorld) permanentHere(name, id, owner string, running any) map[string]any {
+	return map[string]any{"instance": name, "agent": "developer", "harness": "codex", "running": running,
+		"capabilityMeta": map[string]any{"aweb.messaging": map[string]any{"v": 2, "kind": "permanent-run", "binding": map[string]any{
+			"team_id": w.team(), "name": name, "address": w.world.op.domain + "/" + name, "did_aw": id, "owner_did_aw": owner}}}}
+}
+
+// TestAPersonsActsReachTheirPermanentAgentHere: a permanent agent's ID is its
+// person's to give, so whose it is comes from the registry, and never from
+// what its home says. Its person starts and stops it, and nobody else.
+func TestAPersonsActsReachTheirPermanentAgentHere(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newActWorld(t, ctx)
+	owner, op := w.person.Person.StableID, w.world.op
+	registry, err := registrysel.Client(w.person.Resolver, op.pin(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	addressed := func(name string, agent idHolder) string {
+		t.Helper()
+		if _, err := registry.RegisterAddressAt(ctx, op.pin(t), op.domain, name, agent.id, agent.didKey, op.controller); err != nil {
+			t.Fatal(err)
+		}
+		return agent.id
+	}
+	mine := addressed("librarian", w.world.registeredUnder(t, ctx, w.world.personHolder(t)))
+	stranger := w.world
+	stranger.person = registeredPerson(t, ctx, op.stack, op.stack.RegistryURL, op.domain, op.controller)
+	other := addressed("theirs", w.world.registeredUnder(t, ctx, stranger.personHolder(t)))
+	below := addressed("below", w.world.registeredUnder(t, ctx, w.world.machineHolder(t)))
+	key := newKey(t)
+	nobodys := idHolder{id: awid.ComputeStableID(key.Public().(ed25519.PublicKey)), didKey: didOf(key), key: key}
+	if _, err := registry.RegisterIdentity(ctx, op.pin(t), nobodys.didKey, nobodys.id, key); err != nil {
+		t.Fatal(err)
+	}
+	addressed("unsigned", nobodys)
+
+	named := func(name string) func(map[string]any) {
+		return func(act map[string]any) { act["name"] = name }
+	}
+	starts := func(name string) awid.MachineActAnswer {
+		t.Helper()
+		return w.asks(ctx, w.signed(w.ownerKey, w.start(named(name))))
+	}
+	stops := func(name string) awid.MachineActAnswer {
+		t.Helper()
+		return w.asks(ctx, w.signed(w.ownerKey, w.stop(named(name))))
+	}
+
+	// Theirs, here: the framework's own start and stop, and no new agent.
+	w.status(w.permanentHere("librarian", mine, owner, false))
+	w.did(starts("librarian"), awid.MachineActStarted, "start librarian --json")
+	w.status(w.permanentHere("librarian", mine, owner, true))
+	w.refused(starts("librarian"), awid.MachineActAlreadyRunning)
+	w.stopped("librarian", true)
+	w.did(stops("librarian"), awid.MachineActStopped, "stop librarian --json")
+	w.refused(w.asks(ctx, w.signed(w.ownerKey, w.start(func(act map[string]any) { act["name"], act["soul"] = "librarian", "reviewer" }))), awid.MachineActNameTaken)
+	w.refused(w.asks(ctx, w.signed(w.ownerKey, w.start(func(act map[string]any) { act["name"], act["harness"] = "librarian", "claude" }))), awid.MachineActNameTaken)
+	// What its start refuses is what the act says.
+	w.status(w.permanentHere("librarian", mine, owner, false))
+	w.refuses("start", "E_REQUIRED_HOOK_FAILED")
+	if answer := starts("librarian"); answer.Outcome != awid.MachineActFailed || answer.Code != "E_REQUIRED_HOOK_FAILED" {
+		t.Fatalf("a start that its own checks refuse: %+v", answer)
+	}
+	w.runs()
+
+	// Another person's, one of an agent and not of the person, one that
+	// nobody signed for, one with no address, and a home
+	// whose ID is not the one at its address: whatever the home says.
+	for name, id := range map[string]string{"theirs": other, "below": below, "unsigned": nobodys.id, "nowhere": mine, "librarian": other} {
+		w.status(w.permanentHere(name, id, owner, true))
+		w.refused(starts(name), awid.MachineActNameTaken)
+		w.refused(stops(name), awid.MachineActNotRunning)
+	}
+	// And one whose home says another team or address than its own.
+	for _, field := range []string{"team_id", "address"} {
+		row := w.permanentHere("librarian", mine, owner, true)
+		row["capabilityMeta"].(map[string]any)["aweb.messaging"].(map[string]any)["binding"].(map[string]any)[field] = "elsewhere"
+		w.status(row)
+		w.refused(stops("librarian"), awid.MachineActNotRunning)
+	}
+
+	// A describe lists what the acts reach, and no other.
+	w.status(w.permanentHere("librarian", mine, owner, true), w.permanentHere("theirs", other, owner, true), w.permanentHere("unsigned", nobodys.id, owner, true))
+	answer, described := w.describes(ctx)
+	if want := []any{map[string]any{"name": "librarian", "soul": "developer", "harness": "codex", "team_id": w.team(), "running": true}}; answer.Code != "" || !reflect.DeepEqual(described["agents"], want) {
+		t.Fatalf("described %+v %v, want %v", answer, described["agents"], want)
+	}
+
+	// A registry that does not answer says neither yes nor no: nothing is
+	// started or stopped, and it can be asked again.
+	resolver := w.acts.resolver
+	w.acts.resolver, w.acts.permanents = silentResolver{}, nil
+	unknown := func(what, code string, outcome ...string) {
+		t.Helper()
+		if code != awid.MachineActStatusUnavailable || (outcome != nil && outcome[0] != awid.MachineActFailed) || len(w.runs()) != 0 {
+			t.Fatalf("%s with the registry away: %s %v", what, code, outcome)
+		}
+	}
+	// The runs themselves: whose the act is was proved while the registry
+	// answered.
+	read := func(act map[string]any) *awid.MachineAct {
+		t.Helper()
+		read, err := awid.ReadMachineAct([]byte(awid.MachineActPrefix + w.signed(w.ownerKey, act).Act))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return read
+	}
+	w.status(w.permanentHere("librarian", mine, owner, true))
+	outcome, code := w.acts.stopAgent(ctx, read(w.stop(named("librarian"))))
+	unknown("a stop", code, outcome)
+	_, code = w.acts.description(ctx, read(w.stop(named("librarian"))))
+	unknown("a describe", code)
+	w.status(w.permanentHere("librarian", mine, owner, false))
+	outcome, code = w.acts.startMembersAgent(ctx, read(w.start(named("librarian"))), "")
+	unknown("a start", code, outcome)
+	w.acts.resolver = resolver
+	w.status(w.permanentHere("librarian", mine, owner, true))
+	w.did(stops("librarian"), awid.MachineActStopped, "stop librarian --json")
+
+	// Declared, with no home here: no ordinary agent is made under its name,
+	// also not in place of a home that a start left.
+	w.answer("org.json", map[string]any{"valid": true, "problems": []any{}, "definition": map[string]any{
+		"organization": w.person.Domain,
+		"teams": []any{map[string]any{"name": "crew", "teamId": w.team(), "permanentAgents": []any{
+			map[string]any{"name": "librarian", "address": op.domain + "/librarian", "soul": "developer", "owner": owner}}}},
+	}})
+	w.status()
+	w.refused(starts("librarian"), awid.MachineActNameTaken)
+	w.status(kept(w.machineID, "librarian", "one", "", newActID(t), false))
+	w.refused(starts("librarian"), awid.MachineActNameTaken)
+}
+
+// silentResolver is a computer whose DNS answers nothing.
+type silentResolver struct{}
+
+func (silentResolver) LookupTXT(context.Context, string) ([]string, error) {
+	return nil, errors.New("no answer")
 }
