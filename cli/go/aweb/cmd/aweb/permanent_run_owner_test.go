@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -72,8 +73,8 @@ func TestAPersonWhoseKeyTheServiceHoldsOwnsAPermanentAgent(t *testing.T) {
 		t.Fatalf("a start on a machine that nobody added: %v", err)
 	}
 
-	// The person's own identity directory, in front of retire, names to the
-	// framework whose run may be ended; what a shell held of it does not count.
+	// An agent's identity directory, in front of retire, names to the framework
+	// whose run may be ended; what a shell held of it does not count.
 	t.Setenv(retireAgentEnv, "did:aw:left-over")
 	var named []string
 	previousFramework := foregroundFramework
@@ -83,15 +84,19 @@ func TestAPersonWhoseKeyTheServiceHoldsOwnsAPermanentAgent(t *testing.T) {
 	}
 	t.Cleanup(func() { foregroundFramework = previousFramework })
 	runCLI([]string{"retire", "helper-1"}, io.Discard, io.Discard)
-	agentHome, err := standinghome.Resolve("", &w.home)
+	root := filepath.Join(canonicalDir(t), "librarian")
+	fresh, err := standinghome.Resolve("", &root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	self, err := selectStandingIdentity(agentHome, resolver)
+	if _, err := executeIDCreate(ctx, fresh, idCreateRequest{Name: "librarian", Domain: w.domain, FounderHome: w.home, Resolver: resolver}); err != nil {
+		t.Fatal(err)
+	}
+	self, err := selectStandingIdentity(resolvedHome(t, root), resolver)
 	if err != nil {
 		t.Fatal(err)
 	}
-	runCLI([]string{"--identity-home", w.home, "retire", "helper-1"}, io.Discard, io.Discard)
+	runCLI([]string{"--identity-home", root, "retire", "helper-1"}, io.Discard, io.Discard)
 	if !slices.Equal(named, []string{"", self.record.StableID}) {
 		t.Fatalf("whose run may be ended: %q", named)
 	}
