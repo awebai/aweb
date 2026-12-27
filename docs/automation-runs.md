@@ -200,7 +200,7 @@ computer is silent, a run that had not ended has `result: "running"` with
 `GET /v1/automations`, for the current members of the team:
 
 ```json
-{"team_id": "product:example.com", "reported": true,
+{"team_id": "product:example.com", "reported": true, "incomplete": false,
  "automations": [{"team": "product:example.com", "name": "nightly-knowledge", "on": true,
    "when": {…}, "soul": "librarian", "soul_description": "…", "harness": "codex", "commit": "…",
    "owner": "did:aw:…", "person": "did:aw:…",
@@ -211,7 +211,9 @@ computer is silent, a run that had not ended has `result: "running"` with
 **`reported`** is `true` when any computer tells this team of its automations,
 `false` when those that say anything of it say no, and `null` when none has said
 anything: no computer with an agent of the team has reported yet, or only one
-that is older. An empty list alone says none of these.
+that is older. An empty list alone says none of these. **`incomplete`** is `true`
+when one computer tells the team and another says no, as while one has not read a
+new file yet: the list looks whole and is not.
 
 **A time that was missed.** A computer that was off or asleep at the time does
 not start the automation later, and reports nothing of it: there was no run. So

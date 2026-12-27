@@ -6,7 +6,14 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 
 import pytest
-from test_agent_states import Agent, _connect, _report, _run, _said
+from test_agent_states import (
+    Agent,
+    _another_computer,
+    _connect,
+    _report,
+    _run,
+    _said,
+)
 from test_agent_states import reports_follow_at_once as reports_follow_at_once
 from test_dashboard_privacy import TEAM
 from test_team_admission_requests import _code, world  # noqa: F401
@@ -147,7 +154,9 @@ async def test_a_team_knows_whether_it_is_told_of_automations(world):  # noqa: F
     async def reported():
         read = await reader.request("GET", "/v1/automations")
         assert read.status_code == 200, read.text
-        return read.json()["reported"], [a["on"] for a in read.json()["automations"]]
+        body = read.json()
+        assert body["incomplete"] is False
+        return body["reported"], [a["on"] for a in body["automations"]]
 
     idle, other = _said(reader, "idle"), "crew:nobody.example"
     await _say(world, idle)
@@ -170,6 +179,18 @@ async def test_a_team_knows_whether_it_is_told_of_automations(world):  # noqa: F
         world, change=lambda report: report.update(automations_reported={TEAM: "yes"})
     )
     assert broken.status_code == 422, broken.text
+
+
+@pytest.mark.asyncio
+async def test_a_list_is_incomplete_while_one_computer_does_not_tell(world):  # noqa: F811
+    reader = await _connect(world)
+    await _say(world, _said(reader, "idle"), automations=[], reported={TEAM: True})
+    other = await _another_computer(world)
+    theirs = await _connect(other)
+    for says, expected in ((False, (True, True)), (True, (True, False))):
+        await _say(other, _said(theirs, "idle"), automations=[], reported={TEAM: says})
+        read = (await reader.request("GET", "/v1/automations")).json()
+        assert (read["reported"], read["incomplete"]) == expected
 
 
 @pytest.mark.asyncio

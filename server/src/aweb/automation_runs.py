@@ -275,13 +275,19 @@ async def keep_reported(
     return {row["team_id"] for row in rows}
 
 
-async def automations_reported(db, team_id: str) -> bool | None:
+async def automations_reported(db, team_id: str) -> tuple[bool | None, bool]:
     """Whether any computer tells the team of its automations: False when those
-    that say anything of it say no, None when none does."""
-    return await db.fetch_value(
-        "SELECT bool_or(reported) FROM {{tables.automation_reports}} WHERE team_id = $1",
+    that say anything of it say no, None when none does; and whether another
+    says no beside one that does."""
+    row = await db.fetch_one(
+        """
+        SELECT bool_or(reported) AS reported,
+               COALESCE(bool_or(reported) AND NOT bool_and(reported), false) AS incomplete
+        FROM {{tables.automation_reports}} WHERE team_id = $1
+        """,
         team_id,
     )
+    return row["reported"], row["incomplete"]
 
 
 async def reporting_teams(db, machine_id: str) -> set[str]:
