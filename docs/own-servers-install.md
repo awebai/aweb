@@ -444,17 +444,28 @@ docker compose up --build -d
 Check the services as in step 3, and that the server's log says
 `Member standing's clock is trusted`.
 
-If the new version does not work, go back. This empties the database, so look
-first that your copy is there:
+If the new version does not work, go back, with your copy's name in the first
+line. This looks at the copy first, puts it into a database of its own, and
+only then takes that one into use. Nothing is deleted: the new version's
+database is kept as `aweb_new`:
 
 ```sh
+COPY=copy-20261227-101500
+test -s $COPY/aweb.sql && git cat-file -e "$(cat $COPY/version)^{commit}" &&
+docker compose exec -T postgres dropdb -h 127.0.0.1 -U aweb --if-exists aweb_copy &&
+docker compose exec -T postgres createdb -h 127.0.0.1 -U aweb aweb_copy &&
+docker compose exec -T postgres psql -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U aweb aweb_copy < $COPY/aweb.sql &&
 docker compose stop &&
+git checkout "$(cat $COPY/version)" &&
 docker compose up -d --wait postgres &&
-docker compose exec -T postgres dropdb -h 127.0.0.1 -U aweb --force aweb &&
-docker compose exec -T postgres createdb -h 127.0.0.1 -U aweb aweb
+docker compose exec -T postgres psql -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U aweb postgres -c 'ALTER DATABASE aweb RENAME TO aweb_new; ALTER DATABASE aweb_copy RENAME TO aweb' &&
+docker compose up --build -d
 ```
 
-Then put the copy back with the command of
-[If you lose the server](#if-you-lose-the-server), and check the services
-again. What was done after the copy, such as mail that was sent or people who
-were invited, is gone.
+Then check the services again. What was done after the copy, such as mail that
+was sent or people who were invited, is only in `aweb_new`. When you no longer
+need that, delete it:
+
+```sh
+docker compose exec -T postgres dropdb -h 127.0.0.1 -U aweb aweb_new
+```
