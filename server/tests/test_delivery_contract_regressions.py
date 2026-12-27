@@ -6,13 +6,13 @@ import asyncio
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
+from request_signing import team_auth
 import pytest
 
 from awid.signing import canonical_json_bytes, sign_message
 from aweb.mcp.server import create_mcp_app
 from messaging_actor_support import admit_messaging_actor
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
-from test_messages_http import _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -23,17 +23,15 @@ async def _send(env, payload):
     return await env.client.post(
         "/v1/messages",
         content=body,
-        headers={
-            **_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate, body),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
+        headers={"Content-Type": "application/json"},
     )
 
 
 async def _self_delete_workspace(env, actor):
     deleted = await env.client.delete(
         f"/v1/workspaces/{actor.workspace}",
-        headers=_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate),
+        auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
     )
     assert deleted.status_code == 200, deleted.text
     assert deleted.json()["identity_deleted"]
@@ -315,8 +313,8 @@ async def test_mounted_mcp_mail_reports_the_same_removed_sender_state(privacy_ap
     assert sent.status_code == 200, sent.text
     await _self_delete_workspace(env, env.actors["alice"])
     bob = env.actors["bob"]
-    headers = _signed_team_headers(bob.sk, bob.did, TEAM, bob.certificate)
-    inbox = await env.client.get("/v1/messages/inbox", headers=headers)
+    auth = team_auth(bob.sk, bob.did, TEAM, bob.certificate)
+    inbox = await env.client.get("/v1/messages/inbox", auth=auth)
     assert inbox.status_code == 200, inbox.text
     expected = inbox.json()["messages"][0]["sender_membership"]
     assert expected["state"] == "inactive"
@@ -343,8 +341,8 @@ async def test_mounted_mcp_mail_reports_the_same_removed_sender_state(privacy_ap
         response = await env.client.post(
             "/sender-state-mcp/",
             content=body,
+            auth=team_auth(bob.sk, bob.did, TEAM, bob.certificate),
             headers={
-                **_signed_team_headers(bob.sk, bob.did, TEAM, bob.certificate, body),
                 "Content-Type": "application/json",
                 "Accept": "application/json, text/event-stream",
             },

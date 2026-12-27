@@ -136,7 +136,8 @@ grant. The existing `mail.read` or `chat.read` scope applies. Aweb first resolve
 the message/binding and applies the same participant authority as content reads;
 only then does it call the provider. A shared 404 hides unknown, nonparticipant,
 staged and cross-message IDs without provider access. No team/admin visibility
-shortcut exists. A provider repeats content authority through the published
+shortcut exists; a thread that a team reads carries no file
+([the thread of an automation's run](mail-and-chat.md#the-thread-of-an-automations-run)). A provider repeats content authority through the published
 mail/chat reads, checks lifecycle, and enforces a bounded configurable
 per-participant fetch budget. A managed operator may use 60 fetches/minute across
 files; its configuration belongs to that operator, not this protocol.

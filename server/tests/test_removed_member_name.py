@@ -9,6 +9,7 @@ from dataclasses import replace
 from uuid import uuid4
 
 import httpx
+from request_signing import team_auth
 import pytest
 import pytest_asyncio
 from nacl.signing import SigningKey
@@ -18,11 +19,10 @@ from awid.did import did_from_public_key
 from awid.team_certificate import issue_team_certificate
 from messaging_actor_support import (
     admit_messaging_actor,
-    messaging_actor_headers,
+    messaging_actor_auth,
     register_messaging_team,
 )
 from test_dashboard_privacy import TEAM, privacy_stack
-from test_messages_http import _signed_team_headers
 
 NAME = "worker"
 HELD = {
@@ -98,10 +98,8 @@ async def _connect(env, key, did, certificate):
     return await env.client.post(
         "/v1/connect",
         content=raw,
-        headers={
-            **_signed_team_headers(bytes(key), did, TEAM, certificate, raw),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(bytes(key), did, TEAM, certificate),
+        headers={"Content-Type": "application/json"},
     )
 
 
@@ -285,7 +283,11 @@ async def test_removal_from_one_team_frees_the_name_there_only(env):
 async def _as(env, actor, method: str, path: str, payload=None):
     raw = b"" if payload is None else json.dumps(payload).encode()
     return await env.client.request(
-        method, path, content=raw, headers=messaging_actor_headers(actor, body=raw)
+        method,
+        path,
+        content=raw,
+        auth=messaging_actor_auth(actor),
+        headers={"Content-Type": "application/json"},
     )
 
 

@@ -71,6 +71,13 @@ def _auth(identity: dict) -> AuthContext:
     )
 
 
+def _signed_by(sender: dict, reader: dict) -> str:
+    """What a reader here is told of a message whose signature verifies. These
+    calls reach no registry, so only the reader's own key is known to be whose
+    it says (test_mcp_sender_readings.py has the registry)."""
+    return "verified" if reader is sender else "verification_stale"
+
+
 async def _insert_agents(aweb_db, *identities: dict) -> None:
     await aweb_db.execute(
         """
@@ -181,7 +188,7 @@ async def test_hosted_encrypted_chat_reads_verified_under_the_senders_address(
         )
         [message] = history["messages"]
         assert message["body"] == "Signed by m", (reader["alias"], message)
-        assert message["verification_status"] == "verified", (reader["alias"], message)
+        assert message["verification_status"] == _signed_by(m, reader), message
         assert message["from_address"] == m["address"], (reader["alias"], message)
 
     # The same row with its ciphertext swapped no longer verifies.
@@ -230,7 +237,7 @@ async def test_hosted_encrypted_chat_wait_reply_names_the_senders_address(
 
     _, bond_decryptor = _custody(m, bond)
     replies, _timed_out = await chat_tools._wait_for_replies(
-        aweb_cloud_db.aweb_db,
+        db,
         None,
         auth=_auth(bond),
         hosted_decryptor=bond_decryptor,
@@ -241,7 +248,7 @@ async def test_hosted_encrypted_chat_wait_reply_names_the_senders_address(
     )
     [reply] = replies
     assert reply["from_address"] == m["address"], reply
-    assert reply["verification_status"] == "verified", reply
+    assert reply["verification_status"] == _signed_by(m, bond), reply
 
 
 @pytest.mark.asyncio
@@ -271,7 +278,7 @@ async def test_hosted_encrypted_mail_reads_verified_and_a_tampered_one_fails(
     inbox = json.loads(await mail_tools.check_mail(db, hosted_decryptor=decryptor))
     [message] = inbox["messages"]
     assert message["body"] == "Signed by m", message
-    assert message["verification_status"] == "verified", message
+    assert message["verification_status"] == _signed_by(m, bond), message
     assert message["from_address"] == m["address"], message
 
     row = await aweb_cloud_db.aweb_db.fetch_one(
@@ -329,5 +336,5 @@ async def test_hosted_encrypted_mail_reads_verified_from_a_contact(
         )
     )
     [message] = result["messages"]
-    assert message["verification_status"] == "verified", message
+    assert message["verification_status"] == _signed_by(m, bond), message
     assert message["from_address"] == m["address"], message

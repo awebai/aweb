@@ -640,7 +640,8 @@ refuses a changed value; an ordinary start adopts a rotated file.
 **The instance's `oats`.** Every launch (`oats spawn`, `session start`,
 `session restart`, locally or through `--server`) writes `<home>/.oats/bin/oats`,
 a link to the launching kernel's `bin/oats.mjs`, and runs the harness with
-`<home>/.oats/bin` first on `PATH` and the rest of `PATH` unchanged. Plain
+`<home>/.oats/bin` first on `PATH`, the directory of the Node that runs the
+kernel last, and the rest of `PATH` unchanged. Plain
 `oats` inside an instance is therefore the kernel that launched it, even on a
 machine whose `PATH` finds another kernel first. A launch configuration's own
 `PATH` (literal or `fromEnv`) comes after it. A restart by a different kernel

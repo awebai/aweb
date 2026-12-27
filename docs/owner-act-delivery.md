@@ -147,7 +147,7 @@ only after the holder's client and the owner's client show the same
 fingerprint ([What the owner's client shows and signs](design/app-approvals/human-role-holders.md#what-the-owners-client-shows-and-signs)).
 
 A custodial deployment that signs for the owner applies the same checks and
-shows the same facts behind its step-up ([owner-act.md](owner-act.md#who-signs)).
+shows the same facts before the owner confirms the act ([owner-act.md](owner-act.md#who-signs)).
 
 ## Delivery
 
@@ -352,4 +352,4 @@ The hosted item is outside this repository.
 - **Hosted (servers team, through the secrets coordinator)**: version 3 in the
   hosted gateway's manifest handling; re-pinning installed apps to version 3,
   with the owner's re-activation of hook bindings; and the custodial signing
-  path for app owner acts (step-up, the checks above, delivery).
+  path for app owner acts (the owner's confirmation, the checks above, delivery).

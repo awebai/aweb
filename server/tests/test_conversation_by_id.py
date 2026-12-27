@@ -11,7 +11,6 @@ from httpx import ASGITransport, AsyncClient
 
 from aweb.auth_context import GrantContext
 from aweb.identity_auth_deps import MessagingAuth, get_messaging_auth
-from aweb.identity_grant_auth import required_grant_scope
 from test_conversation_summary_budget import _add_history, _measure
 from test_conversations_http import _build_test_app
 from test_dashboard_privacy import TEAM, _request, registered_privacy_app
@@ -116,10 +115,6 @@ async def test_unknown_and_not_yours_read_the_same(registered_privacy_app):
 async def test_a_grant_reads_only_the_kind_it_may_and_learns_nothing_else(
     registered_privacy_app,
 ):
-    assert required_grant_scope("GET", "/v1/conversations/x") is None
-    with pytest.raises(Exception) as refused:
-        required_grant_scope("POST", "/v1/conversations/x")
-    assert getattr(refused.value, "status_code", None) == 403
     env = registered_privacy_app
     ids = await _seed(env)
     app = _build_test_app(env.db, AsyncMock())

@@ -43,9 +43,9 @@ GUIDES = {
     .replace("smtp.example.net", f"mail.{DOMAIN}")
     for name in ("own-servers-install.md", "own-domain-install.md")
 }
-# The people's IDs (the guide's "Give your people IDs"): their domain, Bob's own
-# computer, and the company's mail relay, Mailpit with the walk's certificate.
-PEOPLE, BOB, MAIL = f"people.{DOMAIN}", f"{NAME}-bob", f"{NAME}-mail"
+# The people's IDs (the guide's "Give your people IDs"): Bob's own computer,
+# and the company's mail relay, Mailpit with the walk's certificate.
+BOB, MAIL = f"{NAME}-bob", f"{NAME}-mail"
 BOB_ADDRESS = "bob@example.com"
 MAILPIT = mailpit_api(DOMAIN)
 
@@ -245,20 +245,31 @@ ADDED_WITHOUT_SERVICE = tuple(
     " your Node.js in place of NODE:\n\n  aweb wake run --framework-node NODE\n"
     for added in ("added", "already added")
 )
+# The last line of every answer of an add that added the machine.
+MACHINE_ID = re.compile(
+    r"\nDetail: this machine's ID is (did:aw:[1-9A-HJ-NP-Za-km-z]+)\n$"
+)
 
 
 def added_without_service(answer):
-    """Whether a terminal ANSWER is machine add's refusal on a machine
-    without a service manager, and nothing else: exit 1, no terminal error,
-    and the complete refusal as the output's last block, starting at a line
-    (what comes before it is the confirmation dialogue)."""
+    """The machine's ID, when a terminal ANSWER is machine add's refusal on a
+    machine without a service manager, and nothing else: exit 1, no terminal
+    error, and the complete refusal as the output's last block, starting at a
+    line (what comes before it is the confirmation dialogue), with the ID as
+    its last line. None for any other answer."""
     if answer["exit"] != 1 or answer["error"]:
-        return False
+        return None
     out = (answer.get("stdout") or "").replace("\r\n", "\n").rstrip() + "\n"
-    return any(
+    named = MACHINE_ID.search(out)
+    if not named:
+        return None
+    out = out[: named.start()]
+    if any(
         out == refusal or out.endswith("\n" + refusal)
         for refusal in ADDED_WITHOUT_SERVICE
-    )
+    ):
+        return named[1]
+    return None
 
 
 def label(argv):
@@ -324,8 +335,9 @@ def run(*argv, check=True, quiet=None, step=None, **kw):
 
 
 def block(containing, guide="own-servers-install.md"):
-    """The guide's one command block that contains a text, or is exactly it."""
-    blocks = re.findall(r"```sh\n(.*?)```", GUIDES[guide], re.S)
+    """The guide's one command block that contains a text, or is exactly it.
+    A command the guide gives twice, word for word, is one block."""
+    blocks = list(dict.fromkeys(re.findall(r"```sh\n(.*?)```", GUIDES[guide], re.S)))
     found = [b for b in blocks if b == containing + "\n"] or [
         b for b in blocks if containing in b
     ]
@@ -334,6 +346,10 @@ def block(containing, guide="own-servers-install.md"):
 
 
 class Walk:
+    # What docker exec needs to run as the person, when their computer's own
+    # user is another.
+    AS_PERSON = ()
+
     def __init__(self, pair, out):
         self.pair, self.out = pair, out
         self.server = ROOT / "server"
@@ -421,7 +437,9 @@ class Walk:
             )
 
     def person(self, *argv, at="/home/person", check=True, who=PERSON, **kw):
-        return run("docker", "exec", "-w", at, who, *argv, check=check, **kw)
+        return run(
+            "docker", "exec", *self.AS_PERSON, "-w", at, who, *argv, check=check, **kw
+        )
 
     def at_terminal(self, command, at, who=PERSON, rules=(), quiet=None, step=None):
         """COMMAND at a real terminal; its output. With QUIET, a label, only
@@ -449,7 +467,18 @@ class Walk:
 
     def _terminal(self, command, at, who, rules):
         return terminal(
-            ["docker", "exec", "-it", "-w", at, who, "bash", "-lc", command],
+            [
+                "docker",
+                "exec",
+                "-it",
+                *self.AS_PERSON,
+                "-w",
+                at,
+                who,
+                "bash",
+                "-lc",
+                command,
+            ],
             [
                 *rules,
                 Rule(
@@ -492,6 +521,16 @@ class Walk:
         )
         run("docker", "exec", "-i", who, "gnome-keyring-daemon", "--unlock", "--components=secrets",
             input=secrets.token_hex(16))  # fmt: skip
+        self.install_aweb(who)
+
+    def stand_in(self, harness, script, who=PERSON):
+        """SCRIPT as HARNESS, where installing one for the whole computer puts
+        it: an agent's session has the PATH of a login, not of a terminal."""
+        run("docker", "exec", "-i", "-u", "root", who, "sh", "-c",
+            f"cat > /usr/local/bin/{harness} && chmod 755 /usr/local/bin/{harness}",
+            input=script, step=f"the stand-in for {harness}")  # fmt: skip
+
+    def install_aweb(self, who):
         receipt = json.loads((self.pair / "build-receipt.json").read_text())
         self.person("/pair/aweb-release-pair", "install", f"/pair/{receipt['archive']}", "/home/person/aweb",
                     receipt["framework"]["bundle_sha256"], who=who)  # fmt: skip
@@ -513,26 +552,69 @@ class Walk:
                     raise SystemExit(f"{url} is not healthy")
                 time.sleep(3)
 
+    def vouches(self):
+        """The guide's step 3, for members: the server trusts its clock, or
+        it refuses their mail (the machine that runs the walk needs time sync)."""
+        said = self.guide("Member standing's clock")
+        assert "clock is trusted" in said, said
+
     def founder(self, command, quiet=None):
         return self.at_terminal(
             f"export PATH=$HOME/aweb:$PATH; {command}", "/home/person/acme", quiet=quiet,
             step="founder: " + label(command.split()),
         )  # fmt: skip
 
-    def machine_add(self, command):
-        """The founder's machine add. The person's computer has no service
-        manager, so aweb adds it, says it cannot run in the background, and
-        exits 1: that refusal, and only it, is the step done."""
+    def own_organization(self, typed):
+        """The own-servers guide's step 4, "Make your organization", by the
+        person's own commands, which TYPED runs at their terminal."""
+        guide = "own-servers-install.md"
+        prepared = typed(
+            block(f"aweb org prepare {DOMAIN} --registry https://registry.{DOMAIN}", guide).strip()
+        )  # fmt: skip
+        value = re.search(r"awid=v1;[^\n\"]*", prepared)
+        assert value, prepared
+        self.names(f"--txt-record=_awid.{DOMAIN},{value[0].strip()}")
+        typed(
+            block(f"aweb org create --root-domain {DOMAIN} acme --service https://aweb.{DOMAIN}", guide).strip()
+        )  # fmt: skip
+
+    def machine_add(self, command, who=PERSON):
+        """The founder's machine add; the machine's ID. The person's computer
+        has no service manager, so aweb adds it, says it cannot run in the
+        background, and exits 1: that refusal, and only it, is the step done."""
         WHERE["step"] = "founder: " + label(command.split())
         say(f"$ {command}")
         answer = self._terminal(
-            f"export PATH=$HOME/aweb:$PATH; {command}", "/home/person/acme", PERSON, ()
+            f"export PATH=$HOME/aweb:$PATH; {command}", "/home/person/acme", who, ()
         )
         say(json.dumps(answer, indent=1).replace("\\n", "\n"))
-        if not added_without_service(answer):
+        machine = added_without_service(answer)
+        if not machine:
             WHERE["terminal"] = terminal_outcome(answer)
             raise SystemExit(f"{command}: exit {answer['exit']}, {answer['error']}")
-        return answer["stdout"]
+        return machine
+
+    def wake_running(self, who=PERSON):
+        """The founder's background service, which lets an invited person into
+        the team. Her computer has no service manager, so it is the command
+        that machine add told her to leave running."""
+        command = 'aweb wake run --framework-node "$(command -v node)"'
+        WHERE["step"] = "founder: aweb wake run"
+        say(f"$ {command}")
+        run(
+            "docker", "exec", "-d", "-w", "/home/person", who, "sh", "-c",
+            f"export PATH=$HOME/aweb:$PATH; exec {command} > wake.log 2>&1",
+        )  # fmt: skip
+        deadline = time.monotonic() + 60
+        while True:
+            log = self.person("cat", "wake.log", check=False, who=who)
+            if f"key holder: holds main:{DOMAIN}" in log:
+                return
+            if time.monotonic() > deadline:
+                raise SystemExit(
+                    f"the founder's wake service holds no team's key: {log}"
+                )
+            time.sleep(1)
 
     def bob(self, command, quiet=None, rules=()):
         return self.at_terminal(
@@ -584,10 +666,10 @@ class Walk:
             time.sleep(2)
         raise RuntimeError("the mail check sent Bob no code")
 
-    def people(self):
-        """The guide's "Give your people IDs": the two services, the people
-        domain registered, the founder's own ID there, and Bob invited, given
-        his ID by the code mailed to him, joined to the team, mailing."""
+    def people_services(self):
+        """The guide's "Give your people IDs", to its services started: the
+        mail relay, the settings, the mail check's key and the organization's
+        key in the key holder. Returns that key."""
         run(
             "docker", "run", "-d", "--name", MAIL, "--network", NAME, "--network-alias", f"mail.{DOMAIN}",
             "-v", f"{self.out}:/walk:ro", MAILPIT_IMAGE, "--smtp", "0.0.0.0:587",
@@ -610,50 +692,67 @@ class Walk:
                 "YOUR-MAIL-PASSWORD": secrets.token_hex(12),
             },
         )
-        self.guide("mailbox-verifier init")
+        self.guide('echo "VERIFIER_KEY=')
         made = self.guide("run --rm -T key-holder init --organisation")
         key = re.search(r'"did_key":"(did:key:z[1-9A-HJ-NP-Za-km-z]+)"', made)
         assert key, made
-        [record] = re.findall(
-            r"```\n(awid=v1; controller=THE-KEY;[^\n]*)\n```",
-            GUIDES["own-servers-install.md"],
-        )
-        record = record.replace("THE-KEY", key[1])
-        assert f"registry=https://registry.{DOMAIN}" in record, record
-        self.names(self.org_record, f"--txt-record=_awid.{PEOPLE},{record}")
-        self.guide('"operation":"namespace_register"', **{"THE-KEY": key[1]})
         self.guide("docker compose ps key-holder")
-        states = self.compose(
-            "ps",
-            "--format",
-            "{{.Service}} {{.State}}",
-            "key-holder",
-            "mailbox-verifier",
-        )
-        assert (
-            "key-holder running" in states and "mailbox-verifier running" in states
-        ), states
+        self.people_running()
+        return key[1]
 
-        prepared = self.founder(block("aweb id human init --domain").strip())
-        me, my_key = (
-            re.search(r"Human:\s+(did:aw:\S+)", prepared),
-            re.search(r"Key:\s+(did:key:\S+)", prepared),
+    def people_running(self, minutes=2):
+        """Both services show running, as the guide says they must."""
+        deadline = time.monotonic() + minutes * 60
+        while True:
+            states = self.compose(
+                "ps",
+                "--format",
+                "{{.Service}} {{.State}}",
+                "key-holder",
+                "mailbox-verifier",
+            )
+            if "key-holder running" in states and "mailbox-verifier running" in states:
+                return
+            if time.monotonic() > deadline:
+                raise SystemExit(f"the people's services are not running: {states}")
+            time.sleep(3)
+
+    def found(self, key):
+        """The guide's "Make your organization" through the key holder: the
+        founder prepares, the DNS record names the holder's KEY, the operator
+        names the founder, and the founder's create asks the holder for the
+        rest. Returns the founder's ID."""
+        prepared = self.founder(block("--holder").strip().splitlines()[-1])
+        value = re.search(r"awid=v1;[^\n\"]*", prepared)
+        assert (
+            value
+            and f"controller={key};" in value[0]
+            and f"registry=https://registry.{DOMAIN}" in value[0]
+        ), prepared
+        named = re.search(
+            r"found --person (did:aw:\S+) --identity-key (did:key:\S+)", prepared
         )
-        assert me and my_key, prepared
-        self.guide("issue-person", **{"YOUR-ID": me[1], "YOUR-KEY": my_key[1]})
-        run("docker", "exec", "-i", "-w", "/home/person", PERSON, "sh", "-c", "cat > acme/issued.json",
-            input=(self.server / "issued.json").read_text())  # fmt: skip
-        self.founder(
-            block("aweb id human register issued.json")
-            .strip()
-            .replace("YOUR-ID", me[1])
-        )
+        assert named, prepared
+        self.names(f"--txt-record=_awid.{DOMAIN},{value[0].strip()}")
+        self.guide("found --person", **{"YOUR-ID": named[1], "YOUR-KEY": named[2]})
+        self.founder(block("--service").strip())
+        return named[1]
+
+    def invite_bob(self, me):
+        """The guide's "Invite someone" and "Remove someone": Bob invited by
+        the founder ME into main, given his ID by the code mailed to him and
+        let into the team by the founder's computer, mailing; then removed
+        from the team and his ID ended."""
         invited = self.founder(
-            block("aweb id invite").strip().replace("YOUR-ID", me[1]),
+            block("aweb id invite").strip().replace("YOUR-ID", me),
             quiet="aweb id invite, which prints the invitation",
         )
         invitation = re.search(r"aw_id_invite_v1_[A-Za-z0-9_-]+", invited)
         assert invitation, "aweb id invite printed no invitation"
+        shows = re.search(
+            r"^  (aweb id invite show \S+ --issuer [^\r\n]+)\r?$", invited, re.M
+        )
+        assert shows, "aweb id invite printed no command that shows the invitation"
 
         section("Bob, on his own computer")
         self.start_person(BOB)
@@ -673,90 +772,43 @@ class Walk:
         # Enrolling selects nobody: Bob's ID is the one enroll registered, and
         # he names it in every command after (the guide).
         registered = re.search(
-            rf"^Registered your ID (did:aw:\S+) under {re.escape(PEOPLE)} with your own key",
+            rf"^Registered your ID (did:aw:\S+) under {re.escape(DOMAIN)} with your own key",
             enrolled, re.M,
         )  # fmt: skip
         assert registered, "aweb id enroll did not register Bob's ID"
+        assert f"Your address is {DOMAIN}/bob." in enrolled, (
+            "aweb id enroll did not give Bob his address"
+        )
         bob = registered[1]
-        [form] = re.findall(
-            r"```\n(HIS-ID --human-domain [^\n]*)\n```",
-            GUIDES["own-servers-install.md"],
+        team = f"main:{DOMAIN}"
+        assert f"You are in {team}, and connected." in enrolled, (
+            "aweb id enroll did not end with Bob in the team"
         )
-        line = [form.replace("HIS-ID", bob)]
-        joining = self.founder(
-            block("aweb team invite BOBS-LINE", "own-domain-install.md").strip().replace("BOBS-LINE", line[0]),
-            quiet="aweb team invite, which prints the invitation",
-        )  # fmt: skip
-        invited_into = re.search(
-            rf"^Invited {re.escape(bob)} \(did:key:\S+, issued by {re.escape(PEOPLE)}\) into (\S+) as bob\.\r?$",
-            joining, re.M,
-        )  # fmt: skip
-        team_invitation = re.search(r"aweb_team_invitation_v1_[A-Za-z0-9_-]+", joining)
-        assert invited_into and team_invitation, (
-            "aweb team invite named no team for Bob, or no invitation"
+        shown = self.founder(shows[1])
+        certificate = re.search(r"^Certificate: (\S+)\r?$", shown, re.M)
+        assert certificate and f"admitted them to {team} as {DOMAIN}/bob." in shown, (
+            shown
         )
-        team = invited_into[1]
-        certificate = re.search(r"^Certificate: (\S+)\r?$", joining, re.M)
-        assert certificate, "aweb team invite printed no certificate for Bob"
-        # The guide's join, with the invitation from a file and the answer to one.
-        assert block("aweb team join --human").split() == [
-            "cd", "~", "aweb", "team", "join", "--human", "HIS-ID", "--human-domain", PEOPLE,
-        ]  # fmt: skip
-        # The invitation goes in on stdin from a file and the answer out to
-        # another, so neither passes through the terminal's output.
-        run("docker", "exec", "-i", "-w", "/home/person", BOB, "sh", "-c", "umask 077; cat > team.invitation",
-            input=team_invitation[0] + "\n", quiet="the team invitation, to Bob's computer")  # fmt: skip
-        self.bob(
-            f"aweb team join --human {bob} --human-domain {PEOPLE} --json < team.invitation > join.json",
-            quiet="aweb team join",
-        )
-        joined = json.loads(
-            self.person("cat", "join.json", who=BOB, quiet="Bob's join answer")
-        )
-        expected = {
-            "status": "joined",
-            "team_id": team,
-            "member_did_aw": bob,
-            "member_domain": PEOPLE,
-            "membership": "active",
-            "connected": True,
-        }
-        got = {name: joined.get(name) for name in expected}
-        assert got == expected, f"Bob's join answered {got}"
         self.founder(
             f"aweb mail send --team {team} --to bob --subject Welcome --body 'From the founder'"
         )
         inbox = self.bob(
-            f"aweb mail inbox --human {bob} --human-domain {PEOPLE} --team {team} --json"
+            f"aweb mail inbox --human {bob} --human-domain {DOMAIN} --team {team} --json"
         )
         sender = re.search(r'"from_alias":\s*"([^"]+)"', inbox)
         assert sender and "From the founder" in inbox, inbox
         self.bob(
-            f"aweb mail send --human {bob} --human-domain {PEOPLE} --team {team} "
+            f"aweb mail send --human {bob} --human-domain {DOMAIN} --team {team} "
             f"--to {sender[1]} --subject Thanks --body 'From Bob'"
         )
         assert "From Bob" in self.founder(f"aweb mail inbox --team {team}")
-        self.guide("tar key-holder -C /var/lib/aweb-key-holder -cf - state")
-        assert (self.server / "key-holder.tar").stat().st_size > 0
-        # The guide's restore, then its replacement of a lost key: a new key
-        # in the domain's TXT record, made the domain's by recover.
-        self.guide("-xf - < key-holder.tar")
-        made = self.guide("--entrypoint mv key-holder")
-        new = re.search(r'"did_key":"(did:key:z[1-9A-HJ-NP-Za-km-z]+)"', made)
-        assert new and new[1] != key[1], made
-        self.names(
-            self.org_record,
-            f"--txt-record=_awid.{PEOPLE},{record.replace(key[1], new[1])}",
-        )
-        recovered = self.guide("recover --organisation")
-        assert '"operation":"namespace_reset"' in recovered and new[1] in recovered, (
-            recovered
-        )
-        # Bob's old ID still holds "bob" in the team; the guide removes it.
+        section("Remove someone")
         removed = self.founder(
             block("aweb id team remove-member").strip().replace("CERT", certificate[1])
         )
         assert certificate[1] in removed, removed
+        ended = self.guide("revoke-person", **{"THEIR-ID": bob})
+        assert '"operation":"id_revoke"' in ended and bob in ended, ended
 
     def walk(self):
         self.certificates()
@@ -768,13 +820,8 @@ class Walk:
         self.start_person()
         section("3. Check them")
         self.healthy()
-        section("4. Make your organization")
-        prepared = self.founder(block("org prepare").strip())
-        value = re.search(r"awid=v1;[^\n\"]*", prepared)
-        assert value and f"registry=https://registry.{DOMAIN}" in value[0], prepared
-        self.org_record = f"--txt-record=_awid.{DOMAIN},{value[0].strip()}"
-        self.names(self.org_record)
-        self.founder(block("--service").strip())
+        section("Give your people IDs, in place of step 4")
+        me = self.found(self.people_services())
         self.machine_add(block("machine add", "own-domain-install.md").strip())
         self.founder("aweb who")
         self.founder("aweb mail inbox")
@@ -800,10 +847,16 @@ class Walk:
             "the dump lacks the organization"
         )
         assert "PRIVATE KEY" in (self.server / "standing.pem").read_text()
+        self.guide("tar key-holder -C /var/lib/aweb-key-holder -cf - state")
+        assert (self.server / "key-holder.tar").stat().st_size > 0
         section("If you lose the server")
         self.own_mounts()
         self.compose("down", "-v")
         self.guide("psql")
+        # The key holder's copy back, and a new key for the mail check.
+        self.guide("-xf - < key-holder.tar")
+        self.guide('sed -i "s|^VERIFIER_KEY=')
+        self.people_running()
         self.healthy()
         restored = self.compose(
             "exec", "-T", "awid", "sha256sum", "/run/registry-key/standing.pem"
@@ -811,8 +864,9 @@ class Walk:
         assert restored == key, "the registry's key is not the one restored"
         self.founder("aweb who")
         self.founder("aweb mail inbox")
-        section("Give your people IDs")
-        self.people()
+        section("Invite someone")
+        self.wake_running()
+        self.invite_bob(me)
         say("\nWALKED")
 
     def remove(self):
@@ -922,12 +976,12 @@ class Walk:
             )
 
 
-def main():
+def main(kind=Walk):
     pair, out = (Path(a).resolve() for a in sys.argv[1:])
     if (ROOT / "server" / ".env").exists():
         raise SystemExit("server/.env exists: the walk writes its own")
     out.mkdir()
-    walk = Walk(pair, out)
+    walk = kind(pair, out)
     try:
         walk.walk()
     except BaseException as failed:

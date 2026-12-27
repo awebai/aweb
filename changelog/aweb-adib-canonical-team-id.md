@@ -1,1 +1,0 @@
-- The server admits a team certificate only when its `team_id` is in canonical `name:domain` spelling. A certificate the real team key signed for a respelled id (upper case, trailing dot) used to connect and create a second team row keyed on the raw string; it is now refused with `401` `invalid_field` `team_id`, the answer the controller-read path already gave (aweb-adib).

@@ -20,6 +20,7 @@ import { setWaiting } from "../lib/instance-events.mjs";
 import { PROVIDER_RESUME_NOTICE, RESUME_LIMIT, RESUME_QUIET_WAIT_MS, resumeQuietWait } from "../lib/provider-resume.mjs";
 import { SESSION_PROVIDER_WIRE, sessionProviderTimeout } from "../lib/session-providers.mjs";
 import { parseRemoteEnvelope, rosterGroups, writeServers } from "../lib/servers.mjs";
+import { kernelNodeDir } from "./helpers/host-fixture.mjs";
 import { FAKE_CAPABILITY, FAKE_SERVER, LOST, fakeFiles, fakeManifest, fakeProvider, providerDeployment } from "./helpers/session-provider-fixture.mjs";
 
 const HOST_STOP_CHILD = join(dirname(fileURLToPath(import.meta.url)), "..", "lib", "host-stop-child.mjs");
@@ -74,7 +75,7 @@ test("T1: a spawn with --backend fake launches through the provider and records 
       { name: "OATS_INSTANCE_HOME", value: home, source: "kernel" },
       { name: "ACME_FAKE_TOKEN_FILE", value: "/nowhere/token", source: "capability", capability: FAKE_CAPABILITY },
     ],
-    unset: [], pathPrepend: [join(home, ".oats", "bin")], args: [], promptFile: join(home, "TASK.md"), previous: null,
+    unset: [], pathPrepend: [join(home, ".oats", "bin")], pathAppend: [kernelNodeDir()], args: [], promptFile: join(home, "TASK.md"), previous: null,
     // The allowances (test/session-providers-sandbox.test.mjs): no capability here asks for a host.
     sandbox: { domains: [], write: [{ path: join(realpathSync(fx.dep), ".agents", "events"), reason: "oats events" }], missing: [] },
     // The home's trees (test/provider-home-integrity.test.mjs): work/, and no extra tree here.
@@ -1068,6 +1069,10 @@ test("a spawn whose launch answered, that then fails, and whose session the prov
   assert.match(failed.error.message, /rollback INCOMPLETE/);
   const home = join(fx.root, "dev", "instances", "elder");
   assert.deepEqual([existsSync(home), runtimeOf(home).launched, runtimeOf(home).endpoint], [true, true, endpointOf("elder", 1)], "retained, with the endpoint the provider answered");
+  // The home's rollback marker says a launch was sent, where its cleanup descriptor says
+  // `launched: false`, as it does for every provider home whatever the provider answered.
+  const marker = JSON.parse(readFileSync(join(home, ".oats-rollback-incomplete.json"), "utf8"));
+  assert.deepEqual([marker.spawn, marker.cleanup.launched], [{ idempotencyKey: null, launchDispatched: true }, false]);
   // The provider answers again: a retire, without --force, stops the session it recorded and removes the home.
   fx.control({});
   fx.clearCalls();

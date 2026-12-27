@@ -40,7 +40,7 @@ from messaging_actor_support import (
     add_messaging_contact,
     admit_messaging_actor,
     issue_global_certificate_to_local_member,
-    messaging_actor_headers,
+    messaging_actor_auth,
     set_messaging_inbound_mode,
 )
 from test_dashboard_privacy import TEAM, privacy_app
@@ -245,12 +245,14 @@ async def serve_messages(env, sender, receiver, chain_header, *, timeout_phase=N
     results = []
     for kind in ("mail", "chat"):
         path, body = signed_message(sender, receiver, kind=kind)
-        headers = messaging_actor_headers(sender, body=body)
+        headers = {"Content-Type": "application/json"}
         if chain_header is not None:
             headers["X-AWID-ID-Chain"] = chain_header
         started = monotonic()
         async with asyncio.timeout(5):
-            response = await env.client.post(path, content=body, headers=headers)
+            response = await env.client.post(
+                path, content=body, auth=messaging_actor_auth(sender), headers=headers
+            )
         if timeout_phase is not None and kind == "chat":
             assert monotonic() - started < 1.5
         elif timeout_phase is not None:
@@ -318,7 +320,8 @@ async def test_preferred_live_certificate_sender_preserves_authority_and_deliver
         connect = await env.client.post(
             "/v1/connect",
             content=b"{}",
-            headers=messaging_actor_headers(sender, body=b"{}"),
+            auth=messaging_actor_auth(sender),
+            headers={"Content-Type": "application/json"},
         )
         assert connect.status_code == 403, connect.text
         assert connect.json()["detail"] == "identity_binding_mismatch"
@@ -366,10 +369,15 @@ async def test_preferred_live_certificate_sender_preserves_authority_and_deliver
         live_kinds = mount_policy(env, monkeypatch)
         before = await sender_projection(env, sender)
         if superseded:
-            connect_headers = messaging_actor_headers(sender, body=b"{}")
-            connect_headers["X-AWID-ID-Chain"] = encode_id_chain_header(chain)
+            connect_auth = messaging_actor_auth(sender)
             connect = await env.client.post(
-                "/v1/connect", content=b"{}", headers=connect_headers
+                "/v1/connect",
+                content=b"{}",
+                auth=connect_auth,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-AWID-ID-Chain": encode_id_chain_header(chain),
+                },
             )
             assert connect.status_code == 403, connect.text
             assert connect.json()["detail"] == "superseded_certificate"
@@ -478,15 +486,15 @@ async def test_preferred_live_certificate_sender_preserves_authority_and_deliver
             assert response.status_code == 200, response.text
         received_mail = await env.client.get(
             f"/v1/messages/{mail.json()['message_id']}",
-            headers=messaging_actor_headers(receiver),
+            auth=messaging_actor_auth(receiver),
         )
         received_chat = await env.client.get(
             f"/v1/chat/sessions/{chat.json()['session_id']}/messages",
-            headers=messaging_actor_headers(receiver),
+            auth=messaging_actor_auth(receiver),
         )
         assert received_mail.status_code == received_chat.status_code == 200
         inbox = await env.client.get(
-            "/v1/messages/inbox", headers=messaging_actor_headers(receiver)
+            "/v1/messages/inbox", auth=messaging_actor_auth(receiver)
         )
         assert inbox.status_code == 200, inbox.text
         inbox_item = next(
@@ -495,7 +503,7 @@ async def test_preferred_live_certificate_sender_preserves_authority_and_deliver
             if item["message_id"] == mail.json()["message_id"]
         )
         pending = await env.client.get(
-            "/v1/chat/pending", headers=messaging_actor_headers(receiver)
+            "/v1/chat/pending", auth=messaging_actor_auth(receiver)
         )
         assert pending.status_code == 200, pending.text
         thread = next(
@@ -569,13 +577,13 @@ async def test_preferred_live_binding_timeout_backoff_and_recovery(
         transport.delay = 10
         try:
             response = await env.client.get(
-                "/v1/workspaces/team", headers=messaging_actor_headers(actor)
+                "/v1/workspaces/team", auth=messaging_actor_auth(actor)
             )
             assert response.status_code == 200, response.text
             clock[0] += 4.99
             async with asyncio.timeout(1.5):
                 response = await env.client.get(
-                    "/v1/messages/inbox", headers=messaging_actor_headers(actor)
+                    "/v1/messages/inbox", auth=messaging_actor_auth(actor)
                 )
             assert response.status_code == 200, response.text
             assert key_reads() == before + 1
@@ -584,7 +592,7 @@ async def test_preferred_live_binding_timeout_backoff_and_recovery(
             transport.delay = 0
             transport.down = True
             response = await env.client.get(
-                "/v1/workspaces/team", headers=messaging_actor_headers(actor)
+                "/v1/workspaces/team", auth=messaging_actor_auth(actor)
             )
             assert response.status_code == 200, response.text
             assert key_reads() == before + 2
@@ -604,12 +612,13 @@ async def test_preferred_live_binding_timeout_backoff_and_recovery(
         strict = await env.client.post(
             "/v1/connect",
             content=b"{}",
-            headers=messaging_actor_headers(actor, body=b"{}"),
+            auth=messaging_actor_auth(actor),
+            headers={"Content-Type": "application/json"},
         )
         assert strict.status_code == 403, strict.text
         before = key_reads()
         response = await env.client.get(
-            "/v1/messages/inbox", headers=messaging_actor_headers(actor)
+            "/v1/messages/inbox", auth=messaging_actor_auth(actor)
         )
         assert response.status_code == 403, response.text
         assert response.json()["detail"] == "identity_binding_mismatch"
@@ -646,20 +655,21 @@ async def test_preferred_live_reuses_withdrawn_address_across_mounted_routes(
     for index in range(10):
         clock[0] = 100.0 + index * 6.66
         response = await env.client.get(
-            paths[index % 2], headers=messaging_actor_headers(actor)
+            paths[index % 2], auth=messaging_actor_auth(actor)
         )
         assert response.status_code == 200, response.text
     assert binding_paths_since(offset) == list(expected)
 
     clock[0] = 160.0
-    response = await env.client.get(paths[0], headers=messaging_actor_headers(actor))
+    response = await env.client.get(paths[0], auth=messaging_actor_auth(actor))
     assert response.status_code == 200, response.text
     assert binding_paths_since(offset) == list(expected) * 2
     offset = len(calls)
     strict = await env.client.post(
         "/v1/connect",
         content=b"{}",
-        headers=messaging_actor_headers(actor, body=b"{}"),
+        auth=messaging_actor_auth(actor),
+        headers={"Content-Type": "application/json"},
     )
     assert strict.status_code == 403, strict.text
     assert strict.json()["detail"] == "identity_binding_mismatch"
@@ -690,9 +700,7 @@ async def test_preferred_live_inflight_outage_cannot_mask_an_observed_rotation(
     monkeypatch.setattr(transport, "handle_async_request", hold_first_key_read)
     async with asyncio.TaskGroup() as tasks:
         pending = tasks.create_task(
-            env.client.get(
-                "/v1/workspaces/team", headers=messaging_actor_headers(actor)
-            )
+            env.client.get("/v1/workspaces/team", auth=messaging_actor_auth(actor))
         )
         try:
             async with asyncio.timeout(3):
@@ -707,7 +715,8 @@ async def test_preferred_live_inflight_outage_cannot_mask_an_observed_rotation(
                 strict = await env.client.post(
                     "/v1/connect",
                     content=b"{}",
-                    headers=messaging_actor_headers(actor, body=b"{}"),
+                    auth=messaging_actor_auth(actor),
+                    headers={"Content-Type": "application/json"},
                 )
                 assert strict.status_code == 403, strict.text
         finally:
@@ -759,15 +768,22 @@ async def test_preferred_live_preserves_stale_issuer_disposition(
     body = json.dumps(
         {"to_did": receiver.did_key, "subject": "stale issuer", "body": "hello"}
     ).encode()
-    headers = messaging_actor_headers(sender, body=body)
-    headers["X-AWID-ID-Chain"] = encode_id_chain_header(chain)
-    response = await env.client.post("/v1/messages", content=body, headers=headers)
+    auth = messaging_actor_auth(sender)
+    response = await env.client.post(
+        "/v1/messages",
+        content=body,
+        auth=auth,
+        headers={
+            "Content-Type": "application/json",
+            "X-AWID-ID-Chain": encode_id_chain_header(chain),
+        },
+    )
     if local:
         assert response.status_code == 200, response.text
         assert reasons == ["stale_issuer_key"]
         received = await env.client.get(
             f"/v1/messages/{response.json()['message_id']}",
-            headers=messaging_actor_headers(receiver),
+            auth=messaging_actor_auth(receiver),
         )
         assert received.status_code == 200, received.text
         assert received.json()["id_chain"] == chain

@@ -43,6 +43,8 @@ function tree(t, entries) {
     for (const [name, text] of Object.entries(entries)) writeFileSync(join(entriesDir(root), name), text);
   }
   git(root, "init", "-q");
+  // A commit otherwise leaves a background git writing here while the test removes the tree.
+  git(root, "config", "maintenance.auto", "false");
   git(root, "add", "-A");
   git(root, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "fixture");
   return root;

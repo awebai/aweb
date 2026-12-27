@@ -61,11 +61,13 @@ export function teamEnv(resolved) {
     OATS_TEAM_NAME: "", OATS_TEAM_SCOPE: typeof ws.deployment === "string" ? ws.deployment : "",
     ...teamsEnv(known ? { teams: resolved.teams, defaultTeam: resolved.defaultTeam ?? null, source: resolved.teamsSource } : null),
     OATS_WORKSPACE_NAME: typeof ws.name === "string" ? ws.name : "", OATS_WORKSPACE_KEY: typeof ws.key === "string" ? ws.key : "",
+    // Always set, so that an ambient one never reaches a hook: "" outside an organisation, or with no repository.
+    OATS_SOUL_REPOSITORY: typeof ws.soulRepository === "string" ? ws.soulRepository : "",
   };
 }
 export function withoutAmbientHookFacts(env) {
   // (OATS_PREVIOUS_BACKEND: a launch hook's, from the home's receipt; absent means a first launch.)
-  const { OATS_LAUNCH_PREVIEW: _ambient, OATS_HARNESS_EXECUTABLE: _inherited, OATS_SPAWNER_HOME: _spawner, OATS_PREVIOUS_BACKEND: _previous, ...rest } = env;
+  const { OATS_LAUNCH_PREVIEW: _ambient, OATS_LAUNCH_UNCHANGED: _said, OATS_HARNESS_EXECUTABLE: _inherited, OATS_SPAWNER_HOME: _spawner, OATS_PREVIOUS_BACKEND: _previous, ...rest } = env;
   return rest;
 }
 /** The environment one capability's lifecycle hook runs with: the invoker's own

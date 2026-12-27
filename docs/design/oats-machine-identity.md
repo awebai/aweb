@@ -139,6 +139,90 @@ agent signs for it (spec §13).
 The lane adds no wire element: the request, certificate and registration are
 the contract's own (:1202-1262, awid-sot.md:1297-1305).
 
+### 3.2.1 A machine the service rents
+
+A machine the service creates for a person, and holds root on, is added with
+nobody at its terminal (aweb-aein.4, Protocol's ruling of 22 December 2026).
+Steps 1 to 6 are unchanged; only step 4's human check differs.
+
+- **What replaces the fingerprint.** The fingerprint read on the machine's
+  terminal stops a key substituted between the machine and the person. For a
+  machine the service made, that check cannot protect against the service. So
+  the service places a one-time secret on the machine, and the machine
+  presents its key with it, once. This proves the key came from the machine
+  the service made, and nothing more: **for a rented machine, the person
+  trusts the service for which key is that machine's.** The replacement holds
+  for rented machines only.
+- **The instruction** binds the account, the session that asked for the
+  machine and the service's machine id. The service keeps the secret only as
+  its digest, with one use and an expiry.
+- **The recipient is fixed at the single presentation.** The person's
+  instruction comes before any key exists, so the invitation's recipient, the
+  machine's did:aw and key, is set when the machine presents them with the
+  secret. Any other key afterwards is refused.
+- **The signer** runs step 4's checks in full: the request is signed by the
+  recipient key, and the registry shows that did:aw under exactly that key. A
+  person whose key the service holds is signed for by its custody (§3.2); a
+  person who holds their key signs on their own computer (§3.1), where the
+  machine's key reaches them through the service, under the same stated
+  trust.
+- **The machine** takes the secret from root on standard input, at first
+  boot, before the user its agents run as has run anything else: `aweb
+  machine add --enrolment-stdin`. It keeps the secret nowhere, and reads its
+  installed chain back to the person the invitation named before it says it
+  is added. Before it presents the secret it records the renting service as
+  the one it takes its owner's requests from: a later run knows this
+  enrolment by that record, and a machine with a chain and no such record
+  was added some other way, so an enrolment fed to it is refused and changes
+  nothing. Its wake service, which asks that service, is installed only once
+  it is added. It waits for the signature no longer than an enrolment lives.
+- **What `already_added` says.** On this path it says the machine is added
+  and set to that service. It does not say that this document's enrolment
+  was the one accepted, and nothing may take the command's exit as that
+  proof. The service decides that a machine is its owner's, and `on`, from
+  its own record: the secret consumed, the certificate it signed, and then
+  the first valid list signed by that machine's key.
+- **Nothing marks the certificate.** A rented machine's ID certificate and
+  registration are any machine's. That the service rents it is the service's
+  own record.
+
+**The enrolment service's interface.** Any service that rents machines
+implements these two routes at the origin its enrolment document names; the
+client is `aweb machine add --enrolment-stdin`, and nothing here is one
+service's own. Both are `POST` with a JSON body, carry no session, token or
+signature header, and are not followed through a redirect.
+
+- `POST /api/v1/machine-enrolments/prepare` with `{secret, subject_did_aw,
+  subject_did_key}`: the one-time secret, and the machine's did:aw and key.
+  The secret is 32 random bytes in unpadded base64url, so 43 characters of
+  `[A-Za-z0-9_-]`, and it is the only credential. The answer is `{invitation,
+  registry_origin}`, the invitation being `{invitation_id, parent: {kind:
+  "identity", id}, domain, kind: "agent", recipient: {did_aw, did_key},
+  expires_at}` as for a held person's machine (§3.2): to the person as
+  parent, for exactly the machine presented, live, at the registry the
+  document names. `invitation_id` is a UUID in lower-case hexadecimal, and `expires_at` an RFC 3339
+  time still in the future, with or without fractional seconds; the machine
+  refuses an invitation that is otherwise. Until the service has signed, the
+  same unexpired secret with the same did:aw and the same key answers the
+  same invitation: both are fixed at the first presentation. Another did:aw
+  or key, or any presentation after the signature, is refused.
+- `POST /api/v1/machine-enrolments/issue` with `{request_b64url}`: the
+  machine's request for that invitation (step 3), unpadded base64url. It is
+  signed by the recipient key and carries nothing else. The answer is `202
+  {state: "pending", expires_at}`, an RFC 3339 time still in the future by
+  which the signer signs, with or without fractional seconds, then `200
+  {state: "issued", response_b64url}`, the contract's certificate response,
+  which the machine imports and registers at the registry itself. The same
+  bytes again ask the same question.
+- **Refusals.** The service refuses with any status outside 2xx, and what it
+  says there is its own record: the machine repeats none of it, the code
+  included, and does not ask again in that run. So an enrolment still
+  waiting for its signer is the pending answer, never a refusal.
+
+No account, billing or machine record of the service crosses: only the
+secret it issued, the machine's public identity, and the contract's own
+invitation, request and response.
+
 ### 3.3 A permanent agent takes the same exchange
 
 A permanent agent is "declared ahead by a team, with a name" (spec :604). It

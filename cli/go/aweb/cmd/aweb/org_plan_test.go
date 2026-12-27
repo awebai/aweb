@@ -106,45 +106,7 @@ func hostedOrg(t *testing.T, o foundedOrg) hostedOrganization {
 		t.Fatal(err)
 	}
 
-	body, err := json.Marshal(map[string]string{"controller_did": didOf(key), "domain": hosted.domain})
-	if err != nil {
-		t.Fatal(err)
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, o.pin+"/v1/namespaces", bytes.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	timestamp := time.Now().UTC().Format("2006-01-02T15:04:05Z")
-	for _, proof := range []struct {
-		prefix, operation string
-		claims            map[string]any
-		signer            ed25519.PrivateKey
-	}{
-		{"", "register", nil, key},
-		{"Parent-", "authorize_subdomain_registration", map[string]any{"child_domain": hosted.domain, "controller_did": didOf(key)}, parent.Key},
-	} {
-		payload, err := awid.ControllerRequestPayload(o.pin, http.MethodPost, "/v1/namespaces", body, timestamp, hosted.domain, proof.operation, proof.claims)
-		if err != nil {
-			t.Fatal(err)
-		}
-		signature := "DIDKey " + didOf(proof.signer) + " " + base64.RawStdEncoding.EncodeToString(ed25519.Sign(proof.signer, payload))
-		if proof.prefix == "" {
-			request.Header.Set("Authorization", signature)
-		} else {
-			request.Header.Set("X-AWEB-"+proof.prefix+"Authorization", signature)
-		}
-		request.Header.Set("X-AWEB-"+proof.prefix+"Timestamp", timestamp)
-		request.Header.Set("X-AWEB-"+proof.prefix+"Signed-Payload", base64.RawURLEncoding.EncodeToString(payload))
-	}
-	answer, err := o.stack.RegistryHTTPClient(t).Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer answer.Body.Close()
-	if text, _ := io.ReadAll(answer.Body); answer.StatusCode != http.StatusOK {
-		t.Fatalf("register %s: %d %s", hosted.domain, answer.StatusCode, text)
-	}
+	registerHostedNamespace(t, o.stack, o.pin, hosted.domain, key, parent.Key)
 	if _, err := standingregistry.CreateTeam(ctx, o.stack.TXTResolver(), o.pin, hosted.domain, "admin", "", didOf(hosted.teamKey), key); err != nil {
 		t.Fatal(err)
 	}
@@ -158,18 +120,74 @@ func hostedOrg(t *testing.T, o foundedOrg) hostedOrganization {
 	return hosted
 }
 
+// registerHostedNamespace registers domain at pin the way a hosted service
+// registers an organisation's: under its parent domain, with the parent's
+// controller authorising key as its controller.
+func registerHostedNamespace(t *testing.T, stack realStack, pin, domain string, key, parentKey ed25519.PrivateKey) {
+	t.Helper()
+	ctx := t.Context()
+	body, err := json.Marshal(map[string]string{"controller_did": didOf(key), "domain": domain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, pin+"/v1/namespaces", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	timestamp := time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	for _, proof := range []struct {
+		prefix, operation string
+		claims            map[string]any
+		signer            ed25519.PrivateKey
+	}{
+		{"", "register", nil, key},
+		{"Parent-", "authorize_subdomain_registration", map[string]any{"child_domain": domain, "controller_did": didOf(key)}, parentKey},
+	} {
+		payload, err := awid.ControllerRequestPayload(pin, http.MethodPost, "/v1/namespaces", body, timestamp, domain, proof.operation, proof.claims)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signature := "DIDKey " + didOf(proof.signer) + " " + base64.RawStdEncoding.EncodeToString(ed25519.Sign(proof.signer, payload))
+		if proof.prefix == "" {
+			request.Header.Set("Authorization", signature)
+		} else {
+			request.Header.Set("X-AWEB-"+proof.prefix+"Authorization", signature)
+		}
+		request.Header.Set("X-AWEB-"+proof.prefix+"Timestamp", timestamp)
+		request.Header.Set("X-AWEB-"+proof.prefix+"Signed-Payload", base64.RawURLEncoding.EncodeToString(payload))
+	}
+	answer, err := stack.RegistryHTTPClient(t).Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer answer.Body.Close()
+	if text, _ := io.ReadAll(answer.Body); answer.StatusCode != http.StatusOK {
+		t.Fatalf("register %s: %d %s", domain, answer.StatusCode, text)
+	}
+}
+
 func checkHostedOrgPlan(t *testing.T, hosted hostedOrganization) {
 	hosted.define(t, "  admin: {}\n")
 	if out, err := hosted.plan(t); err != nil || out != nothingToApply+"\n" {
 		t.Fatalf("the file of a new hosted organization: %q, %v", out, err)
 	}
 	hosted.define(t, "  admin: { machines: { build-1: {} } }\n")
-	want := "add machine build-1 to team admin\n1 change, not applied yet. Apply it with aweb org apply.\n"
+	want := "add machine build-1 to team admin\n1 change, not applied yet. Commit aweb-org.yaml, then apply it with aweb org apply.\n"
 	if out, err := hosted.plan(t); err != nil || out != want {
 		t.Fatalf("one change to a hosted organization: %q, %v", out, err)
 	}
 
 	hosted.define(t, "  admin: {}\n  product: {}\n")
+	definition, _, err := readOrgDefinition(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	me := "did:aw:36BhQPTiSs6zPR3yMoBoPQ5zJQXL"
+	maker := permanentAgentMaker{resolver: hosted.stack.TXTResolver(), person: func() *personSelection { t.Error("asked for a person"); return nil }}
+	if err := maker.start(t.Context(), definition, "product", orgPermanentAgent{Name: "librarian", Address: hosted.domain + "/librarian", Soul: "s", Owner: &me}); refusalCode(err) != "permanent_agent_not_declared" || !strings.Contains(err.Error(), "Ask an administrator of "+hosted.domain) {
+		t.Fatalf("a missing entry in a hosted organization: %v", err)
+	}
 	if _, err := hosted.plan(t); err == nil || !strings.Contains(err.Error(), "aweb id team create --name product, or") || strings.Contains(err.Error(), "founder-home") {
 		t.Fatalf("a team a hosted organization does not have: %v", err)
 	}
@@ -184,7 +202,7 @@ func checkHostedOrgPlan(t *testing.T, hosted hostedOrganization) {
 }
 
 func checkOrgPlan(t *testing.T, o foundedOrg) {
-	if out, err := o.plan(t); err != nil || out != "aweb-org.yaml changes nothing in the registry. There is nothing to apply.\nNot compared: souls. The registry's record does not hold them.\n" {
+	if out, err := o.plan(t); err != nil || out != "aweb-org.yaml changes nothing in the registry. There is nothing to apply.\nNot compared: souls, report-agents: true (nothing is told yet; it holds once aweb-org.yaml is committed and applied). The registry's record does not hold them.\n" {
 		t.Fatalf("the file org create wrote: %q, %v", out, err)
 	}
 
@@ -193,7 +211,7 @@ func checkOrgPlan(t *testing.T, o foundedOrg) {
 		t.Fatalf("a team the registry does not have: %v", err)
 	}
 	o.createTeam(t, "product")
-	want := "add machine build-1 to team admin\nadd team product\n2 changes, not applied yet. Apply them with aweb org apply.\n"
+	want := "add machine build-1 to team admin\nadd team product\n2 changes, not applied yet. Commit aweb-org.yaml, then apply it with aweb org apply.\n"
 	if out, err := o.plan(t); err != nil || out != want {
 		t.Fatalf("two changes: %q, %v", out, err)
 	}
@@ -223,7 +241,7 @@ func checkOrgPlan(t *testing.T, o foundedOrg) {
 	}
 
 	o.define(t, "  admin: { souls: [reviewer], machines: { m: {} }, automations: { nightly: { soul: reviewer, owner: ana, runs: m, schedule: \"0 6 * * *\" } } }\n  main: {}\ndefaults: { capabilities: [tasks] }\n")
-	want = "add machine m to team admin\n1 change, not applied yet. Apply it with aweb org apply.\nNot compared: souls, automations, default capabilities. The registry's record does not hold them.\n"
+	want = "add machine m to team admin\n1 change, not applied yet. Commit aweb-org.yaml, then apply it with aweb org apply.\nNot compared: souls, automations, default capabilities. The registry's record does not hold them.\n"
 	if out, err := o.plan(t); err != nil || out != want {
 		t.Fatalf("a change, beside what the record does not hold: %q, %v", out, err)
 	}

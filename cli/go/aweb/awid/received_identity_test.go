@@ -23,7 +23,7 @@ func TestReceivedCheckpointMalformedFile(t *testing.T) {
 			}
 			c := &Client{}
 			c.SetPinStore(ps, path)
-			if _, err := c.identityCheckpoint("https://registry.test", "did:aw:sender"); err == nil {
+			if _, err := c.knownIdentity("did:aw:sender"); err == nil {
 				t.Fatal("malformed persisted checkpoint accepted")
 			}
 		})
@@ -86,6 +86,17 @@ func TestReceivedLocalSenderMatrix(t *testing.T) {
 		{name: "wrong-projected-key", want: IdentityMismatch}, {name: "missing-projected-key", want: VerificationStale},
 		{name: "failed-signature", want: Failed}, {name: "wrong-recipient", want: IdentityMismatch},
 		{name: "plaintext-label", want: Verified}, {name: "qualified-team-label", want: Verified},
+		{name: "no-key", want: VerificationStale}, {name: "no-name", want: VerificationStale},
+		{name: "another-member", want: IdentityMismatch}, {name: "another-key-as-label-and-no-name", want: IdentityMismatch},
+		// No row for the sender: the server names no team, and nothing is
+		// contradicted but what the mail itself contradicts.
+		{name: "no-row", want: VerificationStale}, {name: "no-row-plaintext-label", want: VerificationStale},
+		{name: "no-row-wrong-label", want: IdentityMismatch},
+		// A row whose standing cannot be read keeps its team, which still
+		// contradicts a mail that names another.
+		{name: "unknown-in-a-third-team", want: IdentityMismatch}, {name: "unknown-in-a-third-team-plaintext-label", want: IdentityMismatch},
+		{name: "unknown-in-the-readers-team", want: IdentityMismatch}, {name: "unknown-global-projection", want: IdentityMismatch},
+		{name: "unknown-wrong-projected-key", want: IdentityMismatch},
 	}
 	for _, vector := range standing.Cases {
 		cases = append(cases, testCase{name: vector.ID, want: vector.Status, state: vector.State})
@@ -94,7 +105,7 @@ func TestReceivedLocalSenderMatrix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &Client{resolver: &ChainResolver{Team: &TeamRosterResolver{TeamID: "support:acme.com"}}}
 			c.SetPinStore(NewPinStore(), "")
-			member := &SenderMembership{TeamID: "outbound:sender.test", State: "active"}
+			member := &SenderMembership{TeamID: "outbound:sender.test", State: "active", MemberDIDKey: key, MemberAlias: "alice"}
 			binding := ReceivedSenderBinding{ProjectedDID: key, TeamID: "outbound:sender.test"}
 			status, address := Verified, ""
 			if tc.state != "" {
@@ -127,6 +138,30 @@ func TestReceivedLocalSenderMatrix(t *testing.T) {
 			case "qualified-team-label":
 				address = "outbound:sender.test/alice"
 				binding.TeamID = ""
+			case "no-key":
+				member.MemberDIDKey = ""
+			case "another-key-as-label-and-no-name":
+				address, member.MemberAlias = "did:key:other", ""
+			case "no-name":
+				member.MemberAlias = ""
+			case "another-member":
+				address, member.MemberAlias = "sender.test/alice", "bob"
+			case "no-row":
+				member = &SenderMembership{State: "unknown"}
+			case "no-row-plaintext-label":
+				member, address, binding.TeamID = &SenderMembership{State: "unknown"}, "sender.test/alice", ""
+			case "no-row-wrong-label":
+				member, address = &SenderMembership{State: "unknown"}, "wrong.test/alice"
+			case "unknown-in-a-third-team":
+				member.TeamID, member.State = "another:another.test", "unknown"
+			case "unknown-in-a-third-team-plaintext-label":
+				member.TeamID, member.State, address, binding.TeamID = "another:another.test", "unknown", "sender.test/alice", ""
+			case "unknown-in-the-readers-team":
+				member.TeamID, member.State = "support:acme.com", "unknown"
+			case "unknown-global-projection":
+				member.State, member.MemberDIDAW = "unknown", "did:aw:sender"
+			case "unknown-wrong-projected-key":
+				member.State, binding.ProjectedDID = "unknown", "did:key:other"
 			}
 			got, contact := c.NormalizeReceivedSender(context.Background(), status, ReceivedSender{Address: address, Alias: "alice", DID: key, Membership: member, Binding: &binding})
 			if got != tc.want || contact != nil {

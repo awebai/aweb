@@ -74,7 +74,9 @@ func storeStanding(home Home, expected SignedService, evidence *awid.CachedMembe
 		return err
 	}
 	defer lock.Close()
-	current, err := readServiceLocked(home, expected.Team, true)
+	// A reading made without a service (LoadSignedMember) is rechecked as
+	// one; a service bound since is a change, refused below.
+	current, err := readServiceLocked(home, expected.Team, true, expected.Base == "")
 	if err != nil {
 		return err
 	}

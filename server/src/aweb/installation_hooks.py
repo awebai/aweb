@@ -3,11 +3,11 @@
 from aweb.hook_bindings import HookBindingDeclaration, write_pending_bindings
 
 
-async def write_manifest_bindings_on(
-    tx, *, team_id, fetched, installation_id, generation
-):
-    hooks = fetched.manifest.hooks or {}
-    tools = fetched.manifest.tools_by_name()
+def manifest_declarations(manifest) -> list[HookBindingDeclaration]:
+    """Every hook binding a manifest declares, a registration with its tool's
+    method and path."""
+    hooks = manifest.hooks or {}
+    tools = manifest.tools_by_name()
     declarations = []
     for registration in hooks.get("registrations", []):
         tool = tools[registration["tool"]]
@@ -33,6 +33,13 @@ async def write_manifest_bindings_on(
                 reads=tuple(production["reads"]),
             )
         )
+    return declarations
+
+
+async def write_manifest_bindings_on(
+    tx, *, team_id, fetched, installation_id, generation
+):
+    declarations = manifest_declarations(fetched.manifest)
     return await write_pending_bindings(
         tx,
         team_id=team_id,

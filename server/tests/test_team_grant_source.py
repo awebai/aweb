@@ -102,7 +102,7 @@ async def installed(real_stack, team_controller):
         identity=IDENTITY,
         signer=signer,
         discovery=real_stack.directory(clock=clock),
-        transport=real_stack.aweb,
+        reach=real_stack.team_server_reach(),
         monotonic=clock,
     )
     return real_stack, source, clock, signer
@@ -303,7 +303,7 @@ async def test_bounded_timeout_covers_discovery_and_read(installed):
         identity=IDENTITY,
         signer=signer,
         discovery=stack.directory(clock=clock),
-        transport=stack.aweb,
+        reach=stack.team_server_reach(),
         monotonic=clock,
         timeout=0.02,
     )
@@ -414,11 +414,14 @@ async def test_b1_maps_missing_to_403_and_unavailable_to_503(
     async def allow(*args):
         return True
 
+    async def not_a_person():
+        return False
+
     async def authorize():
         return await authorize_request(
             request,
             principal=principal,
-            caller="agent",
+            person=not_a_person,
             tools=tools,
             grants=source,
             policy=allow,
@@ -448,7 +451,12 @@ async def test_another_purpose_is_refused_at_construction(installed, purpose):
         app_id=IDENTITY.app_id, key=signer._key, purpose=purpose
     )
     with pytest.raises(ValueError):
-        TeamGrantSource(identity=IDENTITY, signer=other, discovery=stack.directory())
+        TeamGrantSource(
+            identity=IDENTITY,
+            signer=other,
+            discovery=stack.directory(),
+            reach=stack.team_server_reach(),
+        )
     assert not stack.aweb.calls
 
 
@@ -481,7 +489,7 @@ async def test_server_move_discards_cached_grant_and_signs_the_mount_prefix(
         identity=IDENTITY,
         signer=signer,
         discovery=stack.directory(clock=clock, ttl_seconds=0),
-        transport=stack.aweb,
+        reach=stack.team_server_reach(),
         monotonic=clock,
     )
     assert await source.grant_for(TEAM) is not None
@@ -492,7 +500,7 @@ async def test_server_move_discards_cached_grant_and_signs_the_mount_prefix(
     await stack.publish_server(
         TEAM,
         team_controller,
-        server_url="https://aweb.example/api",
+        server_url=f"{stack.aweb_url}/api",
         issued_at=datetime.now(UTC) + timedelta(seconds=1),
     )
     assert await source.grant_for(TEAM) is not None

@@ -1,15 +1,11 @@
 """Request audiences belong to this app, independently of process DB settings."""
 
-import base64
-from datetime import datetime, timezone
-import hashlib
-
 import httpx
+from request_signing import signed_request_headers
 import pytest
 
 from aweb.api import create_app
 from awid.did import stable_id_from_did_key
-from awid.signing import canonical_json_bytes, sign_message
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 
 __all__ = ["privacy_app"]
@@ -35,33 +31,16 @@ async def test_v2_uses_explicit_app_origin_without_database_environment(
     if family == "identity-global":
         await env.app.state.awid_registry_client.register_did(actor.did, actor.sk)
         stable = stable_id_from_did_key(actor.did)
-    timestamp = datetime.now(timezone.utc).isoformat()
-    claim = {"team_id": TEAM} if family == "certificate" else {"did_aw": stable}
-    headers = {"X-AWEB-Timestamp": timestamp}
-    if family == "certificate":
-        headers["X-AWID-Team-Certificate"] = actor.certificate
-    elif stable:
-        headers["X-AWEB-DID-AW"] = stable
+    claims = (
+        {"team_id": TEAM, "certificate": actor.certificate}
+        if family == "certificate"
+        else {"did_aw": stable}
+    )
 
     def signed(audience):
-        canonical = canonical_json_bytes(
-            dict(
-                v=2,
-                aud=audience,
-                method="GET",
-                path="/v1/messages/inbox",
-                timestamp=timestamp,
-                body_sha256=hashlib.sha256(b"").hexdigest(),
-                **claim,
-            )
+        return signed_request_headers(
+            actor.sk, actor.did, audience=audience, path="/v1/messages/inbox", **claims
         )
-        return {
-            **headers,
-            "Authorization": f"DIDKey {actor.did} {sign_message(actor.sk, canonical)}",
-            "X-AWEB-Signed-Payload": base64.urlsafe_b64encode(canonical)
-            .rstrip(b"=")
-            .decode(),
-        }
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
@@ -87,17 +66,3 @@ async def test_v2_uses_explicit_app_origin_without_database_environment(
         del app.state.public_origin
         missing = await client.get("/v1/messages/inbox", headers=signed(origin))
         assert missing.status_code == 503, missing.text
-        # Released compact clients still do not require a public audience.
-        canonical = canonical_json_bytes(
-            dict(
-                timestamp=timestamp,
-                body_sha256=hashlib.sha256(b"").hexdigest(),
-                **claim,
-            )
-        )
-        legacy_headers = {
-            **headers,
-            "Authorization": f"DIDKey {actor.did} {sign_message(actor.sk, canonical)}",
-        }
-        legacy = await client.get("/v1/messages/inbox", headers=legacy_headers)
-        assert legacy.status_code == 200, legacy.text

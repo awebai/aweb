@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -403,46 +404,114 @@ func TestPersonAcceptIsTheClosedGlobalAcceptOfTheSelectedPerson(t *testing.T) {
 }
 
 // A hosted team's address invitation: the bare team name in the inviter's
-// organisation, the normalised address, an optional fixed name and an
+// organisation, the normalised address, an optional proposed name and an
 // optional lifetime; nothing else.
 func TestMemberInvitationIsTheClosedAddressMint(t *testing.T) {
 	seconds := uint64(3600)
-	r, err := BuildMemberInvitation("builders:acme.aweb.ai", " Bob@Example.COM ", " Bob_1 ", &seconds, false)
+	var said bytes.Buffer
+	told, err := TellIDIssue(&said, "builders:acme.aweb.ai")
+	if err != nil || said.String() != "If they have no ID yet, acme.aweb.ai gives them one when they accept.\n" {
+		t.Fatalf("the inviter is told %q, %v", said.String(), err)
+	}
+	r, err := BuildMemberInvitation("builders:acme.aweb.ai", " Bob@Example.COM ", " Bob_1 ", &seconds, false, told)
 	if err != nil || r.Operation() != awid.MemberInvitationMint {
 		t.Fatalf("a valid address invitation was refused: %v", err)
 	}
-	got := fields(t, r, "team", "address", "alias_hint", "expires_in_seconds")
-	for key, want := range map[string]string{"team": `"builders"`, "address": `"bob@example.com"`, "alias_hint": `"Bob_1"`, "expires_in_seconds": "3600"} {
+	got := fields(t, r, "team", "address", "alias_hint", "expires_in_seconds", "issue_id")
+	for key, want := range map[string]string{"team": `"builders"`, "address": `"bob@example.com"`, "alias_hint": `"Bob_1"`, "expires_in_seconds": "3600", "issue_id": "true"} {
 		if string(got[key]) != want {
 			t.Errorf("%s is %s, want %s", key, got[key], want)
 		}
 	}
-	r, err = BuildMemberInvitation("builders:acme.aweb.ai", "bob@example.com", "", nil, false)
+	r, err = BuildMemberInvitation("builders:acme.aweb.ai", "bob@example.com", "", nil, false, told)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fields(t, r, "team", "address")
-	r, err = BuildMemberInvitation("builders:acme.aweb.ai", "bob@example.com", "", nil, true)
-	if err != nil || string(fields(t, r, "team", "address", "replace")["replace"]) != "true" {
+	fields(t, r, "team", "address", "issue_id")
+	r, err = BuildMemberInvitation("builders:acme.aweb.ai", "bob@example.com", "", nil, true, told)
+	if err != nil || string(fields(t, r, "team", "address", "replace", "issue_id")["replace"]) != "true" {
 		t.Fatalf("a replacing invitation: %v", err)
+	}
+
+	// Nobody signs that they agree without having been told, or told of another
+	// team, or where it could not be shown.
+	if _, err := BuildMemberInvitation("builders:acme.aweb.ai", "bob@example.com", "", nil, false, IDIssueTold{}); err == nil {
+		t.Error("an inviter who was told nothing agreed")
+	}
+	if _, err := BuildMemberInvitation("builders:other.aweb.ai", "bob@example.com", "", nil, false, told); err == nil {
+		t.Error("an inviter who was told of another organisation agreed")
+	}
+	if _, err := TellIDIssue(failingWriter{}, "builders:acme.aweb.ai"); err == nil {
+		t.Error("an inviter who could not be told agreed")
 	}
 
 	tooLong := uint64(2592001)
 	for name, build := range map[string]func() (Request, error){
-		"not a team id": func() (Request, error) { return BuildMemberInvitation("builders", "bob@example.com", "", nil, false) },
-		"admin team": func() (Request, error) {
-			return BuildMemberInvitation("admin:acme.aweb.ai", "bob@example.com", "", nil, false)
+		"not a team id": func() (Request, error) {
+			return BuildMemberInvitation("builders", "bob@example.com", "", nil, false, told)
 		},
-		"not an address": func() (Request, error) { return BuildMemberInvitation("builders:acme.aweb.ai", "bob", "", nil, false) },
+		"admin team": func() (Request, error) {
+			return BuildMemberInvitation("admin:acme.aweb.ai", "bob@example.com", "", nil, false, told)
+		},
+		"not an address": func() (Request, error) {
+			return BuildMemberInvitation("builders:acme.aweb.ai", "bob", "", nil, false, told)
+		},
 		"bad name": func() (Request, error) {
-			return BuildMemberInvitation("builders:acme.aweb.ai", "bob@example.com", "-bob", nil, false)
+			return BuildMemberInvitation("builders:acme.aweb.ai", "bob@example.com", "-bob", nil, false, told)
 		},
 		"long lifetime": func() (Request, error) {
-			return BuildMemberInvitation("builders:acme.aweb.ai", "bob@example.com", "", &tooLong, false)
+			return BuildMemberInvitation("builders:acme.aweb.ai", "bob@example.com", "", &tooLong, false, told)
 		},
 	} {
 		if r, err := build(); err == nil || r.Operation() != 0 {
 			t.Errorf("%s was accepted", name)
 		}
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("closed") }
+
+// A seat a machine made on its owner's act accepts with the machine's
+// statement beside the token: today's local accept and those two members,
+// and never for a registered subject.
+func TestMachineSeatAcceptIsTheLocalAcceptWithTheMachinesStatement(t *testing.T) {
+	prepared, _ := preparedFixture(t, false)
+	token := tokenFixture(t, 0)
+	plain, err := BuildAccept(prepared, token, "dev-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := BuildMachineSeatAccept(prepared, token, "dev-1", `{"v":1}`, strings.Repeat("A", 86))
+	if err != nil || r.Operation() != awid.AgentInvitationAccept {
+		t.Fatalf("refused: %v", err)
+	}
+	var got, base map[string]json.RawMessage
+	if json.Unmarshal(r.Body(), &got) != nil || json.Unmarshal(plain.Body(), &base) != nil {
+		t.Fatal("bodies do not parse")
+	}
+	if string(got["machine_statement"]) != `"{\"v\":1}"` || string(got["machine_signature"]) != `"`+strings.Repeat("A", 86)+`"` || string(got["identity_scope"]) != `"local"` {
+		t.Fatalf("the body is %s", r.Body())
+	}
+	delete(got, "machine_statement")
+	delete(got, "machine_signature")
+	if len(got) != len(base) {
+		t.Fatalf("members beyond the local accept's: %s", r.Body())
+	}
+	for key, want := range base {
+		if !bytes.Equal(got[key], want) {
+			t.Fatalf("%s differs from the local accept's", key)
+		}
+	}
+	if _, err := BuildMachineSeatAccept(prepared, token, "dev-1", "", strings.Repeat("A", 86)); err == nil {
+		t.Fatal("built with no statement")
+	}
+	if _, err := BuildMachineSeatAccept(prepared, token, "dev-1", `{"v":1}`, "short"); err == nil {
+		t.Fatal("built with no signature")
+	}
+	registered, _ := preparedFixture(t, true)
+	if _, err := BuildMachineSeatAccept(registered, token, "dev-1", `{"v":1}`, strings.Repeat("A", 86)); err == nil {
+		t.Fatal("built for a registered subject")
 	}
 }

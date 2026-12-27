@@ -27,6 +27,7 @@ from starlette.requests import Request
 import asyncpg
 from awid.registry import RegistryError
 from aweb.messaging.refusals import (
+    before_a_message_is_stored,
     encrypted_message_refusal,
     DeliveryRefusal,
     SignedRecipientMismatch,
@@ -35,6 +36,8 @@ from aweb.messaging.refusals import (
     SelfSendRefused,
 )
 from http import HTTPStatus
+from awid.federation_errors import FederationAuthorityError
+from aweb.federation.lookup_policy import RECIPIENT_ROUTE_MISSING
 from pgdbm.errors import QueryError
 from aweb.messaging.write_conflicts import is_unique_write_conflict
 from aweb.messaging.message_replay import (
@@ -82,6 +85,7 @@ from aweb.messaging.address_auth import (
 )
 from aweb.messaging.alias_targets import (
     derive_team_address,
+    nameable_addresses,
     resolve_alias_target,
     team_exists,
 )
@@ -140,12 +144,15 @@ from aweb.messaging.recipients import (
 from aweb.messaging.runtime import MessagingRuntime
 from aweb.messaging.delivery_policy import DeliverySender, DeliveryPolicyRefused
 from aweb.messaging.delivery_policy import domain_authority_for_message
-from aweb.messaging.refusals import DeliveryRefusalCode
+from aweb.messaging.refusals import DeliveryRefusalCode, PersonSignatureRequired
+from aweb.person_grant import acts_under_a_persons_grant
 from aweb.messaging.sender_address import sender_address as _sender_address
 from aweb.request_evidence import request_evidence, sealed_commit
 from aweb.messaging.sender_address import sender_signature_address
 from aweb.messaging.signatures import (
     MessageSignatureShapeError,
+    names_own_sender,
+    require_envelope_sender_address,
     validate_ed25519_message_signature,
     require_verified_message_signature,
 )
@@ -287,18 +294,9 @@ def _validate_signed_mail_payload(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
             detail="signed_payload type must be mail",
         )
-    allowed_from_values = {
-        value
-        for value in (
-            str(from_alias or "").strip(),
-            str(from_address or "").strip(),
-            str(from_did or "").strip(),
-            str(from_stable_id or "").strip(),
-        )
-        if value
-    }
-    signed_from = str(payload.get("from") or "").strip()
-    if signed_from and signed_from not in allowed_from_values:
+    if not names_own_sender(
+        payload.get("from"), from_alias, from_address, from_did, from_stable_id
+    ):
         raise DeliveryRefusal(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
             detail="signed_payload from must match the authenticated sender",
@@ -348,11 +346,7 @@ def _validate_signed_mail_payload(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
             detail="signed_payload from_did must match the authenticated sender",
         )
-    signed_from_stable_id = str(payload.get("from_stable_id") or "").strip()
-    if (
-        signed_from_stable_id
-        and signed_from_stable_id != str(from_stable_id or "").strip()
-    ):
+    if not names_own_sender(payload.get("from_stable_id"), from_stable_id):
         raise DeliveryRefusal(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
             detail="signed_payload from_stable_id must match the authenticated sender",
@@ -397,16 +391,6 @@ def _validate_signed_mail_payload(
     )
 
 
-def _recipient_envelope_address(
-    recipient: Mapping[str, Any] | None, payload: SendMessageRequest
-) -> str | None:
-    address = str((recipient or {}).get("address") or "").strip()
-    if address:
-        return address
-    requested_address = str(payload.to_address or "").strip()
-    return requested_address or None
-
-
 def _require_remote_mail_signature(payload: SendMessageRequest) -> None:
     if not payload.signature or not payload.signed_payload:
         raise DeliveryRefusal(
@@ -430,7 +414,7 @@ def _validate_encrypted_payload(
     *,
     auth: MessagingAuth,
     sender_did: str,
-    recipient: Mapping[str, Any] | None,
+    recipient: Recipient | None,
     recipient_did: str,
 ) -> dict | None:
     if payload.content_mode != ContentMode.ENCRYPTED:
@@ -444,7 +428,7 @@ def _validate_encrypted_payload(
         (recipient or {}).get("did_key") or recipient_did
     ).strip()
     recipient_stable_id = str((recipient or {}).get("did_aw") or "").strip()
-    recipient_address = _recipient_envelope_address(recipient, payload)
+    recipient_address = recipient.bound_address if recipient else None
     if expected_recipient_did.startswith(
         "did:key:"
     ) and not recipient_stable_id.startswith("did:aw:"):
@@ -463,9 +447,20 @@ def _validate_encrypted_payload(
             recipient_did=expected_recipient_did,
             recipient_stable_id=recipient_stable_id or None,
             recipient_address=recipient_address,
+            nameable_addresses=nameable_addresses(
+                recipient,
+                team_id=auth.team_id,
+                stored=_recipient_conversation_address(recipient, payload),
+            )
+            if recipient
+            else (),
         )
     except E2EEEnvelopeError as exc:
         raise encrypted_message_refusal(detail=str(exc)) from exc
+    require_envelope_sender_address(
+        payload.encrypted_envelope or {},
+        address=sender_signature_address(auth, _sender_address(auth)),
+    )
     return encrypted_message_storage_metadata(payload.encrypted_envelope or {})
 
 
@@ -652,10 +647,7 @@ async def deliver_remote_mail_and_project_locally(
     refuse_remote_attachments()
     delivery_origin = _remote_delivery_origin(recipient)
     if not delivery_origin:
-        raise DeliveryRefusal(
-            status_code=HTTPStatus.FAILED_DEPENDENCY,
-            detail="Recipient address has no federated delivery origin",
-        )
+        raise FederationAuthorityError(RECIPIENT_ROUTE_MISSING.reason)
     local = await local_recipient_for_own_route(db, recipient, runtime)
     if local is not None:
         return await send_mail_conversation_continuation(
@@ -683,6 +675,7 @@ async def deliver_remote_mail_and_project_locally(
             payload.encrypted_envelope or {},
             [recipient] if recipient else [],
             sender=auth,
+            mail=True,
         )
     prepared = _prepare_remote_mail_envelope(
         runtime=runtime,
@@ -1112,9 +1105,10 @@ async def _commit_mail_continuation(
         await touch_conversation_activity(
             send_db, conversation_id=message.conversation_id
         )
-        await recheck_request_standing(
-            standing_request, tx, agent_id=message.sender.agent_id
-        )
+        with before_a_message_is_stored():
+            await recheck_request_standing(
+                standing_request, tx, agent_id=message.sender.agent_id
+            )
     return stored
 
 
@@ -1246,6 +1240,7 @@ async def send_mail_conversation_continuation(
             payload.encrypted_envelope or {},
             [recipient] if recipient else [],
             sender=auth,
+            mail=True,
         )
     # Admission comes before any replay, as for any send.
     await admit_message_delivery(
@@ -1746,7 +1741,12 @@ async def _read_mail_target_fact(
 ) -> Mapping[str, Any] | None:
     """Read the recipient one selector names, as the mail target rule asks."""
     if need.fact is MailTargetFact.SELECTED_MEMBER:
-        return await get_agent_by_id(db, agent_id=need.value, team_id=auth.team_id)
+        return await get_agent_by_id(
+            db,
+            agent_id=need.value,
+            team_id=auth.team_id,
+            registry_client=runtime.registry_client,
+        )
     if need.selector is RecipientSelectorField.ALIAS:
         return await _resolve_message_alias(
             db, auth, need.value, registry_client=runtime.registry_client
@@ -1772,8 +1772,15 @@ async def _read_mail_target_fact(
             signature=payload.signature,
         )
     if auth.team_id:
-        return await get_agent_by_id(db, team_id=auth.team_id, agent_id=need.value)
-    return await get_agent_by_id(db, agent_id=need.value)
+        return await get_agent_by_id(
+            db,
+            agent_id=need.value,
+            team_id=auth.team_id,
+            registry_client=runtime.registry_client,
+        )
+    return await get_agent_by_id(
+        db, agent_id=need.value, registry_client=runtime.registry_client
+    )
 
 
 def _mail_target_refusal(refusal: MailTargetRefusal) -> Exception:
@@ -1806,6 +1813,14 @@ async def send_mail(
     runtime: MessagingRuntime,
 ) -> SentMail:
     """Store and deliver the signed or encrypted ``payload`` to a resolved target."""
+    # Every route below verifies a signature or an envelope that is there under
+    # the sender's current key, so only a mail with neither is left to refuse.
+    if (
+        acts_under_a_persons_grant(auth)
+        and payload.content_mode != ContentMode.ENCRYPTED
+        and not payload.signature
+    ):
+        raise PersonSignatureRequired()
     observe_message_vocabulary(
         source=MessageInputSource.MAIL_SEND,
         content_mode=payload.content_mode,
@@ -1926,9 +1941,10 @@ async def _commit_new_local_mail(
                 id_availability=replay_lookup.availability,
             ),
         )
-        await recheck_request_standing(
-            runtime.standing_request, tx, agent_id=auth.agent_id
-        )
+        with before_a_message_is_stored():
+            await recheck_request_standing(
+                runtime.standing_request, tx, agent_id=auth.agent_id
+            )
 
     return _LocalMailCommit(
         message_id=message_id,
@@ -2063,6 +2079,7 @@ async def _send_mail_to_resolved_target(
                 payload.encrypted_envelope or {},
                 [recipient] if recipient else [],
                 sender=auth,
+                mail=True,
             )
         replay_lookup = await _stored_exact_send(
             db, payload=payload, sender_did=sender_did

@@ -34,7 +34,9 @@ class SenderMembershipState(StrEnum):
 
 
 class SenderMembership(BaseModel):
-    team_id: str
+    # The team of the member row, and empty when no row was found or read: the
+    # delivery team is not a statement about a sender the server does not hold.
+    team_id: str = ""
     member_did_aw: str | None = None
     state: SenderMembershipState = SenderMembershipState.UNKNOWN
     # The member row's current did:key, set only when ``state`` is active: a
@@ -64,7 +66,7 @@ async def sender_memberships(
     keys = {
         (str(r.get("team_id") or ""), str(r.get("from_agent_id") or "")) for r in rows
     }
-    result = {key: SenderMembership(team_id=key[0]) for key in keys}
+    result = {key: SenderMembership() for key in keys}
     if request is None:
         return result
     ids = [UUID(agent) for team, agent in keys if team and agent]
@@ -88,6 +90,7 @@ async def sender_memberships(
         if key not in result:
             continue
         projection = result[key]
+        projection.team_id = key[0]
         projection.member_did_aw = str(member.get("did_aw") or "").strip() or None
         current_keys.append(
             (

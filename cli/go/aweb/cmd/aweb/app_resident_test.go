@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -78,11 +79,11 @@ func TestASnapshotIsNotWrittenIntoAnotherResidentsHome(t *testing.T) {
 	}
 	replaced := rebind(t, g)
 	const grant = "3c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
-	err = writeGrantAppSnapshot(g.resident, signed, &grantAppToolsSnapshot{Version: grantAppToolsSnapshotVersion, GrantID: grant, TeamID: g.w.teamID, Apps: apps})
+	err = writeGrantAppSnapshot(g.resident, signed, &grantapps.Snapshot{Version: grantapps.SnapshotVersion, GrantID: grant, TeamID: g.w.teamID, Apps: apps})
 	if refusalCode(err) != "identity_changed" {
 		t.Fatalf("got %v, want identity_changed", err)
 	}
-	path, _ := grantAppToolsPath(g.resident.Root, grant)
+	path, _ := grantapps.Path(g.resident.Root, grant)
 	if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
 		t.Fatalf("the grant's snapshot directory was written into the replacement's home: %v", err)
 	}

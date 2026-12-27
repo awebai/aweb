@@ -10,6 +10,7 @@ from contextlib import aclosing
 from uuid import uuid4
 
 import httpx
+from request_signing import team_auth
 import pytest
 from awid.dns_verify import DomainAuthority
 from awid.registry import CachedRegistryClient
@@ -21,7 +22,6 @@ from test_messages_http import (
     _encode_certificate,
     _make_certificate,
     _make_keypair,
-    _signed_team_headers,
 )
 
 __all__ = ["privacy_app"]
@@ -103,10 +103,8 @@ async def test_live_connect_binds_the_row_and_an_ordinary_replacement_clears_it(
             response = await env.client.post(
                 "/v1/connect",
                 content=body,
-                headers={
-                    **_signed_team_headers(signing_key, did_key, team_id, header, body),
-                    "Content-Type": "application/json",
-                },
+                auth=team_auth(signing_key, did_key, team_id, header),
+                headers={"Content-Type": "application/json"},
             )
             assert response.status_code == 200, response.text
             checked = verify_team_certificate_claims(
@@ -129,9 +127,7 @@ async def test_live_connect_binds_the_row_and_an_ordinary_replacement_clears_it(
             )
             roster = await env.client.get(
                 "/v1/agents",
-                headers=_signed_team_headers(
-                    signing_key, did_key, team_id, replacement_header
-                ),
+                auth=team_auth(signing_key, did_key, team_id, replacement_header),
             )
             assert roster.status_code == 200, roster.text
             assert await _binding(env, team_id, did_key) == {

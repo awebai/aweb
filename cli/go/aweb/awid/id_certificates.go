@@ -197,6 +197,20 @@ func idCertificateExactFields(value map[string]any, names ...string) bool {
 	}
 	return true
 }
+
+var recordTimestampRE = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`)
+
+func recordVersionIsOne(value any) bool {
+	switch v := value.(type) {
+	case int:
+		return v == 1
+	case json.Number:
+		return v.String() == "1"
+	default:
+		return false
+	}
+}
+
 func idCertificateShape(signed map[string]any) (map[string]any, error) {
 	invalid := idCertificateRefusal(IDRefusalInvalidShape)
 	if !idCertificateExactFields(signed, "certificate", "signature") {
@@ -206,7 +220,7 @@ func idCertificateShape(signed map[string]any) (map[string]any, error) {
 	if !ok || !idCertificateExactFields(c, "v", "type", "id", "domain", "parent", "kind", "issuer_key", "issued_at") {
 		return nil, invalid
 	}
-	if !attestationVersionIsOne(c["v"]) || c["type"] != "aweb.id-certificate" {
+	if !recordVersionIsOne(c["v"]) || c["type"] != "aweb.id-certificate" {
 		return nil, invalid
 	}
 	if e := idCertificateBinding(c); e != nil {
@@ -216,7 +230,7 @@ func idCertificateShape(signed map[string]any) (map[string]any, error) {
 		return nil, invalid
 	}
 	issued, ok := c["issued_at"].(string)
-	if !ok || !attestationTimestampRE.MatchString(issued) {
+	if !ok || !recordTimestampRE.MatchString(issued) {
 		return nil, invalid
 	}
 	if instant, e := time.Parse("2006-01-02T15:04:05Z", issued); e != nil || instant.Year() < 1 {
@@ -327,7 +341,7 @@ func idStrictVerify(key string, b []byte, payload func() ([]byte, error)) error 
 	return nil
 }
 func idCertificateBundleShape(bundle map[string]any) error {
-	if !idCertificateExactFields(bundle, "v", "type", "certificates") || !attestationVersionIsOne(bundle["v"]) || bundle["type"] != "aweb.id-chain" {
+	if !idCertificateExactFields(bundle, "v", "type", "certificates") || !recordVersionIsOne(bundle["v"]) || bundle["type"] != "aweb.id-chain" {
 		return idCertificateRefusal(IDRefusalInvalidShape)
 	}
 	certs, ok := bundle["certificates"].([]any)

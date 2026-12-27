@@ -5,6 +5,7 @@ from random import Random
 import shutil
 from uuid import UUID
 
+from request_signing import identity_auth
 import pytest
 from pgdbm import AsyncMigrationManager
 from pgdbm.errors import QueryError
@@ -32,7 +33,7 @@ from aweb.migrations import (
 )
 from aweb.routes.events import _current_actionable_mail
 from test_mcp_mail_conversation_parity import mail_server  # noqa: F401
-from test_messages_http import _insert_agent, _insert_team, _signed_identity_headers
+from test_messages_http import _insert_agent, _insert_team
 from test_participant_identity_migration import seed_historical_mail
 
 __all__ = ["mail_server"]
@@ -285,9 +286,7 @@ async def test_snapshot_total_excludes_self_mail_across_viewer_spellings(
     )
     response = await env.client.get(
         "/v1/messages/unread-count",
-        headers=_signed_identity_headers(
-            env.pilot_key, env.pilot_did, env.pilot_stable, b""
-        ),
+        auth=identity_auth(env.pilot_key, env.pilot_did, env.pilot_stable),
     )
     assert response.status_code == 200, response.text
     assert response.json() == {"unread_count": 1}

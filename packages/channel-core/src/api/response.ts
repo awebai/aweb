@@ -1,6 +1,9 @@
 const MAX_HTTP_RESPONSE_BYTES = 10 * 1024 * 1024;
 const MAX_HTTP_ERROR_BYTES = 64 * 1024;
 
+/** The answer goes on beyond what is read of it. */
+export class ResponseTooLargeError extends Error {}
+
 export async function readBoundedResponse(
   response: Response,
   maxBytes: number = MAX_HTTP_RESPONSE_BYTES,
@@ -8,7 +11,7 @@ export async function readBoundedResponse(
   const declaredLength = Number(response.headers.get("Content-Length"));
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     await response.body?.cancel().catch(() => {});
-    throw new Error(`HTTP response exceeds maximum size of ${maxBytes} bytes`);
+    throw new ResponseTooLargeError(`HTTP response exceeds maximum size of ${maxBytes} bytes`);
   }
   if (!response.body) return "";
 
@@ -22,7 +25,7 @@ export async function readBoundedResponse(
       total += value.byteLength;
       if (total > maxBytes) {
         await reader.cancel().catch(() => {});
-        throw new Error(`HTTP response exceeds maximum size of ${maxBytes} bytes`);
+        throw new ResponseTooLargeError(`HTTP response exceeds maximum size of ${maxBytes} bytes`);
       }
       chunks.push(value);
     }

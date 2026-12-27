@@ -15,9 +15,10 @@ NATIVE_OVERLAY_FILES = (
     "member_standing.go",
     "member_standing_binding.go",
     "id_standing.go",
-    "permanent_foreground_peer_darwin.go",
-    "permanent_foreground_peer_linux.go",
-    "permanent_foreground_peer_other.go",
+    "encryption_key_renewal.go",
+    "peer_process_darwin.go",
+    "peer_process_linux.go",
+    "peer_process_other.go",
 )
 
 
@@ -30,39 +31,8 @@ def legacy_overlay_file(path):
     return path.name == "tmux_guard.sh" or (
         path.suffix == ".go"
         and not path.name.endswith("_test.go")
-        and path.name != "main.go"
+        and path.name not in ("main.go", "encryption_renewal.go")
     )
-
-
-def managed_inputs_changed(root, base):
-    changes = subprocess.run(
-        ["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--"],
-        cwd=root,
-        stdout=subprocess.PIPE,
-    )
-    # A shallow checkout may omit the previous tip of a multi-commit push.
-    if changes.returncode:
-        return True
-
-    fixture = Path(__file__).resolve().parent.relative_to(root)
-    native = Path("cli/go/aweb/cmd/aweb")
-    inputs = {native / name for name in NATIVE_OVERLAY_FILES}
-    inputs.update(fixture / name for name in ("build.py", "entry.go", "managed.go"))
-    inputs.update(
-        Path(name)
-        for name in (
-            "cli/go/go.mod",
-            "cli/go/go.sum",
-            "Makefile",
-            ".github/workflows/test.yml",
-        )
-    )
-    legacy = Path("cli/go/cmd/aw")
-    for item in changes.stdout.split(b"\0"):
-        path = Path(os.fsdecode(item))
-        if path in inputs or (path.parent == legacy and legacy_overlay_file(path)):
-            return True
-    return False
 
 
 def build_helper(module, helper, overlay, managed=False):
@@ -84,6 +54,17 @@ def build_helper(module, helper, overlay, managed=False):
     )
     replacements[str(private / "managed.go")] = str(
         Path(__file__).with_name("managed.go").resolve()
+    )
+    # aw's encryption_renewal.go locks a file that a standing home does not know;
+    # this one renews as aweb does.
+    replacements[str(private / "encryption.go")] = str(
+        Path(__file__).with_name("encryption.go").resolve()
+    )
+    replacements[str(private / "thread_act.go")] = str(
+        Path(__file__).with_name("thread_act.go").resolve()
+    )
+    replacements[str(private / "app_event.go")] = str(
+        Path(__file__).with_name("app_event.go").resolve()
     )
     overlay.write_text(json.dumps({"Replace": replacements}, indent=2) + "\n")
     stamp = ["-ldflags", "-X main.managedCustody=true"] if managed else []
@@ -111,17 +92,12 @@ def main():
     parser.add_argument("--out", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--managed-helper", type=Path)
-    mode.add_argument("--managed-inputs-changed-since", metavar="BASE")
+    # The private fixture entry, which reads its owner binding on stdin, for
+    # the real-stack tests of cmd/aweb.
+    mode.add_argument("--private-helper", type=Path)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[4]
     module = root / "cli/go"
-    if args.managed_inputs_changed_since is not None:
-        if args.base_pair is not None or args.out is not None:
-            parser.error("--managed-inputs-changed-since only compares source")
-        print(
-            str(managed_inputs_changed(root, args.managed_inputs_changed_since)).lower()
-        )
-        return
     if args.managed_helper is not None:
         if args.base_pair is not None or args.out is not None:
             parser.error("--managed-helper builds the companion for an existing stage")
@@ -131,6 +107,14 @@ def main():
                 args.managed_helper.resolve(),
                 Path(tmp) / "overlay.json",
                 managed=True,
+            )
+        return
+    if args.private_helper is not None:
+        if args.base_pair is not None or args.out is not None:
+            parser.error("--private-helper builds only the companion")
+        with tempfile.TemporaryDirectory(prefix="aweb-custody-compiler-") as tmp:
+            build_helper(
+                module, args.private_helper.resolve(), Path(tmp) / "overlay.json"
             )
         return
     if args.base_pair is None or args.out is None:

@@ -37,12 +37,16 @@ import httpx
 import dns.asyncresolver
 from aweb.config import enforce_team_key_pins, require_registered_certificates
 from aweb.testing import running_server
-from aweb_naapp_testing.network import Certificates, DnsServer, make_certificates
+from aweb_naapp_testing.network import (
+    Certificates,
+    DnsServer,
+    local_address,
+    make_certificates,
+)
 from awid import registry as awid_registry
-from awid.ratelimit import MemoryFixedWindowRateLimiter
+from awid.ratelimit import MemoryFixedWindowRateLimiter, parse_rate_limits
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
 from awid.did import did_key_from_signing_key, generate_keypair
-from awid.dns_verify import discover_registry_override
 from awid.member_standing import FeedFollower, RegistryFeedReader
 from awid.standing_clock import ClockEvidence, QualifiedClock
 from awid_service.standing_feed import StandingSigner
@@ -100,6 +104,25 @@ def record_requests(
         with receipts.open("a") as output:
             output.write(json.dumps(event) + "\n")
         return response
+
+
+def record_feed_heads(destination: Callable[[], Path | None]) -> None:
+    """Record each sync of a registry's feed that applied a complete head, by
+    its issuer, in the file destination names: FeedFollower.sync_once's own
+    answer. A read that failed, or a page with more behind it, is none."""
+    sync_once = FeedFollower.sync_once
+
+    async def recorded(self: FeedFollower) -> bool:
+        head = await sync_once(self)
+        receipts = destination()
+        if head and receipts is not None:
+            with receipts.open("a") as output:
+                output.write(
+                    json.dumps({"service": "feed_head", "issuer": self.issuer}) + "\n"
+                )
+        return head
+
+    FeedFollower.sync_once = recorded
 
 
 async def lose_committed_body(body, reason):
@@ -183,6 +206,50 @@ def refuse_first_id_certificate_registration(app: FastAPI) -> None:
                 status_code=503,
             )
         return await call_next(request)
+
+
+def fail_address_reads_while(app: FastAPI, away: Path) -> None:
+    """The registry answers 503 to each read of an address while the file
+    ``away`` exists and is empty."""
+
+    @app.middleware("http")
+    async def unavailable(request, call_next):
+        if "/addresses/" in request.url.path and _away(away) == "":
+            return JSONResponse(
+                {"detail": "fixture registry unavailable"}, status_code=503
+            )
+        return await call_next(request)
+
+
+def _away(away: Path) -> str | None:
+    try:
+        return away.read_text()
+    except FileNotFoundError:
+        return None
+
+
+class AwayTransport(httpx.AsyncBaseTransport):
+    """The service's way to its registry, which the clients still reach.
+
+    While the file ``away`` says ``unavailable`` each request is answered 503;
+    while it says ``refused`` each goes to a port on which nobody listens.
+    """
+
+    def __init__(self, inner: httpx.AsyncBaseTransport, away: Path) -> None:
+        self.inner, self.away = inner, away
+        self.network = httpx.AsyncHTTPTransport()
+        closed, self.nobody = bind_loopback_listener()
+        closed.close()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        away = _away(self.away)
+        if away == "unavailable":
+            return httpx.Response(503, json={"detail": "away"}, request=request)
+        if away == "refused":
+            return await self.network.handle_async_request(
+                httpx.Request(request.method, self.nobody)
+            )
+        return await self.inner.handle_async_request(request)
 
 
 def write_zone_files(directory: Path, answers) -> None:
@@ -435,7 +502,7 @@ async def main(stop: asyncio.Event) -> None:
                 )
                 if not certificates.ca_file.exists():
                     certificates = make_certificates(
-                        directory, ["localhost", TEAM_REGISTRY_HOST], []
+                        directory, ["localhost", TEAM_REGISTRY_HOST], [local_address()]
                     )
             else:
                 directory = Path(
@@ -444,7 +511,7 @@ async def main(stop: asyncio.Event) -> None:
                     )
                 )
                 certificates = make_certificates(
-                    directory, ["localhost", TEAM_REGISTRY_HOST], []
+                    directory, ["localhost", TEAM_REGISTRY_HOST], [local_address()]
                 )
         registry_sock, registry_url = bind_loopback_listener()
         resources.callback(registry_sock.close)
@@ -557,6 +624,9 @@ async def main(stop: asyncio.Event) -> None:
             )
         )
         registry.app.state.rate_limiter = MemoryFixedWindowRateLimiter()
+        registry.app.state.rate_limits = parse_rate_limits(
+            os.getenv("AWID_RATE_LIMITS")
+        )
         registry.app.state.awid_public_origins = (REGISTRY_URL, registry_url)
         if standing:
             # The fixture owns its loopback issuer and signing key. Use the
@@ -573,6 +643,7 @@ async def main(stop: asyncio.Event) -> None:
 
         if recorded:
             record_requests(registry.app, receipts_file, "registry")
+            record_feed_heads(receipts_file)
         if destination := os.environ.get("AW_COMMAND_CERTIFICATE_DESTINATION"):
             fail_after_certificate_registration(
                 registry.app,
@@ -583,6 +654,9 @@ async def main(stop: asyncio.Event) -> None:
             )
         if os.environ.get("AW_COMMAND_ID_CERTIFICATE_REFUSAL") == "true":
             refuse_first_id_certificate_registration(registry.app)
+        away = os.environ.get("AW_COMMAND_REGISTRY_AWAY_FILE")
+        if away:
+            fail_address_reads_while(registry.app, Path(away))
         registry_apps = [registry.app]
         await serve_fixture_app(
             registry.app,
@@ -591,7 +665,6 @@ async def main(stop: asyncio.Event) -> None:
             certificates=certificates,
         )
         awid_transport = registry.transport
-        domain_registry = None
         if team_domain:
             team_registry = await resources.enter_async_context(
                 running_registry(
@@ -606,6 +679,8 @@ async def main(stop: asyncio.Event) -> None:
             )
             if recorded:
                 record_requests(team_registry.app, receipts_file, "team_registry")
+            if away:
+                fail_address_reads_while(team_registry.app, Path(away))
             registry_apps.append(team_registry.app)
             await serve_fixture_app(
                 team_registry.app,
@@ -614,13 +689,6 @@ async def main(stop: asyncio.Event) -> None:
                 certificates=certificates,
             )
 
-            # Production selects each domain's registry from its _awid record
-            # (awid.registry.RegistryClient._registry_url_for_domain), which
-            # an injected transport turns off. The same discovery, against
-            # this zone, selects the second registry for the team domain.
-            async def domain_registry(domain: str) -> str:
-                return await discover_registry_override(domain) or registry_url
-
             awid_transport = OriginTransport(
                 {
                     REGISTRY_URL: registry.transport,
@@ -628,12 +696,13 @@ async def main(stop: asyncio.Event) -> None:
                     team_registry_url: team_registry.transport,
                 }
             )
+        if away:
+            awid_transport = AwayTransport(awid_transport, Path(away))
         server = await resources.enter_async_context(
             running_server(
                 dsn,
                 redis,
                 awid_transport=awid_transport,
-                domain_registry_resolver=domain_registry,
                 public_origin=server_origin,
                 max_connections=COMMAND_POOL_MAX_CONNECTIONS,
             )
@@ -650,12 +719,11 @@ async def main(stop: asyncio.Event) -> None:
                     peer_dsn,
                     peer_redis,
                     awid_transport=awid_transport,
-                    domain_registry_resolver=domain_registry,
                     public_origin=peer_origin,
                     max_connections=COMMAND_POOL_MAX_CONNECTIONS,
                 )
             )
-        if peer_registry_url:
+        if peer_registry_url or team_registry_url:
             # The servers discover and verify federation authority over the
             # fixture's real DNS and TLS endpoints.
             host_resolver = FixtureHostResolver(resolver)
@@ -694,9 +762,9 @@ async def main(stop: asyncio.Event) -> None:
                 clock=clock,
                 pinned_key=verify_key,
             )
-            # A verified complete head can initialize a cold floor. Read it
-            # from the real registry before publishing fixture readiness.
-            follower.view.apply(await reader.read_range(0), now=clock())
+            # Read the feed's head from the real registry before publishing
+            # fixture readiness.
+            await follower.sync_once()
             feeds.add(follower)
             feed_tasks = [asyncio.create_task(follower.run(poll_interval=1.0))]
             if peer is not None:
@@ -711,7 +779,7 @@ async def main(stop: asyncio.Event) -> None:
                     clock=clock,
                     pinned_key=verify_key,
                 )
-                peer_follower.view.apply(await peer_reader.read_range(0), now=clock())
+                await peer_follower.sync_once()
                 peer_feeds.add(peer_follower)
                 feed_tasks.append(
                     asyncio.create_task(peer_follower.run(poll_interval=1.0))
@@ -732,7 +800,7 @@ async def main(stop: asyncio.Event) -> None:
                     clock=clock,
                     pinned_key=team_verify_key,
                 )
-                team_follower.view.apply(await team_reader.read_range(0), now=clock())
+                await team_follower.sync_once()
                 feeds.add(team_follower)
                 feed_tasks.append(
                     asyncio.create_task(team_follower.run(poll_interval=1.0))

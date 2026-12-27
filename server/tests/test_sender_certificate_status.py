@@ -10,12 +10,12 @@ unavailable read is never shown as active membership.
 import json
 
 import httpx
+from request_signing import team_auth
 import pytest
 from aweb.application_state import application_registry_client
 from aweb.messaging.sender_membership import sender_memberships
 from starlette.requests import Request
 from test_dashboard_privacy import TEAM, registered_privacy_app  # noqa: F401
-from test_messages_http import _signed_team_headers
 from test_standing_gate_http import _revoke_current_certificate, _standing_setup
 from test_request_auth_v2_http import v2_headers
 
@@ -30,12 +30,8 @@ async def _mail_alice(env, alias, subject):
     sent = await env.client.post(
         "/v1/messages",
         content=wire,
-        headers={
-            **_signed_team_headers(
-                sender.sk, sender.did, TEAM, sender.certificate, wire
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(sender.sk, sender.did, TEAM, sender.certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert sent.status_code == 200, sent.text
 

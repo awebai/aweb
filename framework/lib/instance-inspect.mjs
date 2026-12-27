@@ -41,6 +41,7 @@ import { homeSandboxAllowances, sandboxWritePathsRefusal } from "./sandbox-allow
 import { sameRepo } from "./repo-moves.mjs";
 import { kernelNode } from "./stable-node.mjs";
 import { lastScreenRead } from "./session-input-lock.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 
 export const INSPECT_OPERATIONS_API = 2;
 export const SOULS_API = 2;
@@ -158,6 +159,7 @@ export async function homeTarget(home, meta, { remoteOptions, discover = true, l
     soulIdentity: { agent: meta.agent, id: stableSoulId({ home: realHome, soulDir, agentName: meta.agent }) },
     soul: { name: meta.agent, repoKey: ws.soul?.repoKey ?? null, commit: ws.soul?.commit ?? null, external, path: null, soulDir, definition, problems: [...problems, ...loadProblems],
       ...(obj(ws.soul?.package) && typeof ws.soul.package.id === "string" ? { package: { id: ws.soul.package.id, soul: ws.soul.name ?? meta.agent, version: ws.soul.package.version ?? null, commit: ws.soul.package.commit ?? ws.soul.commit ?? null, integrity: ws.soul.package.digest ?? null } } : {}) },
+    soulRepository: ws.soulRepository ?? null,
     workspace: { key: ws.key ?? null, name: typeof ws.name === "string" ? ws.name : discovery?.workspace?.name ?? null, deployment, commit: ws.commit ?? null, standalone: ws.standalone === true },
     // (A provider home's modules are run from the kernel's copies of them: lib/home-integrity.mjs.)
     modules: Object.keys(modules).sort().map((name) => ({ name, from: modules[name]?.from ?? null, manifest: manifests[name] ?? null, dir: runDirOf(realHome, name, trust) })),
@@ -222,6 +224,7 @@ export async function soulTarget(contextDir, soul, { remoteOptions, materialize 
     soul: { name: soulEntry.name, repoKey: soulEntry.repoKey ?? null, commit: soulEntry.commit ?? null, external: soulEntry.external === true, path: soulEntry.path ?? null,
       soulDir, definition: soulEntry.definition ?? null, problems: [], ...(soulCopyError ? { copyError: soulCopyError } : {}),
       ...(typeof soulEntry.package === "string" ? { package: { id: soulEntry.package, soul: soulEntry.name, version: soulEntry.version ?? null, commit: soulEntry.commit ?? null, integrity: soulEntry.digest ?? null } } : {}) },
+    soulRepository: res?.soulRepository ?? null,
     workspace: { key: discovery?.key ?? null, name: discovery?.workspace?.name ?? null, deployment, commit: discovery?.commit ?? null, standalone: discovery?.standalone === true },
     modules: (res?.modules || []).map((m) => ({ name: m.name, from: m.from ?? null, manifest: m.manifest ?? null, dir: null, module: m })).sort((a, b) => a.name.localeCompare(b.name)),
     payloads: obj(res?.payloads) ? res.payloads : {}, payloadOrigins: obj(res?.payloadOrigins) ? res.payloadOrigins : {}, slots: obj(res?.slots) ? res.slots : Object.fromEntries(LAYERS.map((l) => [l, null])), slotsFrom: obj(res?.slotsFrom) ? res.slotsFrom : {},
@@ -765,7 +768,7 @@ function sessionProviderKeys(t) {
  *  stable id as its hooks and dispatched commands get them. Every ambient OATS_* is removed first. */
 function providerEnv(t, capability, settings) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(OATS_|OAS_|PI_)/.test(k)));
-  Object.assign(env, teamEnv({ workspace: { key: t.workspace.key, name: t.workspace.name, deployment: t.deployment }, teams: t.teams, defaultTeam: t.defaultTeam, teamsSource: t.teamsSource }));
+  Object.assign(env, teamEnv({ workspace: { key: t.workspace.key, name: t.workspace.name, deployment: t.deployment, soulRepository: t.soulRepository }, teams: t.teams, defaultTeam: t.defaultTeam, teamsSource: t.teamsSource }));
   return Object.assign(env, { OATS_CAPABILITY: capability, OATS_SETTINGS: JSON.stringify(settings), OATS_SETTINGS_ORIGINS: JSON.stringify(t.payloadOrigins?.[capability] ?? {}), OATS_CLI_BIN: kernelBin(), OATS_NODE_BIN: kernelNode().node, OATS_WORKSPACE: t.deployment,
     ...(t.home ? { OATS_INSTANCE: t.meta.instance, OATS_INSTANCE_HOME: t.home } : {}), OATS_AGENT: t.soulIdentity?.agent || t.soul.name, ...(t.soulIdentity?.id ? { OATS_SOUL_ID: t.soulIdentity.id } : {}),
     ...(t.soul.soulDir ? { OATS_SOUL: t.soul.soulDir } : {}) });
@@ -912,7 +915,7 @@ export async function readinessDocument(t, { selector = null, remoteOptions, cat
   // A provider home whose receipt holds no composition (lib/home-integrity.mjs): the kernel runs
   // none of its capabilities, so it lists no module below. It is not ready, and says why.
   const untrusted = t.home ? providerHomeTrust(t.home)?.problem : null;
-  if (untrusted) installed.push(item(t.soul.name, "fail", { producer: "instance modules", code: "module-copy-untrusted", reason: untrusted, remedy: `oats retire ${t.subject.instance} --force, then spawn it again (its retire hooks cannot be identified, so --force removes the home without running them)` }));
+  if (untrusted) installed.push(item(t.soul.name, "fail", { producer: "instance modules", code: "module-copy-untrusted", reason: untrusted, remedy: `${clientCommand()} retire ${t.subject.instance} --force, then spawn it again (its retire hooks cannot be identified, so --force removes the home without running them)` }));
   const cap = (id) => ({ capability: { id } });
   if (t.resolutionError && !isTeamRefusal(t.resolutionError)) {
     installed.push(item(t.soul.name, "fail", { producer: "workspace resolution", code: t.resolutionError.code, reason: t.resolutionError.message, evidence: t.resolutionError.details, remedy: "oats sync (the lock must provide every package capability the soul resolves)" }));

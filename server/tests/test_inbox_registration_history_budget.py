@@ -3,6 +3,7 @@
 import json
 
 import httpx
+from request_signing import team_auth
 import pytest
 
 from awid.registry import RegistryClient
@@ -10,7 +11,7 @@ from test_dashboard_privacy import TEAM, TEAM_NAME, privacy_app as privacy_app
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
-    _signed_team_headers,
+    _make_keypair,
 )
 from team_member_http import admit_team_member
 
@@ -19,13 +20,15 @@ __all__ = ["privacy_app"]
 HISTORY_WRITER_DEADLINE_SECONDS = 120.0
 
 
-async def _write_revoked_history(env, writer, alice, history):
+async def _write_revoked_history(env, writer, history):
+    """Certificates of a former member: a member has one standing certificate."""
+    _, _, former_did = _make_keypair()
     for number in range(history):
         certificate_id = f"old-inbox-{number}"
         certificate = _make_certificate(
             env.team_sk,
             env.team_did,
-            alice.did,
+            former_did,
             team_id=TEAM,
             alias=certificate_id,
             identity_scope="local",
@@ -36,7 +39,7 @@ async def _write_revoked_history(env, writer, alice, history):
             TEAM_NAME,
             team_controller_signing_key=env.team_sk,
             certificate_id=certificate_id,
-            member_did_key=alice.did,
+            member_did_key=former_did,
             member_did_aw=None,
             member_address=None,
             alias=certificate_id,
@@ -63,10 +66,8 @@ async def _warm_inbox_registration_cost(privacy_app, monkeypatch, history, *, en
     sent = await env.client.post(
         "/v1/messages",
         content=wire,
-        headers={
-            **_signed_team_headers(alice.sk, alice.did, TEAM, alice.certificate, wire),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(alice.sk, alice.did, TEAM, alice.certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert sent.status_code == 200, sent.text
     original = env.app.state.awid_registry_client
@@ -81,7 +82,7 @@ async def _warm_inbox_registration_cost(privacy_app, monkeypatch, history, *, en
         domain_verifier=env.registry.namespace_authority,
     )
     try:
-        await _write_revoked_history(env, history_writer, alice, history)
+        await _write_revoked_history(env, history_writer, history)
     finally:
         await history_writer.aclose()
     pages = []
@@ -108,12 +109,12 @@ async def _warm_inbox_registration_cost(privacy_app, monkeypatch, history, *, en
     env.app.state.awid_registry_client = registry
     try:
         monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", str(enforce).lower())
-        headers = _signed_team_headers(bob.sk, bob.did, TEAM, bob.certificate)
-        warm = await env.client.get("/v1/messages/inbox", headers=headers)
+        auth = team_auth(bob.sk, bob.did, TEAM, bob.certificate)
+        warm = await env.client.get("/v1/messages/inbox", auth=auth)
         assert warm.status_code == 200, warm.text
         pages.clear()
         for _ in range(5):
-            response = await env.client.get("/v1/messages/inbox", headers=headers)
+            response = await env.client.get("/v1/messages/inbox", auth=auth)
             assert response.status_code == 200, response.text
             messages = response.json()["messages"]
             assert len(messages) == 1

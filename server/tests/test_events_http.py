@@ -6,13 +6,13 @@ import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 import pytest_asyncio
 from aweb.embedding import OutboxRecoveryOwnership
+from request_signing import team_auth
 from test_coordination_state_http import request_as
 from test_dashboard_privacy import TEAM, privacy_stack
 from test_agents_suggest_alias_http import _global_actor
 from test_messages_http import (
     _encode_certificate as _encode_certificate,
     _make_certificate as _make_certificate,
-    _signed_team_headers,
 )
 
 
@@ -71,7 +71,7 @@ async def _http_events(env, *, after=None):
         "GET",
         "/v1/events/stream",
         params=params,
-        headers=_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate),
+        auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
     ) as response:
         assert response.status_code == 200, await response.aread()
         frames = _http_frames(response.aiter_lines())
@@ -1091,9 +1091,7 @@ async def test_events_cursor_corrects_wait_that_expired_while_disconnected(
                                 datetime.now(timezone.utc) + timedelta(seconds=60)
                             ).isoformat()
                         },
-                        headers=_signed_team_headers(
-                            actor.sk, actor.did, TEAM, actor.certificate
-                        ),
+                        auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
                     )
                 )
                 assert listener.status_code == 200, await listener.aread()

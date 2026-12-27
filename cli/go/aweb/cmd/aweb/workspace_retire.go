@@ -15,6 +15,7 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
@@ -77,6 +78,9 @@ type retireRelease struct {
 type workspaceRetireOutput struct {
 	workspaceDeleteRecord
 	Release retireRelease `json:"release"`
+	// MemberKeyGone says that the member's own key is lost, so the
+	// membership was ended, and the workspace released, without it.
+	MemberKeyGone bool `json:"member_key_gone,omitempty"`
 }
 
 // retirementReceipt is aw's localRetirementReceipt, in its format.
@@ -88,10 +92,11 @@ type retirementReceipt struct {
 	RegistryURL   string                `json:"registry_url"`
 	Revoked       bool                  `json:"revoked"`
 	Delete        workspaceDeleteRecord `json:"delete"`
-	// MemberRevoked records that the team refused the member's own delete as
-	// revoked: its machine was removed. The controller then ends the
-	// membership first, and a live teammate releases the workspace once it
-	// is stale (aweb-aehv; Protocol 5c68e09f).
+	// MemberRevoked records that the member cannot delete its own workspace:
+	// the team refused it as revoked, since its machine was removed, or its
+	// key is lost. The controller then ends the membership first, and a live
+	// teammate releases the workspace once it is stale (aweb-aehv; Protocol
+	// 5c68e09f).
 	MemberRevoked bool `json:"member_revoked,omitempty"`
 }
 
@@ -189,6 +194,21 @@ type retirement struct {
 	release               retireRelease
 	retry                 string
 	receiptPath, lockPath string
+	// keyGone is that the member's own key is lost (loadMember).
+	keyGone bool
+}
+
+// loadMember is the home's reading for this retirement. A member whose own
+// key is lost is read without it, and noted: it signs nothing, so the
+// retirement takes the way of a member the team refuses (releaseRevoked).
+func (r *retirement) loadMember() (standinghome.SignedService, error) {
+	signed, err := standinghome.LoadSignedService(r.home, "")
+	var gone *standinghome.SigningKeyGoneError
+	if errors.As(err, &gone) {
+		r.keyGone = true
+		return signed, nil
+	}
+	return signed, err
 }
 
 // executeWorkspaceRetire retires the home's own membership in its selected
@@ -205,7 +225,7 @@ func executeWorkspaceRetire(ctx context.Context, home standinghome.Home, workspa
 	}
 	// A refusal reports the subject the home's reading names wherever that
 	// reading can be made, locally: no request and no write.
-	if local, err := standinghome.LoadSignedService(home, ""); err == nil {
+	if local, err := r.loadMember(); err == nil {
 		r.noteSubject(local)
 	}
 	if !workspaceIDPattern.MatchString(workspaceID) {
@@ -224,11 +244,16 @@ func executeWorkspaceRetire(ctx context.Context, home standinghome.Home, workspa
 	}
 	switch _, err := os.Lstat(r.receiptPath); {
 	case err == nil:
-		return r.resume()
+		return r.withKeyGone(r.resume())
 	case !errors.Is(err, os.ErrNotExist):
 		return workspaceRetireOutput{}, r.refused("retirement_receipt_unavailable", "the retirement receipt: %v", err)
 	}
-	return r.fresh()
+	return r.withKeyGone(r.fresh())
+}
+
+func (r *retirement) withKeyGone(out workspaceRetireOutput, err error) (workspaceRetireOutput, error) {
+	out.MemberKeyGone = r.keyGone
+	return out, err
 }
 
 func (r *retirement) refused(code, format string, args ...any) error {
@@ -329,6 +354,22 @@ func (r *retirement) signedClient(needKey bool, receipt *retirementReceipt) (*aw
 	return client, signed, nil
 }
 
+// member is signedClient, and for a member whose own key is lost the same
+// checks on its reading, with no client.
+func (r *retirement) member(needKey bool, receipt *retirementReceipt) (*aweb.Client, standinghome.SignedService, error) {
+	if !r.keyGone {
+		return r.signedClient(needKey, receipt)
+	}
+	signed, err := r.loadMember()
+	if err != nil {
+		return nil, standinghome.SignedService{}, r.refused("certificate_binding_unavailable", "the binding of this home could not be proved: %v", err)
+	}
+	if err := r.checkSelection(signed, needKey); err != nil {
+		return nil, standinghome.SignedService{}, err
+	}
+	return nil, signed, nil
+}
+
 func (r *retirement) registryClient(pin string) (*awid.RegistryClient, error) {
 	registry := awid.NewAWIDRegistryClient(nil, r.resolver)
 	if err := registry.Resolver.TrustRegistryOrigin(pin); err != nil {
@@ -338,10 +379,11 @@ func (r *retirement) registryClient(pin string) (*awid.RegistryClient, error) {
 }
 
 // fresh checks the seat and controller selection, then saves the prepared
-// receipt under its lock before the seat signs its own delete.
+// receipt under its lock before the seat signs its own delete, or, when its
+// key is lost, before the controller ends its membership.
 func (r *retirement) fresh() (workspaceRetireOutput, error) {
 	needLocalKey := r.authority.founderHome == "" && !r.authority.keyHolder
-	client, signed, err := r.signedClient(needLocalKey, nil)
+	client, signed, err := r.member(needLocalKey, nil)
 	if err != nil {
 		return workspaceRetireOutput{}, err
 	}
@@ -364,7 +406,7 @@ func (r *retirement) fresh() (workspaceRetireOutput, error) {
 		return workspaceRetireOutput{}, r.refused("controller_key_missing", "the certificate was not issued by %s's current key", signed.Team)
 	}
 	if r.authority.founderHome != "" {
-		controller, closeController, err := r.founderController(domain, team, pin)
+		controller, closeController, err := r.founderController(r.authority.founderHome, domain, team, pin)
 		if err != nil {
 			return workspaceRetireOutput{}, r.refused("controller_key_missing", "check the founder's authority for %s: %v", signed.Team, err)
 		}
@@ -391,10 +433,14 @@ func (r *retirement) fresh() (workspaceRetireOutput, error) {
 	receipt := retirementReceipt{
 		Version: retirementReceiptVersion, TeamID: signed.Team, CertificateID: cert.CertificateID,
 		MemberDIDKey: cert.MemberDIDKey, RegistryURL: pin,
-		Delete: workspaceDeleteRecord{WorkspaceID: strings.ToLower(r.workspaceID), Alias: cert.Alias},
+		Delete:        workspaceDeleteRecord{WorkspaceID: strings.ToLower(r.workspaceID), Alias: cert.Alias},
+		MemberRevoked: r.keyGone,
 	}
 	if err := saveRetirementReceipt(r.receiptPath, receipt); err != nil {
 		return workspaceRetireOutput{}, r.refused("retirement_receipt_unavailable", "save the prepared retirement receipt: %v", err)
+	}
+	if r.keyGone {
+		return r.releaseRevoked(registry, signed.Base, receipt)
 	}
 	if receipt, err = r.cleanup(client, receipt); errors.Is(err, errMemberRevoked) {
 		return r.releaseRevoked(registry, signed.Base, receipt)
@@ -422,7 +468,7 @@ func (r *retirement) resume() (workspaceRetireOutput, error) {
 	if err := json.Unmarshal(data, &receipt); err != nil {
 		return workspaceRetireOutput{}, r.refused("retirement_receipt_unavailable", "read the retirement receipt: %v; retain this identity home and repair it before retrying", err)
 	}
-	signed, err := standinghome.LoadSignedService(r.home, "")
+	signed, err := r.loadMember()
 	if err != nil {
 		return workspaceRetireOutput{}, r.refused("certificate_binding_unavailable", "the binding of this home could not be proved: %v", err)
 	}
@@ -435,6 +481,13 @@ func (r *retirement) resume() (workspaceRetireOutput, error) {
 	registry, err := r.registryClient(signed.Registry)
 	if err != nil {
 		return workspaceRetireOutput{}, err
+	}
+	if r.keyGone && !receipt.Delete.IdentityDeleted && !receipt.MemberRevoked {
+		// The key was lost after this retirement began.
+		receipt.MemberRevoked = true
+		if err := saveRetirementReceipt(r.receiptPath, receipt); err != nil {
+			return workspaceRetireOutput{}, r.refused("retirement_receipt_unavailable", "save that this member cannot sign: %v", err)
+		}
 	}
 	if receipt.MemberRevoked && !receipt.Delete.IdentityDeleted {
 		return r.releaseRevoked(registry, signed.Base, receipt)
@@ -571,8 +624,8 @@ func (r *retirement) finish(registry *awid.RegistryClient, base string, receipt 
 	return confirmed()
 }
 
-func (r *retirement) founderController(domain, team, pin string) (teamController, func(), error) {
-	source := founderTeamController(r.authority.founderHome, r.resolver)
+func (r *retirement) founderController(home, domain, team, pin string) (teamController, func(), error) {
+	source := founderTeamController(home, r.resolver)
 	controller, _, closeController, err := source(r.ctx, domain, team)
 	if err != nil {
 		return teamController{}, nil, err
@@ -588,14 +641,22 @@ var errRetireControllerMissing = errors.New("the team controller is unavailable 
 
 // revoke uses the selected authority after confirmed cleanup has been saved.
 func (r *retirement) revoke(registry *awid.RegistryClient, base, domain, team string, receipt retirementReceipt, teamDIDKey string) error {
-	if r.authority.keyHolder {
+	founderHome := r.authority.founderHome
+	if r.authority.keyHolder && r.keyGone {
+		// The holder acts on the member's own signed request, which nothing
+		// can make now. The founder in use here ends the membership of their
+		// own domain's team themselves; anybody else leaves it to the holder.
+		if founderHome = selectedFounderHome(domain); founderHome == "" {
+			return errRetireControllerMissing
+		}
+	} else if r.authority.keyHolder {
 		request := teamLeaveRequest{Team: team, Namespace: domain, CertificateID: receipt.CertificateID, Service: base}
 		_, err := leaveByKeyHolderAt(r.ctx, r.home, request, r.resolver, receipt.RegistryURL, receipt.MemberDIDKey)
 		return err
 	}
 	var key ed25519.PrivateKey
-	if r.authority.founderHome != "" {
-		controller, closeController, err := r.founderController(domain, team, receipt.RegistryURL)
+	if founderHome != "" {
+		controller, closeController, err := r.founderController(founderHome, domain, team, receipt.RegistryURL)
 		if err != nil {
 			return err
 		}
@@ -615,6 +676,16 @@ func (r *retirement) revoke(registry *awid.RegistryClient, base, domain, team st
 		return errRetireControllerMissing
 	}
 	return retireRevokeCertificate(r.ctx, registry, receipt.RegistryURL, domain, team, receipt.CertificateID, key)
+}
+
+// selectedFounderHome is the founder home of the person in use here when they
+// founded domain, else empty.
+func selectedFounderHome(domain string) string {
+	selection, err := personlocal.Selected()
+	if err != nil || selection.Kind != "founder" || awconfig.NormalizeDomain(selection.Domain) != domain {
+		return ""
+	}
+	return selection.Home
 }
 
 func saveRetirementReceipt(path string, receipt retirementReceipt) error {

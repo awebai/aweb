@@ -1,0 +1,1 @@
+- `aweb plugin install` adds or updates an app that works together with the team's other apps by one yes, and turns its connections on in the same go, when the team's key is on your computer. Before an update it says what pauses for a minute or two; afterwards whether the connections are starting or off, and the same command turns them on.

@@ -158,7 +158,6 @@ type E2EEEncryptMessageParams struct {
 type E2EEEncryptMailParams = E2EEEncryptMessageParams
 
 type E2EEDecryptIdentity struct {
-	Address         string
 	DID             string
 	StableID        string
 	EncryptionKeyID string
@@ -355,7 +354,7 @@ func e2eeDecryptKeyFor(envelope *E2EEMessageEnvelope, identity E2EEDecryptIdenti
 // e2eeDecryptIdentity is this client's local reading identity with its active
 // encryption key, when one is installed.
 func (c *Client) e2eeDecryptIdentity() E2EEDecryptIdentity {
-	identity := E2EEDecryptIdentity{Address: c.address, DID: c.did, StableID: c.stableID, PrivateKey: c.e2eePrivateKey}
+	identity := E2EEDecryptIdentity{DID: c.did, StableID: c.stableID, PrivateKey: c.e2eePrivateKey}
 	if c.e2eeEncryptionKey != nil {
 		identity.EncryptionKeyID = strings.TrimSpace(c.e2eeEncryptionKey.EncryptionKeyID)
 		if c.e2eeEncryptionKey.IdentityStableID != nil && strings.TrimSpace(*c.e2eeEncryptionKey.IdentityStableID) != "" {
@@ -749,33 +748,6 @@ func VerifyE2EEMessageEnvelopeSignature(envelope *E2EEMessageEnvelope) error {
 	return nil
 }
 
-func E2EERecipientFromEnvelopeSender(envelope *E2EEMessageEnvelope, now time.Time) (E2EERecipientKey, error) {
-	if envelope == nil {
-		return E2EERecipientKey{}, fmt.Errorf("missing e2ee envelope")
-	}
-	assertion := envelope.SenderEncryptionKey
-	if assertion == nil {
-		return E2EERecipientKey{}, fmt.Errorf("encrypted conversation does not include the sender E2E key assertion; ask the sender to update their client so that its encrypted messages carry it, or explicitly send a server-readable upgrade note with --plaintext")
-	}
-	from := envelope.From
-	if strings.TrimSpace(from.DID) == "" {
-		return E2EERecipientKey{}, fmt.Errorf("encrypted envelope sender did is missing")
-	}
-	if strings.TrimSpace(assertion.EncryptionKeyID) != strings.TrimSpace(from.EncryptionKeyID) {
-		return E2EERecipientKey{}, fmt.Errorf("sender encryption key assertion id does not match envelope sender key id")
-	}
-	if err := VerifyEncryptionKeyAssertion(assertion, strings.TrimSpace(from.DID), strings.TrimSpace(from.StableID), now); err != nil {
-		return E2EERecipientKey{}, err
-	}
-	return E2EERecipientKey{
-		Address:       strings.TrimSpace(from.Address),
-		DID:           strings.TrimSpace(from.DID),
-		StableID:      strings.TrimSpace(from.StableID),
-		TeamID:        strings.TrimSpace(from.TeamID),
-		EncryptionKey: assertion,
-	}, nil
-}
-
 func buildE2EEKeyWrap(cek []byte, messageID, conversationID string, sender E2EEIdentityRef, recipient E2EERecipientRef, purpose string, assertion *EncryptionKeyAssertion) (*E2EEKeyWrap, error) {
 	if len(cek) != 32 {
 		return nil, fmt.Errorf("content key must be 32 bytes")
@@ -816,18 +788,26 @@ func buildE2EEKeyWrap(cek []byte, messageID, conversationID string, sender E2EEI
 	}, nil
 }
 
+// names reports whether wrap is addressed to identity
+// (docs/e2e-messaging-contract.md, "Key-Wrap Binding"). A stable ID decides
+// alone: the signing key beside it may be one the identity has since
+// replaced. Without one the wrap names a local identity by its signing key.
+// The address is the sender's word and names nobody.
+func (wrap *E2EEKeyWrap) names(identity E2EEDecryptIdentity) bool {
+	if stableID := strings.TrimSpace(wrap.RecipientStableID); stableID != "" {
+		return stableID == strings.TrimSpace(identity.StableID)
+	}
+	did := strings.TrimSpace(wrap.RecipientDID)
+	return did != "" && did == strings.TrimSpace(identity.DID)
+}
+
 // e2eeWrapKeyIDs returns, in envelope order, the recipient encryption key ids
-// of the key wraps whose recipient identity fields match identity, ignoring
-// identity's own key id and wraps that name no key.
+// of the key wraps addressed to identity, ignoring wraps that name no key.
 func e2eeWrapKeyIDs(envelope *E2EEMessageEnvelope, identity E2EEDecryptIdentity) []string {
 	var keyIDs []string
 	for i := range envelope.KeyWraps {
 		wrap := &envelope.KeyWraps[i]
-		keyID := strings.TrimSpace(wrap.RecipientEncryptionKeyID)
-		if keyID != "" &&
-			identityFieldMatches(wrap.RecipientDID, identity.DID) &&
-			identityFieldMatches(wrap.RecipientStableID, identity.StableID) &&
-			identityFieldMatches(wrap.RecipientAddress, identity.Address) {
+		if keyID := strings.TrimSpace(wrap.RecipientEncryptionKeyID); keyID != "" && wrap.names(identity) {
 			keyIDs = append(keyIDs, keyID)
 		}
 	}
@@ -845,27 +825,33 @@ func selectE2EEKeyWrap(envelope *E2EEMessageEnvelope, identity E2EEDecryptIdenti
 	}
 	for i := range envelope.KeyWraps {
 		wrap := &envelope.KeyWraps[i]
-		if strings.TrimSpace(wrap.RecipientEncryptionKeyID) != keyID {
+		if strings.TrimSpace(wrap.RecipientEncryptionKeyID) != keyID || !wrap.names(identity) {
 			continue
 		}
-		if !identityFieldMatches(wrap.RecipientDID, identity.DID) {
-			continue
-		}
-		if !identityFieldMatches(wrap.RecipientStableID, identity.StableID) {
-			continue
-		}
-		if !identityFieldMatches(wrap.RecipientAddress, identity.Address) {
-			continue
+		if !envelope.lists(wrap) {
+			return nil, fmt.Errorf("key wrap does not match the envelope's sender or recipients")
 		}
 		return wrap, nil
 	}
-	return nil, fmt.Errorf("not a recipient")
+	return nil, ErrE2EENotARecipient
 }
 
-func identityFieldMatches(wrapValue, localValue string) bool {
-	wrapValue = strings.TrimSpace(wrapValue)
-	localValue = strings.TrimSpace(localValue)
-	return wrapValue == "" || (localValue != "" && wrapValue == localValue)
+// lists reports whether the envelope names the reader of wrap as the wrap
+// does: a delivery wrap as one of its recipients, a sender copy as its sender.
+func (envelope *E2EEMessageEnvelope) lists(wrap *E2EEKeyWrap) bool {
+	same := func(address, did, stableID, keyID string) bool {
+		return strings.TrimSpace(address) == strings.TrimSpace(wrap.RecipientAddress) &&
+			strings.TrimSpace(did) == strings.TrimSpace(wrap.RecipientDID) &&
+			strings.TrimSpace(stableID) == strings.TrimSpace(wrap.RecipientStableID) &&
+			strings.TrimSpace(keyID) == strings.TrimSpace(wrap.RecipientEncryptionKeyID)
+	}
+	if strings.TrimSpace(wrap.WrapPurpose) == "sender_copy" {
+		from := envelope.From
+		return same(from.Address, from.DID, from.StableID, from.EncryptionKeyID)
+	}
+	return slices.ContainsFunc(envelope.Recipients, func(r E2EERecipientRef) bool {
+		return same(r.Address, r.DID, r.StableID, r.EncryptionKeyID)
+	})
 }
 
 func openE2EEKeyWrap(wrap *E2EEKeyWrap, messageID, conversationID string, sender E2EEIdentityRef, identity E2EEDecryptIdentity) ([]byte, error) {

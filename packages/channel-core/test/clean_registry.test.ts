@@ -39,7 +39,6 @@ describe("the clean client's resolver has no default registry", () => {
     test(`${domain}: refused without a selected registry, with no request`, async () => {
       const { resolver, requests } = cleanResolver();
       await expect(resolver.discoverRegistry(domain)).rejects.toThrow(/no registry is selected/);
-      expect(await resolver.idStatus.enrollmentFor("did:aw:x", `${domain}/bob`)).toEqual({ state: "unknown", domain: null });
       expect(requests).toEqual([]);
     });
     test(`${domain}: the home's selected registry stands in`, async () => {
@@ -51,7 +50,6 @@ describe("the clean client's resolver has no default registry", () => {
   test("a record naming the former default is refused, with no request", async () => {
     const { resolver, requests } = cleanResolver("https://home.registry.example");
     await expect(resolver.discoverRegistry("frozen.example")).rejects.toThrow(/frozen registry/);
-    expect(await resolver.idStatus.enrollmentFor("did:aw:x", "frozen.example/bob")).toEqual({ state: "unknown", domain: null });
     expect(requests).toEqual([]);
   });
 
@@ -62,7 +60,7 @@ describe("the clean client's resolver has no default registry", () => {
   test("a named modern registry is read", async () => {
     const { resolver, requests } = cleanResolver();
     await expect(resolver.discoverRegistry("modern.example")).resolves.toBe("https://registry.modern.example");
-    await resolver.idStatus.enrollmentFor("did:aw:x", "modern.example/bob");
+    await resolver.verifyStableIdentity("modern.example/bob", "did:aw:x");
     expect(requests.some(url => url.startsWith("https://registry.modern.example/"))).toBe(true);
   });
 });

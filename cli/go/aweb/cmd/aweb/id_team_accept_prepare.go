@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/idexchange"
+	"time"
 )
 
 // The first hosted request is built only from this binding's completed guarded
@@ -82,6 +85,47 @@ func matchHostedAcceptCommitment(c awid.AgentInvitationCommitment, b seatBinding
 	}
 	if !c.ForHuman.Null && c.ForHuman.Value != b.Person {
 		return seatBindingMismatch("the invitation's responsible-person condition is not the bound person")
+	}
+	return nil
+}
+
+// machineSeatStatement is the machine's signed word that an invitation its
+// owner's act came with is for one seat, and the act's request_id.
+type machineSeatStatement struct{ text, signature, requestID string }
+
+// stateMachineSeat has this machine state, from the act in ownerAct, that
+// token is for the bound seat under alias. The machine is the seat's issuer.
+func stateMachineSeat(ctx context.Context, ownerAct string, token awid.HostedInvitationToken, b seatBinding, seat seatBindingSeat, alias string, resolver awid.TXTResolver) (*machineSeatStatement, error) {
+	acts, err := machineActsOfThisMachine(resolver)
+	if err != nil {
+		return nil, err
+	}
+	if b.Issuer.IdentityHome != acts.home.Root {
+		return nil, seatBindingMismatch("the seat was not made by this machine, which alone states the seats of its owner's acts")
+	}
+	text, signature, err := acts.seatStatement(ctx, ownerAct, token.Encoded(), seat.DIDKey, alias, time.Now)
+	if err != nil {
+		return nil, err
+	}
+	var stated struct {
+		RequestID string `json:"request_id"`
+	}
+	if err := json.Unmarshal([]byte(text), &stated); err != nil {
+		return nil, err
+	}
+	return &machineSeatStatement{text: text, signature: signature, requestID: stated.RequestID}, nil
+}
+
+// An invitation that came with a machine owner's act names no seat yet. It
+// is held to what it does name: the team and service, the machine as its
+// creator, the owner as the responsible person, the act and its name.
+func matchMachineSeatCommitment(c awid.AgentInvitationCommitment, b seatBinding, alias, requestID string) error {
+	if c.TeamID != b.Team.ID || c.ServerURL != b.Team.APIBase || c.CreatorID != b.Issuer.ID || c.SubjectKind != "agent" || c.IdentityScope != awid.IdentityModeLocal ||
+		c.SubjectID != "" || c.SubjectDIDKey != "" || c.SubjectIssuerDomain != "" || c.ActRequestID == "" || c.ActRequestID != requestID {
+		return seatBindingMismatch("the invitation is not the one the service gave with this act, for a seat of this machine in the selected team at the selected service")
+	}
+	if c.ForHuman.Null || c.ForHuman.Value != b.Person || c.AliasHint.Null || c.AliasHint.Value != alias {
+		return seatBindingMismatch("the invitation is not for the act's owner and the act's name")
 	}
 	return nil
 }

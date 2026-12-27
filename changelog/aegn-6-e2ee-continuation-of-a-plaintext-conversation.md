@@ -1,1 +1,0 @@
-- `aweb mail send --conversation-id <id> --e2ee` (and an encrypted reply or inherited continuation) to a local teammate in a conversation that began in plaintext now encrypts to the key the team's agent list holds for the teammate's did:key. Before, it fell back to an address from the conversation's mails, which the registry resolves with no key, and the send failed.

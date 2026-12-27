@@ -338,21 +338,23 @@ def cross_issuer_identity_registry(
     return identity_issuer
 
 
-async def _cold_sync(follower: FeedFollower, deadline: float) -> None:
+async def _cold_sync(follower: FeedFollower, deadline: float) -> bool:
     """One immediate sync, bounded, for a cold view or a warm one behind a
-    statement's cut; a failure leaves the refusal."""
+    statement's cut; a failure leaves the refusal. True when it began here and
+    applied a complete head."""
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        return
+        return False
     try:
         async with asyncio.timeout(remaining):
-            await follower.catch_up()
+            return await follower.catch_up()
     except TimeoutError:
         logger.info(
             "Standing feed %s: cold sync did not finish in time", follower.issuer
         )
     except SYNC_ERRORS as exc:
         logger.info("Standing feed %s: cold sync failed: %r", follower.issuer, exc)
+    return False
 
 
 async def _admit_statement(
@@ -367,10 +369,11 @@ async def _admit_statement(
     """Admit one registry's statement against that registry's applied feed.
 
     A cold view (docs/aweb-sot.md, "Local membership evidence for standing")
-    learns its key, takes this statement's cut as its floor and reads the
-    suffix through a fresh head now, within COLD_SYNC_SECONDS, rather than on
-    a later poll; a warm view behind the statement's cut reads its suffix the
-    same way. What is still unverified then refuses.
+    learns its key and reads the recent ends through a fresh head now, within
+    COLD_SYNC_SECONDS, rather than on a later poll; at a registry without marks
+    it takes this statement's cut as its floor and reads the suffix. A warm view
+    behind the statement's cut reads its suffix the same way. What is still
+    unverified then refuses.
     """
     follower = feeds.follower(issuer)
     if follower is None:
@@ -391,6 +394,8 @@ async def _admit_statement(
             certificate_fingerprint=certificate_fingerprint,
             member_did_key=member_did_key,
         )
+        if follower.cold():
+            await _cold_sync(follower, deadline)
         now = feeds.clock()
         if (
             view.resume_after() is None
@@ -398,7 +403,6 @@ async def _admit_statement(
             and now.latest < statement.expires_at
         ):
             follower.anchor(statement)
-        if follower.cold():
             await _cold_sync(follower, deadline)
             now = feeds.clock()
         try:
@@ -410,8 +414,19 @@ async def _admit_statement(
             # write just before this request): read the signed suffix now,
             # within the same bound as a cold view, rather than on the next
             # poll (aweb-adyx.43.1). What is still unverified then refuses.
-            await _cold_sync(follower, deadline)
-            view.admit(statement, now=feeds.clock(), generation=generation)
+            caught_up = await _cold_sync(follower, deadline)
+            try:
+                view.admit(statement, now=feeds.clock(), generation=generation)
+            except StandingRefusal as still:
+                if caught_up and still.reason is StandingRefusalReason.AHEAD:
+                    # The registry's own head, read after this statement came,
+                    # is behind it: it was issued in a history that the
+                    # registry has lost. Its holder reads a new one.
+                    raise StandingRefusal(
+                        StandingRefusalReason.LOST_HISTORY,
+                        "standing is ahead of the registry's own feed",
+                    ) from None
+                raise
     except StandingRefusal as refusal:
         logger.debug("Standing admission at %s refused: %s", issuer, refusal.detail)
         if (

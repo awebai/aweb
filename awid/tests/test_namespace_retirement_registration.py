@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from conftest import controller_keypair, send_controller_request
-from rotation_race_harness import _blocked_backend
+from rotation_race_harness import blocked_backend
 from test_controller_request_v2_http import certificate_body
 from test_team_routes import _register_member_address
 
@@ -113,7 +113,7 @@ async def test_namespace_retirement_orders_certificate_registration(
             else:
                 retirement = tasks.create_task(_retire_namespace(env))
                 first = retirement
-            first_pid = await _blocked_backend(
+            first_pid = await blocked_backend(
                 env.db, blocked_by=gate_pid, request=first
             )
             if registration_first:
@@ -122,7 +122,7 @@ async def test_namespace_retirement_orders_certificate_registration(
             else:
                 registration = tasks.create_task(_register(env, body))
                 second = registration
-            second_pid = await _blocked_backend(
+            second_pid = await blocked_backend(
                 env.db, blocked_by=first_pid, request=second
             )
             waiter = await env.db.fetch_one(
@@ -207,7 +207,7 @@ async def test_registration_rechecks_the_observed_key_tenure(
             )
             gate_pid = await gate.fetch_value("SELECT pg_backend_pid()")
             registration = tasks.create_task(_register(env, body))
-            waiting_pid = await _blocked_backend(
+            waiting_pid = await blocked_backend(
                 env.db, blocked_by=gate_pid, request=registration
             )
             waiter = await env.db.fetch_one(

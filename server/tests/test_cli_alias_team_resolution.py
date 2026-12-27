@@ -16,6 +16,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from request_signing import identity_auth
 import pytest
 import pytest_asyncio
 import uvicorn
@@ -31,7 +32,7 @@ from messaging_actor_support import (
 )
 from tests.test_addressless_sender_cli import _registry_http
 from tests.test_dashboard_privacy import TEAM, privacy_stack
-from tests.test_messages_http import _make_keypair, _signed_identity_headers
+from tests.test_messages_http import _make_keypair
 
 
 @pytest_asyncio.fixture
@@ -342,7 +343,7 @@ async def memberships(env, tmp_path, registry_url, *, missing):
 async def inbox(env, actor):
     response = await env.client.get(
         "/v1/messages/inbox",
-        headers=_signed_identity_headers(actor.sk, actor.did, actor.stable_id, b""),
+        auth=identity_auth(actor.sk, actor.did, actor.stable_id),
     )
     assert response.status_code == 200, response.text
     return response.json()["messages"]

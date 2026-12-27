@@ -217,10 +217,12 @@ describe("dispatchEvent", () => {
           type: "mail",
           from: "acme.com/alice",
           message_id: "msg-degraded",
+          sent_at: "2025-01-01T00:00:00.000Z",
           subject: "hello",
           responsibility: JSON.stringify({ outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "unregistered_identity" }),
           trust_status: "verified",
           verified: "true",
+          sender_id: vectors.stableID,
         },
       },
     });
@@ -270,10 +272,12 @@ describe("dispatchEvent", () => {
           type: "mail",
           from: "acme.com/alice",
           message_id: "msg-local-trust",
+          sent_at: "2025-01-01T00:00:00.000Z",
           subject: "hello",
           responsibility: JSON.stringify({ outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "unregistered_identity" }),
           trust_status: "verified",
           verified: "true",
+          sender_id: vectors.stableID,
         },
       },
     });
@@ -330,12 +334,13 @@ describe("dispatchEvent", () => {
       }),
       post: vi.fn().mockResolvedValue(undefined),
     };
-    const enrollmentFor = vi.fn(async () => ({ state: "not_enrolled", domain: null }));
+    const enrollmentAt = vi.fn(async () => ({ state: "not_enrolled", domain: null }));
     const trust = new SenderTrustManager(
       { get: vi.fn() } as never,
       {
-        idStatus: { enrollmentFor },
-        verifyStableIdentity: vi.fn(async () => ({ outcome: "OK_DEGRADED" })),
+        enrollmentAt,
+        verifyStableIdentity: vi.fn(async () => ({ outcome: "OK_VERIFIED", currentDidKey: vectors.did, registryURL: "https://registry.example",
+          verifiedHead: { seq: 1, entryHash: "a".repeat(64), stateHash: "", currentDidKey: vectors.did, fetchedAt: 1 } })),
         resolveIdentity: vi.fn(async () => ({
           did: vectors.did,
           stableID: vectors.stableID,
@@ -369,14 +374,16 @@ describe("dispatchEvent", () => {
           type: "mail",
           from: "acme.com/alice",
           message_id: "msg-stable-recipient",
+          sent_at: "2025-01-01T00:00:00.000Z",
           subject: "stable recipient",
           responsibility: JSON.stringify({ outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "unregistered_identity" }),
           trust_status: "verified",
           verified: "true",
+          sender_id: vectors.stableID,
         },
       },
     });
-    expect(enrollmentFor).toHaveBeenCalledExactlyOnceWith(vectors.stableID, "acme.com/alice");
+    expect(enrollmentAt).toHaveBeenCalledExactlyOnceWith("https://registry.example", vectors.stableID, vectors.did, undefined);
   });
 
   test("fetches mail by triggering message_id instead of a latest-10 window", async () => {

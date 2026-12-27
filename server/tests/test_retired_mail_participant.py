@@ -3,11 +3,11 @@
 import json
 from uuid import UUID
 
+from request_signing import identity_auth
 import pytest
 
 from identity_binding_support import register_global_identity
 from test_multi_membership_address import addressed_human  # noqa: F401
-from test_messages_http import _signed_identity_headers
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
 from test_mcp_mail_conversation_parity import mail_server  # noqa: F401
 
@@ -119,12 +119,8 @@ async def test_deleted_membership_does_not_retire_a_still_live_identity(
         return await env.client.post(
             "/v1/messages",
             content=content,
-            headers={
-                "Content-Type": "application/json",
-                **_signed_identity_headers(
-                    actor.sk, actor.did, env.stable["bob"], content
-                ),
-            },
+            auth=identity_auth(actor.sk, actor.did, env.stable["bob"]),
+            headers={"Content-Type": "application/json"},
         )
 
     first = await send(

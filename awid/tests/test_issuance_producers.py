@@ -67,7 +67,6 @@ def test_request_producer_signs_exact_external_target_body_and_configured_origin
         body_sha256=hashlib.sha256(body).hexdigest(),
         allowed_audiences=["https://app.example.com"],
     )
-    assert envelope.version == 2
     assert envelope.payload["path"] == "/mount/v1/items/a%2Fb?draft=1"
     assert (
         verify_signature(

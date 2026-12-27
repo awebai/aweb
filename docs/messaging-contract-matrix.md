@@ -26,6 +26,8 @@ content. Where this matrix and one of those disagree, that authority wins.
   inbox, conversation lists, streams, MCP tools and dashboard APIs. Public team
   visibility never publishes mail, content or per-message participant metadata.
   A dashboard token's team membership does not make its human a participant.
+  One kind of thread is read by the active members of a team:
+  [the thread of an automation's run](mail-and-chat.md#the-thread-of-an-automations-run).
   Dashboard message/activity reads require a verified token even for public
   teams; only explicitly supported aggregates may cross that boundary.
 - Self-custodial clients own private keys and local plaintext presentation.

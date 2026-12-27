@@ -42,7 +42,7 @@ func authOptions(cmd *cobra.Command, address string) (founderauth.Options, error
 	if address != "" {
 		return o, nil
 	}
-	s, err := personlocal.Selected()
+	s, err := personlocal.SignedIn()
 	if err != nil {
 		return o, err
 	}
@@ -61,7 +61,7 @@ func authOptions(cmd *cobra.Command, address string) (founderauth.Options, error
 			return o, &selectionConflict{flag: "auth-home", text: "the selected sign-in has another protected home; supply its ADDRESS explicitly"}
 		}
 	}
-	o.Origin, o.Address, o.Home, o.Registry, o.IssuerDomain = s.Origin, s.Address, s.Home, s.Registry, s.Domain
+	o.Origin, o.Address, o.Home, o.Registry, o.Domain = s.Origin, s.Address, s.Home, s.Registry, s.Domain
 	return o, nil
 }
 func codeReader(cmd *cobra.Command, address string) func(context.Context) (string, error) {
@@ -82,28 +82,39 @@ func codeReader(cmd *cobra.Command, address string) func(context.Context) (strin
 		if _, err := fmt.Fprint(cmd.ErrOrStderr(), prompt); err != nil {
 			return "", err
 		}
+		// The read ends with the command's deadline: a person who walks
+		// away, or input that stays open, does not keep the sign-in lock.
 		if atTerminal {
-			raw, err := term.ReadPassword(int(file.Fd()))
+			fd := int(file.Fd())
+			code, err := founderauth.ReadUntil(ctx, fd, func() (string, error) {
+				raw, err := term.ReadPassword(fd)
+				defer clear(raw)
+				if err != nil {
+					return "", err
+				}
+				return strings.TrimSpace(string(raw)), nil
+			})
 			fmt.Fprintln(cmd.ErrOrStderr())
-			if err != nil {
-				return "", err
+			return code, err
+		}
+		return founderauth.ReadUntil(ctx, -1, func() (string, error) {
+			line, err := reader.ReadString('\n')
+			if err != nil && !(err == io.EOF && line != "") {
+				return "", founderauth.ErrNoTerminal
 			}
-			defer clear(raw)
-			return strings.TrimSpace(string(raw)), nil
-		}
-		line, err := reader.ReadString('\n')
-		if err != nil && !(err == io.EOF && line != "") {
-			return "", founderauth.ErrNoTerminal
-		}
-		return strings.TrimSpace(line), nil
+			return strings.TrimSpace(line), nil
+		})
 	}
 }
 
-// writeAuth reports a sign-in. A failure is said once, by the caller's error.
-func writeAuth(cmd *cobra.Command, address string, result founderauth.IdentityResult, err error) error {
+// writeAuth reports a sign-in, and how to give each organization of without
+// its directory here. A failure is said once, by the caller's error.
+func writeAuth(cmd *cobra.Command, address string, result founderauth.IdentityResult, err error, without ...founderauth.Organisation) error {
 	code, message := "identity_registered", "Registered human identity and current account binding verified."
 	if address == "" {
 		message = "Selected own-domain founder and current registration verified."
+	} else if result.Status == founderauth.StatusAccount {
+		code, message = "signed_in_without_id", "Signed in. This account has no ID yet: it comes with its first organization."
 	}
 	if err != nil {
 		result.Status = "failed"
@@ -155,16 +166,20 @@ func writeAuth(cmd *cobra.Command, address string, result founderauth.IdentityRe
 		if result.Selection != nil {
 			fmt.Fprintln(cmd.OutOrStdout(), result.Selection.Message)
 		}
+		for _, o := range without {
+			fmt.Fprintf(cmd.OutOrStdout(), "\n%s:\n\n  %s\n", DirectoryStep(o), DirectoryCommand(o))
+		}
 	}
 	return err
 }
 
-// afterSignIn is the next step after an email sign-in that became the one
-// in use (the first-run analysis, J5): make an organization, or join the one
-// they were invited to. A sign-in that another one outranks says how to
-// switch instead, in its advisory.
-const afterSignIn = "Next, make your organization. In a new, empty directory, run this with a short name such as acme in place of NAME:\n\n  aweb org create NAME\n\n" +
-	"If you were invited to one instead, run:\n\n  aweb team join\n"
+// afterSignIn is the next step after an email sign-in of an account with no
+// ID that became the one in use (the first-run analysis, J5): the sign-in
+// made an account only, and the person's ID comes with their first
+// organization, made here or the one that invited them. A sign-in that
+// another one outranks says how to switch instead, in its advisory.
+const afterSignIn = "You have no ID yet: it comes with your first organization. " + personlocal.MakeFirstOrganization + "\n\n" +
+	"If you were invited to one instead, run the command your invitation gives.\n"
 
 func runEmailLogin(cmd *cobra.Command, address string, resolver awid.TXTResolver) error {
 	options, err := authOptions(cmd, address)
@@ -186,24 +201,32 @@ func runEmailLogin(cmd *cobra.Command, address string, resolver awid.TXTResolver
 		return err
 	}
 	defer p.Close()
-	result := founderauth.IdentityResult{Status: "pending", ID: p.ID(), Key: p.Key(), CreationGrade: "unproved"}
+	result := founderauth.IdentityResult{Status: "pending", CreationGrade: "unproved"}
 	if err := p.LoginSession(ctx, codeReader(cmd, options.Address)); err != nil {
 		return writeAuth(cmd, options.Address, result, err)
 	}
-	result, err = p.Finish(ctx, func() {
-		fmt.Fprintln(cmd.ErrOrStderr(), "Setting up your ID…")
-	})
-	if err := writeAuth(cmd, options.Address, result, err); err != nil {
+	result, err = p.Finish(ctx)
+	var without []founderauth.Organisation
+	if err == nil && result.Selection == nil && result.Status != founderauth.StatusAccount {
+		without = undirected(ctx, p)
+		commands := make([]string, len(without))
+		for i, o := range without {
+			commands[i] = DirectoryCommand(o)
+		}
+		result.Next = strings.Join(commands, "\n")
+	}
+	if err := writeAuth(cmd, options.Address, result, err, without...); err != nil {
 		return err
 	}
-	if asJSON, _ := cmd.Root().PersistentFlags().GetBool("json"); !asJSON && result.Selection == nil {
+	if asJSON, _ := cmd.Root().PersistentFlags().GetBool("json"); !asJSON && result.Selection == nil && result.Status == founderauth.StatusAccount {
 		fmt.Fprint(cmd.OutOrStdout(), afterSignIn)
 	}
 	return nil
 }
+
 func runAuthStatus(cmd *cobra.Command, address string, resolver awid.TXTResolver) error {
 	if address == "" {
-		selection, err := personlocal.Selected()
+		selection, err := personlocal.SignedIn()
 		if err != nil {
 			return err
 		}
@@ -234,7 +257,11 @@ func runAuthStatus(cmd *cobra.Command, address string, resolver awid.TXTResolver
 		return err
 	}
 	if asJSON, _ := cmd.Root().PersistentFlags().GetBool("json"); !asJSON {
-		fmt.Fprintf(cmd.OutOrStdout(), "Your ID is %s.\n", result.ID)
+		if result.Status == founderauth.StatusAccount {
+			fmt.Fprint(cmd.OutOrStdout(), afterSignIn)
+		} else {
+			fmt.Fprintf(cmd.OutOrStdout(), "Your ID is %s.\n", result.ID)
+		}
 	}
 	return nil
 }
@@ -263,7 +290,7 @@ func NewAuthCommand(resolver awid.TXTResolver) *cobra.Command {
 	login := &cobra.Command{Use: "login ADDRESS", Short: "Sign in with a code sent to your email", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		return runEmailLogin(cmd, args[0], resolver)
 	}}
-	login.Flags().Duration("timeout", 10*time.Minute, "Maximum time to wait for email and original issuance")
+	login.Flags().Duration("timeout", 10*time.Minute, "Maximum time to wait for the emailed code")
 	status := &cobra.Command{Use: "status [ADDRESS]", Short: "Check who is signed in", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		address := ""
 		if len(args) > 0 {
@@ -337,6 +364,10 @@ func NewAuthCommand(resolver awid.TXTResolver) *cobra.Command {
 		if asJSON {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]string{"status": "selected", "did_aw": selection.ID, "domain": selection.Domain})
 		}
+		if selection.ID == "" {
+			_, err := fmt.Fprintf(cmd.OutOrStdout(), "Selected: %s, who has no ID yet.\n", selection.Address)
+			return err
+		}
 		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Selected person: %s in %s\n", selection.ID, selection.Domain)
 		return err
 	}}
@@ -368,7 +399,7 @@ func runAuthList(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	selected, err := personlocal.Selected()
+	selected, err := personlocal.SignedIn()
 	if err != nil && !errors.Is(err, personlocal.ErrNoSelection) {
 		return err
 	}

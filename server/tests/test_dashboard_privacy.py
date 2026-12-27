@@ -13,10 +13,12 @@ import json
 import os
 import socket
 import ssl
+import time
 from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
+from request_signing import identity_auth, team_auth
 import pytest
 import pytest_asyncio
 from redis.asyncio import Redis
@@ -38,12 +40,11 @@ from awid_service.main import create_app as create_registry_app
 from awid_service.testing import Registry, ServiceTransport
 from dashboard_test_support import _JWT_SECRET, _make_jwt
 from messaging_actor_support import privacy_actor, register_messaging_actors
+from stalled_request import StallReportingClient, dsn_of
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
     _make_keypair,
-    _signed_identity_headers,
-    _signed_team_headers,
 )
 from member_rows import member_name_prefix
 
@@ -259,9 +260,11 @@ async def privacy_stack(
                         break
                     await asyncio.sleep(0.02)
                 assert server.started
-                async with httpx.AsyncClient(
+                async with StallReportingClient(
                     base_url=base_url,
                     timeout=5,
+                    pool=shared_test_pool,
+                    dsn=await dsn_of(shared_test_pool),
                     verify=ssl.create_default_context(cafile=str(certificates.ca_file))
                     if certificates
                     else True,
@@ -326,9 +329,16 @@ async def test_privacy_actors_have_registered_memberships(registered_privacy_app
 async def _request(env, actor, method, path, body=None):
     identity = env.actors[actor]
     content = json.dumps(body).encode() if body is not None else b""
-    headers = _signed_identity_headers(identity.sk, identity.did, "", content)
-    headers["Content-Type"] = "application/json"
-    return await env.client.request(method, path, content=content, headers=headers)
+    auth = identity_auth(
+        identity.sk, identity.did, "", origin=env.app.state.public_origin
+    )
+    return await env.client.request(
+        method,
+        path,
+        content=content,
+        auth=auth,
+        headers={"Content-Type": "application/json"},
+    )
 
 
 async def _seed_mail(env):
@@ -496,6 +506,42 @@ async def test_team_stream_suppresses_old_publishers_and_keeps_task_activity(
 
 
 @pytest.mark.asyncio
+async def test_the_team_stream_ends_with_the_token_that_opened_it(
+    registered_privacy_app,
+):
+    env = registered_privacy_app
+    end = int(time.time()) + 3
+    received = []
+
+    async def publish():
+        while True:
+            event = {"type": "task.created", "team_id": TEAM, "sent": time.time()}
+            await env.redis.publish(team_events_channel_name(TEAM), json.dumps(event))
+            await asyncio.sleep(0.05)
+
+    async with (
+        asyncio.timeout(20),
+        env.client.stream(
+            "GET",
+            f"/v1/teams/{TEAM}/events/stream",
+            headers={"X-Dashboard-Token": _make_jwt([TEAM], exp=end)},
+        ) as response,
+    ):
+        publisher = asyncio.create_task(publish())
+        try:
+            async for line in response.aiter_lines():
+                if line.startswith("data: ") and "sent" in (
+                    event := json.loads(line.removeprefix("data: "))
+                ):
+                    received.append(event["sent"])
+        finally:
+            publisher.cancel()
+
+    assert received
+    assert max(received) < end
+
+
+@pytest.mark.asyncio
 async def test_real_sends_keep_mutation_callbacks_and_participant_reads(
     registered_privacy_app,
 ):
@@ -561,9 +607,9 @@ async def test_agent_event_snapshot_stays_participant_scoped(registered_privacy_
     deadline = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
     for alias in ("bob", "carol"):
         actor = env.actors[alias]
-        headers = _signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate)
+        auth = team_auth(actor.sk, actor.did, TEAM, actor.certificate)
         response = await env.client.get(
-            "/v1/events/stream", params={"deadline": deadline}, headers=headers
+            "/v1/events/stream", params={"deadline": deadline}, auth=auth
         )
         assert response.status_code == 200, response.text
         if alias == "bob":
@@ -639,10 +685,8 @@ async def test_agent_roster_masks_keys_bound_to_unverified_stable_identity(priva
     published = await env.client.put(
         "/v1/agents/me/encryption-key",
         content=content,
-        headers={
-            **_signed_team_headers(bob.sk, bob.did, TEAM, certificate, content),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(bob.sk, bob.did, TEAM, certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert published.status_code == 200, published.text
     alice = env.actors["alice"]
@@ -655,12 +699,7 @@ async def test_agent_roster_masks_keys_bound_to_unverified_stable_identity(priva
         )
         response = await env.client.get(
             "/v1/agents",
-            headers=_signed_team_headers(
-                alice.sk,
-                alice.did,
-                TEAM,
-                alice.certificate,
-            ),
+            auth=team_auth(alice.sk, alice.did, TEAM, alice.certificate),
         )
         assert response.status_code == 200, response.text
         rows = response.json()["agents"]

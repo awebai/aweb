@@ -49,9 +49,16 @@ type helperWorld struct {
 	newSeat func(name string) (seat standinghome.Home, mail func(...string) commandRun)
 }
 
-func newHelperWorld(t *testing.T, ctx context.Context) helperWorld {
+func newHelperWorld(t *testing.T, ctx context.Context, serviceEnv ...string) helperWorld {
 	t.Helper()
-	w := newPersonTeamWorld(t, ctx).connected(t, ctx)
+	return newHelperWorldBehind(t, ctx, func(string) {}, serviceEnv...)
+}
+
+// newHelperWorldBehind is newHelperWorld with a proxy before the service
+// (newPersonTeamWorldBehind).
+func newHelperWorldBehind(t *testing.T, ctx context.Context, listens func(listener string), serviceEnv ...string) helperWorld {
+	t.Helper()
+	w := newPersonTeamWorldBehind(t, ctx, false, listens, serviceEnv...).connected(t, ctx)
 	prompts := new(int)
 	w.asPerson(t, prompts)
 	t.Chdir(canonicalDir(t))
@@ -89,7 +96,7 @@ func newHelperWorld(t *testing.T, ctx context.Context) helperWorld {
 		},
 		newSeat: func(name string) (standinghome.Home, func(...string) commandRun) {
 			t.Helper()
-			other := w.person.seatUnderMachineAt(t, ctx, machine, machineID, filepath.Join(canonicalDir(t), name, agentSeatDir))
+			other := w.person.seatUnderMachineAt(t, ctx, machine, machineID, filepath.Join(canonicalDir(t), name, standinghome.SeatDirName))
 			joined(t, ctx, w.op, other, name)
 			return other, mailOf(other)
 		},

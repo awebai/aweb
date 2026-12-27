@@ -31,6 +31,8 @@ const (
 type ConversationEncryptionReading struct {
 	State  ConversationEncryption
 	Reason string
+	// Unanswered is why nobody answered the read, nil when somebody did.
+	Unanswered error
 }
 
 // The widest page of a conversation's latest rows that every released server
@@ -121,7 +123,11 @@ func (c *Client) readStoredEncryption(ctx context.Context, path string, page int
 				return ConversationEncryptionReading{State: ConversationEncryptionUnknown, Reason: "the server does not show this identity the conversation (HTTP 404)"}, false, nil
 			}
 		}
-		return ConversationEncryptionReading{State: ConversationEncryptionUnknown, Reason: "reading the conversation failed (" + err.Error() + ")"}, false, nil
+		reading := ConversationEncryptionReading{State: ConversationEncryptionUnknown, Reason: "reading the conversation failed (" + err.Error() + ")"}
+		if RegistryUnavailable(err) {
+			reading.Unanswered = &UnansweredReadError{Err: err}
+		}
+		return reading, false, nil
 	}
 	if out.Encrypted != nil {
 		if *out.Encrypted {

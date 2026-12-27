@@ -1,1 +1,0 @@
-- Identity: `aweb id revoke DID --founder-home H --domain D [--cutoff T]` revokes an ID of your own-domain organization, as its root, when its key is stolen or lost; only the root sets an earlier cutoff. The founding's answer and the lost-computer section of the own-domain install name it (found insecure, aweb-adyx.52).

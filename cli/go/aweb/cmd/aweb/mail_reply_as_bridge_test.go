@@ -35,10 +35,11 @@ func TestTheBridgesReplyStaysOneMailWhenItsConversationTurnsEncryptedBetweenTwoT
 	}
 	id, file := newMessageID(t), bodyFile(t, "the answer")
 
-	// Every answer: the transport sends once more on a connection it reused.
-	w.proxy.set(func(p *idProxy) { p.lose = 100 })
+	// Every answer: the transport sends once more on a connection it reused. Nor
+	// can the mail be looked up.
+	w.proxy.set(func(p *idProxy) { p.lose, p.failReads = 100, true })
 	failure(t, w.mail(t, alice, bridgeReply(question.MessageID, file, id)...), resultUnknown, id)
-	w.proxy.set(func(p *idProxy) { p.lose = 0 })
+	w.proxy.set(func(p *idProxy) { p.lose, p.failReads = 0, false })
 	if run := w.mail(t, bobHome, "send", "--conversation-id", question.ConversationID, "--e2ee", "--body", "a secret"); run.exit != 0 {
 		t.Fatalf("bob's encrypted mail: exit %d; stdout=%s stderr=%s", run.exit, run.stdout, run.stderr)
 	}

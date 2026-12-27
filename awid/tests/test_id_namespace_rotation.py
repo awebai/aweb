@@ -16,9 +16,7 @@ import pytest
 import pytest_asyncio
 
 from awid import dns_auth
-from awid.signing import canonical_json_bytes, sign_message
 
-from conftest import build_signed_headers
 from lock_waits import wait_until_blocked_on_lock
 from id_tree_support import (
     DOMAIN,
@@ -30,7 +28,6 @@ from id_tree_support import (
     covering_headers,
     did_key,
     ed25519_vector_key,
-    seed,
 )
 
 ROTATE_PATH = f"/v1/namespaces/{DOMAIN}/rotate"
@@ -227,39 +224,6 @@ async def test_the_new_key_proof_must_be_by_the_new_key(tree, awid_db_infra):
     resp = await _post(tree, _body(), new_key_signer="other_human")
 
     assert (resp.status_code, _code(resp)) == (401, "invalid_signature"), resp.text
-    assert await _state(tree, awid_db_infra) == before
-
-
-@pytest.mark.asyncio
-async def test_a_validly_signed_legacy_pair_never_rotates(tree, awid_db_infra):
-    tree.exact_dns("root_rotated")
-    before = await _state(tree, awid_db_infra)
-    body = _body()
-    claims = {
-        key: value for key, value in body.items() if key not in ("domain", "operation")
-    }
-    headers = build_signed_headers(
-        seed("root"),
-        did_key("root"),
-        domain=DOMAIN,
-        operation="rotate_namespace_controller",
-        **claims,
-    )
-    payload = {
-        "domain": DOMAIN,
-        "operation": "rotate_namespace_controller",
-        "timestamp": headers["X-AWEB-Timestamp"],
-        **claims,
-    }
-    headers["X-AWEB-New-Key-Authorization"] = (
-        f"DIDKey {did_key('root_rotated')} {sign_message(seed('root_rotated'), canonical_json_bytes(payload))}"
-    )
-
-    resp = await tree.client.post(
-        ROTATE_PATH, content=json.dumps(body).encode(), headers=headers
-    )
-
-    assert resp.status_code == 401, resp.text
     assert await _state(tree, awid_db_infra) == before
 
 

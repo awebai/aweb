@@ -101,7 +101,12 @@ def main(output: Path) -> int:
         hermes={
             k: hermes[k] for k in ("home", "alias", "domain", "team_id", "address")
         },
-        alice=dict(home=alice["home"], alias="alice", team_id=hermes["team_id"]),
+        alice=dict(
+            home=alice["home"],
+            alias="alice",
+            team_id=hermes["team_id"],
+            did=alice["did"],
+        ),
         other={k: other[k] for k in ("home", "alias", "domain", "team_id", "address")},
         contact={
             k: contact[k] for k in ("home", "alias", "domain", "team_id", "address")

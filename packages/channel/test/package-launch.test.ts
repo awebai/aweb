@@ -53,7 +53,7 @@ test("server instructions reply through a fresh owner-only body file, never an i
   // A fixed or shared path lets one agent's draft go out in another's mail.
   expect(instructions).toContain("mktemp");
   expect(instructions).toContain("aw mail reply <message_id> --body-file");
-  expect(instructions).toContain("aw chat send-and-wait <from> --body-file");
+  expect(instructions).toContain("aw chat send --session-id <session_id> --body-file");
   expect(instructions).not.toMatch(/--body\s+"/);
   expect(instructions).not.toContain('"<reply>"');
   expect(instructions).not.toMatch(/\/tmp\//);
