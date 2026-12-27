@@ -420,7 +420,7 @@ communication service.
 
 `aweb.install_authority.require_install_admin(tx, request, identity, team_id,
 *, action, app_id, verified_origin=None)` is the shared administration check for installation
-mutations and team app-key revocation. Certificate ingress passes its verified
+mutations. Certificate ingress passes its verified
 `TeamIdentity`; authenticated internal ingress may pass `None`. Internal context
 is verified through the existing proxy trust/HMAC verifier.
 
