@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
 
-from aweb.messaging.kinds import CONVERSATION_HOLDS_ENCRYPTED_MAIL_SQL, ContentMode
+from aweb.messaging.kinds import ContentMode
 
 from aweb.messaging.mail_models import SendMessageRequest as SendMessageRequest
 from aweb.client_address import request_client_address
@@ -303,10 +303,7 @@ async def get_mail_conversation(
 
     conversation = await aweb_db.fetch_one(
         """
-        SELECT c.conversation_id, c.conversation_type,
-               """
-        + CONVERSATION_HOLDS_ENCRYPTED_MAIL_SQL
-        + """ AS encrypted
+        SELECT c.conversation_id, c.conversation_type, c.state_opaque AS encrypted
         FROM {{tables.conversations}} c
         WHERE c.conversation_id = $1
         """,
@@ -540,9 +537,7 @@ async def draft_message(
                    SELECT 1 FROM {{tables.messages}} m
                    WHERE m.message_id = $3 AND m.conversation_id = c.conversation_id
                ) AS sent,
-               """
-        + CONVERSATION_HOLDS_ENCRYPTED_MAIL_SQL
-        + """ AS encrypted
+               c.state_opaque AS encrypted
         FROM {{tables.conversations}} c
         WHERE c.conversation_id = $1
         """,

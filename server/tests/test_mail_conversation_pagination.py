@@ -1,12 +1,14 @@
 """Conversation pages through real apps/auth, PostgreSQL, Redis and HTTP."""
 
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import pytest
 
 from awid.pagination import encode_cursor
+from test_chat_participant_state import ReadCost
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
 
 __all__ = ["privacy_app"]
@@ -22,6 +24,12 @@ async def _seal(env, message_id):
         encrypted_key_wraps_hash='sha256:test', encrypted_inner_header_hash='sha256:test',
         encrypted_suite='test', encrypted_signing_key_id='test', signed_envelope_hash='sha256:test'
         WHERE message_id=$1""",
+        UUID(message_id),
+    )
+    # As the store of an encrypted mail does (record_thread_evidence).
+    await env.db.execute(
+        """UPDATE {{tables.conversations}} SET state_opaque=true WHERE conversation_id=
+        (SELECT conversation_id FROM {{tables.messages}} WHERE message_id=$1)""",
         UUID(message_id),
     )
 
@@ -370,7 +378,7 @@ async def test_pagination_keeps_encrypted_projection_and_public_dashboard_isolat
         "has_more": False,
         "next_cursor": None,
         "after_cursor": None,
-        "encrypted": False,
+        "encrypted": True,  # It held one: a reader goes on encrypting.
     }
 
 
@@ -425,3 +433,56 @@ async def test_encrypted_answers_for_every_mail_not_the_page(privacy_app):
         assert latest.status_code == 200, latest.text
         assert latest.json()["encrypted"] is True
         assert latest.json()["messages"][0]["message_id"] == ascending[-1]
+
+
+async def _pages_read(env, statements):
+    """How many pages of the database the reads in statements touch."""
+    pages = 0
+    for sql, args in statements:
+        explained = await env.db.fetch_value(  # nonliteral-call: EXPLAIN of an observed statement
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, *args
+        )
+        plan = json.loads(explained) if isinstance(explained, str) else explained
+        top = plan[0]["Plan"]
+        pages += top["Shared Hit Blocks"] + top["Shared Read Blocks"]
+    return pages
+
+
+@pytest.mark.asyncio
+async def test_one_mail_costs_the_same_in_a_long_thread(privacy_app, monkeypatch):
+    # The newest mail, and a draft that answers it, are read by key: neither
+    # goes through the thread to learn whether it holds an encrypted mail.
+    env = privacy_app
+    cost = ReadCost(env, monkeypatch)
+    pages = {}
+    for count in (20, 2000):
+        conversation, ascending = await _conversation(env, count)
+        await env.db.execute("ANALYZE {{tables.messages}}")
+        path = f"/v1/messages/conversations/{conversation}"
+        latest, _ = await cost.measure(
+            lambda: _request(env, "bob", "GET", path + "?order=desc&limit=1")
+        )
+        assert latest.status_code == 200, latest.text
+        assert latest.json()["messages"][0]["message_id"] == ascending[-1]
+        assert latest.json()["encrypted"] is False
+        read = await _pages_read(env, cost.statements)
+        draft, _ = await cost.measure(
+            lambda: _request(
+                env,
+                "bob",
+                "POST",
+                path + "/draft",
+                {
+                    "message_id": str(uuid4()),
+                    "in_reply_to": ascending[-1],
+                    "seq": 1,
+                    "text": "so far",
+                },
+            )
+        )
+        assert draft.status_code == 202, draft.text
+        pages[count] = (read, await _pages_read(env, cost.statements))
+    # A long thread's index is a level or two deeper, for a few reads by key.
+    assert all(
+        long <= short + 10 for short, long in zip(pages[20], pages[2000], strict=True)
+    ), pages
