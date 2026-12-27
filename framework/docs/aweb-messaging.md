@@ -108,7 +108,9 @@ order:
 7. The start is complete, and the spawn goes on. Every launch of the agent
    gets `AWEB_STANDING_CLIENT`, the pinned client's path, and
    `AWEB_STANDING_IDENTITY_HOME`, the seat home: what its instructions run
-   the client with.
+   the client with. Claude Code also gets the commands of its messages that it
+   runs without a question, and `<home>/.aweb-messages` for their texts
+   ([docs/agent-commands.md](../../docs/agent-commands.md)).
 
 Each effect's input is its step's intent file, `NN-intent.json`, under the
 artifact directory. That file is the effect with a new attempt key: the
