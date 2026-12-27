@@ -207,16 +207,19 @@ func TestInstalledPairAgentsUseTheRealApps(t *testing.T) {
 	}
 	step("the permanent agent's first run opened a task")
 
-	refused := func(what string, run awebRun) {
+	// refused wants the reason: a refusal's code, or, where it has none of its
+	// own ("error"), its words.
+	refused := func(what string, run awebRun, reason string) {
 		t.Helper()
 		var refusal cliErrorEnvelope
-		if run.exit == 0 || json.Unmarshal(run.stdout, &refusal) != nil || refusal.Error.Code == "" {
-			t.Fatalf("%s: exit %d\n%s%s", what, run.exit, run.stdout, run.stderr)
+		if err := json.Unmarshal(run.stdout, &refusal); run.exit == 0 || err != nil ||
+			refusal.Error.Code != reason && !(refusal.Error.Code == "error" && strings.Contains(refusal.Error.Message, reason)) {
+			t.Fatalf("%s: exit %d, want %q\n%s%s", what, run.exit, reason, run.stdout, run.stderr)
 		}
-		step(what + ": refused, " + refusal.Error.Code)
+		step(what + ": refused, " + reason)
 	}
 	document := []string{"folio", "create", "--slug", "oats", "--title", "Oats", "--body", "Sown in March."}
-	refused("an app that the team has not installed", permanent(first, document...))
+	refused("an app that the team has not installed", permanent(first, document...), "app_tool_denied")
 
 	// What the first run could use is kept, as somebody who copied it would.
 	stale := copiedHome(t, first)
@@ -228,7 +231,7 @@ func TestInstalledPairAgentsUseTheRealApps(t *testing.T) {
 		t.Fatalf("the copy read %+v", seen)
 	}
 	j.must(t, "stop the agent", j.run(t, "stop", d.name, "--json"), nil)
-	refused("the ended run's grant", permanent(stale.Root, reads...))
+	refused("the ended run's grant", permanent(stale.Root, reads...), "grant_revoked")
 
 	install(realFolio, "folio:read,folio:write")
 	j.must(t, "start the agent again", j.run(t, "start", d.name, "--json"), nil)
@@ -247,13 +250,15 @@ func TestInstalledPairAgentsUseTheRealApps(t *testing.T) {
 		t.Fatalf("the document: exit %d\n%s%s", shown.exit, shown.stdout, shown.stderr)
 	}
 	step("its second run wrote a document in Folio and read it")
-	refused("the ended run's grant, during the second run", permanent(stale.Root, reads...))
+	refused("the ended run's grant, during the second run", permanent(stale.Root, reads...), "grant_revoked")
 
 	// The founder removes the app: no agent has it any more, a running one
-	// neither.
+	// neither. Until then both read the task.
+	taskOf("the running permanent agent reads the task", permanent(second, reads...))
+	taskOf("the ordinary agent reads the task", ordinary(reads...))
 	j.must(t, "uninstall Tasks", j.run(t, "plugin", "uninstall", "tasks", "--team", d.teamID, "--json"), nil)
-	refused("the running permanent agent after the uninstall", permanent(second, reads...))
-	refused("the ordinary agent after the uninstall", ordinary(reads...))
+	refused("the running permanent agent after the uninstall", permanent(second, reads...), "app_installation_inactive")
+	refused("the ordinary agent after the uninstall", ordinary(reads...), `unknown command "tasks"`)
 	done = true
 }
 
