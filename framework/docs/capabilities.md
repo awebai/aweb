@@ -1191,12 +1191,6 @@ trust a wake to it. No command today shows which homes' hooks name a node that
 no longer exists. Hook commands the kernel keeps in a home's record name no
 node, so they never go stale.
 
-`oats setup` is given the same answer: the kernel sets `OATS_NODE_BIN` in its
-own process, over any value the caller's environment held, before it runs the
-turn record's setup script (`packages/record/bin/setup.mjs`), which writes it
-into the capture hooks and the capture service's unit. In the third case
-`oats setup` carries the warning, a dry run included.
-
 ### The upgrade event
 
 `OATS_EVENT=upgrade` lets a staged destination package module adopt the state
