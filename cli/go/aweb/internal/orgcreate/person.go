@@ -105,22 +105,9 @@ func openFounderPerson(ctx context.Context, home, domain string, hold bool) (per
 	if !hold {
 		release.Do(done)
 	}
-	out.Sign = func(raw []byte, description string) (string, []byte, error) {
-		keyMu.Lock()
-		ended := closed || ctx.Err() != nil
-		keyMu.Unlock()
-		if ended {
-			return "", nil, fmt.Errorf("the selected-person command has ended")
-		}
-		if _, err := match(); err != nil {
-			return "", nil, err
-		}
-		keyMu.Lock()
-		defer keyMu.Unlock()
-		if closed || ctx.Err() != nil {
-			return "", nil, fmt.Errorf("the selected-person command has ended")
-		}
-		return awid.KeySigner(key)(raw)
-	}
+	out.HoldKey(ctx, &keyMu, &closed, func() error {
+		_, err := match()
+		return err
+	}, func() ed25519.PrivateKey { return key })
 	return out, op, nil
 }

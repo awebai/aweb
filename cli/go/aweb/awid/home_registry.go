@@ -367,7 +367,9 @@ func (c *Client) recipientByID(ctx context.Context, agent AgentView) (E2EERecipi
 		}
 	}
 	assertion := agent.EncryptionKey
-	if assertion == nil || named == "" {
+	// Which of a person's keys is current is their registry's to say: the service
+	// could answer an earlier one, still signed, that another party holds.
+	if assertion == nil || named == "" || agent.IsPerson() {
 		published, err := registry.resolveKeyFresh(ctx, at, stableID, false) // Read just now.
 		if err != nil {
 			return refuse(errors.Join(errHomeUnread, err))
