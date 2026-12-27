@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,12 +14,15 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 )
 
 // Connections stand together as the one that stands worst, and an active one is
@@ -211,6 +215,25 @@ func TestAFounderUpdatesAnAppAndItsConnectionsByOneYes(t *testing.T) {
 		t.Fatalf("a lost answer: exit %d %+v", exit, lost)
 	}
 
+	// Somebody who may switched one of them off for good: the same version is
+	// installed again, which says so and what it pauses, and both are on.
+	revokeOne(t, ctx, founder, teamID)
+	if gone, _, exit := func() (teamInstallOutput, cliErrorBody, int) {
+		answer = false
+		defer func() { answer = true }()
+		return asks()
+	}(); exit == 0 {
+		t.Fatalf("a no to installing it again: %+v", gone)
+	}
+	if len(questions) != 1 || !strings.Contains(questions[0], "A connection of fixture was switched off. Your yes installs this version again, which turns all of them on.\n"+pause+"Turn the connections of ") {
+		t.Fatalf("the question: %q", questions)
+	}
+	whole, _, exit := asks()
+	if exit != 0 || whole.Connections != "starting" || whole.Refused != "" || whole.Generation <= lost.Generation {
+		t.Fatalf("installed again: exit %d %+v, was %+v", exit, whole, lost)
+	}
+	lost = whole
+
 	// What can't be turned on again isn't updated, and nobody is asked: at a
 	// service without the route, and for a version that has no connections.
 	app.publish(hookedManifest(t, appListener.origin, "4.0.0"))
@@ -273,6 +296,61 @@ func TestAFounderUpdatesAnAppAndItsConnectionsByOneYes(t *testing.T) {
 	app.publish(hookedManifest(t, appListener.origin, "7.0.0"))
 	if _, _, exit := asks(); exit != 0 || !strings.Contains(questions[0], "\nRecording in admin's Logs will pause for about a minute or two. During that time, no agent in admin can use Secrets.\nUpdate ") {
 		t.Fatalf("an update with both there: exit %d, %q", exit, questions)
+	}
+}
+
+// revokeOne ends one of the connections of fixture that are on, as the team's
+// owner does with aweb hooks revoke.
+func revokeOne(t *testing.T, ctx context.Context, founder personlocal.Selection, team string) {
+	t.Helper()
+	person := &personSelection{ID: founder.ID, Domain: founder.Domain}
+	personAt(person)
+	s, err := openTeamSession(ctx, person, team)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	listed, err := listHookBindings(ctx, s.m.Client, team, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(listed.Bindings, func(b hookBinding) bool { return b.State == "active" })
+	if i < 0 {
+		t.Fatalf("no connection is on: %+v", listed.Bindings)
+	}
+	binding := listed.Bindings[i]
+	audience, err := ownerActAudience(s.m.Service.Base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.close()
+	key, err := findOwnTeamKey(ctx, person, team)
+	if err != nil || key == nil {
+		t.Fatalf("the founder's team key: %v", err)
+	}
+	controller, release, err := key.open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	subject, err := hookBindingRowSubject(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	act, err := newOwnerAct("hook-binding.revoke", team, audience, controller.key, subject, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	signing, signature, err := awid.SignOwnerAct(controller.key, act)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if err := s.open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.m.Client.Post(ctx, "/v1/apps/hook-bindings/"+binding.BindingID+"/revoke", map[string]string{"act": base64.StdEncoding.EncodeToString(signing), "signature": signature}, nil); err != nil {
+		t.Fatalf("switch one off: %v", err)
 	}
 }
 

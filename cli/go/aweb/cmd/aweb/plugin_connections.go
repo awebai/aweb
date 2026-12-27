@@ -182,13 +182,27 @@ type connectionsTurn struct {
 	sends, receives []string
 	// elsewhere is that the team's key would turn them on, and isn't here.
 	elsewhere bool
+	// hosted is the plan where the service signs, for asked: the app, and the
+	// one that records it. waits is that an earlier yes is on its way there, and
+	// ask whom to ask where this person may not say it.
+	hosted *recordingPlan
+	asked  []*installableApp
+	waits  bool
+	ask    string
+	// again is that the team has this version with a connection that somebody
+	// switched off, which only installing it again brings back. That ends those
+	// too that are on.
+	again bool
 }
+
+// can reports whether a yes here turns the connections on.
+func (t *connectionsTurn) can() bool { return t != nil && (t.key != nil || t.hosted != nil) }
 
 // planConnections is the turn that goes with app in the place of current, nil
 // when neither has connections. It refuses an update that would leave them off
 // with nobody here who can turn them on again. Nothing is written, and the
 // session is closed where the team's key was looked for.
-func planConnections(ctx context.Context, s *teamSession, person *personSelection, app *installableApp, name string, current grantapps.Installation, already bool, offers []offeredApp) (*connectionsTurn, error) {
+func planConnections(ctx context.Context, s *teamSession, person *personSelection, app *installableApp, name string, current grantapps.Installation, already bool, offers []offeredApp, fetch func(string) (*installableApp, error)) (*connectionsTurn, error) {
 	client, team := s.m.Client, s.m.Service.Team
 	has := current.InstallationID != "" && current.State != "uninstalled"
 	var bindings []hookBinding
@@ -201,19 +215,24 @@ func planConnections(ctx context.Context, s *teamSession, person *personSelectio
 			return nil, connectionsNotRead(name, team)
 		}
 	}
+	again := already && slices.ContainsFunc(bindings, isSwitchedOff)
 	switch {
-	case already && !slices.ContainsFunc(bindings, isPending):
+	case already && !again && !slices.ContainsFunc(bindings, isPending):
 		if len(bindings) == 0 {
 			return nil, nil
 		}
-		return &connectionsTurn{recording: recordingOf(ctx, client, team, app, offers)}, nil
+		turn := &connectionsTurn{recording: recordingOf(ctx, client, team, app, offers)}
+		if turn.recording.first(team) != "" && turn.recording.stands == connectionsOff {
+			return turn, turn.planHosted(ctx, client, team, name, app, false, fetch)
+		}
+		return turn, nil
 	case !already && app.connects() == 0:
 		if len(bindings) == 0 {
 			return nil, nil
 		}
 		return nil, updateWithheld(name, team, app, current)
 	}
-	turn := &connectionsTurn{recording: recordingOf(ctx, client, team, app, offers)}
+	turn := &connectionsTurn{recording: recordingOf(ctx, client, team, app, offers), again: again}
 	for _, one := range app.resolved.Hooks.Registrations {
 		turn.receives = append(turn.receives, one.Hook+" (permissions: "+namesOrNone(one.Scopes)+")")
 	}
@@ -236,7 +255,20 @@ func planConnections(ctx context.Context, s *teamSession, person *personSelectio
 			turn.elsewhere = turn.key == nil && !isAwebHostedNamespace(domain)
 		}
 	}
-	if turn.key == nil && has && !already {
+	if turn.key != nil {
+		return turn, nil
+	}
+	if err := s.open(ctx); err != nil {
+		return nil, err
+	}
+	needed := has && !already
+	if err := turn.planHosted(ctx, s.m.Client, team, name, app, needed, fetch); err != nil {
+		return nil, err
+	}
+	if turn.waits && !already {
+		return nil, refuse("recording_on_its_way", "An earlier yes for %s is still on its way. Nothing has changed. Run this again in a minute.", teamInWords(team))
+	}
+	if needed && turn.hosted == nil {
 		return nil, updateWithheld(name, team, app, current)
 	}
 	return turn, nil
@@ -247,6 +279,12 @@ func namesOrNone(names []string) string {
 		return "none"
 	}
 	return strings.Join(ownerActNames(names), ", ")
+}
+
+// isSwitchedOff is a connection that was ended for good in the installation that
+// the team has.
+func isSwitchedOff(binding hookBinding) bool {
+	return binding.State != "pending" && binding.State != "active"
 }
 
 func isPending(binding hookBinding) bool { return binding.State == "pending" }
@@ -315,8 +353,10 @@ func findOwnTeamKey(ctx context.Context, person *personSelection, team string) (
 func (t *connectionsTurn) says(team, name string, updates bool) string {
 	var b strings.Builder
 	b.WriteString("\n")
-	if t.key == nil {
-		if t.elsewhere {
+	if !t.can() {
+		if t.ask != "" {
+			fmt.Fprintf(&b, "%s works together with other apps. That stays off for now. %s to turn it on.\n", name, t.ask)
+		} else if t.elsewhere {
 			fmt.Fprintf(&b, "%s works together with other apps. That stays off until whoever keeps the key of %s turns it on.\n", name, teamInWords(team))
 		} else {
 			fmt.Fprintf(&b, "%s works together with other apps. That can't be turned on from here yet, so it stays off.\n", name)
@@ -324,22 +364,35 @@ func (t *connectionsTurn) says(team, name string, updates bool) string {
 		return b.String()
 	}
 	b.WriteString(t.turnsOn(team, name))
-	first := t.recording.first(team)
-	b.WriteString(first)
-	if updates && first == "" {
-		if t.recording != nil {
-			fmt.Fprintf(&b, "Recording in %s's %s will pause for about a minute or two. During that time, no agent in %s can use %s.\n", shortTeamName(team), t.recording.recorder, shortTeamName(team), t.recording.stopped())
-		} else {
-			fmt.Fprintf(&b, "%s's connections with other apps will pause for about a minute or two. During that time, features that need them are unavailable.\n", name)
-		}
+	if t.hosted == nil {
+		b.WriteString(t.recording.first(team))
+	}
+	if updates {
+		b.WriteString(t.pause(team, name))
 	}
 	return b.String()
+}
+
+// pause is what stops meanwhile: nothing where nothing is recorded now.
+func (t *connectionsTurn) pause(team, name string) string {
+	switch {
+	case t.recording.first(team) != "":
+		return ""
+	case t.recording != nil:
+		return fmt.Sprintf("Recording in %s's %s will pause for about a minute or two. During that time, no agent in %s can use %s.\n", shortTeamName(team), t.recording.recorder, shortTeamName(team), t.recording.stopped())
+	}
+	return fmt.Sprintf("%s's connections with other apps will pause for about a minute or two. During that time, features that need them are unavailable.\n", name)
 }
 
 // turnsOn is what the yes turns on, in the service's words where it has them
 // for this version, and always by the names that the app's manifest has for it.
 func (t *connectionsTurn) turnsOn(team, name string) string {
 	var b strings.Builder
+	beside, lines := "", ""
+	if t.hosted != nil {
+		beside, lines = t.hostedLines(name)
+	}
+	b.WriteString(beside)
 	if t.recording != nil && len(t.recording.says) > 0 {
 		b.WriteString(strings.Join(t.recording.says, "\n") + "\n")
 	} else {
@@ -351,6 +404,9 @@ func (t *connectionsTurn) turnsOn(team, name string) string {
 		}
 	}
 	b.WriteString("Your yes turns this on:\n")
+	if t.hosted != nil {
+		return b.String() + lines
+	}
 	for _, hook := range t.receives {
 		fmt.Fprintf(&b, "  %s receives %s\n", name, hook)
 	}
@@ -363,7 +419,7 @@ func (t *connectionsTurn) turnsOn(team, name string) string {
 // confirmAgain asks for the missing part alone, where the team has this version
 // and its connections are not on.
 func (t *connectionsTurn) confirmAgain(person *personSelection, team, name, origin string) error {
-	if t.key == nil {
+	if !t.can() {
 		return nil
 	}
 	what := fmt.Sprintf("the connections of %s (%s)", name, origin)
@@ -371,7 +427,14 @@ func (t *connectionsTurn) confirmAgain(person *personSelection, team, name, orig
 	if t.recording != nil {
 		what, stands = "recording back", t.off(team)
 	}
-	shown := fmt.Sprintf("%s already has this version of %s. %s\n\n%s%s", teamInWords(team), name, stands, t.turnsOn(team, name), t.recording.first(team))
+	first := ""
+	if t.hosted == nil {
+		first = t.recording.first(team)
+	}
+	if t.again {
+		first += fmt.Sprintf("A connection of %s was switched off. Your yes installs this version again, which turns all of them on.\n%s", name, t.pause(team, name))
+	}
+	shown := fmt.Sprintf("%s already has this version of %s. %s\n\n%s%s", teamInWords(team), name, stands, t.turnsOn(team, name), first)
 	terminal := person.Terminal
 	if terminal == nil {
 		terminal = humanAtTerminal
@@ -532,7 +595,9 @@ func (out teamInstallOutput) connectionsReceipt(team, granted string) string {
 	then := next + "\n  " + shellCommand("aweb", "plugin", "install", out.Origin, "--team", out.TeamID) + "\n"
 	if out.own == connectionsOff && !out.canTurnOn {
 		then = "It can't be turned on from here yet.\n"
-		if out.elsewhere {
+		if out.ask != "" {
+			then = out.ask + " to turn it on.\n"
+		} else if out.elsewhere {
 			then = "Whoever keeps the key of " + team + " turns it on, on the computer that has it, with:\n  " + shellCommand("aweb", "plugin", "install", out.Origin, "--team", out.TeamID) + "\n"
 		}
 	}

@@ -44,6 +44,7 @@ type teamInstallOutput struct {
 	connections, own     appConnections
 	recording            *recording
 	canTurnOn, elsewhere bool
+	ask                  string
 }
 
 // installingPerson is actingPerson, and in an agent's session with no agent
@@ -211,12 +212,13 @@ func installForTeam(cmd *cobra.Command, person *personSelection, source string, 
 	out := teamInstallOutput{
 		TeamID: team, AppID: app.name, Origin: app.origin, AlreadyInstalled: already, name: name, updated: current.State == "active",
 	}
-	turn, err := planConnections(ctx, s, person, app, name, current, already, offers)
+	turn, err := planConnections(ctx, s, person, app, name, current, already, offers, func(origin string) (*installableApp, error) { return fetchInstallableApp(cmd, origin) })
 	if err != nil {
 		return err
 	}
 	if turn != nil {
-		out.recording, out.canTurnOn, out.elsewhere = turn.recording, turn.key != nil, turn.elsewhere
+		out.recording, out.canTurnOn, out.elsewhere = turn.recording, turn.can(), turn.elsewhere
+		out.ask = turn.ask
 	}
 	if already && turn != nil {
 		if err := turn.confirmAgain(person, team, name, app.origin); err != nil {
@@ -227,6 +229,21 @@ func installForTeam(cmd *cobra.Command, person *personSelection, source string, 
 		if err := confirmInstall(person, team, app, offered, current, selectedScopes, turn); err != nil {
 			return err
 		}
+	}
+	waits := turn != nil && turn.waits
+	switch {
+	case turn != nil && turn.hosted != nil:
+		// The service installs and turns on, or neither.
+		if err := s.open(ctx); err != nil {
+			return err
+		}
+		if out.Refused, waits, err = turn.hosted.request(ctx, s.m.Client); err != nil {
+			return err
+		}
+		if installed, _, err = readTeamInstallation(ctx, s.m.Client, team, app.name); err != nil {
+			return err
+		}
+	case !already, turn != nil && turn.key != nil && turn.again:
 		if err := s.open(ctx); err != nil {
 			return err
 		}
@@ -248,6 +265,9 @@ func installForTeam(cmd *cobra.Command, person *personSelection, source string, 
 	out.connections = out.own
 	if out.recording != nil && out.recording.other != nil {
 		out.connections = max(out.own, out.recording.stands)
+	}
+	if waits && out.connections == connectionsOff {
+		out.connections = connectionsStarting
 	}
 	out.Connections = out.connections.word()
 	return printOutput(cmd, out, formatTeamInstall)
@@ -288,7 +308,7 @@ func confirmInstall(person *personSelection, team string, app *installableApp, o
 	alone := terminal() != nil
 	// What an app does with others is never switched on without a person who
 	// was asked.
-	switches := turn != nil && turn.key != nil
+	switches := turn.can()
 	if alone && selectedScopes != nil && !switches {
 		return nil
 	}
