@@ -87,7 +87,12 @@ func (p *orgPlan) resolvePermanentAgent(ctx context.Context, resolver awid.TXTRe
 func (p *orgPlan) agentUnresolved(domain, teamID string, agent orgPermanentAgent) error {
 	const said = "No registered address for %s at %s."
 	if p.hosted {
-		return refuse("agent_unresolved", said, agent.Address, p.registryURL)
+		_, team, err := awid.ParseTeamID(teamID)
+		if err != nil {
+			return err
+		}
+		return refuse("agent_unresolved", said+" Nobody has made it yet. Commit aweb-org.yaml; then its owner makes it by starting it, on a computer of theirs: aweb spawn %s --team %s --permanent %s. Or take it out of aweb-org.yaml.",
+			agent.Address, p.registryURL, agent.Soul, team, agent.Name)
 	}
 	home, err := orgcreate.FounderHome(".", domain)
 	if err != nil {
