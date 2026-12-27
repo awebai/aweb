@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -129,6 +131,84 @@ func TestARemovedMachineIsAddedAgainWithOneYes(t *testing.T) {
 	}
 	if out, err := executeMachineAdd(late, person(true), selection.Registry, resolver); err == nil || len(asked) != 0 {
 		t.Fatalf("an add with no answer: %+v, asked %q", out, asked)
+	}
+}
+
+// A registry that was changed or set back doesn't know a computer that may be
+// right: a no leaves every file of it as it was, and only a yes makes it anew.
+func TestAComputerTheRegistryDoesNotKnowIsClearedOnAYesAlone(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	resolver := w.stack.TXTResolver()
+	selection, _ := selectedFounder(t, w)
+	t.Chdir(canonicalDir(t))
+	var asked []string
+	person := func(yes bool) *personSelection {
+		asked = nil
+		p := noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{})
+		p.Terminal = func() error { return nil }
+		p.Confirm = func(question string) (bool, error) {
+			asked = append(asked, question)
+			return yes, nil
+		}
+		return p
+	}
+	// The person's certificate for this computer, never registered.
+	root, err := machineHomePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, key, err := machineIdentity(ctx, root, selection.Registry, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer := issuerSelection{Person: person(true)}
+	request, err := machineRequest(ctx, resolvedHome(t, root), id, key, issuer, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _, err := approveIDChild(ctx, issuer, request, resolver, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := awid.DecodeIDCertificateResponse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := awconfig.SaveInstalledIDChain(root, response.Chain().Bundle()); err != nil {
+		t.Fatal(err)
+	}
+	if owner, err := installedMachineOwner(ctx, resolver); err != nil || owner.reason != awid.IDRefusalUnregisteredIdentity {
+		t.Fatalf("the registry's answer, want %s: %+v, %v", awid.IDRefusalUnregisteredIdentity, owner, err)
+	}
+	files := func() map[string]string {
+		t.Helper()
+		found := map[string]string{}
+		if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			found[path] = string(data)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+
+	before := files()
+	if out, err := executeMachineAdd(ctx, person(false), selection.Registry, resolver); err == nil || !strings.HasPrefix(err.Error(), "This computer wasn't added.") ||
+		len(asked) != 1 || !strings.HasPrefix(asked[0], "The registry doesn't know this computer. Adding it again ") {
+		t.Fatalf("a no: %+v, %v, asked %q", out, err, asked)
+	}
+	if after := files(); !maps.Equal(after, before) {
+		t.Fatalf("a no changed the computer's files: %d of them, then %d", len(before), len(after))
+	}
+	again, err := executeMachineAdd(ctx, person(true), selection.Registry, resolver)
+	if err != nil || again.Status != "added" || again.ID == id || again.HumanID != selection.ID || len(asked) != 1 {
+		t.Fatalf("a yes: %+v, %v, asked %q", again, err, asked)
 	}
 }
 

@@ -72,6 +72,9 @@ func addStandingAgain(ctx context.Context, root string, again addAgain, resolver
 		return out, false, err
 	}
 	ordinary, permanent := agentsOfMachine(ctx, owner.computer)
+	if owner.ID != again.Person.ID {
+		permanent = nil // they are the other person's, and don't start for this one
+	}
 	yes, err := again.At.Confirm(addAgainQuestion(whyAddedAgain(owner, again.Person.ID), ordinary, permanent, again.Allows, again.InBrowser))
 	if err != nil {
 		return out, false, err
