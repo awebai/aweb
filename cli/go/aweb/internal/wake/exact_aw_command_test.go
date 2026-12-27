@@ -35,9 +35,6 @@ func TestBundledRunnerRefusesAnInitLineNamingNoAW(t *testing.T) {
 	writeFakeAW(t, root, awLog)
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveWakeSender(w, r) {
-			return
-		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"messages": []map[string]any{{
 			"message_id": "mail-enc", "conversation_id": "conv-1", "from_agent_id": "agent-bob", "from_alias": "bob", "subject": "encrypted", "body": "", "priority": "normal", "created_at": "2026-01-01T00:00:00Z", "content_mode": "encrypted_v2", "message_version": 2, "encrypted_envelope": map[string]any{},
 		}}})
@@ -88,7 +85,7 @@ func TestBundledRunnerRefusesABindingNamingNoPinStore(t *testing.T) {
 	inputPath := filepath.Join(root, "input.txt")
 	oats := writeFakeOATS(t, root, inputPath)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = serveWakeSender(w, r)
+		http.NotFound(w, r)
 	}))
 	defer server.Close()
 	terminalHome := filepath.Join(root, "terminal")

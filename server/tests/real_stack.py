@@ -29,7 +29,11 @@ from awid.signing import sign_message
 from awid.team_server_record import record_signing_bytes
 from awid_service.db import AwidDatabaseInfra
 from awid_service.main import mount_registry
-from awid_service.testing import Registry, ServiceTransport as ServiceTransport
+from awid_service.testing import (
+    Registry,
+    ServiceTransport as ServiceTransport,
+    TXTAnswers,
+)
 from awid_service.testing_templates import fresh_test_database_pool
 from redis.asyncio import Redis
 from fastapi import FastAPI
@@ -108,6 +112,18 @@ class RealStack:
             )
         response.raise_for_status()
 
+    def team_cache(self) -> AWIDTeamCache:
+        """The registry as an app reads it, by the released aweb-naapp that this
+        server locks."""
+        return AWIDTeamCache(
+            registry_url=REGISTRY_URL,
+            ttl_seconds=60,
+            service_token=self.service_token,
+            transport=self.awid,
+            # The stack's domains are in no DNS. This says so, with no network.
+            txt_resolver=TXTAnswers(),
+        )
+
     def directory(
         self,
         *,
@@ -119,17 +135,11 @@ class RealStack:
         async def no_registry_override(domain: str) -> str | None:
             return None
 
-        team_cache = AWIDTeamCache(
-            registry_url=REGISTRY_URL,
-            ttl_seconds=60,
-            service_token=self.service_token,
-            transport=self.awid,
-        )
         options: dict = {} if clock is None else {"clock": clock}
         if ttl_seconds is not None:
             options["ttl_seconds"] = ttl_seconds
         return TeamServerDirectory(
-            team_cache=team_cache,
+            team_cache=self.team_cache(),
             transport=self.awid,
             registry_override=no_registry_override,
             **options,

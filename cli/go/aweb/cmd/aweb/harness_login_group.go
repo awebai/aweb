@@ -9,12 +9,9 @@ import (
 )
 
 // ownProcessGroup has command start in a process group of its own, whose id
-// is its PID. A command under a pseudo-terminal already leads a session, and
-// so a group, of its own.
-func ownProcessGroup(command *exec.Cmd, terminal bool) {
-	if !terminal {
-		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	}
+// is its PID.
+func ownProcessGroup(command *exec.Cmd) {
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
 // signalGroup signals the process group this machine started as command:

@@ -118,7 +118,6 @@ async def same_origin(privacy_app, monkeypatch, same_origin_registry_socket):
         )
         monkeypatch.setenv("APP_ENV", "development")
         monkeypatch.setenv("AWEB_FEDERATION_TEST", "1")
-        monkeypatch.setenv("AWEB_FEDERATION_TEST_DEFAULT_REGISTRY", "1")
         monkeypatch.setenv("AWID_REGISTRY_URL", registry_origin)
         authority = build_federation_authority_activation(
             env.infra,
@@ -664,7 +663,6 @@ async def foreign_receiver(same_origin, test_db_factory, monkeypatch):
         # An enrolled human sender requires controller authority for its ID
         # namespace, which a default-registry pin alone cannot establish.
         activation = receiver.app.state.federation_authority
-        activation.test_default_registry_authority = None
         activation.txt_resolver = same_origin.dns
         manager = receiver.db.get_manager("aweb")
         await same_origin.resident(db=manager)
@@ -1055,7 +1053,8 @@ async def _mcp_continue(
             kind,
             actor,
             first.signed["from_stable_id"],
-            kwargs["payload"],
+            # A chat's payload names the sender's alias; an envelope, its address.
+            {**kwargs["payload"], "from": first.signed["from"]},
             target_key or same_origin.target.did,
             target_sk or same_origin.target.sk,
             same_origin.target_did,
@@ -1357,6 +1356,9 @@ async def test_first_contact_accepted_origin_alias_is_local(same_origin, kind):
     env = same_origin.env
     original = env.app.state.public_origin
     env.app.state.public_origin = original.replace("127.0.0.1", "localhost")
+    # A caller signs for the public origin alone; deliveries are accepted at
+    # the other one too.
+    env.client.base_url = env.app.state.public_origin
     env.app.state.federation_public_origins = [original + "/"]
     before = await same_origin.effects()
     response, _ = await same_origin.send(kind)

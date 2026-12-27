@@ -129,7 +129,9 @@ async function bridge(t, { turns, prompt = "", typed = "", dir: earlier = null, 
   stdout.on("data", (chunk) => { shown += chunk; });
   stderr.on("data", (chunk) => { shown += chunk; });
   if (typed) stdin.write(typed);
-  const env = { ...CLIENT_ENV, STAND_IN_DIR: dir, AWEB_STREAM_CLAUDE: join(bin, "claude"), AWEB_STANDING_CLIENT: WORLD.client, AWEB_STANDING_IDENTITY_HOME: seat };
+  const env = { ...CLIENT_ENV, STAND_IN_DIR: dir, AWEB_STREAM_CLAUDE: join(bin, "claude"), AWEB_STANDING_CLIENT: WORLD.client, AWEB_STANDING_IDENTITY_HOME: seat, OATS_INSTANCE_HOME: home };
+  // As a start records it: a teammate is shown by the name alone.
+  writeFileSync(join(home, "instance.json"), JSON.stringify({ defaultTeam: { team: WORLD.team } }));
   const signals = new EventEmitter(), until = Date.now() + LIMIT_MS;
   const stop = stopWhen && setInterval(() => { if (stopWhen(home) || Date.now() > until) { clearInterval(stop); signals.emit("SIGTERM"); } }, 20);
   const status = await runBridge({ argv: ["--model", "opus", "--", ...(prompt ? [prompt] : [])], env, cwd: home, io: { stdin, stdout, stderr }, signals });

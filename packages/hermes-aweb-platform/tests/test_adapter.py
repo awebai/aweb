@@ -45,6 +45,7 @@ class FakeAwebAdapter(adapter_mod.AwebAdapter):
         self.commands = []
         self.delivered = []
         self.payloads = {}
+        self.verification = "verified"
         self._running = True
 
     async def _run_aw_json(self, *args):
@@ -57,6 +58,8 @@ class FakeAwebAdapter(adapter_mod.AwebAdapter):
                         "message_id": args[3],
                         "conversation_id": "conv-1",
                         "from_address": "team.example/alice",
+                        "from_stable_id": "did:aw:sender",
+                        "verification_status": self.verification,
                         "subject": "Review",
                         "body": "please review",
                         "created_at": "2026-05-27T00:00:00Z",
@@ -71,6 +74,8 @@ class FakeAwebAdapter(adapter_mod.AwebAdapter):
                         "conversation_id": "sess-1",
                         "from_agent": "alice",
                         "from_address": "team.example/alice",
+                        "from_stable_id": "did:aw:sender",
+                        "verification_status": self.verification,
                         "body": "ping",
                         "timestamp": "2026-05-27T00:00:00Z",
                     }
@@ -104,6 +109,8 @@ class AwebAdapterTests(HermesTestCase):
                 "message_id": "mail-1",
                 "conversation_id": "conv-1",
                 "from_address": "team.example/alice",
+                "from_stable_id": "did:aw:sender",
+                "verification_status": "verified",
             }
         )
 
@@ -114,11 +121,45 @@ class AwebAdapterTests(HermesTestCase):
         self.assertEqual(len(adapter.delivered), 1)
         event = adapter.delivered[0]
         self.assertEqual(event.source.chat_id, "mail:conv-1")
-        self.assertEqual(event.source.user_id, "team.example/alice")
+        self.assertEqual(event.source.user_id, "did:aw:sender")
         self.assertIn("Subject: Review", event.text)
         self.assertIn("please review", event.text)
         self.assertEqual(adapter._route_for_event(event).message_id, "mail-1")
         await adapter.disconnect()
+
+    async def test_an_unverified_message_stays_unread_until_it_verifies(self):
+        async def settled(condition):
+            async with asyncio.timeout(5):
+                while not condition():
+                    await asyncio.sleep(0.01)
+
+        mail = {
+            "type": "actionable_mail",
+            "message_id": "mail-1",
+            "conversation_id": "conv-1",
+        }
+        chat = {"type": "actionable_chat", "session_id": "sess-1"}
+        for kind, event, dispatch in (
+            ("mail", mail, "_dispatch_mail_event"),
+            ("chat", chat, "_dispatch_chat_event"),
+        ):
+            with self.subTest(kind):
+                adapter = FakeAwebAdapter()
+                adapter.verification = "failed"
+                with self.assertLogs(adapter_mod.logger, "WARNING") as logs:
+                    await getattr(adapter, dispatch)(event)
+                    await settled(lambda: logs.output)
+                self.assertIn("its sender is not verified (failed)", logs.output[0])
+                self.assertEqual(adapter.delivered, [])
+                self.assertFalse(
+                    [c for c in adapter.commands if c[1] in ("ack", "read")],
+                    "it was marked read",
+                )
+                adapter.verification = "verified"
+                await getattr(adapter, dispatch)(event)
+                await settled(lambda: adapter.delivered)
+                self.assertEqual(adapter.delivered[0].source.user_id, "did:aw:sender")
+                await adapter.disconnect()
 
     async def test_mail_reply_acks_only_after_send(self):
         adapter = FakeAwebAdapter()

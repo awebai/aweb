@@ -16,9 +16,11 @@ import {
   createLocalAWStandingSource,
   createRegistryResolver,
   formatEventStreamState,
+  hearing,
   loadPinStore,
   loadSessionPinStore,
   mailEventLine,
+  nameRequests,
   resolveConfig,
   type SelfIdentity,
   SenderTrustManager,
@@ -41,12 +43,13 @@ interface Init {
   registry: string;
   identity_registry: string;
   team_registry: string;
+  user_agent: string;
 }
 
 function parseInit(raw: string | undefined): Init {
   if (!raw) throw new Error("missing init");
   const init = JSON.parse(raw) as Partial<Init>;
-  for (const key of ["identity_home", "aw_command", "pin_store_path", "delivery_store_path", "undelivered_log_path", "team", "service_base", "registry"] as const) {
+  for (const key of ["identity_home", "aw_command", "pin_store_path", "delivery_store_path", "undelivered_log_path", "team", "service_base", "registry", "user_agent"] as const) {
     if (typeof init[key] !== "string" || !init[key]) throw new Error(`init needs ${key}`);
   }
   for (const key of ["identity_registry", "team_registry"] as const) {
@@ -55,8 +58,11 @@ function parseInit(raw: string | undefined): Init {
   return init as Init;
 }
 
+const ears = hearing(process.env);
+
 async function main(): Promise<void> {
   const init = parseInit(process.argv[2]);
+  nameRequests(init.user_agent);
   const workdir = process.cwd();
   // The configuration channel-core reads, at launch and at every credential
   // reload, is the team aweb verified with exactly the stored values it
@@ -83,13 +89,13 @@ async function main(): Promise<void> {
   process.once("SIGTERM", () => abort.abort());
   process.stdin.once("end", () => abort.abort());
   process.stdin.resume();
+  abort.signal.addEventListener("abort", () => ears.stop(), { once: true });
   startPresenceHeartbeat(client, abort.signal, console.error);
 
   // Fail closed: a corrupt or unreadable trust store aborts startup, never a
   // silent start with an empty store.
   const pinStore = await loadSessionPinStore((message) => {
-    console.error(`[aweb-channel] fatal: trust pin store unreadable or corrupt: ${message}`);
-    process.exit(1);
+    void end(`trust pin store unreadable or corrupt: ${message}`);
   }, () => loadPinStore(init.pin_store_path));
   if (!pinStore) return;
   const trust = new SenderTrustManager(client, createRegistryResolver({ ...config, defaultRegistryURL: null }), config.teamID, config.did, config.stableID);
@@ -108,6 +114,7 @@ async function main(): Promise<void> {
     // an awakening: the refusal that starts an episode is presented on its
     // own, as the channel loop's awakening. stderr keeps the text.
     onStreamState: (state) => {
+      ears.state(state);
       process.stdout.write(`${JSON.stringify(streamStateLine(state))}\n`);
       if (state.state !== "connected") console.error(formatEventStreamState(state));
     },
@@ -143,7 +150,11 @@ async function main(): Promise<void> {
   });
 }
 
-main().catch((error) => {
-  console.error(`[aweb-channel] fatal: ${error instanceof Error ? error.message : String(error)}`);
+/** What the agent cannot listen for, on stderr and in its home. */
+async function end(reason: string): Promise<never> {
+  console.error(`[aweb-channel] fatal: ${reason}`);
+  await ears.ended(reason);
   process.exit(1);
-});
+}
+
+main().catch((error) => end(error instanceof Error ? error.message : String(error)));

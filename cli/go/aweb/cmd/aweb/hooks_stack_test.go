@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -90,6 +91,8 @@ func (l *fixtureTLS) serve(t *testing.T, handler http.Handler) *http.Server {
 // and recording the paths asked of it.
 type hookOrigin struct {
 	version int
+	// appID is the served app's, "fixture" when empty.
+	appID string
 	// other answers the app origin's requests that are not for a manifest.
 	other    http.Handler
 	mu       sync.Mutex
@@ -106,6 +109,8 @@ func (o *hookOrigin) offer(newer []byte) {
 	o.newer = newer
 }
 
+// publish serves manifest from now on; with nil, the catalog and the manifest
+// are unavailable.
 func (o *hookOrigin) publish(manifest []byte) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -131,6 +136,10 @@ func (o *hookOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	o.mu.Unlock()
 	path := func(version int) string { return fmt.Sprintf("/.well-known/aweb-app-v%d.json", version) }
 	w.Header().Set("Content-Type", "application/json")
+	if manifest == nil && strings.HasPrefix(r.URL.Path, "/.well-known/aweb-app") {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	switch r.URL.Path {
 	case "/.well-known/aweb-app-versions.json":
 		entry := func(version int, body []byte) any {
@@ -140,7 +149,7 @@ func (o *hookOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if newer != nil {
 			variants = append(variants, entry(o.version+1, newer))
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"catalog_version": 1, "app_id": "fixture", "variants": variants})
+		_ = json.NewEncoder(w).Encode(map[string]any{"catalog_version": 1, "app_id": cmp.Or(o.appID, "fixture"), "variants": variants})
 	case path(o.version):
 		_, _ = w.Write(manifest)
 	case path(o.version + 1):
@@ -197,6 +206,26 @@ func hookedManifest(t *testing.T, origin, version string) []byte {
 	return append(data, '\n')
 }
 
+// withoutHooks is manifest as an app that works with no other one.
+func withoutHooks(t *testing.T, manifest []byte) []byte {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(manifest, &doc); err != nil {
+		t.Fatal(err)
+	}
+	delete(doc, "hooks")
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(data, '\n')
+}
+
+func plainManifest(t *testing.T, origin, version string) []byte {
+	t.Helper()
+	return withoutHooks(t, hookedManifest(t, origin, version))
+}
+
 // grantInstallAdmin makes member an install admin of team with the server's
 // own operator command, on the database the stack created.
 func grantInstallAdmin(t *testing.T, database, team, member string) {
@@ -251,6 +280,13 @@ type ownerActWorld struct {
 // http address, which a team's server record may name in development.
 func newOwnerActWorld(t *testing.T, ctx context.Context, version int, https bool, manifest func(origin string) []byte) *ownerActWorld {
 	t.Helper()
+	return newOwnerActWorldIn(t, ctx, version, https, manifest, newTeamWorld)
+}
+
+// newOwnerActWorldIn is newOwnerActWorld in the team that newTeam makes with
+// the stack's settings.
+func newOwnerActWorldIn(t *testing.T, ctx context.Context, version int, https bool, manifest func(origin string) []byte, newTeam func(*testing.T, context.Context, ...string) *teamWorld) *ownerActWorld {
+	t.Helper()
 	// The client is this test binary, whose DNS is the stack's: the owner's
 	// command checks the team key's registry against the domain's _awid record.
 	client, err := os.Executable()
@@ -270,7 +306,7 @@ func newOwnerActWorld(t *testing.T, ctx context.Context, version int, https bool
 	} else {
 		settings = append(settings, "AW_COMMAND_SERVER_HOST=localhost")
 	}
-	world := newTeamWorld(t, ctx, settings...)
+	world := newTeam(t, ctx, settings...)
 	if https {
 		if world.stack.ServerURL != front.origin {
 			t.Fatalf("the server names itself %s, not %s", world.stack.ServerURL, front.origin)
@@ -417,6 +453,13 @@ func TestTheOwnerActivatesAndRevokesHookBindingsOnTheRealServer(t *testing.T) {
 	var activated hookBinding
 	if err := json.Unmarshal(out.stdout, &activated); err != nil || activated.BindingID != registration.BindingID || activated.State != "active" {
 		t.Fatalf("activation answered %s (%v)", out.stdout, err)
+	}
+	// A new version would end it, so it isn't taken: what is on stays on.
+	origin.publish(hookedManifest(t, w.appOrigin, "2.0.0"))
+	refused(run(owner, "plugin", "install", w.appOrigin), "app_update_ends_connections")
+	origin.publish(manifest)
+	if state("registration") != "active" {
+		t.Fatal("a refused update ended the binding")
 	}
 
 	// Activation grants only what the origin still declares at the pinned

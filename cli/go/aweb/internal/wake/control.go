@@ -83,7 +83,7 @@ func StartControl(ctx context.Context, b *Broker) (<-chan error, error) {
 	if len(path) > maxSocketPath {
 		return nil, fmt.Errorf("wake: control socket path is %d bytes, over the %d-byte unix socket limit: %s", len(path), maxSocketPath, path)
 	}
-	if err := prepareControlSocket(path); err != nil {
+	if err := PrepareSocket(path); err != nil {
 		return nil, fmt.Errorf("wake: control socket: %w", err)
 	}
 	// The caller holds the daemon lock, so any existing safe socket is stale.

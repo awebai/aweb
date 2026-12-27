@@ -1,6 +1,7 @@
 """Current Go SDK through real OSS HTTP/AWID/PostgreSQL/Redis; no auth mocks.
 
-Run from server with PYTHONPATH=tests and its locked environment.
+Run from server with PYTHONPATH=tests:. and its locked environment
+(make test-cli-auth-v2).
 """
 
 import asyncio

@@ -11,7 +11,7 @@ import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { join, resolve } from "node:path";
 import { fakeBin } from "./helpers/fake-ssh.mjs";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
-import { livenessWord, lostLine, statusWord } from "../lib/status-words.mjs";
+import { livenessWord, wayBackLine, statusWord } from "../lib/status-words.mjs";
 import { SESSION_END } from "../lib/session-resume-contract.mjs";
 
 const CLI = resolve(new URL("../bin/oats.mjs", import.meta.url).pathname);
@@ -23,7 +23,6 @@ test("the word and the way back, from fixture rows", () => {
   const rows = [
     ["lost", { running: false, sessionEnd: SESSION_END.LOST }, "LOST", true],
     ["stopped", { running: false, sessionEnd: SESSION_END.STOPPED }, "idle", false],
-    ["exited", { running: false, sessionEnd: SESSION_END.EXITED }, "idle", false],
     ["no sessionEnd (never launched, or a host's older kernel)", { running: false }, "idle", false],
     ["a sessionEnd that is not one of the three", { running: false, sessionEnd: "LOST" }, "idle", false],
     ["running", { running: true }, "RUNNING", false],
@@ -40,17 +39,29 @@ test("the word and the way back, from fixture rows", () => {
     const row = { instance: "dev-1", home: HOME, ...fields };
     assert.equal(statusWord(row), word, what);
     if (!row.retirePending) assert.equal(livenessWord(row), word, what);
-    assert.equal(lostLine(row), lost ? LOCAL_LINE : null, `${what}: local`);
-    assert.equal(lostLine(row, { host: "build-host" }), lost ? REMOTE_LINE : null, `${what}: --server`);
+    assert.equal(wayBackLine(row), lost ? LOCAL_LINE : null, `${what}: local`);
+    assert.equal(wayBackLine(row, { host: "build-host" }), lost ? REMOTE_LINE : null, `${what}: --server`);
   }
+});
+
+test("a program that ended on its own is said, with the way to start it again", () => {
+  const ended = { instance: "dev-1", home: HOME, harness: "claude", running: false, sessionEnd: SESSION_END.EXITED };
+  const again = `\`oats session start --home ${HOME}\` starts it again, and with --continue in its last conversation`;
+  assert.equal(statusWord(ended), "ENDED");
+  assert.equal(wayBackLine(ended), `its program (claude) has ended, so nobody answers it: ${again}`);
+  assert.equal(wayBackLine({ ...ended, harness: undefined }, { host: "build-host" }), `its program has ended, so nobody answers it: on build-host, ${again}`);
+  assert.equal(wayBackLine({ ...ended, home: undefined }), "its program (claude) has ended, so nobody answers it");
+  assert.equal(statusWord({ ...ended, retirePending: true }), "RETIRING");
+  assert.equal(wayBackLine({ ...ended, retirePending: true }), null);
+  assert.equal(statusWord({ ...ended, running: true }), "RUNNING", "started again since");
 });
 
 test("the way back: a home that needs quoting, a row without a home, text the kernel did not write", () => {
   const lost = { running: false, sessionEnd: SESSION_END.LOST };
-  assert.equal(lostLine({ ...lost, home: "/srv/my agents/it's" }), `lost: oats session start --resume --home '/srv/my agents/it'\\''s' brings it back; so does the next oats session resume (run when OATS Desktop or oats tui opens) if it can vouch for the loss`);
-  assert.equal(lostLine(lost), "lost: the next oats session resume (run when OATS Desktop or oats tui opens) brings it back if it can vouch for the loss", "no home: only the sweep");
-  assert.equal(lostLine(lost, { host: "h" }), "lost: on h, run oats session resume there");
-  const line = lostLine({ ...lost, home: "/srv/a\u001b[2Jb" }, { host: "h\nx" });
+  assert.equal(wayBackLine({ ...lost, home: "/srv/my agents/it's" }), `lost: oats session start --resume --home '/srv/my agents/it'\\''s' brings it back; so does the next oats session resume (run when OATS Desktop or oats tui opens) if it can vouch for the loss`);
+  assert.equal(wayBackLine(lost), "lost: the next oats session resume (run when OATS Desktop or oats tui opens) brings it back if it can vouch for the loss", "no home: only the sweep");
+  assert.equal(wayBackLine(lost, { host: "h" }), "lost: on h, run oats session resume there");
+  const line = wayBackLine({ ...lost, home: "/srv/a\u001b[2Jb" }, { host: "h\nx" });
   assert.doesNotMatch(line, /[\u001b\n]/, "a host's path or a registered host name cannot write to the terminal");
 });
 
@@ -68,7 +79,7 @@ function launched(home, socket, ends) {
 const rowLine = (stdout, name) => stdout.split("\n").find((l) => l.startsWith(`      • ${name} `) || l.startsWith(`      • ${name}  `));
 const lineAfter = (stdout, name) => { const lines = stdout.split("\n"); return lines[lines.findIndex((l) => l === rowLine(stdout, name)) + 1]; };
 
-test("CLI: oats status prints LOST and the way back for a lost home only", async (t) => {
+test("CLI: oats status prints LOST or ENDED and the way back, and neither for a home that was stopped", async (t) => {
   const fx = v2Deployment();
   t.after(() => fx.cleanup());
   // Short: the recorded tmux socket path must fit in 104 bytes.
@@ -89,7 +100,9 @@ test("CLI: oats status prints LOST and the way back for a lost home only", async
   assert.equal(text.status, 0, text.stderr);
   assert.match(rowLine(text.stdout, "s-lost"), /^ {6}• s-lost {2}LOST {2}\(directory\)/, text.stdout);
   assert.equal(lineAfter(text.stdout, "s-lost"), `          lost: oats session start --resume --home ${homes["s-lost"]} brings it back; so does the next oats session resume (run when OATS Desktop or oats tui opens) if it can vouch for the loss`);
-  for (const name of ["s-stopped", "s-exited", "s-never"]) assert.match(rowLine(text.stdout, name), new RegExp(`^ {6}• ${name} {2}idle {2}\\(directory\\)`), name);
+  assert.match(rowLine(text.stdout, "s-exited"), /^ {6}• s-exited {2}ENDED {2}\(directory\)/, text.stdout);
+  assert.match(lineAfter(text.stdout, "s-exited"), new RegExp(`^ {10}its program( \\([a-z]+\\))? has ended, so nobody answers it: \`oats session start --home ${homes["s-exited"]}\` starts it again, and with --continue in its last conversation$`));
+  for (const name of ["s-stopped", "s-never"]) assert.match(rowLine(text.stdout, name), new RegExp(`^ {6}• ${name} {2}idle {2}\\(directory\\)`), name);
   assert.equal(text.stdout.split("\n").filter((l) => l.includes("lost:")).length, 1, "the way back once, under the lost row only");
 });
 

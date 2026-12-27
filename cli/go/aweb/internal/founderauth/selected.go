@@ -56,15 +56,15 @@ func openSelectedPerson(ctx context.Context, selection personlocal.Selection) (P
 	if selection.Kind != "hosted" {
 		return none, fmt.Errorf("unsupported selected-person custody")
 	}
-	p, err := OpenExisting(Options{Origin: selection.Origin, Address: selection.Address, Home: selection.Home, Registry: selection.Registry, IssuerDomain: selection.Domain, signing: true})
+	p, err := OpenExisting(Options{Origin: selection.Origin, Address: selection.Address, Home: selection.Home, Registry: selection.Registry, Domain: selection.Domain, signing: true})
 	if err != nil {
 		return none, err
 	}
 	fail := func(err error) (PersonSigner, error) { p.Close(); return none, err }
 	if held := p.Held(); held != nil && held.ID == expectedID {
-		return fail(refusal("service_custody", "The service holds this person's key, so nothing on this machine can sign as them. aweb machine add asks the service for this machine's signature; anything else that signs as the person is done in the browser."))
+		return fail(refusal("service_custody", "The service holds this person's key, so nothing on this machine can sign as them. aweb machine add asks the service for this machine's signature; anything else that signs as the person is done in the browser, at "+p.state.Origin+"."))
 	}
-	if p.ID() != expectedID || p.state.IssuerDomain != expectedDomain {
+	if p.ID() != expectedID || p.state.Domain != expectedDomain {
 		return fail(refusal("selected_person_mismatch", "The original sign-in home names another person; select the requested person's original custody."))
 	}
 	if len(p.state.Response) == 0 {
@@ -73,7 +73,7 @@ func openSelectedPerson(ctx context.Context, selection personlocal.Selection) (P
 	if err := p.checkResponse(p.state.Response); err != nil {
 		return fail(err)
 	}
-	dir, err := personlocal.MatchRecord(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, p.state.Chain)
+	dir, err := personlocal.MatchRecord(p.ID(), p.state.Domain, p.Key(), p.state.Registry, p.state.Chain)
 	if err != nil {
 		return fail(err)
 	}
@@ -91,7 +91,7 @@ func openSelectedPerson(ctx context.Context, selection personlocal.Selection) (P
 			p.Close()
 		}
 	}
-	signer := PersonSigner{ID: p.ID(), DIDKey: p.Key(), Domain: p.state.IssuerDomain, Registry: p.state.Registry, Chain: chain.Bundle(), RecordDir: dir, Close: close}
+	signer := PersonSigner{ID: p.ID(), DIDKey: p.Key(), Domain: p.state.Domain, Registry: p.state.Registry, Chain: chain.Bundle(), RecordDir: dir, Close: close}
 	signer.Sign = func(raw []byte, description string) (string, []byte, error) {
 		keyMu.Lock()
 		ended := closed || ctx.Err() != nil
@@ -99,7 +99,7 @@ func openSelectedPerson(ctx context.Context, selection personlocal.Selection) (P
 		if ended {
 			return "", nil, fmt.Errorf("the selected-person command has ended")
 		}
-		if _, err := personlocal.MatchRecord(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, p.state.Chain); err != nil {
+		if _, err := personlocal.MatchRecord(p.ID(), p.state.Domain, p.Key(), p.state.Registry, p.state.Chain); err != nil {
 			return "", nil, err
 		}
 		keyMu.Lock()

@@ -225,7 +225,7 @@ async def test_exact_peer_check_requires_identity_and_mail_read_scope(aweb_cloud
     grant = GrantContext(
         grant_id=str(uuid4()),
         session_did_key=named_did_key("read-session"),
-        issuing_certificate_id=None,
+        issuing_certificate_id="cert-1",
         scopes=("chat.read",),
         expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
     )

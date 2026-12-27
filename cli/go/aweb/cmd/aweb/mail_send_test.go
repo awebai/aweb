@@ -240,6 +240,41 @@ func TestMailSendContinuesAConversation(t *testing.T) {
 	}
 }
 
+// So does one that somebody of another service began: whoever goes on in it
+// names nobody, and their mail reaches the one who began it.
+func TestMailSendContinuesAConversationThatAnotherServiceBegan(t *testing.T) {
+	p := newPermanentMailWorld(t, true, admittedMailResident)
+	sender := func(args ...string) awebRun {
+		return p.runMailCLI(t, p.sender.Root, p.senderTeam.teamID, args...)
+	}
+	resident := func(args ...string) awebRun {
+		return p.runMailCLI(t, p.resident.Root, p.w.teamID, args...)
+	}
+	for _, run := range []func(...string) awebRun{sender, resident} {
+		if r := run("id", "encryption-key", "setup"); r.exit != 0 {
+			t.Fatalf("an encryption key: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+		}
+	}
+	for _, mode := range []string{"--plaintext", "--e2ee"} {
+		began := decodeSend(t, sender("mail", "send", mode, "--to-address", p.target.Address, "--subject", "Theirs"+mode, "--body", "start"))
+		reads := func(who string, run func(...string) awebRun, id, body string) {
+			t.Helper()
+			waitFor(t, who+" reads "+body, func() bool {
+				r := run("mail", "show", "--message-id", id)
+				return r.exit == 0 && strings.Contains(string(r.stdout), body) && strings.Contains(string(r.stdout), `"verified"`)
+			})
+		}
+		reads("the resident", resident, began.MessageID, "start")
+		for _, body := range []string{"the first answer", "the second answer"} {
+			sent := decodeSend(t, resident("mail", "send", "--conversation-id", began.ConversationID, "--body", body))
+			if sent.ConversationID != began.ConversationID {
+				t.Fatalf("%s: went on in %s, not %s", mode, sent.ConversationID, began.ConversationID)
+			}
+			reads("the sender", sender, sent.MessageID, body)
+		}
+	}
+}
+
 // An encrypted conversation between local teammates, continued with
 // --conversation-id and no flag, stays encrypted to the teammate's published
 // key, the key the team's agent list holds for that exact did:key, as the
@@ -546,6 +581,13 @@ func registeredMemberUnder(t *testing.T, ctx context.Context, w *teamWorld, alia
 // address at the registry or in their certificate.
 func registeredMemberAt(t *testing.T, ctx context.Context, w *teamWorld, alias, kind string, owner *idHolder, custody string) (standinghome.Home, ed25519.PrivateKey, string) {
 	t.Helper()
+	return registeredMemberNamed(t, ctx, w, alias, alias, kind, owner, custody)
+}
+
+// registeredMemberNamed is registeredMemberAt with an address of another name
+// than the member's in the team.
+func registeredMemberNamed(t *testing.T, ctx context.Context, w *teamWorld, alias, addressName, kind string, owner *idHolder, custody string) (standinghome.Home, ed25519.PrivateKey, string) {
+	t.Helper()
 	key := newKey(t)
 	didKey := didOf(key)
 	didAW := awid.ComputeStableID(key.Public().(ed25519.PublicKey))
@@ -579,13 +621,13 @@ func registeredMemberAt(t *testing.T, ctx context.Context, w *teamWorld, alias, 
 	switch awid.AddressClaimCustody(custody) {
 	case "":
 	case awid.AddressClaimCustodySelf:
-		address = w.domain + "/" + alias
-		if _, err := w.registry.RegisterAddressAt(ctx, url, w.domain, alias, didAW, didKey, w.namespaceKey); err != nil {
+		address = w.domain + "/" + addressName
+		if _, err := w.registry.RegisterAddressAt(ctx, url, w.domain, addressName, didAW, didKey, w.namespaceKey); err != nil {
 			t.Fatalf("register %s's address: %v", alias, err)
 		}
 	default:
-		address = w.domain + "/" + alias
-		registerAddressWithCustody(t, ctx, w, alias, didAW, didKey, custody)
+		address = w.domain + "/" + addressName
+		registerAddressWithCustody(t, ctx, w, addressName, didAW, didKey, custody)
 	}
 	cert, err := awid.SignTeamCertificate(w.teamKey, awid.TeamCertificateFields{
 		Team: w.teamID, MemberDIDKey: didKey, MemberDIDAW: didAW, MemberAddress: address, Alias: alias, IdentityScope: awid.IdentityModeGlobal,
@@ -625,8 +667,14 @@ func registeredMemberAt(t *testing.T, ctx context.Context, w *teamWorld, alias, 
 // publishes it at the registry only.
 func publishAtRegistry(t *testing.T, ctx context.Context, w *teamWorld, home standinghome.Home, key ed25519.PrivateKey) {
 	t.Helper()
+	publishAtRegistryAsOf(t, ctx, w, home, key, time.Now)
+}
+
+// publishAtRegistryAsOf is publishAtRegistry with a key made at clock's time.
+func publishAtRegistryAsOf(t *testing.T, ctx context.Context, w *teamWorld, home standinghome.Home, key ed25519.PrivateKey, clock func() time.Time) {
+	t.Helper()
 	didAW := awid.ComputeStableID(key.Public().(ed25519.PublicKey))
-	assertion, err := standinghome.AddEncryptionKey(ctx, home.Root, key, standinghome.Bound{DIDKey: didOf(key), DIDAW: didAW}, time.Now)
+	assertion, err := standinghome.AddEncryptionKey(ctx, home.Root, key, standinghome.Bound{DIDKey: didOf(key), DIDAW: didAW}, clock)
 	if err != nil {
 		t.Fatal(err)
 	}

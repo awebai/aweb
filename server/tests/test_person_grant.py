@@ -167,6 +167,9 @@ async def test_a_persons_grant_sends_nothing_and_does_no_organisation_act(privac
         ("POST", "/v1/apps/install", {**app, "granted_scopes": []}),
         ("POST", "/v1/apps/requests", {**app, "requested_scopes": []}),
         ("PATCH", "/v1/agents/me/inbound-mode", {"inbound_mode": "open"}),
+        # Preparing a send, and reading what one gave, need a send scope.
+        ("POST", "/v1/messaging/prepare", {}),
+        ("GET", "/v1/messaging/ingress-results/n/k?input_hash=h", None),
     ):
         refused = await grant.request(method, path, payload)
         assert refused.status_code == 403, (path, refused.status_code, refused.text)
@@ -240,3 +243,67 @@ async def test_a_grant_with_neither_mail_scope_marks_nothing_read(privacy_app):
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_a_grant_ends_itself_and_no_other(privacy_app):
+    env = privacy_app
+    person, other = await _person_with_grant(env)
+    key, did = _session_keypair()
+    minted = await _signed(
+        env,
+        person,
+        "POST",
+        "/v1/identity-grants",
+        {"grant_did_key": did, "scopes": ["contacts.read"], "ttl_seconds": 600},
+    )
+    assert minted.status_code == 200, minted.text
+    grant = _Grant(env, minted.json()["grant_id"], key, did)
+    revoke = f"/v1/identity-grants/{grant.grant_id}/revoke"
+
+    # Another grant of the same person is not its to end.
+    refused = await grant.request(
+        "POST", f"/v1/identity-grants/{other.grant_id}/revoke"
+    )
+    assert refused.status_code == 403, refused.text
+    assert (await other.request("GET", "/v1/messages/inbox")).status_code == 200
+    # Another session key does not end it.
+    forged = _Grant(env, grant.grant_id, other.signing_key, other.did_key)
+    assert (await forged.request("POST", revoke)).status_code == 403
+    assert (await grant.request("GET", "/v1/contacts")).status_code == 200
+
+    first = await grant.request("POST", revoke)
+    assert first.status_code == 200, first.text
+    assert first.json()["status"] == "revoked"
+    # The answer was lost: the same revoke is answered as the first was.
+    again = await grant.request("POST", revoke)
+    assert (again.status_code, again.json()) == (200, first.json())
+
+    # The revoked grant gets that answer and nothing else.
+    for method, path, payload in (
+        ("GET", "/v1/contacts", None),
+        ("GET", "/v1/identity-grants", None),
+        ("GET", f"/v1/identity-grants/{grant.grant_id}/status", None),
+        ("POST", f"/v1/identity-grants/{other.grant_id}/revoke", None),
+        (
+            "POST",
+            "/v1/identity-grants",
+            {"grant_did_key": _session_keypair()[1], "scopes": ["mail.read"]},
+        ),
+    ):
+        ended = await grant.request(method, path, payload)
+        assert ended.status_code == 403, (path, ended.status_code, ended.text)
+
+    # The person sees it revoked, once, by the grant; their own revoke agrees.
+    listed = await _signed(env, person, "GET", "/v1/identity-grants")
+    status = {g["grant_id"]: g["status"] for g in listed.json()["grants"]}
+    assert status == {grant.grant_id: "revoked", other.grant_id: "active"}
+    theirs = await _signed(env, person, "POST", revoke)
+    assert theirs.json() == first.json()
+    audits = await env.db.fetch_all(
+        "SELECT details FROM {{tables.audit_log}}"
+        " WHERE event_type = 'identity_grant.revoke'"
+    )
+    (details,) = [row["details"] for row in audits]
+    details = json.loads(details) if isinstance(details, str) else details
+    assert details["by"] == "grant"

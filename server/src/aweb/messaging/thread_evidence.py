@@ -105,7 +105,7 @@ def _reference(value: Any) -> bool:
     return isinstance(value, str) and value != ""
 
 
-def _thread_act(value: Any) -> dict[str, Any] | None:
+def valid_thread_act(value: Any) -> dict[str, Any] | None:
     """The act, when it is one of the forms a client signs; else the mail is words."""
     if not isinstance(value, dict):
         return None
@@ -187,7 +187,9 @@ def _signed_mail(row) -> _Mail | None:
         sender=_Party(text("from_did"), text("from_stable_id")),
         recipient=_Party(text("to_did"), text("to_stable_id")),
         # A mail that also carries thread_line carries neither.
-        act=None if "thread_line" in fields else _thread_act(fields.get("thread_act")),
+        act=None
+        if "thread_line" in fields
+        else valid_thread_act(fields.get("thread_act")),
     )
 
 

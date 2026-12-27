@@ -37,12 +37,12 @@ from aweb.team_key_pins import TeamKeyUnverified
 from awid.did import did_from_public_key
 from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid.registry import RegistryClient
-from awid.signing import canonical_json_bytes, sign_message
 from awid_service.db import AwidDatabaseInfra
 from awid_service.main import create_app as create_registry_app
 from tests.installation_fixtures import seed_pending_installation
 from tests.test_app_events_http import _seed_team_and_agent
 from awid_service.testing import TXTAnswers
+from controller_requests import rotate_team_key_at_registry
 
 TEAM = "backend:acme.com"
 OTHER_TEAM = "frontend:acme.com"
@@ -323,14 +323,14 @@ async def test_a_production_activates_once_its_hook_keys_come_from_the_pinned_by
 ):
     await _install(env.db)
     _, production = await _bindings(env)
-    with pytest.raises(ConflictError, match="hook keys"):
+    with pytest.raises(ConflictError, match="^hook_keys_required: "):
         await _activate(env, production)
     await _hook_keys(env.db, purposes=("app-event",))
-    with pytest.raises(ConflictError, match="hook keys"):
+    with pytest.raises(ConflictError, match="^hook_keys_required: "):
         await _activate(env, production)
     # Consumers verify a production's events with a hook-event key; delivery alone is not enough.
     await _hook_keys(env.db, purposes=("hook-delivery",))
-    with pytest.raises(ConflictError, match="hook keys"):
+    with pytest.raises(ConflictError, match="^hook_keys_required: "):
         await _activate(env, production)
 
     await _hook_keys(env.db)
@@ -343,7 +343,9 @@ async def test_a_production_of_an_install_registered_without_its_bytes_is_refuse
     _, production = await _bindings(env)
     await _hook_keys(env.db)
 
-    with pytest.raises(ConflictError, match="pinned manifest bytes"):
+    with pytest.raises(
+        ConflictError, match="^hook_keys_required: .*pinned manifest bytes"
+    ):
         await _activate(env, production)
 
 
@@ -361,33 +363,17 @@ async def test_a_key_other_than_the_teams_current_one_is_refused(env):
 
 
 async def _rotate_backend(env, new_key: SigningKey) -> None:
-    timestamp = datetime.now(UTC).isoformat()
-    expected_key = _did(env.owner.key)
-    claims = {
-        "domain": "acme.com",
-        "operation": "rotate_team_key",
-        "name": "backend",
-        "expected_team_did_key": expected_key,
-        "new_team_did_key": _did(new_key),
-    }
-    signature = sign_message(
-        bytes(env.namespace_key),
-        canonical_json_bytes({**claims, "timestamp": timestamp}),
-    )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=env.registry_app),
         base_url="http://registry.test",
     ) as registry_http:
-        rotated = await registry_http.post(
-            "/v1/namespaces/acme.com/teams/backend/rotate",
-            json={
-                "expected_team_did_key": expected_key,
-                "new_team_did_key": _did(new_key),
-            },
-            headers={
-                "Authorization": f"DIDKey {_did(env.namespace_key)} {signature}",
-                "X-AWEB-Timestamp": timestamp,
-            },
+        rotated = await rotate_team_key_at_registry(
+            registry_http,
+            bytes(env.namespace_key),
+            domain="acme.com",
+            name="backend",
+            expected=_did(env.owner.key),
+            new=_did(new_key),
         )
     assert rotated.status_code == 200, rotated.text
 

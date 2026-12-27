@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -236,5 +237,144 @@ func TestAGrantSeatCallsAnAppThroughResidentCustodyOnTheRealStack(t *testing.T) 
 	worker("workspace-read", "--page_id", "p1").refused(t, "app_installation_inactive")
 	if n := len(app.requests()); n != 1 {
 		t.Fatalf("a call on an uninstalled app reached it (%d requests)", n)
+	}
+}
+
+// A permanent agent's run changes what wakes its agent, through its custody
+// (docs/identity.md, "App event subscriptions through custody"): the
+// subscriptions are the agent's own, and custody signs nothing but the three
+// acts.
+func TestAGrantSeatSubscribesItsAgentToAnAppsEventOnTheRealStack(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	defer cancel()
+	helper := buildCustodyCompanion(t, ctx)
+	w := newOwnerActWorld(t, ctx, 2, false, func(origin string) []byte { return hookedManifest(t, origin, "1.0.0") })
+	w.publishServer(t, ctx, w.stack.ServerURL)
+	resident, residentKey, _ := registeredMember(t, ctx, w.teamWorld, "resident", "agent")
+	grantInstallAdmin(t, w.stack.Database, w.teamID, didOf(residentKey))
+	w.run(t, resident, "plugin", "install", w.appOrigin).must(t)
+	socket := socketPath(t)
+	startCustodyCompanion(t, ctx, helper, resident, w.teamID, socket, w.env)
+	mint := func(scopes ...string) string {
+		t.Helper()
+		seat := seatPath(t)
+		if _, err := executeGrantMint(ctx, resident, w.teamID, grantMintRequest{Scopes: scopes, TTL: 5 * time.Minute, Out: seat, CustodySocket: socket}, w.stack.TXTResolver()); err != nil {
+			t.Fatal(err)
+		}
+		return seat
+	}
+	seat := mint("events.read", "coord.read")
+	const changed = "fixture/workspace.changed"
+	events := func(home string, args ...string) hookRun {
+		t.Helper()
+		out := runAweb(t, ctx, w.client, canonicalDir(t), "http://127.0.0.1:1", w.env,
+			append([]string{"--json", "--identity-home", home, "--team", w.teamID, "events"}, args...)...)
+		var refused struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(out.stdout, &refused)
+		return hookRun{awebRun: out, code: refused.Error.Code}
+	}
+	listed := func(home string) string {
+		t.Helper()
+		var all struct {
+			Subscriptions []appEventSubscription `json:"subscriptions"`
+		}
+		out := events(home, "subscriptions").must(t)
+		if err := json.Unmarshal(out.stdout, &all); err != nil {
+			t.Fatalf("%v: %s", err, out.stdout)
+		}
+		lines := []string{}
+		for _, s := range all.Subscriptions {
+			lines = append(lines, s.Type+s.of()+" "+s.DeliveryIntent)
+		}
+		sort.Strings(lines)
+		return strings.Join(lines, ", ")
+	}
+
+	// The install subscribed the resident, as an agent that signs itself.
+	if got := listed(resident.Root); got != changed+" ambient" {
+		t.Fatalf("the resident's subscriptions: %s", got)
+	}
+	events(resident.Root, "unsubscribe", changed).must(t)
+	if got := listed(seat); got != "" {
+		t.Fatalf("the run lists what its agent took back: %s", got)
+	}
+	events(seat, "subscribe", changed, "--intent", "wake", "--resource", "docs/pitch and more").must(t)
+	events(seat, "subscribe", changed).must(t)
+	want := changed + " ambient, " + changed + " for docs/pitch and more wake"
+	if run, own := listed(seat), listed(resident.Root); run != want || own != want {
+		t.Fatalf("the run lists %q and its agent %q, not %q", run, own, want)
+	}
+	events(seat, "unsubscribe", changed).must(t)
+	events(seat, "unsubscribe", changed, "--resource", "docs/pitch and more").must(t)
+	if got := listed(resident.Root); got != "" {
+		t.Fatalf("still there: %s", got)
+	}
+	if again := events(seat, "unsubscribe", changed); again.exit == 0 || !strings.Contains(string(again.stdout), "subscription_not_found") {
+		t.Fatalf("taking back what isn't there: exit %d: %s", again.exit, again.stdout)
+	}
+
+	// A grant that lacks one of the two scopes changes nothing.
+	for _, scope := range []string{"events.read", "coord.read"} {
+		events(mint(scope), "subscribe", changed).refused(t, "grant_scope_denied")
+	}
+
+	// Past our client, custody itself signs only the three acts.
+	loaded, err := standinghome.Resolve("", &seat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := standinghome.LoadGrantSeat(loaded, w.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := standinghome.LoadSignedService(resident, w.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	custody := &awid.UnixCustodyClient{SocketPath: socket}
+	audience, err := custody.ServiceAudience(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := func(change func(*awid.AppEventSubscriptionSignRequest)) (*awid.AppRequestSignResponse, *awid.AppEventSubscriptionSignRequest, error) {
+		req := &awid.AppEventSubscriptionSignRequest{Version: 1, Operation: awid.CustodyAppEventSubscription, GrantID: held.Grant.GrantID,
+			SessionDIDKey: didOf(held.SessionKey), TeamID: w.teamID, SubjectDIDAW: signed.Identity.StableID, SubjectDIDKey: signed.Identity.DID,
+			Audience: audience, AppEventSubscriptionCall: awid.AppEventSubscriptionCall{Action: awid.AppEventSubscribe, Type: changed}}
+		change(req)
+		if err := awid.SignAppEventSubscriptionCustodyProof(held.SessionKey, req); err != nil {
+			t.Fatal(err)
+		}
+		out, err := custody.SignAppEventSubscription(ctx, req)
+		return out, req, err
+	}
+	first, good, err := ask(func(*awid.AppEventSubscriptionSignRequest) {})
+	if err != nil || first.URL != signed.Base+"/v1/events/subscriptions" || first.Method != http.MethodPost {
+		t.Fatalf("a good request: %+v, %v", first, err)
+	}
+	for what, c := range map[string]struct {
+		change func(*awid.AppEventSubscriptionSignRequest)
+		want   string
+	}{
+		"an action it doesn't know":       {func(r *awid.AppEventSubscriptionSignRequest) { r.Action = "emit" }, "subscription_not_allowed"},
+		"an intent it doesn't know":       {func(r *awid.AppEventSubscriptionSignRequest) { r.DeliveryIntent = "shout" }, "subscription_not_allowed"},
+		"a type that is a path":           {func(r *awid.AppEventSubscriptionSignRequest) { r.Type = "../apps/install" }, "subscription_not_allowed"},
+		"a list with a type":              {func(r *awid.AppEventSubscriptionSignRequest) { r.Action = awid.AppEventList }, "subscription_not_allowed"},
+		"another request on a used nonce": {func(r *awid.AppEventSubscriptionSignRequest) { r.Nonce, r.ResourceRef = good.Nonce, "x" }, "replay"},
+		"another custody's request":       {func(r *awid.AppEventSubscriptionSignRequest) { r.Audience = "local-resident-custody:other" }, ""},
+		"another agent's request":         {func(r *awid.AppEventSubscriptionSignRequest) { r.SubjectDIDAW = "did:aw:other" }, ""},
+	} {
+		if out, _, err := ask(c.change); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %+v, %v, want %q", what, out, err, c.want)
+		}
+	}
+	tampered := *good
+	tampered.Type = "fixture/another"
+	if out, err := custody.SignAppEventSubscription(ctx, &tampered); err == nil {
+		t.Errorf("a type changed after the session signed: %+v", out)
 	}
 }

@@ -124,8 +124,8 @@ checkpoints, rather than evidence those paths have already been implemented.
 Controller HTTP envelopes bind the configured registry audience, protocol type,
 method, external path/query and exact body, retaining the operation discriminator.
 The real AWID route consumes this vector, including wrong-audience and team-auth
-purpose refusals. Legacy forms remain accepted and measured until the operator's
-cutoff; clients emit this shape only after the accepting registry is deployed.
+purpose refusals. It is the only form that the registry takes for a controller
+request; the older ones are refused.
 See [AWID controller requests](../awid-controller-requests.md).
 
 ### `awid-controller-writes-v1.json`
@@ -212,7 +212,7 @@ See [the CLI integration contract](../cli-integration-contract.md).
 ### `team-certificate-status-v1.json`
 
 Anonymous status response for one published certificate, public or private team:
-exactly the team ID, current team key, active/revoked status, and revocation time.
+exactly the team ID, current team key, active/revoked status and revocation time.
 Unknown team and unknown/mismatched certificate share one 404 response. The AWID
 real-route tests consume these bytes; active status does not authenticate an
 old-key certificate after rotation. See [the team contract](../awid-sot.md#teams).
@@ -489,6 +489,16 @@ current/deprecated plaintext flags, and rollout requirements; server tests
 consume all three fixtures. The private material must never be reused outside
 tests.
 
+### `e2ee-key-wrap-reader-v1.json`
+
+Which encrypted mail a reader opens
+([Key-Wrap Binding](../e2e-messaging-contract.md#key-wrap-binding)): the
+recipient after its signing key was replaced, the sender's own copy, another
+identity with the same key, a local identity, and envelopes whose wrap or
+encrypted part names its reader otherwise than the signed recipient list. Every
+envelope is signed and encrypted whole, so a refusal has the one cause the case
+names. The X25519 keys are test keys.
+
 ### `team-auth-envelope-v2.json`
 
 Current request-bound team-auth canonical bytes and Ed25519 signatures. It
@@ -527,8 +537,9 @@ These bytes authorize no production resolver behavior by themselves.
 Immutable canonical-address, typed DNS walk, public-default selection,
 authority-statement canonical JSON/digest, and selected-registry lookup cases.
 NXDOMAIN/NODATA/no-AWID answers walk or select the public default, while DNS
-failures and malformed/ambiguous AWID records never fall back. The public
-default's controller comes from its exact namespace row. These bytes authorize
+failures and malformed/ambiguous AWID records never fall back. The public default
+is the reading server's own registry, here `https://api.awid.ai`; its controller
+comes from its exact namespace row. These bytes authorize
 no production discovery behavior by themselves.
 
 ### `federation-authority-state-v1.json`
@@ -635,6 +646,29 @@ that is no name, a control character, a line with an act, a line that is no
 object). Each gives the line a reader reads, whether the body says it, and
 the key the service records. See
 [thread lines](../mail-and-chat.md#thread-lines).
+
+### `thread-readers-v1.json`
+
+First mails of a thread whose signed payload carries `thread_readers`, each
+signed by its sender's key: alone, beside a question and beside a thread line;
+fields that open nothing (no automation, one field too many, a team ID or a name
+that is not canonical, a value that is no object); bodies that do not say it, say
+another team or do not end with it; one from a person, and one to an agent; and one
+that says it in the body only. Each gives the field a reader reads, whether the body says it, and the
+team that the thread is opened to when both are its members. The `service` cases
+send one of them, or a later mail, with what the service knows of the thread and of
+the two, and give the answer: stored, stored before, 409 with its reason, or 503. The
+`reads` cases give who reads the opened thread and what their client takes it for. See
+[the thread of an automation's run](../mail-and-chat.md#the-thread-of-an-automations-run).
+
+### `hosted-mail-fields-v1.json`
+
+Mails that a hosted identity signs, each from the fields of its record: plain
+mail, thread acts and thread lines, with the canonical payload and the
+person's signature; and records that are refused, because a reader would not
+read the act or the line, or the body says something else. A record with no
+`body` gets the words of its act or line. See
+[a person whose key a service holds](../trust-model.md#a-person-whose-key-a-service-holds).
 
 ### `thread-state-evidence-v1.json`
 
@@ -1193,6 +1227,7 @@ reference duplication are mutation-tested failures.
 | `atomic-address-claim-v1.json` | Python AWID `test_atomic_claim.py`; Go AWID `atomic_address_claim_test.go` |
 | `dns-txt-v1.json` | Python AWID `test_conformance_vectors.py`; Python aweb `test_identity_conformance_vectors.py`; TypeScript channel-core `registry.test.ts`; Go aweb client AWID `no_default_registry_test.go` |
 | `e2ee-v2-cross-language.json` | Python aweb `test_e2ee_crypto_helpers.py` and pre-activation federation harness; Go AWID `e2ee_cross_language_test.go`; TypeScript channel-core `encrypted_dispatch.test.ts` |
+| `e2ee-key-wrap-reader-v1.json` | Python aweb `test_e2ee_crypto_helpers.py`; Go new client AWID `e2ee_key_wrap_reader_test.go` |
 | `egress-address-v1.json` | vm-gate `test_merak.py`; awebai/naapp naapp-lib `test_addresses.py` |
 | `egress-url-v2.json` | awebai/naapp naapp-lib `test_url_vectors.py` |
 | `id-certificates-v1.json` | Python AWID `test_id_certificate_vectors.py`, `test_id_chain_vectors.py`, `test_id_key_response_vectors.py`; Go shared `id_certificates_test.go`, `id_chain_test.go`, `id_key_response_test.go`; Python AWID `id_tree_support.py`, read by the registry's operation-case and route tests; Python server `test_id_tree_contact_replacement.py` (contact-trust operation), `test_id_chain_request_auth.py` (enrollment carrier and identity-only requests); TypeScript channel-core `received_sender_registry.test.ts` |
@@ -1212,6 +1247,8 @@ reference duplication are mutation-tested failures.
 | `thread-act-v1.json` | Go AWID in the aweb client, `thread_act_test.go`; TypeScript channel-core `thread_act.test.ts` |
 | `thread-act-v2.json` | Go AWID in the aweb client, `thread_act_test.go`; the aweb client's thread state, `mail_question_test.go`; TypeScript channel-core `thread_act.test.ts` |
 | `thread-line-v1.json` | Go AWID in the aweb client, `thread_line_test.go`; Python aweb `test_thread_lines.py` |
+| `thread-readers-v1.json` | Its `messages`: Go AWID in the aweb client, `thread_readers_test.go`; Python aweb `test_thread_readers.py`. Its `service` and `reads` cases: none yet, until the service and the client open such threads |
+| `hosted-mail-fields-v1.json` | Python aweb `test_hosted_mail_fields.py`, through the hosted signer; Go AWID in the aweb client, `hosted_mail_fields_test.go` |
 | `thread-state-evidence-v1.json` | Python aweb `test_thread_state_evidence.py`, which stores each thread through the real mail storage; the aweb client's summary fold, `mail_state_evidence_test.go` |
 | `trust-web-cases-v1.json` | Python aweb `trust_web_cases.py`, run by `test_trust_web_cases.py` against a real AWID and aweb server |
 | `secrets-runner-protocol-v1.json` | awebai/naapp secrets `test_runner_protocol_vectors.py` and production-server `test_runner_server_protocol.py` |

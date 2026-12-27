@@ -1,6 +1,7 @@
+import "../scripts/test-file-tmpdir.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,10 +19,16 @@ async function ask(port, body) {
 
 const user = (text) => ({ role: "user", content: [{ type: "input_text", text }] });
 
+function temporaryDir(t) {
+  const dir = mkdtempSync(join(tmpdir(), "stand-in-model-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
 test("a turn runs the harness's shell tool with what its pattern captured, ends with its text, and is taken once", async (t) => {
   // Codex offers exec_command, which takes `cmd`; pi offers bash, which takes `command`.
   for (const [tool, key] of [["exec_command", "cmd"], ["bash", "command"]]) {
-    const log = join(mkdtempSync(join(tmpdir(), "stand-in-model-")), "log.jsonl");
+    const log = join(temporaryDir(t), "log.jsonl");
     const server = await startStandInModel({ turns: [{ when: "reply to (\\S+)", run: "aweb mail reply {{1}} --body ok", then: "Replied." }], log });
     t.after(() => server.close());
     const { port } = server.address(), tools = [{ type: "function", name: "view_image" }, { type: "function", name: tool }];
@@ -45,7 +52,7 @@ test("a turn runs the harness's shell tool with what its pattern captured, ends 
 });
 
 test("a turn that must run a command, asked by a request that offers no shell tool, says so", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "stand-in-model-"));
+  const dir = temporaryDir(t);
   const server = await startStandInModel({ turns: [{ when: "go", run: "true" }], log: join(dir, "log.jsonl") });
   t.after(() => server.close());
   const item = await ask(server.address().port, { input: [user("go")], tools: [{ type: "function", name: "view_image" }] });
@@ -53,7 +60,7 @@ test("a turn that must run a command, asked by a request that offers no shell to
 });
 
 test("a request whose multibyte character two writes split is matched and logged whole", async (t) => {
-  const log = join(mkdtempSync(join(tmpdir(), "stand-in-model-")), "log.jsonl");
+  const log = join(temporaryDir(t), "log.jsonl");
   const server = await startStandInModel({ turns: [{ when: "reply to (caf\u00e9)", text: "Matched." }], log });
   t.after(() => server.close());
   const bytes = Buffer.from(JSON.stringify({ input: [user("reply to caf\u00e9")] }));

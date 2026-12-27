@@ -6,18 +6,22 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -25,6 +29,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/creack/pty"
 )
 
 // machineActTmuxEnv names the directory of a real tmux. With it, the test
@@ -39,18 +44,10 @@ const machineActTmuxEnv = "AWEB_MACHINE_ACT_TMUX"
 // the channel it was started with and, after the Enter the framework sends,
 // a session. A harness that shows nothing is one the framework reports as
 // not ready.
-const standInHarness = `const at = process.argv.indexOf('--dangerously-load-development-channels');
-const cols = process.stdout.columns || 80;
-const wrap = p => { const rows = []; let row = ''; for (const w of p.split(' ')) { if (row && row.length + 1 + w.length > cols - 2) { rows.push('  ' + row); row = w; } else row += (row ? ' ' : '') + w; } rows.push('  ' + row); return rows; };
-const session = () => process.stdout.write('\x1b[2J\x1b[HSYNTHETIC session ready\n> ');
-if (at < 0) session();
-else process.stdout.write(['─'.repeat(cols), ...['WARNING: Loading development channels',
-  '--dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet.',
-  'Please use --channels to run a list of approved channels.', 'Channels: ' + process.argv[at + 1],
-  '❯ 1. I am using this for local development', '  2. Exit', 'Enter to confirm · Esc to cancel'].flatMap(p => [...wrap(p), ''])].join('\n'));
-process.stdin.setRawMode(true); process.stdin.resume();
-process.stdin.on('data', d => { if (d.includes(13)) session(); });
-`
+// scripts/e2e/own_servers/lost_computer.py starts the same one.
+//
+//go:embed testdata/stand-in-claude.js
+var standInHarness string
 
 // standInPi is pi as the framework starts it in a real tmux: it loads, as pi
 // does (default export, called with pi's API;
@@ -92,6 +89,8 @@ type frameworkActs struct {
 	// harness is the directory of the soul's harness, a stand-in that stays
 	// up; tmux that of a real tmux, or empty (machineActTmuxEnv).
 	harness, tmux string
+	// selection is the machine's person, who is not signed in on it.
+	selection personlocal.Selection
 	// pair is the directory of the client and framework the machine runs;
 	// presented the file the soul's pi says what it was given in (standInPi).
 	pair, presented string
@@ -208,8 +207,23 @@ func newFrameworkActs(t *testing.T) frameworkActs {
 			for _, dir := range found {
 				servers, _ := os.ReadDir(filepath.Join(sockets, dir.Name()))
 				for _, server := range servers {
-					kill := exec.Command(filepath.Join(tmux, "tmux"), "-S", filepath.Join(sockets, dir.Name(), server.Name()), "kill-server")
-					_ = kill.Run()
+					socket := []string{"-S", filepath.Join(sockets, dir.Name(), server.Name())}
+					panes, _ := exec.Command(filepath.Join(tmux, "tmux"), append(socket, "list-panes", "-a", "-F", "#{pane_pid}")...).Output()
+					_ = exec.Command(filepath.Join(tmux, "tmux"), append(socket, "kill-server")...).Run()
+					// The shell of a pane whose harness ended writes its history
+					// into the test's HOME as it closes.
+					for _, pane := range strings.Fields(string(panes)) {
+						pid, err := strconv.Atoi(pane)
+						if err != nil {
+							continue
+						}
+						for until := time.Now().Add(10 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(20 * time.Millisecond) {
+							if time.Now().After(until) {
+								t.Errorf("the pane process %d lives on after its tmux server", pid)
+								break
+							}
+						}
+					}
 				}
 			}
 			_ = os.RemoveAll(sockets)
@@ -350,7 +364,7 @@ func newFrameworkActs(t *testing.T) frameworkActs {
 		signed.Invitation = service.invite(act["request_id"].(string), name)
 		return signed
 	}
-	return frameworkActs{ctx: ctx, w: w, a: a, service: service, framework: framework, ownerKey: ownerKey, harness: harness, tmux: tmux, pair: pair, presented: presented,
+	return frameworkActs{ctx: ctx, w: w, a: a, service: service, framework: framework, ownerKey: ownerKey, selection: selection, harness: harness, tmux: tmux, pair: pair, presented: presented,
 		start: start, stopAgent: stopAgent, is: is, agents: agents, hostedStart: hostedStart}
 }
 
@@ -938,4 +952,87 @@ func TestAStartThatFailedAfterItsSeatWasAdmitted(t *testing.T) {
 		t.Fatalf("the record of a home that is gone remains (%v)", err)
 	}
 	f.is("a stop of "+name, f.stopAgent(name), awid.MachineActStopped, "")
+}
+
+// A permanent agent is made only where its program can start. The program is
+// the one that the start itself would run, on its launch configuration's PATH
+// and not on the caller's, so a person whose own pi is too old is asked, and
+// one whose configuration's pi is too old, or is not there, is told so, is not
+// asked, and nothing is made. The command is typed at a real terminal, and the
+// real framework says which.
+func TestAPermanentAgentsProgramIsLookedForBeforeItIsMade(t *testing.T) {
+	for _, marker := range agentRuntimeMarkers {
+		t.Setenv(marker, "")
+	}
+	f := newFrameworkActs(t)
+	t.Chdir(f.w.directory)
+	pi := func(version string) string {
+		t.Helper()
+		dir := canonicalDir(t)
+		of := filepath.Join(dir, "node_modules", "@earendil-works", "pi-coding-agent")
+		if err := os.MkdirAll(of, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFileMode(t, filepath.Join(of, "package.json"), `{"name":"@earendil-works/pi-coding-agent","version":"`+version+`"}`, 0o644)
+		writeFileMode(t, filepath.Join(of, "pi"), "#!/bin/sh\nexit 1\n", 0o755)
+		if err := os.Symlink(filepath.Join(of, "pi"), filepath.Join(dir, "pi")); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	old, supported, nowhere := pi("0.80.3"), pi("0.85.1"), canonicalDir(t)
+	configs := filepath.Join(os.Getenv("OATS_HOME_DIR"), "config")
+	if err := os.MkdirAll(configs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, filepath.Join(configs, "launch-configs.yaml"), "launch-configs:\n"+
+		"  old: { harness: pi, default: true, env: { PATH: "+old+" } }\n"+
+		"  supported: { harness: pi, env: { PATH: "+supported+" } }\n"+
+		"  nowhere: { harness: pi, env: { PATH: "+nowhere+" } }\n", 0o600)
+
+	// The founder is signed in at this computer again.
+	if _, err := personlocal.SelectForCompletion(f.selection); err != nil {
+		t.Fatal(err)
+	}
+	framework, err := json.Marshal(f.framework)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile("aweb-org.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for words, c := range map[string]struct{ callers, says string }{
+		// Past the program, to what is looked at next: here no service runs.
+		"--launch-config supported": {old, "background service"},
+		"--launch-config old":       {supported, "the pi here is 0.80.3, and agents need 0.85.1 or newer"},
+		"--launch-config nowhere":   {supported, "pi is not available to its pane"},
+		"--harness pi":              {supported, "the pi here is 0.80.3, and agents need 0.85.1 or newer"},
+		"--runtime pi":              {supported, "the pi here is 0.80.3, and agents need 0.85.1 or newer"},
+	} {
+		cmd := exec.CommandContext(f.ctx, filepath.Join(f.pair, "aweb"), append(strings.Fields("spawn reviewer --team product --permanent librarian"), strings.Fields(words)...)...)
+		cmd.Env = append(callerEnvironment(), clientZoneEnv+"="+f.w.stack.zoneAddress(), clientFrameworkEnv+"="+string(framework), "PATH="+c.callers+":"+os.Getenv("PATH"))
+		terminal, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 50, Cols: 1000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// It ends when the command does (EIO on Linux). Nobody answers, so a
+		// question would hold it to the test's end.
+		screen, _ := io.ReadAll(terminal)
+		_ = terminal.Close()
+		if err := cmd.Wait(); err == nil || !strings.Contains(string(screen), c.says) || strings.Contains(string(screen), "[y/N]") || strings.Contains(string(screen), "0.80.3") != strings.Contains(c.says, "0.80.3") {
+			t.Errorf("aweb spawn … %s: %v\n%s", words, err, screen)
+		}
+		if now, err := os.ReadFile("aweb-org.yaml"); err != nil || !bytes.Equal(now, before) {
+			t.Errorf("%s: aweb-org.yaml is changed: %v\n%s", words, err, now)
+		}
+	}
+	if homes, err := awconfig.PathInUserState("permanent-agents"); err != nil {
+		t.Fatal(err)
+	} else if _, err := os.Lstat(homes); !os.IsNotExist(err) {
+		t.Errorf("something was made in %s: %v", homes, err)
+	}
+	if _, err := os.Lstat("agents"); !os.IsNotExist(err) {
+		t.Errorf("a look at a program made agents/: %v", err)
+	}
 }

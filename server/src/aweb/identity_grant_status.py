@@ -124,8 +124,8 @@ async def grant_validities(
     candidates: list[tuple[GrantValidityState, tuple[str, str] | None]] = []
     for row in rows:
         state = _stored_grant_validity(row, now=now)
-        issuer = str(row.get("issued_by_certificate_id") or "").strip()
-        if state is not GrantValidityState.ACTIVE or not issuer:
+        issuer = row["issued_by_certificate_id"]
+        if state is not GrantValidityState.ACTIVE:
             candidates.append((state, None))
             continue
         team = row["team_id"]

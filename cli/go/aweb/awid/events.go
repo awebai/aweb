@@ -96,6 +96,7 @@ type AgentEventStream struct {
 	sse        *SSEStream
 	body       *observedBody
 	cursorMode bool
+	grantID    string
 }
 
 func newAgentEventStream(body io.ReadCloser) *AgentEventStream {
@@ -162,6 +163,7 @@ func (s *AgentEventStream) Next(_ context.Context) (*AgentEvent, error) {
 		if err != nil {
 			var closed *AgentEventStreamClosedError
 			if errors.As(err, &closed) {
+				closed.GrantID = s.grantID
 				return nil, err
 			}
 			return nil, &AgentEventDecodeError{Event: ev.Event, Err: err}
@@ -230,7 +232,7 @@ func (c *Client) openAgentEventStream(ctx context.Context, deadline time.Time, a
 		return nil, err
 	}
 	stream := newAgentEventStream(resp.Body)
-	stream.cursorMode = after != nil
+	stream.cursorMode, stream.grantID = after != nil, c.GrantID()
 	return stream, nil
 }
 
@@ -295,7 +297,7 @@ func parseAgentEvent(eventName, data string) (AgentEvent, bool, error) {
 		if err := json.Unmarshal(raw, &payload); err != nil {
 			return AgentEvent{}, false, fmt.Errorf("parse actionable_mail event: %w", err)
 		}
-		return AgentEvent{
+		mail := AgentEvent{
 			Type:           AgentEventActionableMail,
 			Raw:            raw,
 			WakeMode:       payload.WakeMode,
@@ -311,7 +313,9 @@ func parseAgentEvent(eventName, data string) (AgentEvent, bool, error) {
 			MessageVersion: payload.MessageVersion,
 			Encrypted:      payload.Encrypted,
 			UnreadCount:    payload.UnreadCount,
-		}, true, nil
+		}
+		mail.showAddress()
+		return mail, true, nil
 
 	case AgentEventActionableChat:
 		var payload struct {
@@ -330,7 +334,7 @@ func parseAgentEvent(eventName, data string) (AgentEvent, bool, error) {
 		if err := json.Unmarshal(raw, &payload); err != nil {
 			return AgentEvent{}, false, fmt.Errorf("parse actionable_chat event: %w", err)
 		}
-		return AgentEvent{
+		chat := AgentEvent{
 			Type:           AgentEventActionableChat,
 			Raw:            raw,
 			WakeMode:       payload.WakeMode,
@@ -344,7 +348,9 @@ func parseAgentEvent(eventName, data string) (AgentEvent, bool, error) {
 			SessionID:      payload.SessionID,
 			UnreadCount:    payload.UnreadCount,
 			SenderWaiting:  payload.SenderWaiting,
-		}, true, nil
+		}
+		chat.showAddress()
+		return chat, true, nil
 
 	case AgentEventMessageDraft:
 		var payload struct {
@@ -490,6 +496,9 @@ func (e *AgentEventDecodeError) Unwrap() error { return e.Err }
 type AgentEventStreamClosedError struct {
 	Event  string
 	Detail string
+	// GrantID is the identity grant that the stream was open under, empty for
+	// a stream under none (APIError.GrantID).
+	GrantID string
 }
 
 func (e *AgentEventStreamClosedError) Error() string {

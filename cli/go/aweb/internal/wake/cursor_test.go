@@ -39,9 +39,6 @@ func testBrokerCursorReplay(t *testing.T, mode string) {
 	reopened := make(chan struct{}, 1)
 	var inboxCalls, resumed, consumed atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if serveWakeSender(w, request) {
-			return
-		}
 		switch request.URL.Path {
 		case "/v1/events/stream":
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -285,9 +282,6 @@ func TestBrokerCursorPersistentRefusalBacksOff(t *testing.T) {
 	var opens []open
 	var acks atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if serveWakeSender(w, req) {
-			return
-		}
 		switch {
 		case req.URL.Path == "/v1/events/stream":
 			w.Header().Set("Content-Type", "text/event-stream")

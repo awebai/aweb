@@ -338,6 +338,8 @@ async def test_after_a_wait_the_row_must_still_bind_this_credential(
 async def test_a_stream_ends_when_its_row_no_longer_binds_the_credential(
     registered_privacy_app, monkeypatch
 ):
+    from fastapi import HTTPException
+
     from aweb.grant_streams import standing_stream_terminal_reason
 
     env = registered_privacy_app
@@ -357,10 +359,11 @@ async def test_a_stream_ends_when_its_row_no_longer_binds_the_credential(
     feeds = env.app.state.standing_feeds
     current = feeds.clock
     feeds.clock = lambda: _exact(_now() + timedelta(seconds=31))
-    assert (
+    # A view of the feed that is not fresh ends no membership: the stream says
+    # that it could not check, and the member tries again.
+    with pytest.raises(HTTPException) as unchecked:
         await standing_stream_terminal_reason(request, env.db, agent_id=agent_id)
-        == "team_membership_not_current"
-    )
+    assert unchecked.value.detail["code"] == "standing_unavailable"
     feeds.clock = current
     await _replace_and_reconnect(env)
     assert (
@@ -533,7 +536,6 @@ async def _contact_bind_while_the_row_is_held(env, monkeypatch, *, deny: bool):
         )
         monkeypatch.setenv("APP_ENV", "development")
         monkeypatch.setenv("AWEB_FEDERATION_TEST", "1")
-        monkeypatch.setenv("AWEB_FEDERATION_TEST_DEFAULT_REGISTRY", "1")
         monkeypatch.setenv("AWID_REGISTRY_URL", registry_origin)
         env.app.state.federation_authority = build_federation_authority_activation(
             env.infra, public_origin=str(env.client.base_url).rstrip("/")

@@ -1,0 +1,1 @@
+- The team's event stream, `GET /v1/teams/{team_id}/events/stream`, ends when the dashboard token that opened it expires. A dashboard opens it again with a new token.

@@ -170,7 +170,7 @@ class KeyStore:
         store = cls(directory)
         with store._connection() as db:
             store._refuse_legacy_configuration(db)
-            if db.execute("PRAGMA user_version").fetchone()[0] != 9:
+            if db.execute("PRAGMA user_version").fetchone()[0] != 10:
                 raise Refused("schema_unavailable")
             if db.execute("SELECT count(*) FROM configuration").fetchone()[0] != 1:
                 raise Refused("storage_unavailable")
@@ -261,7 +261,16 @@ class KeyStore:
                     + "\nCOMMIT;"
                 )
                 version = 9
-            if version != 9:
+            if version == 9:
+                db.executescript(
+                    "BEGIN IMMEDIATE;\n"
+                    + files(__package__)
+                    .joinpath("migrations/010_agent_claims.sql")
+                    .read_text()
+                    + "\nCOMMIT;"
+                )
+                version = 10
+            if version != 10:
                 raise Refused("schema_unavailable")
 
     @staticmethod

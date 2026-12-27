@@ -182,7 +182,7 @@ func (r *hostedAcceptRecord) issuedLeaf() (string, error) {
 }
 
 func readHostedActivation(b seatBinding, seat seatBindingSeat, a seatBindingAdmission, receipt guardedAdmitOutput) error {
-	original, err := settledHostedAcceptRecord(standinghome.Home{Root: b.SeatHome}, b.BindingID)
+	original, err := readHostedAcceptRecord(b.SeatHome, b.BindingID)
 	if err != nil {
 		return err
 	}

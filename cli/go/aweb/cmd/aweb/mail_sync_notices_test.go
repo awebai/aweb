@@ -461,6 +461,7 @@ type syncAgentWorld struct {
 	founderID, seatKey string
 	asFounder          []string
 	run, agent         func(args ...string) commandRun
+	world              foundedWorld
 }
 
 func newSyncAgentWorld(t *testing.T, ctx context.Context) syncAgentWorld {
@@ -501,7 +502,7 @@ func newSyncAgentWorld(t *testing.T, ctx context.Context) syncAgentWorld {
 	agent := func(args ...string) commandRun {
 		return run(append([]string{"--identity-home", seat.Root, "mail"}, args...)...)
 	}
-	return syncAgentWorld{proxy: proxy, founderID: founder.ID, seatKey: seatKey, asFounder: asFounder, run: run, agent: agent}
+	return syncAgentWorld{proxy: proxy, founderID: founder.ID, seatKey: seatKey, asFounder: asFounder, run: run, agent: agent, world: w}
 }
 
 // On the real service: an agent's resolve and reopen of a child thread reach

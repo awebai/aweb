@@ -19,7 +19,7 @@ from awid.controller_signing import ControllerDescriptor, parse_controller_reque
 from awid.did import did_key_from_signing_key
 from awid.registry import RegistryClient, RegistryError
 from awid_service.testing import REGISTRY_URL, running_registry
-from conftest import build_signed_headers
+from conftest import controller_auth
 from id_tree_support import DOMAIN, Tree, covering_headers, did_aw, did_key, seed
 
 ADDRESSES = f"/v1/namespaces/{DOMAIN}/addresses"
@@ -109,15 +109,10 @@ async def test_holders_read_is_the_controllers_alone(tree):
 
     assert (await _holders(tree, "alice", signer="alice")).status_code == 403
     assert (await tree.client.get(path)).status_code == 401
-    # The controller's own signature without the covering envelope is refused.
-    legacy = build_signed_headers(
-        seed("root"),
-        did_key("root"),
-        domain=DOMAIN,
-        operation="read_addresses",
-        name="alice",
+    signed = controller_auth(
+        seed("root"), domain=DOMAIN, operation="read_addresses", name="alice"
     )
-    assert (await tree.client.get(path, headers=legacy)).status_code == 401
+    assert (await tree.client.get(path, auth=signed)).status_code == 200
 
 
 @pytest.mark.asyncio
@@ -189,48 +184,6 @@ async def test_reassigning_an_address_states_the_new_holders_custody(tree):
     resolved = await tree.client.get(f"{ADDRESSES}/alice")
     assert resolved.json()["did_aw"] == did_aw("alice")
     assert resolved.json()["identity_custody"] == "hosted_custodial"
-
-    # The legacy signature does not cover the body, so it cannot state custody.
-    legacy = await tree.client.post(
-        f"{ADDRESSES}/alice/reassign",
-        json={
-            "did_aw": did_aw("global_agent"),
-            "current_did_key": did_key("global_agent"),
-            "identity_custody": "hosted_custodial",
-        },
-        headers=build_signed_headers(
-            seed("root"),
-            did_key("root"),
-            domain=DOMAIN,
-            operation="reassign_address",
-            name="alice",
-        ),
-    )
-    assert legacy.status_code == 401, legacy.text
-    resolved = await tree.client.get(f"{ADDRESSES}/alice")
-    assert resolved.json()["did_aw"] == did_aw("alice")
-
-
-@pytest.mark.asyncio
-async def test_custody_needs_a_signature_that_covers_the_body(tree):
-    response = await tree.client.post(
-        ADDRESSES,
-        json={
-            "name": "alice",
-            "did_aw": did_aw("alice"),
-            "current_did_key": did_key("alice"),
-            "identity_custody": "hosted_custodial",
-        },
-        headers=build_signed_headers(
-            seed("root"),
-            did_key("root"),
-            domain=DOMAIN,
-            operation="register_address",
-            name="alice",
-        ),
-    )
-    assert response.status_code == 401, response.text
-    assert (await tree.client.get(f"{ADDRESSES}/alice")).status_code == 404
 
 
 @pytest_asyncio.fixture

@@ -27,8 +27,10 @@ func (c *Client) OpenMailChanges(ctx context.Context, deadline time.Time, after 
 	if err != nil {
 		return nil, err
 	}
-	return NewSSEStream(struct {
+	stream := NewSSEStream(struct {
 		io.Reader
 		io.Closer
-	}{io.LimitReader(resp.Body, mailChangeBytes), resp.Body}), nil
+	}{io.LimitReader(resp.Body, mailChangeBytes), resp.Body})
+	stream.GrantID = c.GrantID()
+	return stream, nil
 }

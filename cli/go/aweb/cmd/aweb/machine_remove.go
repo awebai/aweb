@@ -38,11 +38,63 @@ type machineRemoveOutput struct {
 }
 
 func newMachineRemoveCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:   "remove",
-		Short: "Remove this machine, so that it can be added again: the agents started on it stop working",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+	var human, humanDomain string
+	var also []string
+	cmd := &cobra.Command{
+		Use:   "remove [did:aw | name]",
+		Short: "Remove this machine, or a lost one of yours by its ID or name",
+		Long: "Remove this machine, so that it can be added again. Its ID is revoked,\n" +
+			"and the agents started on it cannot be started again. Those running in this\n" +
+			"directory are stopped.\n\n" +
+			"The agents stay members of their teams. Remove each of them as well: run\n" +
+			"`aweb retire NAME` in its organization's directory.\n\n" +
+			"For a machine that is lost or stolen, run it on another machine where you\n" +
+			"are signed in, with the lost one's ID, or its name:\n\n" +
+			"  aweb machine remove did:aw:...\n\n" +
+			"It takes the agents started there out of their teams, where you may, and\n" +
+			"then revokes the machine's ID. It names each agent that it could not remove,\n" +
+			"and what to do about it. An agent whose machine aweb does not know is only\n" +
+			"named; if it ran there, take it out with --also and its team certificate's ID.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 {
+				person, err := selectedOrNamedPerson(cmd, human, humanDomain)
+				if err != nil {
+					return err
+				}
+				if err := person.Terminal(); err != nil {
+					return err
+				}
+				held, _, err := heldSignIn(cmd.Context(), person.ID, person.Domain, teamServiceResolver)
+				if err != nil {
+					return err
+				}
+				if held != nil {
+					held.Close()
+					return refuse("held_key_unsupported", "Your service holds your key, so it removes your computers for you: sign in on its site, and remove this one under Computers. Nothing was changed.")
+				}
+				out, err := executeMachineEnd(cmd.Context(), person, awid.TerminalConfirmPrompt(), args[0], also, &awid.NetTXTResolver{})
+				if err != nil && out.Status != "" {
+					// What is done already is said, whatever stopped the rest.
+					fmt.Fprint(cmd.ErrOrStderr(), out.agentLines()+out.permanentLines())
+				}
+				if err != nil {
+					return err
+				}
+				if err := printOutput(cmd, out, func(any) string { return out.lines() }); err != nil {
+					return err
+				}
+				if out.Status == removalPartial {
+					return &retainedResult{exit: 1}
+				}
+				return nil
+			}
+			if len(also) > 0 {
+				return usage("--also is for a machine named by its ID or name")
+			}
+			if personRequested(cmd) {
+				return usage("--human is for a machine named by its ID or name: this machine is removed with its own key")
+			}
 			if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
 				return usage("machine remove takes no --identity-home: a machine has one identity")
 			}
@@ -53,6 +105,9 @@ func newMachineRemoveCommand() *cobra.Command {
 			return printOutput(cmd, out, func(any) string { return out.lines() })
 		},
 	}
+	cmd.Flags().StringArrayVar(&also, "also", nil, "Team certificate ID of another agent of yours that ran on the lost machine; may be repeated")
+	addPersonFlags(cmd, &human, &humanDomain, "Remove a lost machine")
+	return cmd
 }
 
 func (o machineRemoveOutput) lines() string {
@@ -70,7 +125,7 @@ func (o machineRemoveOutput) lines() string {
 	for _, failed := range o.NotStopped {
 		text += "Not stopped: " + failed + ".\n"
 	}
-	return text + elsewhereStops + next
+	return text + agentsLeft + next
 }
 
 // executeMachineRemove removes this machine: the machine revokes its own ID
@@ -147,7 +202,7 @@ func executeMachineRemove(ctx context.Context, at machineRemover, resolver awid.
 			owner = name
 		}
 	}
-	question := fmt.Sprintf("Remove this machine, added by %s? Every agent started on it stops working, %s's included: those in this directory now, the others within a minute. [y/N] ", owner, owner)
+	question := fmt.Sprintf("Remove this machine, added by %s? The agents started on it, %s's included, cannot be started again, and those running in this directory are stopped. They stay members of their teams until you remove each of them. [y/N] ", owner, owner)
 	ok, err := at.Confirm(question)
 	if err != nil {
 		return machineRemoveOutput{}, err
@@ -221,7 +276,7 @@ func removeUnfinishedMachine(ctx context.Context, root string, at machineRemover
 	}
 	question := "This machine's add stopped before it finished. Clear it, so that it can be added afresh? [y/N] "
 	if head != "" {
-		question = "This machine's add stopped before it finished, but the machine is registered. Remove it? Any agent started on it stops working. [y/N] "
+		question = "This machine's add stopped before it finished, but the machine is registered. Remove it? An agent started on it cannot be started again. [y/N] "
 	}
 	ok, err := at.Confirm(question)
 	if err != nil {

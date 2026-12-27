@@ -212,8 +212,6 @@ Each item pairs a sentence about the model with one about the real system.
 | As `remove` must when the admin team's key is held, and `leave` always must | act | `remove`'s `KeepsAnAdmin` premise applies when the team's key is held; `leave`'s always |
 | These keep-an-admin checks are planned; the registry has none | source | `KeepsAnAdmin` and `rekeyTeam`'s premise on `keep` are planned parts; the source readings (the registry has no last-admin check) |
 | Really the rotation re-signs the members it is given with new certificates in the same act | source | awid `rotate_team_key` at 5c2ee7bad3; the protocol seat's E7.3 disposition |
-| A legacy grant with no stored issuing certificate stays eligible once its subject is a member again | source | `server/src/aweb/identity_grant_status.py` lines 125 to 130 at 5c2ee7bad3 |
-| The model's grants have no such case | definition, act | `Grant` stores no issuing certificate; `remove`, `leave` and `rekeyTeam` remove the grants on a team certificate that goes |
 | `controller key` is whoever controls that key now; the old one cannot be named | definition | `Party.controller` names a key, not a holder |
 | The operator is not modelled; whoever controls a key asks directly only while it is not held | definition | `Authorised`'s first branch needs `key ∉ s.held`; `entrust` needs `key ∉ s.held` |
 | Really a generic allowlisted routine signer that checks the exact controller and refuses person issuance, beside named person commands | source | The security owner's note, via the protocol seat (mail 5ff1d5fb) |

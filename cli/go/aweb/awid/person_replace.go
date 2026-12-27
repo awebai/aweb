@@ -167,7 +167,7 @@ func (c PersonReplaceClient) send(ctx context.Context, e PersonReplaceEnvelope) 
 	if client == nil {
 		client = NewNoRedirectClient()
 	}
-	response, err := client.Do(request)
+	response, err := DoNoRedirect(client, request)
 	if err != nil {
 		return 0, nil, err
 	}
