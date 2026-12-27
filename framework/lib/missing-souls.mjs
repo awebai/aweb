@@ -29,7 +29,7 @@ export function listedSouls(discovery, teams) {
     const keys = reference !== soul ? [reference]
       : Object.keys(workspace.souls ?? {}).filter((key) => lastOf(key) === soul && workspace.souls[key].teams.includes(t.name));
     const places = keys.map((key) => key.slice(0, key.lastIndexOf("/"))).flatMap((from) => (members.has(from) ? [{ member: members.get(from) }]
-      : reference !== soul || shipped.has(from) ? [{ package: from }] : []));
+      : reference !== soul || shipped.has(from) ? [{ package: from, shipped: shipped.has(from) }] : []));
     return { team: t.name, reference, soul, pointer: `/teams/${t.name}/souls/${i}`, places };
   }));
 }
@@ -58,11 +58,12 @@ export async function outOfPlace(listed, discovery, { remoteOptions = {} } = {})
   return { ...listed, found: null, ...row };
 }
 
-/** A package's souls are those that the discovery read of it, aweb's own package included. */
-function packagePlace({ package: id }, soul, discovery) {
+/** A package's souls are those that the discovery read of it, aweb's own package included. `firstStart`: that one is
+ *  not read because nothing was started here yet. */
+function packagePlace({ package: id, shipped }, soul, discovery) {
   if ((discovery.packageSouls ?? []).some((s) => s.package === id && s.name === soul)) return null;
   const { unlocked = [], packages = [] } = discovery.soulsUnread ?? {};
-  return { state: [...unlocked, ...packages].includes(id) ? "unread" : "missing", repository: `package ${id}`, expected: `souls/${soul}/soul.yaml` };
+  return { state: [...unlocked, ...packages].includes(id) ? "unread" : "missing", repository: `package ${id}`, expected: `souls/${soul}/soul.yaml`, firstStart: shipped && unlocked.includes(id) };
 }
 
 /** What is wrong with the soul.yaml `bytes`, or null. */
@@ -121,9 +122,9 @@ async function onlinePlace({ ref: repository, commit, confirmed }, soul, remoteO
   }
 }
 
-/** What `aweb org check` says of a soul that is not in place, after the file's line (aweb b1e48708). */
+/** What `aweb org check` says of a soul that is not in place, after the file's line (aweb b1e48708, e37c71e6). */
 export function outOfPlaceLine({ team, reference, state, repository, expected, found, problem }) {
-  if (state === "nowhere") return `${reference} is listed under ${team}, but no repository is listed to take it from.`;
+  if (state === "nowhere") return `${reference} is listed under ${team}, but aweb-org.yaml doesn't list a repository for it.`;
   const listed = `${reference} is listed under ${team}.`, online = isAbsolute(expected) ? "" : ` in ${repository}`;
   if (state === "uncommitted") return `${listed} Its files are in ${dirname(expected)}, but they haven't been committed.`;
   if (state === "invalid") return `${listed} ${expected}${online} isn't valid: ${problem}`;
@@ -134,11 +135,11 @@ export function outOfPlaceLine({ team, reference, state, repository, expected, f
 export function outOfPlaceRefusal({ team, reference, soul, state, repository, expected, found, problem }, command) {
   const folder = expected && dirname(expected), online = expected && !isAbsolute(expected);
   const listed = `aweb couldn't start ${reference}. It's listed under ${team} in aweb-org.yaml`, start = `${listed}, but`;
-  const again = `If the check passes, try again:\n\n    ${command}`;
+  const again = `If aweb checked ${reference} and found no problems, try again:\n\n    ${command}`;
   const check = "run aweb org check in your organization's folder.";
-  if (state === "nowhere") return `${start} no repository is listed there to take it from. Ask your aweb agent to create ${soul} and to list its repository. Then ${check}\n\n${again}`;
-  if (state === "unread") return `${start} aweb couldn't read ${repository}, where it may be. Check that this computer can read it, then try again:\n\n    ${command}`;
-  if (state === "invalid") return `${start} this file${online ? ` in ${repository}` : ""} isn't valid:\n\n    ${expected}\n    ${problem}\n\nCorrect it and commit it. Then ${check}\n\n${again}`;
+  if (state === "nowhere") return `${start} the file doesn't say where to find it. Ask your aweb agent to add the repository that contains ${soul} to aweb-org.yaml. If ${soul} doesn't exist yet, ask the agent to create it first. Then ${check}\n\n${again}`;
+  if (state === "unread") return `${listed}. aweb couldn't read this repository to check for its files:\n\n    ${repository}\n\nMake sure you can open it on this computer, then try again:\n\n    ${command}`;
+  if (state === "invalid") return `${start} this file${online ? ` in ${repository}` : ""} isn't valid:\n\n    ${expected}\n    ${problem}\n\nFix the error in soul.yaml and commit the change. Then ${check}\n\n${again}`;
   if (state === "uncommitted") return `${listed}. The files for ${soul} are in ${folder}, but they haven't been committed. Commit them in ${repository}, then ${check}\n\n${again}`;
   const missing = `${start} this file is missing${online ? ` in ${repository}` : ""}:\n\n    ${expected}`;
   if (!found) return `${missing}\n\nAsk your aweb agent to create ${soul} in ${folder}${online ? ` of ${repository}` : ""} and commit it. Then ${check}\n\n${again}`;

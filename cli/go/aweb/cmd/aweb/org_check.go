@@ -113,7 +113,11 @@ func newOrgCheckCommand() *cobra.Command {
 				warnings, soulsUnchecked = append(warnings, defaultWarnings...), append(soulsUnchecked, defaultsUnchecked...)
 			}
 			for _, soul := range souls.Unread {
-				soulsUnchecked = append(soulsUnchecked, fmt.Sprintf("whether the files of %s, listed under %s, are in place: this host has not read %s", soul.Soul, soul.Team, soul.Repository))
+				why := "aweb couldn't read " + soul.Repository + " during this offline check"
+				if soul.FirstStart {
+					why = "aweb checks the package when you first start the agent"
+				}
+				soulsUnchecked = append(soulsUnchecked, fmt.Sprintf("%s's files for %s. %s", soul.Soul, soul.Team, why))
 			}
 			if asJSON {
 				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams, "not_checked": unchecked, "warnings": warnings, "top_level_threads": souls.orgTopLevelThreads, "defaults": souls.Defaults, "souls_unread": souls.Unread})
@@ -199,6 +203,9 @@ type orgSoulUnread struct {
 	Team       string `json:"team"`
 	Soul       string `json:"soul"`
 	Repository string `json:"repository"`
+	// FirstStart: the place is aweb's own package, which nothing here has
+	// started an agent from yet.
+	FirstStart bool `json:"firstStart,omitempty"`
 }
 
 // readSouls reads the souls that d lists: from this host's cache only, or in

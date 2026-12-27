@@ -178,8 +178,10 @@ one soul with `true`: its coordinator.
   each listed soul, and fails (exit 2) when they are confirmed not to be in
   place, or their `soul.yaml` is not valid; a repository in a folder of this
   computer is asked itself. For one in a place not read it says `Not checked:
-  whether the files of <soul>, listed under <team>, are in place: this host
-  has not read <what>.`, exits 0, and names it under `souls_unread`.
+  <soul>'s files for <team>. aweb couldn't read <repository> during this
+  offline check.`, or, for aweb's own package before the first start, `Not
+  checked: <soul>'s files for <team>. aweb checks the package when you first
+  start the agent.`; it exits 0, and names the soul under `souls_unread`.
 - **What the client refuses.** A spawn in an organisation's directory also
   records in the agent's home the souls of its team that say
   `threads.topLevel: true` (`teamTopLevelThreads`, sorted, `[]` for none)

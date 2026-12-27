@@ -143,7 +143,7 @@ func TestOrgCheckSaysWhatTheFileDeclaresOrWhatIsWrongAndWhere(t *testing.T) {
 	// This host has read nothing, so whether main has a soul that may hold top-level threads is not known.
 	if code != 0 || out != "aweb-org.yaml is valid: acme.com, 2 teams (admin, main).\n"+
 		"Not checked: whether team main has a soul that may hold top-level threads: this host has not read package oats.framework (not locked here).\n"+
-		"Not checked: whether the files of aweb-agent, listed under main, are in place: this host has not read package oats.framework.\n" || errOut != "" {
+		"Not checked: aweb-agent's files for main. aweb checks the package when you first start the agent.\n" || errOut != "" {
 		t.Fatalf("the file org create writes: exit %d, %q, %q", code, out, errOut)
 	}
 	code, out, errOut = c.run(t, "org", "check", "--json")
@@ -245,7 +245,7 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 	// Not read on this host yet: neither team is known, and nothing is warned of.
 	code, out, errOut := c.runIn(t, env, "org", "check")
 	if code != 0 || errOut != "" || strings.Contains(out, "Warning:") || strings.Contains(out, "whether the souls") ||
-		!strings.Contains(out, "\nNot checked: whether the files of souls/coord, listed under coordination, are in place: this host has not read file://"+bare+".\n") ||
+		!strings.Contains(out, "\nNot checked: souls/coord's files for coordination. aweb couldn't read file://"+bare+" during this offline check.\n") ||
 		!strings.Contains(out, "\nNot checked: whether team product has a soul that may hold top-level threads: this host has not read local/"+bare+" (cannot-read") ||
 		!strings.Contains(out, "\nNot checked: whether team coordination has a soul that may hold top-level threads: ") {
 		t.Fatalf("not read yet: exit %d, %q, %q", code, out, errOut)

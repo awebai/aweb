@@ -18,7 +18,8 @@
  *
  * With `missing`, when there is one: each listed soul that is not in place where a start looks for it, or whose
  * soul.yaml is not valid (lib/missing-souls.mjs), as `{ team, soul, pointer, line, message }`: the check fails for
- * one. With `soulsUnread`, each that may be in a place not read, as `{ team, soul, repository }`.
+ * one. With `soulsUnread`, each that may be in a place not read, as `{ team, soul, repository, firstStart? }`:
+ * `firstStart` is true where that is aweb's own package, which the first start here reads.
  *
  * An organisation that lists no repository also gets `defaults: { withoutRepository, unread }`: its default
  * capabilities that a soul from a package starts without (manifest `requiresRepository`, lib/resolve.mjs), and
@@ -60,7 +61,7 @@ async function placesOf(discovery, path, { remoteOptions }) {
     const row = await outOfPlace(listed, discovery, { remoteOptions });
     if (!row) continue;
     const { team, reference, pointer } = row, span = origins[pointer]?.span;
-    if (row.state === "unread") soulsUnread.push({ team, soul: reference, repository: row.repository });
+    if (row.state === "unread") soulsUnread.push({ team, soul: reference, repository: row.repository, ...(row.firstStart ? { firstStart: true } : {}) });
     else missing.push({ team, soul: reference, pointer, line: span ? lineAt(source, span.start) : null, message: outOfPlaceLine(row) });
   }
   return { ...(missing.length ? { missing } : {}), ...(soulsUnread.length ? { soulsUnread } : {}) };

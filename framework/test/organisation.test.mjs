@@ -713,12 +713,12 @@ test("a listed agent whose files are not in place: the start says where they bel
   const COMMAND = "aweb spawn proofreader --team product --no-launch --harness claude";
   const start = () => { const { error } = w.aweb(COMMAND.split(" ").slice(1)); assert.equal(error?.code, "E_SOUL_UNKNOWN", JSON.stringify(error)); return error.message; };
   const check = () => (w.orgSouls().missing ?? []).map((m) => [m.pointer, m.line, m.message]);
-  const AT = ["/teams/product/souls/0", 7], AGAIN = `If the check passes, try again:\n\n    ${COMMAND}`;
+  const AT = ["/teams/product/souls/0", 7], AGAIN = `If aweb checked proofreader and found no problems, try again:\n\n    ${COMMAND}`;
   const START = "aweb couldn't start proofreader. It's listed under product in aweb-org.yaml";
   mkdirSync(repo); git("init", "-q", "-b", "main"); soulIn(near); git("add", "-A"); git("commit", "-qm", "one folder off"); list(repo);
 
   // aweb's own package may hold a soul of any name, and nothing is said of one before the first start reads it.
-  assert.deepEqual([check(), w.orgSouls().soulsUnread], [[], [{ team: "product", soul: "proofreader", repository: "package oats.framework" }]]);
+  assert.deepEqual([check(), w.orgSouls().soulsUnread], [[], [{ team: "product", soul: "proofreader", repository: "package oats.framework", firstStart: true }]]);
   start();
   assert.deepEqual(check(), [[...AT, `proofreader is listed under product. Expected ${right}/soul.yaml but found it at ${near}/soul.yaml.`]]);
   assert.equal(start(), `${START}, but this file is missing:\n\n    ${right}/soul.yaml\n\nMove the whole proofreader folder\n  from ${near}\n    to ${right}\n\nCommit the move in ${repo}. Then, in your organization's folder, run:\n\n    aweb org check\n\n${AGAIN}`);
@@ -755,8 +755,12 @@ test("a listed agent whose files are not in place: the start says where they bel
   // A repository that cannot be read shows nothing to be missing.
   list(join(base, "nowhere"));
   assert.deepEqual(check(), []);
-  assert.match(start(), /^aweb couldn't start proofreader\. It's listed under product in aweb-org\.yaml, but aweb couldn't read \S+nowhere, where it may be\./);
+  assert.match(start(), /^aweb couldn't start proofreader\. It's listed under product in aweb-org\.yaml\. aweb couldn't read this repository to check for its files:\n\n {4}\S+nowhere\n\nMake sure you can open it on this computer, then try again:\n\n {4}aweb spawn proofreader /);
 
+  // Nothing is listed to take it from.
+  list("");
+  assert.deepEqual(check(), [[...AT, "proofreader is listed under product, but aweb-org.yaml doesn't list a repository for it."]]);
+  assert.match(start(), /aweb-org\.yaml, but the file doesn't say where to find it\. Ask your aweb agent to add the repository that contains proofreader to aweb-org\.yaml\. /);
   // Nor is one missing that may be in a place not read, though its files are here and not committed.
   list(`${repo}, ${join(base, "elsewhere")}`);
   assert.deepEqual([check(), w.orgSouls().soulsUnread], [[], [{ team: "product", soul: "proofreader", repository: join(base, "elsewhere") }]]);
