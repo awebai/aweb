@@ -3,6 +3,8 @@
 Authentication supplies the subject. A host-supplied policy establishes install
 authority from its controller/delegation model inside the caller's transaction.
 Ordinary membership, role strings and audit attribution grant no authority.
+What a host has to ask of the network for that is read before the transaction
+(``read_install_evidence``): no registry call is made under a lock.
 """
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, overload
 
 from fastapi import HTTPException, Request
-from pgdbm.core import TransactionManager
+from pgdbm.core import AsyncDatabaseManager, TransactionManager
 
 from aweb.app_registry import validate_team_id
 from aweb.install_admins import standalone_install_admin_policy
@@ -59,8 +61,42 @@ class InstallAdminPolicy(Protocol):
         infer authority from a certificate role, custody or an audit actor.
         Install/update and request approval supply the server-fetched origin
         in the writing transaction; other actions omit it.
+
+        Where the host sets ``install_authority_evidence``, that hook's answer
+        comes as the keyword ``evidence``, and the policy asks nothing of the
+        network itself.
         """
         ...
+
+
+class HostEvidence(Protocol):
+    """What a host read of the network for one decision; opaque here but for
+    its age."""
+
+    def require_current(self) -> None:
+        """Raise unless it is young enough to carry an act that commits now."""
+        ...
+
+
+class InstallAuthorityEvidence(Protocol):
+    async def __call__(
+        self, subject: InstallAdminSubject, *, action: str
+    ) -> HostEvidence | None:
+        """Read, with no transaction open, what the policy needs of the network
+        to decide on ``subject``. It permits nothing by itself. The hook belongs
+        on ``request.app.state.install_authority_evidence``."""
+        ...
+
+
+@dataclass(frozen=True)
+class InstallEvidence:
+    """That the host has the hook, and what it answered for this phase."""
+
+    read: HostEvidence | None
+
+    def require_current(self) -> None:
+        if self.read is not None:
+            self.read.require_current()
 
 
 class InstallAdmissionPolicy(Protocol):
@@ -87,6 +123,46 @@ def _admin_required() -> HTTPException:
     )
 
 
+async def read_install_evidence(
+    db: AsyncDatabaseManager,
+    request: Request,
+    identity: TeamIdentity | None,
+    team_id: str,
+    *,
+    action: str,
+) -> InstallEvidence | None:
+    """The host's evidence for one phase of an act, read with no transaction
+    open; None where the host has no such hook. Each phase reads its own: what
+    admitted a fetch never carries the write. A hook that raises is answered as
+    a policy that raises, and never permits."""
+    hook: InstallAuthorityEvidence | None = getattr(
+        request.app.state, "install_authority_evidence", None
+    )
+    if hook is None:
+        return None
+    async with db.transaction() as tx:
+        subject = await _install_subject(tx, request, identity, team_id)
+    try:
+        return InstallEvidence(await hook(subject, action=action))
+    except Exception as exc:  # noqa: BLE001 - a host hook's failure is its answer
+        failure = policy_verdict(raised=exc)
+        if failure is exc:
+            raise
+        raise failure from exc
+
+
+def _evidence_context(
+    request: Request, evidence: InstallEvidence | None
+) -> dict[str, Any]:
+    """The policy's keyword for ``evidence``, only for a host with the hook: one
+    without it is called as before. A caller here that read none is a fault."""
+    if evidence is not None:
+        return {"evidence": evidence.read}
+    if getattr(request.app.state, "install_authority_evidence", None) is not None:
+        raise RuntimeError("the host's install evidence was not read for this act")
+    return {}
+
+
 async def require_install_admin(
     tx: TransactionManager,
     request: Request,
@@ -96,8 +172,10 @@ async def require_install_admin(
     action: str,
     app_id: str,
     verified_origin: str | None = None,
+    evidence: InstallEvidence | None = None,
 ) -> None:
-    """Check current install authority in the mutation's transaction.
+    """Check current install authority in the mutation's transaction, with the
+    ``evidence`` that `read_install_evidence` read before it.
 
     Certificate routes pass their already authenticated TeamIdentity. Internal
     callers are parsed and authenticated by the existing internal-auth verifier,
@@ -111,7 +189,9 @@ async def require_install_admin(
     )
     if policy is None:
         policy = standalone_install_admin_policy
-    context = {} if verified_origin is None else {"verified_origin": verified_origin}
+    context = _evidence_context(request, evidence)
+    if verified_origin is not None:
+        context["verified_origin"] = verified_origin
     await _check_policy(policy, tx, subject, action=action, app_id=app_id, **context)
 
 
@@ -124,6 +204,7 @@ async def require_install_admission(
     action: str,
     app_id: str,
     unverified_origin: str,
+    evidence: InstallEvidence | None = None,
 ) -> None:
     """Admit network work only; final authority must be checked after fetching."""
     policy: InstallAdmissionPolicy | None = getattr(
@@ -131,7 +212,13 @@ async def require_install_admission(
     )
     if policy is None:
         await require_install_admin(
-            tx, request, identity, team_id, action=action, app_id=app_id
+            tx,
+            request,
+            identity,
+            team_id,
+            action=action,
+            app_id=app_id,
+            evidence=evidence,
         )
         return
     subject = await _install_subject(tx, request, identity, team_id)
@@ -142,6 +229,7 @@ async def require_install_admission(
         action=action,
         app_id=app_id,
         unverified_origin=unverified_origin,
+        **_evidence_context(request, evidence),
     )
 
 

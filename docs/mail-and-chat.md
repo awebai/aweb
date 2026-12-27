@@ -1910,6 +1910,16 @@ read is an `error` line with code
 `read_failed` and no `synced` line; the process tries again by itself. A
 `sync` op has no other field.
 
+A mail that starts a thread is plaintext. A mail into a thread is encrypted
+as the thread is: into a thread that holds an encrypted mail it is encrypted,
+with the person's own key
+([a person's own encryption keys](e2e-messaging-contract.md#a-persons-own-encryption-keys)),
+under the rule of
+[mail with a person](e2e-messaging-contract.md#mail-with-a-person), and a
+notice on standard error names a recipient whose service can read it. When the
+process cannot tell whether the thread is encrypted, nothing is sent
+(`not_sent`).
+
 The process replies with `sent` and the exact `id`, `message_id`, and
 `conversation_id`, or with `error`, `id` when available, and `code`.
 `bad_line` rejects invalid inputs, such as a field that is unknown or given two
@@ -1924,10 +1934,8 @@ An `error` line may have a `reason`, one word for a program beside the `code`.
 A reason that the service gives is handed on. `recipient_identity_not_found`: no
 current member has the name, or nobody holds the address; nothing was sent. An
 agent that has yet to reconnect after a change of the team's key gets it too.
-`encrypted_conversation_needs_key`, on `not_sent`: the thread is end-to-end
-encrypted, and the sync sends plaintext only. `recipient_registry_unavailable`,
-on `not_sent`: a registry that the send needs did not answer, the service or this
-client: who holds the recipient's address, or whether the sender and the
+`recipient_registry_unavailable`, on `not_sent`: a registry that the send needs
+did not answer, the service or this client: who holds the recipient's address, or whether the sender and the
 recipient are still members; or the service could not read what the send needs
 first. It says nothing about an earlier try: send it again under the same
 `message_id`, and it is stored once.
