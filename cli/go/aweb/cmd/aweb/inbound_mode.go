@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -122,7 +123,7 @@ func formatInboundMode(v any) string {
 	out := v.(inboundModeOutput)
 	var sb strings.Builder
 	if out.Alias != "" {
-		sb.WriteString(fmt.Sprintf("Name:       %s\n", out.Alias))
+		sb.WriteString(fmt.Sprintf("Name:       %s\n", termtext.Line(out.Alias)))
 	}
 	if out.AgentID != "" {
 		sb.WriteString(fmt.Sprintf("Agent ID:   %s\n", out.AgentID))

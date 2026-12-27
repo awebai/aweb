@@ -17,6 +17,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/idexchange"
 	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -352,7 +353,7 @@ func formatAgentInvite(v any) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Invited agent %s to %s (until %s)\n", out.SubjectID, out.TeamID, out.ExpiresAt)
 	if out.AliasHint != "" {
-		fmt.Fprintf(&b, "  name in the team: %s\n", out.AliasHint)
+		fmt.Fprintf(&b, "  name in the team: %s\n", termtext.Line(out.AliasHint))
 	}
 	fmt.Fprintf(&b, "The invitation is in %s; the agent accepts it with `aweb id team accept-invitation`.\n", out.InvitationFile)
 	return b.String()

@@ -5,7 +5,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/founderauth"
@@ -54,6 +56,48 @@ func TestAMembersNameIsOneLineAndOneColumn(t *testing.T) {
 		},
 		"fetch-cert": func(_ *testing.T, name string) string {
 			return formatTeamFetchCert(teamFetchCertOutput{Status: "installed", TeamID: "main:acme.com", Alias: name, CertificateID: "c-1", CertPath: "/home/x/cert"})
+		},
+		"connect": func(_ *testing.T, name string) string {
+			return formatConnect(connectOutput{TeamID: "main:acme.com", AwebURL: "https://acme.com", Alias: name, WorkspaceID: "w-1"})
+		},
+		"workspace status": func(_ *testing.T, name string) string {
+			return formatWorkspaceStatus(workspaceStatusOutput{SelectedTeam: "main:acme.com", ContextKind: "none", Workspace: aweb.WorkspaceInfo{Alias: name, Status: "active"}})
+		},
+		"workspace delete": func(_ *testing.T, name string) string {
+			return formatWorkspaceDelete(workspaceRetireOutput{workspaceDeleteRecord: workspaceDeleteRecord{Alias: name, WorkspaceID: "w-1", AliasReleasedReason: "deleted"}})
+		},
+		"inbound-mode": func(_ *testing.T, name string) string {
+			return formatInboundMode(inboundModeOutput{Alias: name, AgentID: "a-1", TeamID: "main:acme.com", Configurable: true})
+		},
+		"the seat of a grant": func(_ *testing.T, name string) string {
+			return formatGrantSeat(grantSeatOutput{GrantID: "g-1", TeamID: "main:acme.com", Alias: name, Out: "/home/x/seat"})
+		},
+		"workspace status, the team": func(_ *testing.T, name string) string {
+			return formatWorkspaceStatus(workspaceStatusOutput{ContextKind: "none", Workspace: aweb.WorkspaceInfo{Alias: "zoe"}, Team: []aweb.WorkspaceInfo{{Alias: name, Status: "active"}, {Alias: "ann", Status: "offline"}}})
+		},
+		"grant mint": func(_ *testing.T, name string) string {
+			return formatGrantMint(grantMintOutput{GrantID: "g-1", TeamID: "main:acme.com", Alias: name, ExpiresAt: "2026-12-28T00:00:00Z", Out: "/home/x/seat"})
+		},
+		"the name in a hosted invitation": func(_ *testing.T, name string) string {
+			return formatHostedInvite(hostedInviteOutput{TeamID: "main:acme.com", Address: "dev@acme.com", AliasHint: name, ExpiresAt: "2026-12-28T00:00:00Z", Invitation: "invitation"})
+		},
+		"the name in an agent's invitation": func(_ *testing.T, name string) string {
+			return formatAgentInvite(agentInviteOutput{TeamID: "main:acme.com", SubjectID: "did:aw:one", AliasHint: name, ExpiresAt: "2026-12-28T00:00:00Z", InvitationFile: "/home/x/invitation"})
+		},
+		"retire, with no teammate to release the workspace": func(t *testing.T, name string) string {
+			r := &retirement{ctx: t.Context()}
+			_, err := r.releaseRevoked(nil, "", retirementReceipt{TeamID: "main:acme.com", Revoked: true, Delete: workspaceDeleteRecord{Alias: name}})
+			if err == nil {
+				t.Fatal("a computer with nobody signed in released the workspace")
+			}
+			return err.Error()
+		},
+		"retire, the workspace not yet releasable": func(t *testing.T, name string) string {
+			words, ok := workspaceNotYetReleasable(&awid.APIError{StatusCode: 409, Body: `{"detail":{"code":"local_workspace_still_active"}}`}, name, "aweb retire", false, time.Now())
+			if !ok {
+				t.Fatal("the refusal was not read")
+			}
+			return words
 		},
 		"the holder of an app's role": func(_ *testing.T, name string) string {
 			return formatHumanRoleAct(map[string]any{}, humanRoleActRequest{Principal: "did:aw:one"}, &holderFacts{Alias: name, Address: "acme.com/one", Kind: "human"})

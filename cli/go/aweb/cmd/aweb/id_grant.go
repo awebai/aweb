@@ -616,7 +616,7 @@ func executeGrantMint(ctx context.Context, home standinghome.Home, teamSelector 
 func formatGrantMint(v any) string {
 	answer := v.(grantMintOutput)
 	text := fmt.Sprintf("Minted grant %s for %s (team %s), expires %s.\nGrant seat: %s\n",
-		answer.GrantID, firstNonEmpty(answer.Address, answer.Alias), answer.TeamID, answer.ExpiresAt, answer.Out)
+		answer.GrantID, termtext.Line(firstNonEmpty(answer.Address, answer.Alias)), answer.TeamID, answer.ExpiresAt, answer.Out)
 	if answer.CustodySocketPath != "" {
 		text += fmt.Sprintf("Custody socket: %s\n", answer.CustodySocketPath)
 	}

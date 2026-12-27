@@ -14,6 +14,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/agentinvitation"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/termtext"
 )
 
 // hostedInviteRequest is a hosted team's address invitation, minted by a
@@ -235,7 +236,7 @@ func formatHostedInvite(v any) string {
 	}
 	fmt.Fprintf(&b, "Invited %s to %s, until %s.\n", out.Address, out.TeamID, until)
 	if out.AliasHint != "" {
-		fmt.Fprintf(&b, "Their name will be %s, unless they choose another when they accept.\n", out.AliasHint)
+		fmt.Fprintf(&b, "Their name will be %s, unless they choose another when they accept.\n", termtext.Line(out.AliasHint))
 	}
 	if out.Replaced {
 		b.WriteString("The invitation they had before no longer works.\n")

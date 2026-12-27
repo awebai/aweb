@@ -11,6 +11,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/termtext"
 )
 
 // The retirement of a member that cannot delete its own workspace: the team
@@ -85,7 +86,7 @@ func (r *retirement) releaseRevoked(registry *awid.RegistryClient, base string, 
 	teammate, err := r.teammate(receipt.TeamID)
 	if err != nil {
 		return retained("pending", workspaceReleasePending, unknown,
-			"%s's membership has ended; its workspace is released by a live member of %s, and the person in use here cannot act as one: %v", receipt.Delete.Alias, receipt.TeamID, err)
+			"%s's membership has ended; its workspace is released by a live member of %s, and the person in use here cannot act as one: %v", termtext.Line(receipt.Delete.Alias), receipt.TeamID, err)
 	}
 	defer teammate.Close()
 	deleted, err := retireDeleteWorkspace(r.ctx, teammate.Client, receipt.Delete.WorkspaceID)
@@ -93,7 +94,7 @@ func (r *retirement) releaseRevoked(registry *awid.RegistryClient, base string, 
 		return retained("pending", workspaceReleasePending, words, "%s", words)
 	}
 	if err != nil {
-		return retained("unknown", workspaceReleasePending, unknown, "%s's membership has ended; releasing its workspace is unconfirmed: %v", receipt.Delete.Alias, err)
+		return retained("unknown", workspaceReleasePending, unknown, "%s's membership has ended; releasing its workspace is unconfirmed: %v", termtext.Line(receipt.Delete.Alias), err)
 	}
 	if deleted == nil || !strings.EqualFold(deleted.WorkspaceID, receipt.Delete.WorkspaceID) || deleted.Alias != receipt.Delete.Alias || !deleted.IdentityDeleted {
 		return retained("unknown", workspaceReleasePending, unknown, "the release of the workspace did not confirm this exact member and workspace")
@@ -153,6 +154,7 @@ func workspaceNotYetReleasable(err error, name, command string, keyGone bool, no
 	if keyGone {
 		why = "Its key is gone"
 	}
+	name = termtext.Line(name)
 	ended := name + "'s membership has ended. " + why + ", so its workspace "
 	again := " Run " + command + " " + name + " again then."
 	at, err := time.Parse(time.RFC3339, answer.Detail.StaleAfter)

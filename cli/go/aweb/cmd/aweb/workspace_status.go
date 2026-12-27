@@ -11,6 +11,7 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -141,7 +142,7 @@ func formatWorkspaceStatus(v any) string {
 	if strings.TrimSpace(out.SelectedTeam) != "" {
 		sb.WriteString(fmt.Sprintf("- Team: %s\n", out.SelectedTeam))
 	}
-	sb.WriteString(fmt.Sprintf("- Name: %s\n", out.Workspace.Alias))
+	sb.WriteString(fmt.Sprintf("- Name: %s\n", termtext.Line(out.Workspace.Alias)))
 	sb.WriteString(fmt.Sprintf("- Context: %s\n", out.ContextKind))
 	if role := derefString(out.Workspace.Role); role != "" {
 		sb.WriteString(fmt.Sprintf("- Role: %s\n", role))
@@ -165,7 +166,7 @@ func formatWorkspaceStatus(v any) string {
 		sb.WriteString("No other workspaces.\n")
 	} else {
 		formatTeamWorkspace := func(workspace aweb.WorkspaceInfo) {
-			line := workspace.Alias
+			line := termtext.Line(workspace.Alias)
 			if role := derefString(workspace.Role); role != "" {
 				line += " (" + role + ")"
 			}
