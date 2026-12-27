@@ -25,17 +25,14 @@ func newChannelCommand() *cobra.Command {
 		Short: "Write each awakening of the selected standing home as one JSON line on stdout",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			home, err := selectedHome(cmd)
+			home, err := selectedMessagingHome(cmd)
 			if err != nil {
 				return err
 			}
-			// Every signed request goes to the home's verified binding: the
-			// exact service base and the pinned registry, checked before node
-			// starts (docs/design/aweb-cli.md:129-135, 660).
 			// Every signed request goes to the home's verified binding, for
 			// the team the channel signs as (docs/design/aweb-cli.md:129-135,
-			// 658-661). The init is built only from what LoadService checked.
-			service, err := standinghome.LoadService(home, "")
+			// 658-661). The init is built only from what was checked.
+			service, err := messagingService(home)
 			if err != nil {
 				return err
 			}
@@ -62,6 +59,19 @@ func newChannelCommand() *cobra.Command {
 	})
 	channel.AddCommand(newChannelStandingCommand())
 	return channel
+}
+
+// messagingService is the verified service binding of a home that messages: a
+// standing member's, or that of a permanent agent's run, by its grant.
+func messagingService(home standinghome.Home) (standinghome.Service, error) {
+	if home.State != standinghome.StateGrantSeat {
+		return standinghome.LoadService(home, "")
+	}
+	seat, err := standinghome.LoadGrantSeat(home, "")
+	if err == nil && seatOfPerson(seat) {
+		err = usage("the grant in %s reads for a person; only an agent's own mail wakes it", home.Root)
+	}
+	return seat.Service, err
 }
 
 // newChannelStandingCommand is where channel-core gets the member standing

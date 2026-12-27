@@ -75,6 +75,8 @@ type receivedMessage struct {
 	// Failed when marks.keyRefused.
 	checked VerificationStatus
 	marks   senderMarks
+	// answers is who answers for the sender, nil where nobody was asked.
+	answers *SenderAnswers
 	// waitsFor is the failed lookup that the message waits for, or nil.
 	waitsFor  *DomainLookupError
 	isContact *bool
@@ -135,7 +137,7 @@ func (c *Client) verifyReceived(ctx context.Context, r *receivedMessage) error {
 	// signature proves, then who its sender is to this reader.
 	status := proof.status
 	if !proof.settled {
-		status = c.receivedSenderStatus(ctx, r, status, binding)
+		status = c.senderAnswers(ctx, r, c.receivedSenderStatus(ctx, r, status, binding))
 	}
 	if !status.Trusted() {
 		// A claim that is not confirmed is not shown: the row's word is.

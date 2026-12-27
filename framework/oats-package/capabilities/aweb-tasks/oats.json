@@ -1,0 +1,15 @@
+{
+  "capability": "aweb.tasks",
+  "version": "0.1.0",
+  "description": "The team's tasks, in the app Tasks: what to work on, who has it, and what became of it.",
+  "layer": "tasks",
+  "compatibility": {
+    "oats": ">=0.70.8"
+  },
+  "requires": [],
+  "requiresApp": "tasks",
+  "skills": [
+    "skills/team-tasks"
+  ],
+  "inject": "injects/aweb-tasks.md"
+}

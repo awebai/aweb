@@ -50,7 +50,7 @@ HANG_ON_EXTENSION_SECONDS = 300
 MAX_CHAT_MARK_READ_IDS = 1000
 
 
-def _json_object(value: Any) -> Any:
+def json_object(value: Any) -> Any:
     if isinstance(value, str):
         try:
             return json.loads(value)
@@ -638,7 +638,7 @@ async def get_pending_conversations(
             "last_message_content_mode": row.get("last_message_content_mode")
             or ContentMode.PLAINTEXT,
             "last_message_version": int(row.get("last_message_version") or 1),
-            "last_encrypted_envelope": _json_object(row.get("last_encrypted_envelope")),
+            "last_encrypted_envelope": json_object(row.get("last_encrypted_envelope")),
             "last_from": row["last_from"] or "",
             "last_from_address": row["last_from_address"],
             "last_from_did": row.get("last_from_did"),
@@ -803,10 +803,10 @@ async def get_message_history(
             else None,
             "signature": row.get("signature"),
             "signed_payload": row.get("signed_payload"),
-            "id_chain": _json_object(row.get("id_chain")),
+            "id_chain": json_object(row.get("id_chain")),
             "content_mode": row.get("content_mode") or ContentMode.PLAINTEXT,
             "message_version": int(row.get("message_version") or 1),
-            "encrypted_envelope": _json_object(row.get("encrypted_envelope")),
+            "encrypted_envelope": json_object(row.get("encrypted_envelope")),
         }
         for row in rows
     ]

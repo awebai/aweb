@@ -148,6 +148,7 @@ async def test_a_revocations_page_does_not_read_the_rest_of_the_history(
             small = await _page_buffers(registry.db, conn, team_uuid, query, SMALL)
             large = await _page_buffers(registry.db, conn, team_uuid, query, LARGE)
 
-    # One page of 201 rows: a handful of index and heap pages at either size.
+    # One page of 201 rows: a handful of index and heap pages at either size,
+    # and one lookup for each row, for its replaced_by.
     assert large <= small + 5, (small, large)
-    assert large < 100, (small, large)
+    assert large < 100 + 201, (small, large)

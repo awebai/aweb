@@ -147,7 +147,7 @@ func (o coordinatorsOrg) agent(t *testing.T, name string, top bool) channelAgent
 func (o coordinatorsOrg) agentOf(t *testing.T, soul, name string, top bool) channelAgent {
 	t.Helper()
 	home := filepath.Join(o.folder, "agents", soul, "instances", name)
-	seat := filepath.Join(home, agentSeatDir)
+	seat := filepath.Join(home, standinghome.SeatDirName)
 	if err := standinghome.WriteMarker(seat); err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func (o coordinatorsOrg) agentOf(t *testing.T, soul, name string, top bool) chan
 
 func (a channelAgent) run(args ...string) (code int, stdout, stderr string) {
 	var out, errOut bytes.Buffer
-	code = runCLI(append([]string{"coordinators"}, append(args, "--identity-home", filepath.Join(a.home, agentSeatDir))...), &out, &errOut)
+	code = runCLI(append([]string{"coordinators"}, append(args, "--identity-home", filepath.Join(a.home, standinghome.SeatDirName))...), &out, &errOut)
 	return code, out.String(), errOut.String()
 }
 
@@ -243,16 +243,16 @@ func TestCoordinatorsPostRefusals(t *testing.T) {
 	o := newCoordinatorsOrg(t, "")
 	coordinator, lead := o.agent(t, "planner-1", true), o.agent(t, "lead-1", false)
 	unsaid := o.agent(t, "old-1", true)
-	writeAgentRecord(t, filepath.Join(unsaid.home, agentSeatDir), map[string]any{"instance": "old-1", "agent": "planner", "workspace": map[string]any{"deployment": o.folder}})
+	writeAgentRecord(t, filepath.Join(unsaid.home, standinghome.SeatDirName), map[string]any{"instance": "old-1", "agent": "planner", "workspace": map[string]any{"deployment": o.folder}})
 	outside := channelAgent{canonicalDir(t)}
-	if err := standinghome.WriteMarker(filepath.Join(outside.home, agentSeatDir)); err != nil {
+	if err := standinghome.WriteMarker(filepath.Join(outside.home, standinghome.SeatDirName)); err != nil {
 		t.Fatal(err)
 	}
 	noFolder := channelAgent{canonicalDir(t)}
-	if err := standinghome.WriteMarker(filepath.Join(noFolder.home, agentSeatDir)); err != nil {
+	if err := standinghome.WriteMarker(filepath.Join(noFolder.home, standinghome.SeatDirName)); err != nil {
 		t.Fatal(err)
 	}
-	writeAgentRecord(t, filepath.Join(noFolder.home, agentSeatDir), map[string]any{"instance": "solo-1", "agent": "planner", "topLevelThreads": true, "workspace": map[string]any{"deployment": noFolder.home}})
+	writeAgentRecord(t, filepath.Join(noFolder.home, standinghome.SeatDirName), map[string]any{"instance": "solo-1", "agent": "planner", "topLevelThreads": true, "workspace": map[string]any{"deployment": noFolder.home}})
 
 	for name, test := range map[string]struct {
 		agent channelAgent
@@ -618,7 +618,7 @@ func TestCoordinatorsWarmStartsWithTheLaunchOfItsOwnSoul(t *testing.T) {
 			for _, args := range [][]string{{"warm", "--ensure"}, {"take", "The page", "--json"}} {
 				o := newCoordinatorsOrg(t, test.warm)
 				caller := o.agent(t, "caller-1", true)
-				writeAgentRecord(t, filepath.Join(caller.home, agentSeatDir), map[string]any{"instance": "caller-1", "agent": test.agent, "topLevelThreads": true,
+				writeAgentRecord(t, filepath.Join(caller.home, standinghome.SeatDirName), map[string]any{"instance": "caller-1", "agent": test.agent, "topLevelThreads": true,
 					"workspace": map[string]any{"deployment": o.folder, "soul": test.soul}, "defaultTeam": map[string]any{"label": "main"}, "launch": test.launch})
 				out := caller.says(t, args...)
 				spawns := o.spawns(t)
@@ -699,7 +699,7 @@ func TestCoordinatorsWarmOfATeamNeedsNoIdentity(t *testing.T) {
 		"no directory":             {[]string{"--dir", "", "--team", "main"}, 2, "error"},
 		"no organisation's":        {[]string{"--dir", t.TempDir(), "--team", "main"}, 2, "not_in_an_organization"},
 		"a start":                  {of("main", "--ensure"), 2, "error"},
-		"an agent's identity too":  {of("main", "--identity-home", filepath.Join(agent.home, agentSeatDir)), 2, "error"},
+		"an agent's identity too":  {of("main", "--identity-home", filepath.Join(agent.home, standinghome.SeatDirName)), 2, "error"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if code, out, _ := read(append(test.args, "--json")...); code != test.exit || !strings.Contains(out, `"code":"`+test.code+`"`) {
@@ -799,7 +799,7 @@ func TestCoordinatorsWarmEnsureWaitsForAStartWhoseClientEnded(t *testing.T) {
 	o.answer(t, "start-takes", 1500)
 	o.answer(t, "session", 0)
 	client := exec.CommandContext(t.Context(), buildBoundAweb(t, t.Context(), o.release, o.framework.Binding),
-		"coordinators", "warm", "--ensure", "--identity-home", filepath.Join(agent.home, agentSeatDir))
+		"coordinators", "warm", "--ensure", "--identity-home", filepath.Join(agent.home, standinghome.SeatDirName))
 	// A built client takes the node on PATH only from a directory that no other
 	// user may write, which the host's own need not be.
 	client.Env = []string{"PATH=" + filepath.Dir(o.framework.Node), "HOME=" + t.TempDir()}

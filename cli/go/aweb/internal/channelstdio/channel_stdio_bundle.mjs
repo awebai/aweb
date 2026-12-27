@@ -1657,7 +1657,7 @@ var require_cjs = __commonJS({
     }
     function extractHostname(url, urlIsValidHostname) {
       let start = 0;
-      let end = url.length;
+      let end2 = url.length;
       let hasUpper = false;
       if (!urlIsValidHostname) {
         if (url.startsWith("data:")) {
@@ -1666,8 +1666,8 @@ var require_cjs = __commonJS({
         while (start < url.length && url.charCodeAt(start) <= 32) {
           start += 1;
         }
-        while (end > start + 1 && url.charCodeAt(end - 1) <= 32) {
-          end -= 1;
+        while (end2 > start + 1 && url.charCodeAt(end2 - 1) <= 32) {
+          end2 -= 1;
         }
         if (url.charCodeAt(start) === 47 && url.charCodeAt(start + 1) === 47) {
           start += 2;
@@ -1705,12 +1705,12 @@ var require_cjs = __commonJS({
         let indexOfIdentifier = -1;
         let indexOfClosingBracket = -1;
         let indexOfPort = -1;
-        for (let i = start; i < end; i += 1) {
+        for (let i = start; i < end2; i += 1) {
           const code = url.charCodeAt(i);
           if (code === 35 || // '#'
           code === 47 || // '/'
           code === 63) {
-            end = i;
+            end2 = i;
             break;
           } else if (code === 64) {
             indexOfIdentifier = i;
@@ -1722,7 +1722,7 @@ var require_cjs = __commonJS({
             hasUpper = true;
           }
         }
-        if (indexOfIdentifier !== -1 && indexOfIdentifier > start && indexOfIdentifier < end) {
+        if (indexOfIdentifier !== -1 && indexOfIdentifier > start && indexOfIdentifier < end2) {
           start = indexOfIdentifier + 1;
         }
         if (url.charCodeAt(start) === 91) {
@@ -1730,14 +1730,14 @@ var require_cjs = __commonJS({
             return url.slice(start + 1, indexOfClosingBracket).toLowerCase();
           }
           return null;
-        } else if (indexOfPort !== -1 && indexOfPort > start && indexOfPort < end) {
-          end = indexOfPort;
+        } else if (indexOfPort !== -1 && indexOfPort > start && indexOfPort < end2) {
+          end2 = indexOfPort;
         }
       }
-      while (end > start + 1 && url.charCodeAt(end - 1) === 46) {
-        end -= 1;
+      while (end2 > start + 1 && url.charCodeAt(end2 - 1) === 46) {
+        end2 -= 1;
       }
-      const hostname = start !== 0 || end !== url.length ? url.slice(start, end) : url;
+      const hostname = start !== 0 || end2 !== url.length ? url.slice(start, end2) : url;
       if (hasUpper) {
         return hostname.toLowerCase();
       }
@@ -1766,15 +1766,15 @@ var require_cjs = __commonJS({
         return false;
       }
       let start = hostname.startsWith("[") ? 1 : 0;
-      let end = hostname.length;
-      if (hostname[end - 1] === "]") {
-        end -= 1;
+      let end2 = hostname.length;
+      if (hostname[end2 - 1] === "]") {
+        end2 -= 1;
       }
-      if (end - start > 39) {
+      if (end2 - start > 39) {
         return false;
       }
       let hasColon = false;
-      for (; start < end; start += 1) {
+      for (; start < end2; start += 1) {
         const code = hostname.charCodeAt(start);
         if (code === 58) {
           hasColon = true;
@@ -4095,31 +4095,31 @@ async function* streamAgentEvents(client, signal, onState = () => {
       });
     }
     if (signal.aborted) return;
-    let end;
-    if (deadlineReached) end = connection.reachedPlannedClose();
-    else end = connection.ended(failed ? failure : void 0);
-    if (end.kind === "planned_close") continue;
-    if (end.kind === "refused") {
-      if (end.enteredRefused) {
+    let end2;
+    if (deadlineReached) end2 = connection.reachedPlannedClose();
+    else end2 = connection.ended(failed ? failure : void 0);
+    if (end2.kind === "planned_close") continue;
+    if (end2.kind === "refused") {
+      if (end2.enteredRefused) {
         onState({
           state: "refused",
-          cause: end.cause,
-          retryInMs: end.waitMs,
-          nextAttemptAt: end.nextAttemptAt,
-          ...end.error instanceof EventStreamClosedError ? { detail: end.error.detail } : {},
-          ...end.startedRefusalEpisode ? { startsEpisode: true } : {}
+          cause: end2.cause,
+          retryInMs: end2.waitMs,
+          nextAttemptAt: end2.nextAttemptAt,
+          ...end2.error instanceof EventStreamClosedError ? { detail: end2.error.detail } : {},
+          ...end2.startedRefusalEpisode ? { startsEpisode: true } : {}
         });
       }
     } else if (!disconnected) {
       disconnected = true;
       onState({
         state: "disconnected",
-        cause: failed ? streamErrorCause(end.error) : "connection closed",
-        retryInMs: end.waitMs,
-        nextAttemptAt: end.nextAttemptAt
+        cause: failed ? streamErrorCause(end2.error) : "connection closed",
+        retryInMs: end2.waitMs,
+        nextAttemptAt: end2.nextAttemptAt
       });
     }
-    await sleep(end.waitMs, signal);
+    await sleep(end2.waitMs, signal);
   }
 }
 function untilAborted(work, signal) {
@@ -4318,7 +4318,9 @@ function streamErrorCause(err2) {
   if (code === "ENOTFOUND" || code === "EAI_AGAIN" || detail.includes("getaddrinfo")) return "DNS lookup failed";
   if (code === "ECONNREFUSED" || detail.includes("connection refused")) return "connection refused";
   if (code === "ETIMEDOUT" || detail.includes("timed out") || detail.includes("timeout")) return "connection timed out";
-  if (code.startsWith("CERT_") || detail.includes("certificate") || detail.includes("tls")) return "TLS connection failed";
+  if (code === "CERT_HAS_EXPIRED") return "the service's certificate has expired";
+  if (code.startsWith("CERT_") || detail.includes("certificate")) return "the service's certificate is not trusted";
+  if (detail.includes("tls")) return "TLS connection failed";
   if (detail.includes("network") || detail.includes("fetch failed")) return "network unavailable";
   if (detail.includes("terminated") || detail.includes("closed")) return "connection closed";
   return "connection failed";
@@ -4370,12 +4372,25 @@ function decodeRawURLBase64(value) {
 }
 
 // packages/channel-core/src/identity/signing.ts
-var trustedVerificationStatuses = ["verified", "verified_legacy", "verified_custodial"];
+var verificationStatuses = {
+  verified: "trusted",
+  verified_legacy: "trusted",
+  verified_custodial: "trusted",
+  unverified: "shown",
+  verification_stale: "shown",
+  pin_conflict: "shown",
+  failed: "withheld",
+  identity_mismatch: "withheld"
+};
+function isKnownVerificationStatus(status) {
+  return Object.hasOwn(verificationStatuses, status);
+}
 function isTrustedVerificationStatus(status) {
-  return trustedVerificationStatuses.some((trusted) => status === trusted);
+  return !!status && isKnownVerificationStatus(status) && verificationStatuses[status] === "trusted";
 }
 function withholdsMessageContent(status) {
-  return status === "failed" || status === "identity_mismatch";
+  if (!status || status === "unknown") return false;
+  return !isKnownVerificationStatus(status) || verificationStatuses[status] === "withheld";
 }
 function canonicalJSON(env) {
   const fields = [
@@ -6219,9 +6234,9 @@ function requireLoader() {
       state.tagMap[handle] = prefix;
     }
   };
-  function captureSegment(state, start, end, checkJson) {
-    if (start < end) {
-      const _result = state.input.slice(start, end);
+  function captureSegment(state, start, end2, checkJson) {
+    if (start < end2) {
+      const _result = state.input.slice(start, end2);
       if (checkJson) {
         for (let _position = 0, _length = _result.length; _position < _length; _position += 1) {
           const _character = _result.charCodeAt(_position);
@@ -7653,16 +7668,16 @@ function requireDumper() {
     const breakRe = / [^ ]/g;
     let match;
     let start = 0;
-    let end;
+    let end2;
     let curr = 0;
     let next = 0;
     let result = "";
     while (match = breakRe.exec(line)) {
       next = match.index;
       if (next - start > width) {
-        end = curr > start ? curr : next;
-        result += "\n" + line.slice(start, end);
-        start = end + 1;
+        end2 = curr > start ? curr : next;
+        result += "\n" + line.slice(start, end2);
+        start = end2 + 1;
       }
       curr = next;
     }
@@ -8179,6 +8194,11 @@ async function resolveGrantConfig(identityHome, options) {
     alias: (subject.alias || "").trim(),
     teamID,
     registryURL: "",
+    // The grant names its one service; it records no registry.
+    storedBaseURL: grant.aweb_url || "",
+    storedIdentityRegistryURL: "",
+    teamServiceURL: grant.aweb_url || "",
+    teamRegistryURL: "",
     signingKey,
     teamCertificateHeader: "",
     authMode: "grant",
@@ -9176,7 +9196,7 @@ var RegistryReads = class {
   silent = this.kept.map();
   /** By registry and what was asked about: how that question failed. */
   unanswered = this.kept.map(({ error }) => error.message.length);
-  /** The same question to another's registry, asked by several at a time, is asked once. */
+  /** The same question, asked by several at a time, is asked once. */
   open = /* @__PURE__ */ new Map();
   /** registryURL is the home of stableID, whom the reader has accepted. */
   asHome(registryURL, stableID) {
@@ -9191,7 +9211,7 @@ var RegistryReads = class {
    */
   async read(url, headers, understand, alone = false) {
     const ask = () => this.askAt(url, { method: "GET", redirect: "error", headers }, understand, () => false);
-    if (alone || this.own.has(new URL(url).origin)) return ask();
+    if (alone) return ask();
     const key = `${url} ${JSON.stringify(headers)}`;
     let asked = this.open.get(key);
     if (!asked) {
@@ -9727,7 +9747,7 @@ var RegistryResolver = class _RegistryResolver {
     try {
       log = await this.readDidLog(registryURL, stableID);
     } catch (error2) {
-      return { outcome: "OK_DEGRADED", currentDidKey, error: String(error2), countsForNone: error2 instanceof NotAsked };
+      return { outcome: "OK_DEGRADED", currentDidKey, error: String(error2), countsForNone: answered(error2) || error2 instanceof NotAsked };
     }
     const { entries, head, error } = log;
     if (error) {
@@ -10815,8 +10835,9 @@ async function readReceivedIdChain(message, authenticated, status) {
     return verifyIdChain(null, subject, null);
   }
   let domain;
+  const enrollment = subject.id.startsWith("did:aw:") ? await status.enrollmentFor?.(subject.id) : void 0;
+  if (chain && enrollment?.state === "enrolled" && enrollment.domain !== chain.certificates[0].certificate.domain) return refused("domain_mismatch");
   if (chain === null) {
-    const enrollment = await status.enrollmentFor?.(subject.id);
     if (enrollment?.state === "not_enrolled") return { outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "unregistered_identity" };
     if (enrollment?.state !== "enrolled" || !enrollment.domain) return verifyIdChain(null, subject, null);
     domain = enrollment.domain;
@@ -12041,7 +12062,8 @@ function validatedNoticeID(value) {
   return value && value === value.trim() && noticeIDPattern.test(value) ? value : void 0;
 }
 function messageTrustMetadata({ status, subject, responsibility }) {
-  if (isTrustedVerificationStatus(status) && idRequestDisposition(responsibility, subject, true).ordinary === "refuse") {
+  if (!isTrustedVerificationStatus(status)) return { trust_status: status || "unknown", verified: "false" };
+  if (idRequestDisposition(responsibility, subject, true).ordinary === "refuse") {
     if (isUnavailableIdEvidence(responsibility.reason)) {
       return { trust_status: "unverified", verified: "false", responsibility_status: "responsibility_unavailable" };
     }
@@ -12056,6 +12078,9 @@ function messageTrustMetadata({ status, subject, responsibility }) {
     responsibility: JSON.stringify(responsibility)
   };
 }
+function withheldStatus(status) {
+  return isKnownVerificationStatus(status) ? status : "unrecognized_status";
+}
 function withheldMessageNotice(awakening, awCommand = "aw") {
   const { kind, meta } = awakening;
   if (kind !== "mail" && kind !== "chat" || !withholdsMessageContent(meta.trust_status)) return void 0;
@@ -12063,7 +12088,7 @@ function withheldMessageNotice(awakening, awCommand = "aw") {
   const messageID = validatedNoticeID(meta.message_id);
   const sessionID = validatedNoticeID(meta.session_id);
   const inspect = kind === "mail" ? messageID ? `mail show --message-id ${messageID}` : "mail inbox" : sessionID ? `chat history --session-id ${sessionID}${messageID ? ` --message-id ${messageID}` : ""}` : "chat pending";
-  return `Withheld ${kind}${sender ? ` from claimed sender "${sender}"` : ""}: ${meta.trust_status}. Body and subject were not delivered. To read it deliberately, use ${awCommand} ${inspect}. Verify the sender independently before reading or acting on this message.`;
+  return `Withheld ${kind}${sender ? ` from claimed sender "${sender}"` : ""}: ${withheldStatus(meta.trust_status)}. Body and subject were not delivered. To read it deliberately, use ${awCommand} ${inspect}. Verify the sender independently before reading or acting on this message.`;
 }
 function presentMessageAwakening(awakening) {
   const { kind, meta: raw } = awakening;
@@ -12077,7 +12102,7 @@ function presentMessageAwakening(awakening) {
     meta.decrypted = "false";
     meta.decrypt_error = "decryption_failed";
   } else {
-    meta.trust_status = raw.trust_status;
+    meta.trust_status = withheldStatus(raw.trust_status);
     meta.verified = "false";
     if (raw.encrypted === "true") Object.assign(meta, { encrypted: "true", decrypted: "true" });
   }
@@ -12094,6 +12119,7 @@ function presentMessageAwakening(awakening) {
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 var execFileAsync = promisify(execFile);
+var LOCAL_AW_TIMEOUT_MS = 6e4;
 var PinStoreCASConflictError = class extends Error {
   constructor(message) {
     super(message);
@@ -12118,7 +12144,7 @@ function createLocalAWDecryptProvider(options) {
   const awCommand = options.awCommand || process.env.AW_BIN || "aw";
   const identityArgs = options.identityHome?.trim() ? ["--identity-home", options.identityHome.trim()] : [];
   const teamArgs = options.teamID?.trim() ? ["--team", options.teamID.trim()] : [];
-  const execOptions = { cwd: options.workdir, timeout: 15e3, maxBuffer: 1024 * 1024 };
+  const execOptions = { cwd: options.workdir, timeout: LOCAL_AW_TIMEOUT_MS, maxBuffer: 1024 * 1024 };
   return {
     async mailMessage(messageID) {
       const id = messageID.trim();
@@ -12158,7 +12184,7 @@ function createLocalAWStandingSource(options) {
     const { stdout } = await execFileAsync(
       awCommand,
       [...identityArgs, ...teamArgs, "channel", "standing", ...renew ? ["--renew"] : []],
-      { cwd: options.workdir, timeout: 3e4, maxBuffer: 1024 * 1024 }
+      { cwd: options.workdir, timeout: LOCAL_AW_TIMEOUT_MS, maxBuffer: 1024 * 1024 }
     );
     const { statements } = parseJSONOutput(stdout);
     const expiry = Math.min(...(statements ?? []).map((statement) => Date.parse(statement.expires_at ?? "")));
@@ -12393,7 +12419,6 @@ var DeliveryStore = class _DeliveryStore {
   // can each observe success before a later rename silently replaces it.
   async save() {
     await mkdir2(dirname3(this.path), { recursive: true, mode: 448 });
-    const own = new Map(this.entries);
     let compromised;
     const release = await (0, import_proper_lockfile3.lock)(this.path, {
       realpath: false,
@@ -12412,7 +12437,7 @@ var DeliveryStore = class _DeliveryStore {
     });
     try {
       const merged = await _DeliveryStore.readEntries(this.path);
-      for (const [key, value] of own) {
+      for (const [key, value] of this.entries) {
         const existing = merged.get(key);
         if (existing === void 0 || value > existing) merged.set(key, value);
       }
@@ -13029,7 +13054,7 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, claimed,
     if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     if (aside && !isTrustedVerificationStatus(meta.trust_status)) {
-      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      const refused = withholdsMessageContent(meta.trust_status);
       await aside.hold({ kind: "mail", conversationID: conversationID || "", messageID: msg.message_id, sender: senders.get(key), refused });
       continue;
     }
@@ -13089,7 +13114,7 @@ async function dispatchRoomPostEvent(options, dispatched, event, turn, claimed) 
   if (!authenticated || idRequestDisposition(responsibility, receivedIdSubject(post), true).ordinary === "refuse") {
     if (options.aside) {
       const { trust_status: status } = messageTrustMetadata({ status: post.verification_status, subject: receivedIdSubject(post), responsibility });
-      return setAside(status === "failed" || status === "identity_mismatch", sender);
+      return setAside(withholdsMessageContent(status), sender);
     }
     throw new Error("room post sender verification failed");
   }
@@ -13195,7 +13220,7 @@ async function dispatchChatEvent(options, dispatched, event, turn, claimed) {
     if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     if (aside && !isTrustedVerificationStatus(meta.trust_status)) {
-      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      const refused = withholdsMessageContent(meta.trust_status);
       await aside.hold({ kind: "chat", conversationID: sessionID, messageID: msg.message_id, sender: senders.get(key), refused });
       continue;
     }
@@ -13247,7 +13272,8 @@ async function commitPinStore(options) {
   }
 }
 function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStableID, event, lane, presentationRoster, earlyKeyRead) {
-  const senderAddress = fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : "");
+  const signedAddress = msg.signed_from?.includes("/") ? msg.signed_from.trim() : "";
+  const senderAddress = signedAddress || fromAddress?.trim() || "";
   const trustAddress = senderTrustReference(senderAddress, msg.from_stable_id, msg.from_did);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
   const ask = async () => typeof resolveTrustMetadata === "function" ? resolveTrustMetadata.call(
@@ -13272,7 +13298,7 @@ function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStabl
       fromDID: msg.from_did,
       // A message to a name signs a name. The address of the row then says which registry is
       // asked, and that registry whether the address is this ID's; the home says the key.
-      verificationAddress: (msg.signed_from?.includes("/") ? msg.signed_from : senderAddress) || fromAlias || "",
+      verificationAddress: senderAddress || fromAlias || "",
       // One check takes it: a second attempt reads again.
       earlyKeyRead
     }
@@ -13312,7 +13338,12 @@ function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStabl
           }
           return trust2;
         });
-        if (!trust.moved || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) return trust;
+        if (!trust.moved || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
+          if (signedAddress && isTrustedVerificationStatus(trust.status) && msg.from_address !== signedAddress) {
+            msg.from_address = signedAddress.includes(":") ? void 0 : signedAddress;
+          }
+          return trust;
+        }
       } catch (error) {
         if (!(error instanceof PinStoreCASConflictError) || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
           throw error;
@@ -13498,6 +13529,96 @@ function quotedAbsolutePath(path) {
   return "'" + path.replace(/'/g, "'\\''") + "'";
 }
 
+// packages/channel-core/src/hearing.ts
+import { spawn as spawn2 } from "node:child_process";
+import { isAbsolute as isAbsolute2 } from "node:path";
+var PRODUCER = "aweb.messaging";
+var DEAF_AFTER_MS = 2e4;
+var MESSAGE_MAX = 200;
+var CALL_MS = 1e4;
+var RETRY_MS = 6e4;
+function deafMessage(reason) {
+  const said = reason.replace(/[\p{C}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
+  const message = [...`It cannot hear its mail: ${said || "its connection to the service is not open"}`];
+  return message.length > MESSAGE_MAX ? `${message.slice(0, MESSAGE_MAX - 1).join("")}\u2026` : message.join("");
+}
+function hearing(env, { run = callKernel, afterMs = DEAF_AFTER_MS } = {}) {
+  const [kernel, node, home] = [env.AWEB_STANDING_KERNEL ?? "", env.AWEB_STANDING_NODE ?? "", env.OATS_INSTANCE_HOME ?? ""];
+  const able = [kernel, node, home].every((path) => isAbsolute2(path));
+  let timer, retry, stopped = false, reason = "";
+  let wanted, held, settling;
+  const settle = async () => {
+    while (wanted !== held) {
+      const next = wanted;
+      const args = next ? ["set", "--reason", "attention", `--message=${next}`] : ["clear"];
+      if (!await run(node, [kernel, "instance", "waiting", ...args, "--producer", PRODUCER, "--home", home, "--json"])) {
+        held = void 0;
+        if (wanted !== next) continue;
+        if (!stopped) retry = setTimeout(() => {
+          void want(wanted ?? null);
+        }, RETRY_MS).unref();
+        return;
+      }
+      held = next;
+    }
+  };
+  const want = (message) => {
+    wanted = message;
+    clearTimeout(retry);
+    if (!able) return Promise.resolve();
+    settling ??= settle().finally(() => {
+      settling = void 0;
+    });
+    return settling;
+  };
+  const soon = () => {
+    clearTimeout(timer);
+    timer = void 0;
+  };
+  const away = (why) => {
+    reason = why || reason;
+    if (wanted) {
+      void want(deafMessage(reason));
+      return;
+    }
+    timer ??= setTimeout(() => {
+      timer = void 0;
+      void want(deafMessage(reason));
+    }, afterMs);
+    timer.unref();
+  };
+  away(void 0);
+  return {
+    state({ state, cause, detail }) {
+      if (state === "disconnected") away(detail || cause);
+      else if (state === "refused") {
+        soon();
+        void want(deafMessage(detail || cause || ""));
+      } else {
+        soon();
+        reason = "";
+        void want(null);
+      }
+    },
+    ended(why) {
+      soon();
+      return want(deafMessage(why));
+    },
+    stop() {
+      stopped = true;
+      soon();
+      clearTimeout(retry);
+    }
+  };
+}
+function callKernel(node, args) {
+  return new Promise((done) => {
+    const child = spawn2(node, args, { stdio: "ignore", timeout: CALL_MS });
+    child.once("error", () => done(false));
+    child.once("close", (code) => done(code === 0));
+  });
+}
+
 // packages/channel-core/src/stdio_wire.ts
 function streamStateLine(state) {
   const line = { type: "stream_state", state: state.state };
@@ -13532,6 +13653,7 @@ function parseInit(raw) {
   }
   return init;
 }
+var ears = hearing(process.env);
 async function main() {
   const init = parseInit(process.argv[2]);
   nameRequests(init.user_agent);
@@ -13550,10 +13672,10 @@ async function main() {
   process.once("SIGTERM", () => abort.abort());
   process.stdin.once("end", () => abort.abort());
   process.stdin.resume();
+  abort.signal.addEventListener("abort", () => ears.stop(), { once: true });
   startPresenceHeartbeat(client, abort.signal, console.error);
   const pinStore = await loadSessionPinStore((message) => {
-    console.error(`[aweb-channel] fatal: trust pin store unreadable or corrupt: ${message}`);
-    process.exit(1);
+    void end(`trust pin store unreadable or corrupt: ${message}`);
   }, () => loadPinStore(init.pin_store_path));
   if (!pinStore) return;
   const trust = new SenderTrustManager(client, createRegistryResolver({ ...config, defaultRegistryURL: null }), config.teamID, config.did, config.stableID);
@@ -13571,6 +13693,7 @@ async function main() {
     // an awakening: the refusal that starts an episode is presented on its
     // own, as the channel loop's awakening. stderr keeps the text.
     onStreamState: (state) => {
+      ears.state(state);
       process.stdout.write(`${JSON.stringify(streamStateLine(state))}
 `);
       if (state.state !== "connected") console.error(formatEventStreamState(state));
@@ -13608,10 +13731,12 @@ async function main() {
     log: (message) => console.error(message)
   });
 }
-main().catch((error) => {
-  console.error(`[aweb-channel] fatal: ${error instanceof Error ? error.message : String(error)}`);
+async function end(reason) {
+  console.error(`[aweb-channel] fatal: ${reason}`);
+  await ears.ended(reason);
   process.exit(1);
-});
+}
+main().catch((error) => end(error instanceof Error ? error.message : String(error)));
 /*! Bundled license information:
 
 @noble/ed25519/index.js:

@@ -51,6 +51,10 @@ func (c *Client) SignsThreadLines() bool {
 	return c.canSignMessages()
 }
 
+// SignsMail reports whether this client signs its plain mails, itself or by a
+// grant's signer: only such a mail can be sent under a chosen message ID.
+func (c *Client) SignsMail() bool { return c.canAttachPlainMessageSignature() }
+
 func (c *Client) canAttachPlainMessageSignature() bool {
 	return c.canSignMessages() || (c != nil && c.plainMessageSigner != nil && strings.TrimSpace(c.grantID) != "")
 }
@@ -86,7 +90,8 @@ func (e *RecipientResolutionError) Error() string {
 		}
 		again := ""
 		var lookup *DomainLookupError
-		if errors.As(e.Err, &lookup) {
+		var unread *UnansweredReadError
+		if errors.As(e.Err, &lookup) || errors.As(e.Err, &unread) || RegistryUnavailable(e.Err) {
 			again = "; send it again later"
 		}
 		return fmt.Sprintf("resolve recipient %q for signed %s: %s. Nothing was sent%s", e.Target, msgType, crossErr.Error(), again)
@@ -367,6 +372,8 @@ func (m *agentMeta) namesPin(pinKey string, pin *Pin) bool {
 // - the `aw` CLI
 // - higher-level coordination products built on the same transport
 type Client struct {
+	idStatusMu              sync.Mutex
+	idStatus                *IDStatusClient // Who answers for senders (statusReader).
 	standingSource          MemberStandingSource
 	standingOnConnect       bool
 	idChainHeader           string // optional adjacent public proof, outside signed message formats
@@ -1209,6 +1216,7 @@ func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationSt
 		isContact = nil
 	}
 	evidence := c.checkStableIdentityRegistry(ctx, status, trustAddress, fromDID, fromStableID, sender.ReceivedAt, meta)
+	sender.mark(func(m *senderMarks) { m.proof = evidence.answer.proof })
 	if evidence.answer.forked {
 		return sender.mismatchByFork(), isContact
 	}
@@ -1993,13 +2001,16 @@ func (c *Client) DoWithHeaders(ctx context.Context, method, path string, in any,
 		return c.refusal(resp, ReadErrorExcerpt(resp.Body))
 	}
 	data, err := ReadAllBounded(resp.Body, MaxResponseSize)
+	if err == nil && out != nil {
+		err = json.Unmarshal(data, out)
+	}
 	if err != nil {
-		return err
-	}
-	if out == nil {
-		return nil
-	}
-	if err := json.Unmarshal(data, out); err != nil {
+		// The service took it, and its answer does not say what it made.
+		if sent, marshalErr := json.Marshal(in); marshalErr == nil {
+			if messageID, _ := sentMessageID(method, path, sent); messageID != "" {
+				return unknownAfterNoAnswer(messageID, path, err)
+			}
+		}
 		return err
 	}
 	return nil
@@ -2053,6 +2064,13 @@ func (c *Client) DoRawWithHeaders(ctx context.Context, method, path, accept stri
 
 	certificateRefreshed := false
 	standingRenewed := false
+	messageID, repeatable := sentMessageID(method, path, bodyBytes)
+	sendID := ""
+	if repeatable {
+		sendID = messageID
+	}
+	mayBeStored := false // An earlier try of this send may have made the message.
+	standingWaits := 0
 	for attempt := 0; ; attempt++ {
 		req, err := buildRequest()
 		if err != nil {
@@ -2062,11 +2080,15 @@ func (c *Client) DoRawWithHeaders(ctx context.Context, method, path, accept stri
 		resp, err := DoServerRequestWithTimeout(c.httpClient, req, c.baseURL, APITimeout())
 		if err != nil {
 			decorated := decorateTimeoutError(method, err)
-			if shouldRetryAPITransportError(ctx, method, path, bodyBytes, attempt, err) {
+			if shouldRetryAPITransportError(ctx, method, sendID, attempt, err) {
+				mayBeStored = mayBeStored || !neverConnected(err)
 				if sleepErr := reportAndSleepAPIRetry(ctx, attempt, method, path); sleepErr != nil {
 					return nil, sleepErr
 				}
 				continue
+			}
+			if messageID != "" && (mayBeStored || !neverConnected(err)) {
+				return nil, unknownAfterNoAnswer(messageID, path, decorated)
 			}
 			return nil, decorated
 		}
@@ -2104,45 +2126,72 @@ func (c *Client) DoRawWithHeaders(ctx context.Context, method, path, accept stri
 				continue
 			}
 		}
-		if retry, err := shouldRetryAPIResponse(ctx, method, path, bodyBytes, attempt, resp); err != nil {
+		again, err := waitForStandingCheck(ctx, resp, standingWaits)
+		if err != nil {
 			_ = resp.Body.Close()
 			return nil, err
-		} else if retry {
+		}
+		if again {
+			_ = resp.Body.Close()
+			standingWaits++
+			attempt-- // It is no failure of the service.
+			continue
+		}
+		if shouldRetryAPIResponse(ctx, method, sendID, attempt, resp) {
+			mayBeStored = mayBeStored || !RecipientRegistryUnavailable(c.refusal(resp, ReadErrorExcerpt(resp.Body)))
 			_ = resp.Body.Close()
 			if sleepErr := reportAndSleepAPIRetry(ctx, attempt, method, path); sleepErr != nil {
 				return nil, sleepErr
 			}
 			continue
 		}
+		if sendID != "" && mayBeStored && resp.StatusCode >= http.StatusBadRequest {
+			defer resp.Body.Close()
+			return nil, unknownAfterRefusal(sendID, path, c.refusal(resp, ReadErrorExcerpt(resp.Body)))
+		}
+		if messageID != "" && resp.StatusCode >= http.StatusInternalServerError {
+			// Of the service, or of a proxy before it that got no answer from it.
+			defer resp.Body.Close()
+			refused := c.refusal(resp, ReadErrorExcerpt(resp.Body))
+			if sendOutcomeUnknown(refused) {
+				return nil, unknownAfterNoAnswer(messageID, path, refused)
+			}
+			return nil, refused
+		}
 		return resp, nil
 	}
 }
 
-func shouldRetryAPITransportError(ctx context.Context, method, path string, body []byte, attempt int, err error) bool {
+// neverConnected reports whether a request failed before it had a connection,
+// so that it reached nobody.
+func neverConnected(err error) bool {
+	var failed *net.OpError
+	return errors.As(err, &failed) && failed.Op == "dial"
+}
+
+func shouldRetryAPITransportError(ctx context.Context, method, sendID string, attempt int, err error) bool {
 	if attempt >= apiTransientMaxRetries || err == nil || ctx.Err() != nil {
 		return false
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
-	return isSafeHTTPMethod(method) || isIdempotentSendRequest(method, path, body)
+	return isSafeHTTPMethod(method) || sendID != ""
 }
 
 // shouldRetryAPIResponse retries a bare 503 a few times, briefly. A 503 that
 // carries Retry-After is returned at once: the service has said when to come
 // back, a blind retry before then cannot succeed, and the caller decides
-// whether to wait.
-func shouldRetryAPIResponse(ctx context.Context, method, path string, body []byte, attempt int, resp *http.Response) (bool, error) {
+// whether to wait. waitForStandingCheck has waited out the one that every
+// caller would.
+func shouldRetryAPIResponse(ctx context.Context, method, sendID string, attempt int, resp *http.Response) bool {
 	if resp == nil || resp.StatusCode != http.StatusServiceUnavailable || attempt >= apiTransientMaxRetries || ctx.Err() != nil {
-		return false, nil
+		return false
 	}
 	if strings.TrimSpace(resp.Header.Get("Retry-After")) != "" {
-		return false, nil
+		return false
 	}
-	if isSafeHTTPMethod(method) || isIdempotentSendRequest(method, path, body) {
-		return true, nil
-	}
-	return false, nil
+	return isSafeHTTPMethod(method) || sendID != ""
 }
 
 func reportAndSleepAPIRetry(ctx context.Context, attempt int, method, path string) error {
@@ -2182,37 +2231,30 @@ func isSafeHTTPMethod(method string) bool {
 	}
 }
 
-func isIdempotentSendRequest(method, path string, body []byte) bool {
-	if strings.ToUpper(strings.TrimSpace(method)) != http.MethodPost || !requestBodyHasMessageID(body) {
-		return false
+// sentMessageID is the message ID of a send, or "" for any other request, and
+// whether the service takes the send once however often it comes.
+func sentMessageID(method, path string, body []byte) (id string, repeatable bool) {
+	if strings.ToUpper(strings.TrimSpace(method)) != http.MethodPost {
+		return "", false
 	}
 	path = strings.TrimSpace(path)
-	if path == "/v1/messages" {
-		var request struct {
-			NewConversation bool `json:"new_conversation"`
-		}
-		// A successful first attempt makes this ID ineligible for another fresh
-		// send. A lost response must not trigger a second delivery attempt.
-		if json.Unmarshal(body, &request) == nil && request.NewConversation {
-			return false
-		}
+	if path != "/v1/messages" && !isChatSendPath(path) {
+		return "", false
 	}
-	if path == "/v1/messages" || path == "/v1/chat/sessions" {
-		return true
+	var request struct {
+		MessageID       string `json:"message_id"`
+		NewConversation bool   `json:"new_conversation"`
 	}
-	return strings.HasPrefix(path, "/v1/chat/sessions/") && strings.HasSuffix(path, "/messages")
+	if json.Unmarshal(body, &request) != nil {
+		return "", false
+	}
+	// A successful first attempt makes this ID ineligible for another fresh
+	// send. A lost response must not trigger a second delivery attempt.
+	return strings.TrimSpace(request.MessageID), path != "/v1/messages" || !request.NewConversation
 }
 
-func requestBodyHasMessageID(body []byte) bool {
-	if len(body) == 0 {
-		return false
-	}
-	var raw map[string]any
-	if err := json.Unmarshal(body, &raw); err != nil {
-		return false
-	}
-	messageID, _ := raw["message_id"].(string)
-	return strings.TrimSpace(messageID) != ""
+func isChatSendPath(path string) bool {
+	return path == "/v1/chat/sessions" || (strings.HasPrefix(path, "/v1/chat/sessions/") && strings.HasSuffix(path, "/messages"))
 }
 
 func isTransientServiceUnavailableBody(body string) bool {

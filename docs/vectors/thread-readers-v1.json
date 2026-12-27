@@ -1,0 +1,504 @@
+{
+  "description": "First mails of a thread whose signed payload carries thread_readers. readers is the field that a reader reads (null: none); agrees_with_body says whether the body's last line says the same; opens_to is the team that the thread is opened to when the sender and the recipient are its active members (null: the thread stays with its participants). service: send names a message (encrypted: any encrypted mail; a later mail: any plain one in the opened thread); answer unavailable is a 503; agent_member and person_member are their membership in product:acme.com. reads: whether the service gives a reader the thread that the first message opened (null: 503), and what a client takes the thread for when it is given its mails all the same (null: it is given none). See docs/mail-and-chat.md, \"The thread of an automation's run\".",
+  "agent": {
+    "seed_hex": "0707070707070707070707070707070707070707070707070707070707070707",
+    "did": "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z",
+    "stable_id": "did:aw:agent",
+    "address": "acme.com/agent"
+  },
+  "person": {
+    "seed_hex": "0808080808080808080808080808080808080808080808080808080808080808",
+    "did": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+    "stable_id": "did:aw:person",
+    "address": "acme.com/person"
+  },
+  "other_agent": {
+    "seed_hex": "0909090909090909090909090909090909090909090909090909090909090909",
+    "did": "did:key:z6MkwVDfCg9LbbY6xjH3EZk8YSFQZujV5Y4y1ZWeER9tDiN3",
+    "stable_id": "did:aw:other-agent",
+    "address": "acme.com/other-agent"
+  },
+  "messages": [
+    {
+      "name": "a run's first mail",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2c3d4e-5f60-4a71-8b93-000000000001",
+      "conversation_id": "6b7c8d9e-2f30-4b4c-8d5f-000000000001",
+      "body": "I start with the open questions of yesterday.\n\nYour team product:acme.com can read this thread.",
+      "signed_payload": "{\"body\":\"I start with the open questions of yesterday.\\n\\nYour team product:acme.com can read this thread.\",\"conversation_id\":\"6b7c8d9e-2f30-4b4c-8d5f-000000000001\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2c3d4e-5f60-4a71-8b93-000000000001\",\"priority\":\"normal\",\"subject\":\"Nightly knowledge\",\"thread_readers\":{\"automation\":\"nightly-knowledge\",\"team\":\"product:acme.com\"},\"timestamp\":\"2026-12-25T12:00:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "gQ1BeHUHimY3UiT1ZCf+ELahIyk9tOfGg6r6dyMrMAf2nl4kOO3gzwNQPPQ4xq7G6GgVWTgTNi2/FhbuyZFBBA",
+      "readers": {
+        "automation": "nightly-knowledge",
+        "team": "product:acme.com"
+      },
+      "agrees_with_body": true,
+      "opens_to": "product:acme.com"
+    },
+    {
+      "name": "beside a question",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2c3d4e-5f60-4a71-8b93-000000000002",
+      "conversation_id": "6b7c8d9e-2f30-4b4c-8d5f-000000000002",
+      "body": "Which colour?\n\n1. Red\n2. Blue\n\nYour team product:acme.com can read this thread.",
+      "signed_payload": "{\"body\":\"Which colour?\\n\\n1. Red\\n2. Blue\\n\\nYour team product:acme.com can read this thread.\",\"conversation_id\":\"6b7c8d9e-2f30-4b4c-8d5f-000000000002\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2c3d4e-5f60-4a71-8b93-000000000002\",\"priority\":\"normal\",\"subject\":\"Nightly knowledge\",\"thread_act\":{\"act\":\"ask\",\"choices\":[\"Red\",\"Blue\"],\"v\":2},\"thread_readers\":{\"automation\":\"nightly-knowledge\",\"team\":\"product:acme.com\"},\"timestamp\":\"2026-12-25T12:00:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "XONQF4MvxkEmG39s5SDcVWf7LoX4nXdMpO30TKdapZDiRzyG9GKZuI7ph6C3lsEVr/3CRnLhbwX4/mipkvRzBA",
+      "readers": {
+        "automation": "nightly-knowledge",
+        "team": "product:acme.com"
+      },
+      "agrees_with_body": true,
+      "opens_to": "product:acme.com"
+    },
+    {
+      "name": "beside a thread line",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2c3d4e-5f60-4a71-8b93-000000000003",
+      "conversation_id": "6b7c8d9e-2f30-4b4c-8d5f-000000000003",
+      "body": "state: working\n\nYour team product:acme.com can read this thread.",
+      "signed_payload": "{\"body\":\"state: working\\n\\nYour team product:acme.com can read this thread.\",\"conversation_id\":\"6b7c8d9e-2f30-4b4c-8d5f-000000000003\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2c3d4e-5f60-4a71-8b93-000000000003\",\"priority\":\"normal\",\"subject\":\"Nightly knowledge\",\"thread_line\":{\"key\":\"state\",\"value\":\"working\"},\"thread_readers\":{\"automation\":\"nightly-knowledge\",\"team\":\"product:acme.com\"},\"timestamp\":\"2026-12-25T12:00:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "4j0LUN4cbVnyXg3cXDg9Hb41isIDBI4rdgcH3k2tNz/tr7befPv3qEGuRBr42JAn2wyChHob7Q1ZYw2q8BNdDA",
+      "readers": {
+        "automation": "nightly-knowledge",
+        "team": "product:acme.com"
+      },
+      "agrees_with_body": true,
+      "opens_to": "product:acme.com"
+    },
+    {
+      "name": "no automation",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2c3d4e-5f60-4a71-8b93-000000000004",
+      "conversation_id": "6b7c8d9e-2f30-4b4c-8d5f-000000000004",
+      "body": "I start with the open questions of yesterday.\n\nYour team product:acme.com can read this thread.",
+      "signed_payload": "{\"body\":\"I start with the open questions of yesterday.\\n\\nYour team product:acme.com can read this thread.\",\"conversation_id\":\"6b7c8d9e-2f30-4b4c-8d5f-000000000004\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2c3d4e-5f60-4a71-8b93-000000000004\",\"priority\":\"normal\",\"subject\":\"Nightly knowledge\",\"thread_readers\":{\"team\":\"product:acme.com\"},\"timestamp\":\"2026-12-25T12:00:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "PJQUvVT/JkihpDzLguHmq6ENSsH0FWTgHhM95fSMtJ+hZJlrinmTYp6kRbpBVhJxD1LqmoBbuBCmhGZDEH/sCg",
+      "readers": null,
+      "agrees_with_body": false,
+      "opens_to": null
+    },
+    {
+      "name": "one field too many",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2c3d4e-5f60-4a71-8b93-000000000005",
+      "conversation_id": "6b7c8d9e-2f30-4b4c-8d5f-000000000005",
+      "body": "I start with the open questions of yesterday.\n\nYour team product:acme.com can read this thread.",
+      "signed_payload": "{\"body\":\"I start with the open questions of yesterday.\\n\\nYour team product:acme.com can read this thread.\",\"conversation_id\":\"6b7c8d9e-2f30-4b4c-8d5f-000000000005\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2c3d4e-5f60-4a71-8b93-000000000005\",\"priority\":\"normal\",\"subject\":\"Nightly knowledge\",\"thread_readers\":{\"automation\":\"nightly-knowledge\",\"people\":\"all\",\"team\":\"product:acme.com\"},\"timestamp\":\"2026-12-25T12:00:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "WmopQa81Z4188qK05tjL8S5v0ou5FdZfXBJVzOY6e1vzlwXYIs7hkD6UUWUsNTMa5hVk6BimLfOhVFWfShqrDA",
+      "readers": null,
+      "agrees_with_body": false,
+      "opens_to": null
+    },
+    {
+      "name": "a team ID with a capital",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2c3d4e-5f60-4a71-8b93-000000000006",
+      "conversation_id": "6b7c8d9e-2f30-4b4c-8d5f-000000000006",
+      "body": "I start with the open questions of yesterday.\n\nYour team product:acme.com can read this thread.",
+      "signed_payload": "{\"body\":\"I start with the open questions of yesterday.\\n\\nYour team product:acme.com can read this thread.\",\"conversation_id\":\"6b7c8d9e-2f30-4b4c-8d5f-000000000006\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2c3d4e-5f60-4a71-8b93-000000000006\",\"priority\":\"normal\",\"subject\":\"Nightly knowledge\",\"thread_readers\":{\"automation\":\"nightly-knowledge\",\"team\":\"Product:acme.com\"},\"timestamp\":\"2026-12-25T12:00:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "tNZEqSwz+N2MKCy7gzeybosD2dLZ/bsDkitxs9wH5sQRXf5AfHElKCK0DhsBoKJFfdtaUgo+C1XyZW2m5G17AQ",
+      "readers": null,
+      "agrees_with_body": false,
+      "opens_to": null
+    },
+    {
+      "name": "a team with no domain",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2c3d4e-5f60-4a71-8b93-000000000007",
+      "conversation_id": "6b7c8d9e-2f30-4b4c-8d5f-000000000007",
+      "body": "I start with the open questions of yesterday.\n\nYour team product:acme.com can read this thread.",
+      "signed_payload": "{\"body\":\"I start with the open questions of yesterday.\\n\\nYour team product:acme.com can read this thread.\",\"conversation_id\":\"6b7c8d9e-2f30-4b4c-8d5f-000000000007\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2c3d4e-5f60-4a71-8b93-000000000007\",\"priority\":\"normal\",\"subject\":\"Nightly knowledge\",\"thread_readers\":{\"automation\":\"nightly-knowledge\",\"team\":\"product\"},\"timestamp\":\"2026-12-25T12:00:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "i7E2qpsPQW5802tjsLGEn9A91shF4+jt3z5KYionIZwhnwRjQiX7pWLOg0w5N9Cor4AbzZDjJ01/jtBeNGytBw",
+      "readers": null,
+      "agrees_with_body": false,
+      "opens_to": null
+    },
+    {
+      "name": "an automation's name that is no name",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2c3d4e-5f60-4a71-8b93-000000000008",
+      "conversation_id": "6b7c8d9e-2f30-4b4c-8d5f-000000000008",
+      "body": "I start with the open questions of yesterday.\n\nYour team product:acme.com can read this thread.",
+      "signed_payload": "{\"body\":\"I start with the open questions of yesterday.\\n\\nYour team product:acme.com can read this thread.\",\"conversation_id\":\"6b7c8d9e-2f30-4b4c-8d5f-000000000008\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2c3d4e-5f60-4a71-8b93-000000000008\",\"priority\":\"normal\",\"subject\":\"Nightly knowledge\",\"thread_readers\":{\"automation\":\"Nightly knowledge\",\"team\":\"product:acme.com\"},\"timestamp\":\"2026-12-25T12:00:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "cQdftpc3jmMNND5JKi6TBfnAah/Sl4L0hXNuUgQXPrjV7t3pEYWstBtISGyl4M5v2q7ioPc4MNazRttIv5mrBA",
+      "readers": null,
+      "agrees_with_body": false,
+      "opens_to": null
+    },
+    {
+      "name": "a value that is no object",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2c3d4e-5f60-4a71-8b93-000000000009",
+      "conversation_id": "6b7c8d9e-2f30-4b4c-8d5f-000000000009",
+      "body": "I start with the open questions of yesterday.\n\nYour team product:acme.com can read this thread.",
+      "signed_payload": "{\"body\":\"I start with the open questions of yesterday.\\n\\nYour team product:acme.com can read this thread.\",\"conversation_id\":\"6b7c8d9e-2f30-4b4c-8d5f-000000000009\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2c3d4e-5f60-4a71-8b93-000000000009\",\"priority\":\"normal\",\"subject\":\"Nightly knowledge\",\"thread_readers\":\"product:acme.com\",\"timestamp\":\"2026-12-25T12:00:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "qFpEvx3DN1EQRgiBcLafmJMYaWrrvX3cf9+xVsL4m+sSURNgQJd4H/4s+OMZ3UBtlIGSsXHMwtAsOz+6K+/ACg",
+      "readers": null,
+      "agrees_with_body": false,
+      "opens_to": null
+    },
+    {
+      "name": "a body that does not say it",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2c3d4e-5f60-4a71-8b93-000000000010",
+      "conversation_id": "6b7c8d9e-2f30-4b4c-8d5f-000000000010",
+      "body": "I start with the open questions of yesterday.",
+      "signed_payload": "{\"body\":\"I start with the open questions of yesterday.\",\"conversation_id\":\"6b7c8d9e-2f30-4b4c-8d5f-000000000010\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2c3d4e-5f60-4a71-8b93-000000000010\",\"priority\":\"normal\",\"subject\":\"Nightly knowledge\",\"thread_readers\":{\"automation\":\"nightly-knowledge\",\"team\":\"product:acme.com\"},\"timestamp\":\"2026-12-25T12:00:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "x2N5QBPCgFOPkAJ+y5RaT0zjXthVKrx5cNk5lUIZ+HhDMLsQDQuLxYyV2O4rx3uItTOAMMFSfHUTqmtP/ZRNDA",
+      "readers": {
+        "automation": "nightly-knowledge",
+        "team": "product:acme.com"
+      },
+      "agrees_with_body": false,
+      "opens_to": null
+    },
+    {
+      "name": "a body that says another team",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2c3d4e-5f60-4a71-8b93-000000000011",
+      "conversation_id": "6b7c8d9e-2f30-4b4c-8d5f-000000000011",
+      "body": "I start with the open questions of yesterday.\n\nYour team design:acme.com can read this thread.",
+      "signed_payload": "{\"body\":\"I start with the open questions of yesterday.\\n\\nYour team design:acme.com can read this thread.\",\"conversation_id\":\"6b7c8d9e-2f30-4b4c-8d5f-000000000011\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2c3d4e-5f60-4a71-8b93-000000000011\",\"priority\":\"normal\",\"subject\":\"Nightly knowledge\",\"thread_readers\":{\"automation\":\"nightly-knowledge\",\"team\":\"product:acme.com\"},\"timestamp\":\"2026-12-25T12:00:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "60InUCQ92LCp1wucQWBzz/OdPQP73dLd6v/0ycxq1ZR9AOlcLR5WJikE9+6HVHMJbbC0yxHVYmuyj2d6o1yPAQ",
+      "readers": {
+        "automation": "nightly-knowledge",
+        "team": "product:acme.com"
+      },
+      "agrees_with_body": false,
+      "opens_to": null
+    },
+    {
+      "name": "a body that goes on after the line",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2c3d4e-5f60-4a71-8b93-000000000012",
+      "conversation_id": "6b7c8d9e-2f30-4b4c-8d5f-000000000012",
+      "body": "Your team product:acme.com can read this thread.\n\nI start with the open questions of yesterday.",
+      "signed_payload": "{\"body\":\"Your team product:acme.com can read this thread.\\n\\nI start with the open questions of yesterday.\",\"conversation_id\":\"6b7c8d9e-2f30-4b4c-8d5f-000000000012\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2c3d4e-5f60-4a71-8b93-000000000012\",\"priority\":\"normal\",\"subject\":\"Nightly knowledge\",\"thread_readers\":{\"automation\":\"nightly-knowledge\",\"team\":\"product:acme.com\"},\"timestamp\":\"2026-12-25T12:00:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "mxiyocWRYtupwN2iGRYBKP9kDc+9t0swtCY4JyhEvZBK5//LUaKn47BWqPCncPicUz8zK2YBBIViGSWcGXK4DA",
+      "readers": {
+        "automation": "nightly-knowledge",
+        "team": "product:acme.com"
+      },
+      "agrees_with_body": false,
+      "opens_to": null
+    },
+    {
+      "name": "from a person",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2c3d4e-5f60-4a71-8b93-000000000013",
+      "conversation_id": "6b7c8d9e-2f30-4b4c-8d5f-000000000013",
+      "body": "I start with the open questions of yesterday.\n\nYour team product:acme.com can read this thread.",
+      "signed_payload": "{\"body\":\"I start with the open questions of yesterday.\\n\\nYour team product:acme.com can read this thread.\",\"conversation_id\":\"6b7c8d9e-2f30-4b4c-8d5f-000000000013\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2c3d4e-5f60-4a71-8b93-000000000013\",\"priority\":\"normal\",\"subject\":\"Nightly knowledge\",\"thread_readers\":{\"automation\":\"nightly-knowledge\",\"team\":\"product:acme.com\"},\"timestamp\":\"2026-12-25T12:00:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "XYcRsOcmKwR5BuAU7ZTiietvwCfO/mHuvxs3kohIdR/GeR4dw/DA7Cti8PEblqieoabIeQplXLqdM/JfgJkVBQ",
+      "readers": {
+        "automation": "nightly-knowledge",
+        "team": "product:acme.com"
+      },
+      "agrees_with_body": true,
+      "opens_to": null
+    },
+    {
+      "name": "to an agent",
+      "from": "agent",
+      "to": "other_agent",
+      "message_id": "8b2c3d4e-5f60-4a71-8b93-000000000014",
+      "conversation_id": "6b7c8d9e-2f30-4b4c-8d5f-000000000014",
+      "body": "I start with the open questions of yesterday.\n\nYour team product:acme.com can read this thread.",
+      "signed_payload": "{\"body\":\"I start with the open questions of yesterday.\\n\\nYour team product:acme.com can read this thread.\",\"conversation_id\":\"6b7c8d9e-2f30-4b4c-8d5f-000000000014\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2c3d4e-5f60-4a71-8b93-000000000014\",\"priority\":\"normal\",\"subject\":\"Nightly knowledge\",\"thread_readers\":{\"automation\":\"nightly-knowledge\",\"team\":\"product:acme.com\"},\"timestamp\":\"2026-12-25T12:00:00Z\",\"to\":\"acme.com/other-agent\",\"to_did\":\"did:key:z6MkwVDfCg9LbbY6xjH3EZk8YSFQZujV5Y4y1ZWeER9tDiN3\",\"to_stable_id\":\"did:aw:other-agent\",\"type\":\"mail\"}",
+      "signature": "9Zl8TYKRs8OO3jHr3DyQ7dCaCshhG9R/4y39+akBA6f/PaGUWUCSGETHVj+8QG1qqxtDicJcuezi9VV1dm2vCg",
+      "readers": {
+        "automation": "nightly-knowledge",
+        "team": "product:acme.com"
+      },
+      "agrees_with_body": true,
+      "opens_to": null
+    },
+    {
+      "name": "a body that says it, and no field",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2c3d4e-5f60-4a71-8b93-000000000015",
+      "conversation_id": "6b7c8d9e-2f30-4b4c-8d5f-000000000015",
+      "body": "I start with the open questions of yesterday.\n\nYour team product:acme.com can read this thread.",
+      "signed_payload": "{\"body\":\"I start with the open questions of yesterday.\\n\\nYour team product:acme.com can read this thread.\",\"conversation_id\":\"6b7c8d9e-2f30-4b4c-8d5f-000000000015\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2c3d4e-5f60-4a71-8b93-000000000015\",\"priority\":\"normal\",\"subject\":\"Nightly knowledge\",\"timestamp\":\"2026-12-25T12:00:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "mqSL4Jiuyhx0kkqZyRboSQCgoNyab3SKwblOUORnEcKL8DuC2pZpkrWhj7xeNj7v02o0J9Vuw+XCtwGXXmecBQ",
+      "readers": null,
+      "agrees_with_body": false,
+      "opens_to": null
+    }
+  ],
+  "service": [
+    {
+      "name": "the first mail",
+      "send": "a run's first mail",
+      "thread_exists": false,
+      "stored_before": false,
+      "agent_member": "active",
+      "person_member": "active",
+      "answer": "stored",
+      "reason": null
+    },
+    {
+      "name": "the same first mail again, after a lost answer",
+      "send": "a run's first mail",
+      "thread_exists": true,
+      "stored_before": true,
+      "agent_member": "active",
+      "person_member": "active",
+      "answer": "stored_before",
+      "reason": null
+    },
+    {
+      "name": "a thread that exists",
+      "send": "a run's first mail",
+      "thread_exists": true,
+      "stored_before": false,
+      "agent_member": "active",
+      "person_member": "active",
+      "answer": "refused",
+      "reason": "not_first"
+    },
+    {
+      "name": "the agent is no active member",
+      "send": "a run's first mail",
+      "thread_exists": false,
+      "stored_before": false,
+      "agent_member": "none",
+      "person_member": "active",
+      "answer": "refused",
+      "reason": "not_members"
+    },
+    {
+      "name": "the owner has left the team",
+      "send": "a run's first mail",
+      "thread_exists": false,
+      "stored_before": false,
+      "agent_member": "active",
+      "person_member": "inactive",
+      "answer": "refused",
+      "reason": "not_members"
+    },
+    {
+      "name": "a membership that cannot be read now",
+      "send": "a run's first mail",
+      "thread_exists": false,
+      "stored_before": false,
+      "agent_member": "active",
+      "person_member": "unknown",
+      "answer": "unavailable",
+      "reason": null
+    },
+    {
+      "name": "one field too many",
+      "send": "one field too many",
+      "thread_exists": false,
+      "stored_before": false,
+      "agent_member": "active",
+      "person_member": "active",
+      "answer": "refused",
+      "reason": "malformed"
+    },
+    {
+      "name": "a body that does not say it",
+      "send": "a body that does not say it",
+      "thread_exists": false,
+      "stored_before": false,
+      "agent_member": "active",
+      "person_member": "active",
+      "answer": "refused",
+      "reason": "body_differs"
+    },
+    {
+      "name": "from a person",
+      "send": "from a person",
+      "thread_exists": false,
+      "stored_before": false,
+      "agent_member": "active",
+      "person_member": "active",
+      "answer": "refused",
+      "reason": "not_from_agent"
+    },
+    {
+      "name": "to an agent",
+      "send": "to an agent",
+      "thread_exists": false,
+      "stored_before": false,
+      "agent_member": "active",
+      "person_member": "active",
+      "answer": "refused",
+      "reason": "not_to_person"
+    },
+    {
+      "name": "a later mail to an owner who has left the team",
+      "send": "a later mail",
+      "thread_exists": true,
+      "stored_before": false,
+      "agent_member": "active",
+      "person_member": "inactive",
+      "answer": "refused",
+      "reason": "not_members"
+    },
+    {
+      "name": "an encrypted answer of the owner",
+      "send": "encrypted",
+      "thread_exists": true,
+      "stored_before": false,
+      "agent_member": "active",
+      "person_member": "active",
+      "answer": "refused",
+      "reason": "encrypted"
+    }
+  ],
+  "reads": [
+    {
+      "name": "a member of the team",
+      "reader": "member",
+      "member_of_product": "active",
+      "first_mail": "a run's first mail",
+      "first_mail_verified": true,
+      "teams_of_reader": [
+        "product:acme.com"
+      ],
+      "client_shows": "run_thread",
+      "reads": true
+    },
+    {
+      "name": "a member whose client could not verify the first mail",
+      "reader": "member",
+      "member_of_product": "active",
+      "first_mail": "a run's first mail",
+      "first_mail_verified": false,
+      "teams_of_reader": [
+        "product:acme.com"
+      ],
+      "client_shows": "mismatch",
+      "reads": true
+    },
+    {
+      "name": "a member of another team, whom a service lets read",
+      "reader": "member",
+      "member_of_product": "none",
+      "first_mail": "a run's first mail",
+      "first_mail_verified": true,
+      "teams_of_reader": [
+        "design:acme.com"
+      ],
+      "client_shows": "mismatch",
+      "reads": false
+    },
+    {
+      "name": "a membership that cannot be read now",
+      "reader": "member",
+      "member_of_product": "unknown",
+      "first_mail": "a run's first mail",
+      "first_mail_verified": true,
+      "teams_of_reader": [],
+      "client_shows": null,
+      "reads": null
+    },
+    {
+      "name": "a member, when read_by says team and the verified first mail has no field",
+      "reader": "member",
+      "member_of_product": "active",
+      "first_mail": "a body that says it, and no field",
+      "first_mail_verified": true,
+      "teams_of_reader": [
+        "product:acme.com"
+      ],
+      "read_by": {
+        "kind": "team",
+        "team_id": "product:acme.com",
+        "automation": "nightly-knowledge"
+      },
+      "client_shows": "mismatch",
+      "reads": true
+    },
+    {
+      "name": "a member, a mail that signs no conversation_id",
+      "reader": "member",
+      "member_of_product": "active",
+      "first_mail": "a run's first mail",
+      "first_mail_verified": true,
+      "teams_of_reader": [
+        "product:acme.com"
+      ],
+      "mail_signs_thread": false,
+      "client_shows": "mismatch",
+      "reads": true
+    },
+    {
+      "name": "a member, after the run and its agent have ended",
+      "reader": "member",
+      "member_of_product": "active",
+      "first_mail": "a run's first mail",
+      "first_mail_verified": true,
+      "teams_of_reader": [
+        "product:acme.com"
+      ],
+      "agent_member": "ended_after_the_mail",
+      "client_shows": "run_thread",
+      "reads": true
+    },
+    {
+      "name": "the owner, when the first mail cannot be read and read_by is absent",
+      "reader": "participant",
+      "member_of_product": "active",
+      "first_mail": null,
+      "first_mail_verified": false,
+      "teams_of_reader": [
+        "product:acme.com"
+      ],
+      "client_shows": "not_known",
+      "reads": true
+    },
+    {
+      "name": "the owner",
+      "reader": "participant",
+      "member_of_product": "active",
+      "first_mail": "a run's first mail",
+      "first_mail_verified": true,
+      "teams_of_reader": [
+        "product:acme.com"
+      ],
+      "client_shows": "run_thread",
+      "reads": true
+    },
+    {
+      "name": "the owner, when the service says participants",
+      "reader": "participant",
+      "member_of_product": "active",
+      "first_mail": "a run's first mail",
+      "first_mail_verified": true,
+      "teams_of_reader": [
+        "product:acme.com"
+      ],
+      "read_by": {
+        "kind": "participants"
+      },
+      "client_shows": "run_thread",
+      "reads": true
+    },
+    {
+      "name": "the owner after they left the team",
+      "reader": "participant",
+      "member_of_product": "inactive",
+      "first_mail": "a run's first mail",
+      "first_mail_verified": true,
+      "teams_of_reader": [],
+      "client_shows": null,
+      "reads": false
+    }
+  ]
+}

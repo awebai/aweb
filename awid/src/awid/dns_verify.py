@@ -10,21 +10,22 @@ every child name.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-import ipaddress
 import os
 
-import dns.asyncresolver
-import dns.exception
-import dns.resolver
-
-from awid.did import validate_did
+from awid.external_authority import (
+    OriginContext,
+    RegistryLookupFailed,
+    SystemTXTOutcomeResolver,
+    discover_registry_authority,
+)
+from awid.federation_errors import FederationAuthorityError
 from awid.log import canonical_server_origin
 
-DEFAULT_AWID_REGISTRY_URL = "https://api.awid.ai"
-
-
-from typing import Awaitable, Callable
+# The registry of a server that is configured with none, the same as the
+# clients' own default.
+DEFAULT_AWID_REGISTRY_URL = "https://api.awdid.org"
 
 DomainVerifier = Callable[[str], Awaitable["DomainAuthority"]]
 
@@ -46,9 +47,6 @@ class DnsLookupError(DnsVerificationError):
     """The resolver could not answer; this is not absent or invalid DNS proof."""
 
 
-_AWID_PREFIX = "awid="
-
-
 async def verify_domain(domain: str) -> DomainAuthority:
     """Verify a domain's awid TXT record, walking up ancestor domains."""
     authority = await _lookup_domain_authority(domain)
@@ -58,20 +56,8 @@ async def verify_domain(domain: str) -> DomainAuthority:
     return authority
 
 
-async def discover_authoritative_registry(domain: str) -> str:
-    """Discover the authoritative registry for a domain.
-
-    Walks up the DNS hierarchy until it finds the nearest awid TXT record.
-    If no awid TXT record exists, fall back to the default public registry.
-    """
-    authority = await _lookup_domain_authority(domain)
-    if authority is None:
-        return DEFAULT_AWID_REGISTRY_URL
-    return authority.registry_url
-
-
 async def discover_registry_override(domain: str) -> str | None:
-    """Return an explicit per-domain registry override if one is declared."""
+    """The registry that the domain's record names, or None (aweb-naapp calls it)."""
     authority = await _lookup_domain_authority(domain)
     if authority is None or not authority.registry_explicit:
         return None
@@ -90,170 +76,42 @@ def awid_txt_value(controller_did: str, registry_url: str | None = None) -> str:
 
 
 async def _lookup_domain_authority(domain: str) -> DomainAuthority | None:
-    candidate_domains = _candidate_domains_for_lookup(domain)
-    for candidate_domain in candidate_domains:
-        qname = awid_txt_name(candidate_domain)
+    """The nearest applying record, read by the one parser of all of them."""
+    try:
+        authority = await discover_registry_authority(
+            domain,
+            SystemTXTOutcomeResolver(),
+            origin_context=_origin_context(),
+        )
+    except RegistryLookupFailed as exc:
+        raise DnsLookupError(f"DNS lookup failed for {awid_txt_name(domain)}") from exc
+    except FederationAuthorityError as exc:
+        raise DnsVerificationError(
+            f"The awid TXT record that applies to {domain} is invalid"
+        ) from exc
+    if authority.controller_did is None:
+        return None
+    return DomainAuthority(
+        controller_did=authority.controller_did,
+        registry_url=authority.registry_origin,
+        dns_name=authority.authority_name,
+        inherited=authority.inherited,
+        registry_explicit=authority.registry_explicit,
+    )
 
-        try:
-            answers = await dns.asyncresolver.resolve(qname, "TXT")
-        except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
-            continue
-        except (dns.exception.DNSException, OSError) as exc:
-            raise DnsLookupError(f"DNS lookup failed for {qname}") from exc
 
-        awid_records = []
-        for rdata in answers:
-            text = b"".join(rdata.strings).decode()
-            if text.startswith(_AWID_PREFIX):
-                awid_records.append(text)
+def _origin_context() -> OriginContext:
+    """In development a record may name an http registry at an isolated host.
 
-        if not awid_records:
-            continue
-
-        if len(awid_records) > 1:
-            raise DnsVerificationError(
-                f"Multiple awid TXT records found at {qname} — expected exactly one"
-            )
-
-        authority = _parse_awid_record(awid_records[0], dns_name=qname)
-        if candidate_domain != _canonicalize_domain(domain):
-            return DomainAuthority(
-                controller_did=authority.controller_did,
-                registry_url=authority.registry_url,
-                dns_name=authority.dns_name,
-                inherited=True,
-                registry_explicit=authority.registry_explicit,
-            )
-        return authority
-
-    return None
+    Only the controller is used of what is read here; whoever calls the
+    registry checks its address under a context of its own.
+    """
+    app_env = os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or ""
+    if app_env.strip().lower() not in {"dev", "development", "local"}:
+        return OriginContext()
+    return OriginContext("development", True, "http://localhost")
 
 
 def _canonicalize_domain(domain: str) -> str:
     """Lowercase and strip trailing dot."""
     return domain.lower().rstrip(".")
-
-
-def _candidate_domains_for_lookup(domain: str) -> list[str]:
-    canonical_domain = _canonicalize_domain(domain)
-    labels = canonical_domain.split(".")
-    boundary_domain = _registered_domain_boundary(canonical_domain)
-    boundary_labels = boundary_domain.split(".")
-    max_index = len(labels) - len(boundary_labels)
-    return [".".join(labels[index:]) for index in range(max_index + 1)]
-
-
-def _registered_domain_boundary(domain: str) -> str:
-    try:
-        from publicsuffix2 import get_sld
-    except ImportError as exc:
-        raise RuntimeError(
-            "publicsuffix2 is required for awid DNS authority lookup"
-        ) from exc
-
-    boundary = get_sld(domain, strict=True)
-    if not boundary:
-        return domain
-    return _canonicalize_domain(boundary)
-
-
-def _parse_awid_record(record: str, *, dns_name: str) -> DomainAuthority:
-    """Parse an awid TXT record.
-
-    Expected format: awid=v1; controller=<did:key>; [registry=<origin>;]
-    """
-    fields: dict[str, str] = {}
-    for part in record.split(";"):
-        part = part.strip()
-        if not part:
-            continue
-        if "=" not in part:
-            continue
-        key, _, value = part.partition("=")
-        normalized_key = key.strip()
-        if normalized_key in fields:
-            raise DnsVerificationError(
-                f"Duplicate {normalized_key} field in awid TXT record"
-            )
-        fields[normalized_key] = value.strip()
-
-    version = fields.get("awid")
-    if version != "v1":
-        raise DnsVerificationError(f"Unsupported awid version: {version}")
-
-    controller = fields.get("controller")
-    if not controller:
-        raise DnsVerificationError("Missing controller field in awid TXT record")
-    if not validate_did(controller):
-        raise DnsVerificationError(
-            f"Invalid controller DID: {controller} (must be did:key Ed25519)"
-        )
-
-    registry = fields.get("registry")
-    registry_explicit = registry is not None
-    if registry:
-        try:
-            registry = _validate_registry_origin(registry)
-        except Exception as exc:
-            raise DnsVerificationError(
-                f"Invalid registry origin in awid TXT record: {registry}"
-            ) from exc
-    else:
-        registry = DEFAULT_AWID_REGISTRY_URL
-
-    return DomainAuthority(
-        controller_did=controller,
-        registry_url=registry,
-        dns_name=dns_name,
-        inherited=False,
-        registry_explicit=registry_explicit,
-    )
-
-
-def _validate_registry_origin(registry_url: str) -> str:
-    canonical = canonical_server_origin(registry_url)
-    parsed = (
-        ipaddress.ip_address
-    )  # bind for local use below without repeated global lookup
-
-    from urllib.parse import urlparse
-
-    url = urlparse(canonical)
-    host = (url.hostname or "").lower()
-    if not host:
-        raise ValueError("registry URL must include a host")
-
-    if url.scheme != "https" and not _is_explicit_development_environment():
-        raise ValueError("registry URL must use https unless APP_ENV=development")
-
-    if host == "localhost" or host.endswith(".localhost"):
-        raise ValueError("registry URL must not target localhost")
-
-    try:
-        ip = parsed(host)
-    except ValueError:
-        ip = None
-
-    if ip is not None:
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_unspecified
-            or ip.is_reserved
-            or ip.is_multicast
-        ):
-            raise ValueError(
-                "registry URL must not target a local or reserved IP address"
-            )
-        raise ValueError("registry URL must not use a literal IP address")
-
-    return canonical
-
-
-def _is_explicit_development_environment() -> bool:
-    for name in ("APP_ENV", "ENVIRONMENT"):
-        value = (os.getenv(name) or "").strip().lower()
-        if value:
-            return value in {"dev", "development", "local"}
-    return False

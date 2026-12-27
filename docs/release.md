@@ -439,6 +439,24 @@ If one did take the mark, put it back at once with
 `gh release edit aweb-vX.Y.Z --repo awebai/aweb --latest`, naming the newest
 client release.
 
+### After a final client release
+
+The pages where people copy the install command name one installer by its commit
+and its checksum. Nothing renews them, so do it once the release is Latest. This
+says whether they are behind; no output means that the installer is the same:
+
+```sh
+git fetch origin --tags
+page=$(grep -oE 'aweb/[0-9a-f]{40}/scripts/install-aweb.sh' docs/native-aweb-install.md | head -1 | cut -d/ -f2)
+git diff --stat "$page" aweb-vX.Y.Z -- scripts/install-aweb.sh
+```
+
+When it differs, name the tag's commit and the SHA-256 of its installer in
+`docs/native-aweb-install.md`, in each block, and in the install command that the
+hosted service shows. `node --test scripts/test-aweb-install-pin.mjs` checks the
+first. Then run the page's command once from the public address in an empty home,
+on macOS and on Linux, there also with Node.js from nvm.
+
 ### Signing the aweb client
 
 Once it pins a release key, `scripts/install-aweb.sh` installs a release only

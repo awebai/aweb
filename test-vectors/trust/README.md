@@ -329,7 +329,9 @@ Vector fields:
 
 Which registry a reader asks about the sender of a received message, or that
 it asks none. `description` in the file defines every field. Go and
-channel-core answer every case alike.
+channel-core answer every case alike. A server is a reader without an address or
+a team of its own, and answers the cases of an address that are such a reader's
+(`awid/tests/test_registry_audience_dns.py`).
 
 - `name`: stable test case identifier.
 - `reader`: its `address` (or `null`), `team`, the `registry` its home selects

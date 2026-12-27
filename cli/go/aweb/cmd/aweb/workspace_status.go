@@ -21,6 +21,10 @@ import (
 // workspace_status_roster). aw's claims, reservation and coordination reads,
 // and its gone-workspace scan, supply no promised field and are not carried
 // (install eef15765).
+//
+// In the session of a permanent agent it answers the same, by the run's grant,
+// which the service lets read the team (coord.read): pi's extension asks it
+// who the agent is before it opens the agent's channel.
 
 type workspaceStatusOutput struct {
 	SelectedTeam string               `json:"selected_team"`
@@ -38,11 +42,15 @@ func newWorkspaceStatusCmd() *cobra.Command {
 		Short: "Show the selected team's roster from this home's service",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			home, err := selectedHome(cmd)
+			home, err := selectedMessagingHome(cmd)
 			if err != nil {
 				return err
 			}
-			out, err := executeWorkspaceStatus(cmd.Context(), home, limit)
+			team := ""
+			if home.State == standinghome.StateGrantSeat {
+				team = selectedTeam(cmd) // The grant is for one team, and refuses another.
+			}
+			out, err := executeWorkspaceStatus(cmd.Context(), home, team, limit)
 			if err != nil {
 				return err
 			}
@@ -57,48 +65,80 @@ func newWorkspaceStatusCmd() *cobra.Command {
 // team from its bound service, through the standing team client: the team,
 // the certificate, the key and the workspace record are those the home's one
 // locked reading checked with the binding.
-func executeWorkspaceStatus(ctx context.Context, home standinghome.Home, limit int) (workspaceStatusOutput, error) {
+func executeWorkspaceStatus(ctx context.Context, home standinghome.Home, team string, limit int) (workspaceStatusOutput, error) {
 	if limit <= 0 {
 		return workspaceStatusOutput{}, fmt.Errorf("--limit must be positive")
 	}
-	client, service, err := signedTeamClient(ctx, home, "", nil)
+	client, own, err := ownWorkspace(ctx, home, team)
 	if err != nil {
 		return workspaceStatusOutput{}, err
-	}
-	teamID := service.Team
-	selfID := ""
-	if membership := service.Workspace.Membership(teamID); membership != nil {
-		selfID = strings.TrimSpace(membership.WorkspaceID)
 	}
 
 	teamResp, err := client.WorkspaceTeam(ctx, aweb.WorkspaceTeamParams{
 		IncludePresence:          true,
-		AlwaysIncludeWorkspaceID: selfID,
+		AlwaysIncludeWorkspaceID: own.id,
 		Limit:                    limit,
 	})
 	if err != nil {
 		return workspaceStatusOutput{}, err
 	}
 	var self aweb.WorkspaceInfo
-	team := make([]aweb.WorkspaceInfo, 0, len(teamResp.Workspaces))
+	others := make([]aweb.WorkspaceInfo, 0, len(teamResp.Workspaces))
 	for _, info := range teamResp.Workspaces {
-		if info.WorkspaceID == selfID {
+		if (own.id != "" && info.WorkspaceID == own.id) || (own.id == "" && info.Alias == own.recorded.Alias) {
 			self = info
 			continue
 		}
-		team = append(team, info)
+		others = append(others, info)
 	}
 	if self.WorkspaceID == "" {
-		self = fallbackWorkspaceInfo(service.Workspace, teamID)
+		self = own.recorded
 	}
 	return workspaceStatusOutput{
-		SelectedTeam: teamID,
+		SelectedTeam: own.team,
 		Workspace:    self,
-		ContextKind:  inferWorkspaceContextKind(self, service.Workspace),
-		Team:         team,
+		ContextKind:  inferWorkspaceContextKind(self, own.workspace),
+		Team:         others,
 		TeamHasMore:  teamResp.HasMore,
 		TeamLimit:    limit,
 	}, nil
+}
+
+// ownWorkspaceRecord is what the home itself knows of its agent's place in the
+// team: the workspace's ID, or, in the session of a permanent agent, only the
+// agent's name there.
+type ownWorkspaceRecord struct {
+	team, id  string
+	workspace *awconfig.WorktreeWorkspace
+	recorded  aweb.WorkspaceInfo
+}
+
+func ownWorkspace(ctx context.Context, home standinghome.Home, team string) (*aweb.Client, ownWorkspaceRecord, error) {
+	if home.State == standinghome.StateGrantSeat {
+		seat, err := standinghome.LoadGrantSeat(home, team)
+		if err == nil && seatOfPerson(seat) {
+			err = errGrantSeat
+		}
+		if err != nil {
+			return nil, ownWorkspaceRecord{}, err
+		}
+		// A read signs no message, so it asks nothing of the agent's custody,
+		// which is away for seconds when the background service has begun.
+		reading := *seat.Grant
+		reading.Custody.SocketPath = ""
+		seat.Grant = &reading
+		client, err := seatClientOf(ctx, seat, userTrust{})
+		if err != nil {
+			return nil, ownWorkspaceRecord{}, err
+		}
+		return client, ownWorkspaceRecord{team: seat.Service.Team, recorded: aweb.WorkspaceInfo{Status: "offline", Alias: strings.TrimSpace(seat.Grant.Subject.Alias)}}, nil
+	}
+	client, service, err := signedTeamClient(ctx, home, team, nil)
+	if err != nil {
+		return nil, ownWorkspaceRecord{}, err
+	}
+	recorded := fallbackWorkspaceInfo(service.Workspace, service.Team)
+	return client, ownWorkspaceRecord{team: service.Team, id: recorded.WorkspaceID, workspace: service.Workspace, recorded: recorded}, nil
 }
 
 // fallbackWorkspaceInfo is aw's (workspace.go:768-800): the home's own record

@@ -347,7 +347,7 @@ for `--no-recursive`) is never ignored.
 | Command | Arguments | Flags that take a value | Switches | Refused in their own words | Its own answers |
 |---|---|---|---|---|---|
 | `oats retire` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir`, `--server` | `--plan`, `--self`, `--discard-worktree`, `--keep-dir`, `--force`, `--json` | `--delete-branch` | none |
-| `oats spawn` | `<soul>`, `[<task>]` | `--agents-root`, `--backend`, `--base`, `--branch`, `--dir`, `--doing`, `--expect-decision`, `--for-task`, `--for-thread`, `--harness`, `--herdr-socket`, `--idempotency-key`, `--instance`, `--launch-choice`, `--launch-config`, `--made-by-automation`, `--max-age`, `--model`, `--name`, `--owner-act`, `--parent`, `--permanent`, `--provider` (2 words), `--purpose`, `--relation`, `--relative-root`, `--relative-to`, `--repo`, `--runtime`, `--server`, `--task`, `--task-file`, `--team`, `--thread-title`, `--trigger-event`, `--wake-cron`, `--wake-every`, `--wake-file`, `--wake-json`, `--wake-message`, `--wake-message-file`, `--wake-tz`, `--work`, `--work-dir` | `--allow-child-spawns`, `--background`, `--json`, `--no-background`, `--no-child-spawns`, `--no-launch`, `--no-yolo`, `--preview`, `--related-work`, `--same-work`, `--suggest-name`, `--yolo` | `--instructions-file`, `--def-file`, `--ephemeral` | an unknown flag, an argument after the last |
+| `oats spawn` | `<soul>`, `[<task>]` | `--agents-root`, `--answers-to`, `--backend`, `--base`, `--branch`, `--dir`, `--doing`, `--expect-decision`, `--for-task`, `--for-thread`, `--harness`, `--herdr-socket`, `--idempotency-key`, `--instance`, `--launch-choice`, `--launch-config`, `--made-by-automation`, `--max-age`, `--model`, `--name`, `--owner-act`, `--parent`, `--permanent`, `--provider` (2 words), `--purpose`, `--relation`, `--relative-root`, `--relative-to`, `--repo`, `--runtime`, `--server`, `--task`, `--task-file`, `--team`, `--thread-title`, `--trigger-event`, `--wake-cron`, `--wake-every`, `--wake-file`, `--wake-json`, `--wake-message`, `--wake-message-file`, `--wake-tz`, `--work`, `--work-dir` | `--allow-child-spawns`, `--background`, `--json`, `--no-background`, `--no-child-spawns`, `--no-launch`, `--no-yolo`, `--preview`, `--related-work`, `--same-work`, `--suggest-name`, `--yolo` | `--instructions-file`, `--def-file`, `--ephemeral` | an unknown flag, an argument after the last |
 | `oats sync` | none | `--dir` | `--plan`, `--json` | `--approve` | none |
 | `oats instance stop` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--grace-ms`, `--home`, `--dir`, `--server` | `--plan`, `--apply`, `--no-recursive`, `--json` | none | none |
 | `oats instance upgrade` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir` | `--members`, `--undo`, `--plan`, `--json` | `--server` | none |
@@ -5750,6 +5750,9 @@ oats instance attention [--message=<text>] [--clear] --json
     on a turn an API error ended, or `question` for an error class that can
     open a menu, cleared when the session moves on). See
     [capabilities.md](capabilities.md), "oats.core: needs input".
+  - `aweb.messaging`: an aweb agent that cannot hear its mail (`attention`, with
+    the reason): `aweb channel stdio` in the agent, or the wake service for it,
+    while its event stream is away for 20 seconds or refused.
   - `oats.pi`: the `@awebai/oats-pi` bridge (`question` while a dialog an
     extension opened is open, its title as the message; `attention` on a turn
     a provider error ended, once pi has stopped retrying, cleared by the next
@@ -8804,8 +8807,8 @@ answer is the ordinary start answer plus one object:
   `resumed: false` with `reason` when it started fresh on `TASK.md` instead:
   `no-conversation` (no transcript of this incarnation whose cwd is the
   home), `no-receipts` (no native-record receipt of this incarnation names
-  where the harness writes), `resume-unproven` (Codex, until a resume of it
-  is proven end to end on a signed-in host).
+  where the harness writes), `resume-unproven` (Antigravity, until a resume
+  of it is proven end to end on a signed-in host).
 - `waiting: "resume-confirmation"`: the start **succeeded** (exit 0, the
   session runs and is kept) and Claude is waiting for its human to choose how
   to resume a long conversation (its resume-cost dialog). No key was sent.

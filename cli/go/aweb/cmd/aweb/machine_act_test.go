@@ -479,8 +479,15 @@ func TestAMachineRunsItsOwnersActs(t *testing.T) {
 	t.Run("not_running", func(t *testing.T) {
 		defer w.status()
 		w.refused(w.asks(ctx, w.signed(w.ownerKey, w.stop(nil))), awid.MachineActNotRunning)
+		// One that is down is stopped all the same, so that it stays so.
 		w.status(w.here("dev-1", "developer", "codex", w.team(), false))
-		w.refused(w.asks(ctx, w.signed(w.ownerKey, w.stop(nil))), awid.MachineActNotRunning)
+		w.stopped("dev-1", false)
+		if answer := w.asks(ctx, w.signed(w.ownerKey, w.stop(nil))); answer.Outcome != awid.MachineActRefused || answer.Code != awid.MachineActNotRunning {
+			t.Fatalf("an agent that is down: %+v", answer)
+		}
+		if ran := w.runs(); len(ran) != 1 || !strings.HasSuffix(ran[0], ": stop dev-1 --json") {
+			t.Fatalf("the framework was not told of the stop: %q", ran)
+		}
 		// Another machine's agent of that name is not this machine's to stop.
 		w.status(w.heldBy(another, "dev-1", "developer", "codex", w.team(), true))
 		w.refused(w.asks(ctx, w.signed(w.ownerKey, w.stop(nil))), awid.MachineActNotRunning)
@@ -1412,4 +1419,20 @@ func TestAStartClearsOnlyTheHomeItsOwnFailedStartLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	alone("a home it has no record for", own, planned(marker), awid.MachineActRefused, awid.MachineActNameTaken, []string{"plan dev-1"})
+}
+
+// A start or stop asked for in the browser reads the file that is there, as
+// every other start does: a permanent agent with no owner, which an earlier
+// version took, refuses nobody else's team. aweb org check goes on refusing it.
+func TestAnActsTeamIsReadFromAFileWithAnOwnerlessPermanentAgent(t *testing.T) {
+	framework, directory := newOrgClient(t).framework, canonicalDir(t)
+	source := "organization: acme.test\nrules: { every-agent-answers-to-a-person: false }\nteams:\n  admin: {}\n  crew:\n    souls: [developer]\n    permanent-agents: { librarian: { soul: developer } }\n"
+	writeFileMode(t, filepath.Join(directory, orgDefinitionFile), source, 0o644)
+	acts := &machineActs{directory: directory, framework: framework, logf: t.Logf}
+	if label, ok := acts.teamLabel(t.Context(), "crew:acme.test"); !ok || label != "crew" {
+		t.Fatalf("the team of an act: %q, %v", label, ok)
+	}
+	if _, problems, err := readDefinitionBy(t.Context(), framework, []byte(source)); err != nil || len(problems) != 1 || problems[0].Pointer != "/teams/crew/permanent-agents/librarian" {
+		t.Fatalf("aweb org check of that file: %+v, %v", problems, err)
+	}
 }

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from contextlib import aclosing
+
 import httpx
 import pytest
 from awid.registry import RegistryClient
 
 from aweb_naapp.runtime.team_server import TeamServerUnavailable
 from tests.real_stack import REGISTRY_URL
+from tests.test_certificate_generation import _registered_team
 
 TEAM = "ops:stack.example"
 
@@ -61,3 +64,40 @@ async def test_an_unpublished_team_has_no_server(real_stack):
     with pytest.raises(TeamServerUnavailable) as caught:
         await real_stack.directory().resolve(TEAM)
     assert caught.value.code == "team_server_unpublished"
+
+
+@pytest.mark.asyncio
+async def test_the_released_app_library_reads_a_members_certificate_at_this_registry(
+    real_stack,
+):
+    """Every call to an app reads the status of its caller's certificate, with
+    the library that the app was released with (docs/awid-sot.md, the
+    certificate's status): the one from PyPI that this server locks. A field
+    more in that answer makes it refuse everybody."""
+    sdk, team_key, _, certificate, header = await _registered_team(real_stack)
+    team, certificate_id = "generation:local", certificate["certificate_id"]
+    async with aclosing(sdk):
+        await sdk.register_team_certificate(
+            "local",
+            "generation",
+            team_controller_signing_key=team_key,
+            certificate_id=certificate_id,
+            member_did_key=certificate["member_did_key"],
+            member_did_aw=None,
+            member_address=None,
+            alias="worker",
+            identity_scope="local",
+            certificate=header,
+        )
+        facts = await real_stack.team_cache().get(team, certificate_id)
+        assert facts.published_certificate_ids == {certificate_id}
+        assert facts.revoked_certificate_ids == set()
+
+        await sdk.revoke_team_certificate(
+            "local",
+            "generation",
+            team_controller_signing_key=team_key,
+            certificate_id=certificate_id,
+        )
+        facts = await real_stack.team_cache().get(team, certificate_id)
+        assert facts.revoked_certificate_ids == {certificate_id}

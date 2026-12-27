@@ -1,7 +1,6 @@
 package founderauth
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -677,7 +676,8 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 	return result, nil
 }
 
-// checkDefinition reports whether path holds one of definitions, and refuses
+// checkDefinition reports whether path holds one of definitions
+// (orgcreate.IsDefinition), and refuses
 // any other content: it is the person's and is never overwritten.
 func checkDefinition(path string, definitions ...[]byte) (bool, error) {
 	if err := pathpreflight.PreflightFile(path, "organisation definition", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
@@ -691,7 +691,7 @@ func checkDefinition(path string, definitions ...[]byte) (bool, error) {
 		return false, err
 	}
 	for _, definition := range definitions {
-		if bytes.Equal(held, definition) {
+		if orgcreate.IsDefinition(held, definition) {
 			return true, nil
 		}
 	}

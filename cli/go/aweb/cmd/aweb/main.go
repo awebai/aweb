@@ -49,12 +49,6 @@ func main() {
 
 func run() int {
 	awid.SetDefaultUserAgent(userAgent("aweb"))
-	if len(os.Args) == 2 && os.Args[1] == foregroundOwnerChild {
-		if err := nativeForegroundOwner(os.Stdin); err != nil {
-			return 1
-		}
-		return 0
-	}
 	return runCLI(os.Args[1:], os.Stdout, os.Stderr)
 }
 
@@ -83,12 +77,6 @@ func runCLIContext(ctx context.Context, args []string, out, errOut io.Writer) in
 	// its person.
 	if err := checkProgramSeat(args); err != nil {
 		return reportCommandError(root, stdout, err, slices.Contains(args, "--json") || slices.Contains(args, "--json=true"))
-	}
-	if attached, err := attachedPermanentForeground(args, stdout); attached {
-		if err != nil {
-			return reportCommandError(root, stdout, err, true)
-		}
-		return 0
 	}
 	// The commands dispatched before cobra runs read the same context.
 	root.SetContext(ctx)

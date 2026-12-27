@@ -62,6 +62,7 @@ func (f *questionFlags) ask(mail *personMail) error {
 			return usage("question %d: give one line of at most 500 characters, and one to five choices after it with --choice, each one line of at most 200 characters, no two the same", i+1)
 		}
 	}
+	mail.asked, mail.noText = f.asked, mail.text == ""
 	if len(f.asked) == 1 {
 		if mail.text != "" {
 			mail.text += "\n\n"

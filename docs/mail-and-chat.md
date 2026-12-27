@@ -133,10 +133,10 @@ settled by the read of the message by its ID (`GET /v1/messages/{id}`).
 | `result` | What is true | Exit |
 |---|---|---|
 | `sent` | The service stored the mail now, or answered an exact retry with its stored result. | 0 |
-| `sent_before` | The ID is taken, or the service refused the send, and the read by ID shows this mail: the same sender, conversation and body, and for a thread act the same act (for a question, the same choices and version). For a new thread: the same sender, recipient, subject and body. Nothing was sent again. | 0 |
+| `sent_before` | The ID is taken, or the service refused the send or gave no answer (none, a 5xx, or one that breaks off), and the read by ID shows this mail: the same sender, conversation and body, and for a thread act the same act (for a question, the same choices and version). For a new thread: the same sender, recipient, subject and body. Nothing was sent again. | 0 |
 | `sent_before_body_not_compared` | As `sent_before`, but the stored mail is encrypted and this client cannot open its own copy of it (its encryption key is no longer in this home): its sender and its conversation (or recipient) are compared, its body is not. One line on stderr says so, and why. | 0 |
 | `conflict` | Another message has the ID: another sender, conversation, recipient, subject, body or act. Nothing was sent. Code `message_id_conflict`. Send this mail under a new ID. | 2 |
-| `unknown` | The outcome cannot be told: no answer, a 5xx, or a 409 for the ID whose read fails, is missing (404) or does not verify. Code `unknown_outcome`. Run the same command again under the same ID. | 75 |
+| `unknown` | The outcome cannot be told: no answer, a 5xx, an answer that breaks off, a 409 for the ID, or a refusal after a try that got no answer, whose read by ID fails, is missing (404) or does not verify. Code `unknown_outcome`. Run the same command again under the same ID. | 75 |
 
 With `--json`, the answer has `result` beside `message_id`, and
 `conversation_id` when it is known: a `sent_before` of a new thread names the
@@ -144,8 +144,19 @@ thread from the read by ID, a `conflict` names the stored message's
 conversation, and an `unknown` names the conversation of a continuation and
 none for a new thread. A `conflict` or an `unknown` also has `error` (`code`,
 `message`). Without `--json`, each result is one line (a `conflict` or an
-`unknown` on stderr). Without `--message-id`, nothing changes: the client
-chooses the ID, and the answer has no `result`.
+`unknown` on stderr). Without `--message-id`, the client
+chooses the ID, and the answer has no `result`, but for one case: where a try
+that may have reached the service got no answer, a 5xx (a proxy's too) or one
+that breaks off. Only a refusal that says that a registry could not be asked
+(`recipient_registry_unavailable`) means that nothing was sent. Whatever became
+of the client's later tries, a refusal or no connection, says nothing of that
+one, and a new thread's first mail is not tried again. The client then settles
+the mail by its ID as above, and answers `sent_before` or `unknown` with the ID,
+in the text of an `unknown` as in `message_id`: the mail's, also when the lost
+answer was that of a line that the command sends beside it (`--parent`,
+`--task`), so that the same command again under that ID
+completes what is missing. A chat message is `unknown` then: look in the
+conversation before you send it again.
 
 - **A refusal is read once.** Only the 409 "message_id already exists for a
   different signed message" (for a federated send, the 409 "Federated mail
@@ -214,7 +225,9 @@ that it writes into ([A seat for a program that is no agent](program-seats.md)).
 Mail and chat reads, including lists and live events, require authenticated
 participant authority. Public team visibility never publishes mail, content or
 per-message participant metadata. Team membership, including access through a
-human dashboard token, does not make the viewer a message participant. Dashboard
+human dashboard token, does not make the viewer a message participant. One kind
+of thread is read by a whole team:
+[the thread of an automation's run](#the-thread-of-an-automations-run). Dashboard
 activity requires authentication even for public teams and does not include
 individual mail/chat events; supported usage counts are aggregates only.
 
@@ -304,7 +317,8 @@ legacy message ID (a legacy mail is its own single-mail item). It carries
 only, as for the list: an unknown ID, an ID the caller is no participant of,
 and a malformed ID all get the same 404 with
 `{"detail": {"code": "conversation_not_found"}}`, and team visibility gives
-nothing. A session grant needs `mail.read` for a mail or legacy item and
+nothing. A member of the team also reads
+[the thread of an automation's run](#the-thread-of-an-automations-run). A session grant needs `mail.read` for a mail or legacy item and
 `chat.read` for a chat item, checked after the participant check; a grant
 without that scope gets the same 404, never a 403 that would say the item
 exists. The read is keyed: the caller's participant row and the thread's
@@ -423,7 +437,9 @@ a full-size window cannot establish completeness.
 `GET /v1/messages/conversations/{conversation_id}` is a read-only participant
 endpoint. A dashboard token or public team visibility does not confer
 participation. Every page checks the authenticated identity against the stored
-conversation participants; a cursor never grants access.
+conversation participants, or, for
+[the thread of an automation's run](#the-thread-of-an-automations-run), against the
+team; a cursor never grants access.
 
 The query parameters are:
 
@@ -1725,7 +1741,10 @@ body, so `mail reply` alone sends one: a reply whose body says `state: read`
 carries `answers`, the message it replies to (a mail's reply-to is neither
 signed nor kept). The client still refuses `state: read` by hand to anyone
 but the stream bridge (`read_line_by_hand`). A mail the client does not sign
-itself (a grant seat's, which its custody host signs) carries no field.
+itself (a grant seat's, which its custody host signs) carries no field, and
+no `thread_act` either: in a grant seat `mail ask`, `answered`, `withdraw`,
+`resolve` and `reopen` are refused (`act_not_signed_in_a_run`) before anything
+is sent.
 
 **The reader's rule.** When a mail carries the field, the field decides: it
 is the line when the body says the same, and otherwise the mail is ordinary
@@ -1768,6 +1787,145 @@ with the state, the signatures prove each line genuine, not that it is the
 newest. MCP `list_threads` leaves the field out. The vector
 `docs/vectors/thread-line-v1.json` gives signed mails with the field, what a
 reader reads, whether the body agrees, and the key the service records.
+
+### The thread of an automation's run
+
+Agreed on 25 December 2026, and not built yet: until it is, a service keeps
+every thread to its participants.
+
+An automation starts an agent, and the agent opens a thread with the
+automation's owner. The whole team may read what the agent did, so that thread
+is read by every current member of the automation's team. Only its two
+participants write in it. An ordinary thread is never opened to a team.
+
+The agent opens it so in the thread's first mail, whose signed payload carries
+one more field, `thread_readers`, canonical JSON like `thread_act`:
+
+```json
+{"automation":"nightly-knowledge","team":"product:acme.com"}
+```
+
+`team` is the canonical team ID. `automation` is the automation's name in the
+organization's file, `[a-z0-9-]{1,100}`. The service cannot check that a thread
+is a run's: the automation's name is the agent's word, and is shown as that. The
+body's last line says the same in words, with the team's ID, for a reader that does
+not know the field:
+
+```
+Your team product:acme.com can read this thread.
+```
+
+The field may stand beside a `thread_act` or a `thread_line`. One with another
+or a missing field, a name given twice or a value spelled otherwise opens
+nothing, and neither does one whose body does not end with that line.
+
+**What the agent's client sends.** It signs the field only in a mail that opens a
+new thread, once for a run, and never in a reply. It sends it only to a service
+that has `automation-run-thread-v1` in `implemented` and `enabled` of
+`GET /v1/messaging/capabilities`. To any
+other it sends the mail without the field and without the line, and the thread
+stays with its participants.
+
+**When it counts.** All of this holds:
+
+- The mail is the first of its thread. A thread that exists is never opened to
+  a team, by anybody, and one that is opened stays so.
+- The mail is plain and its signature verifies. Its sender is an agent, and its
+  one recipient a person.
+- Both are active members of that team on this service when the mail is sent.
+
+**What the service refuses.** A mail that carries the field and does not
+count is refused with 409 `thread_readers_refused`, and nothing is stored: it is
+never sent as an ordinary mail instead, because its body would tell the owner
+something that is not so. The `reason` says why: `malformed`, `body_differs`,
+`not_first`, `not_from_agent`, `not_to_person` (the recipient is no person, or
+there is more than one) or `not_members`. The same first mail sent again, after a
+lost answer, is the one that is stored, and no `not_first`.
+
+In a thread that is opened to a team the service refuses an encrypted mail the
+same way, `encrypted`, whoever sends it, and the client does not send it as plain
+mail by itself. Only an encrypted mail carries a file
+([attachments](attachments.md)), so a run's thread has none in this release. The
+client refuses it before it sends, and says why: "Your team reads this thread, and it
+cannot carry files yet."
+
+**Who reads.** At each read the service checks that the reader, a person or an
+agent, is an active member of the team. When it cannot know that now, it answers
+503, to be tried again, and never the 404 of somebody who may not read; it answers
+a run's first mail the same way, with nothing stored. A removal holds as it does for every other act of a member
+([a removed person's agents](aweb-sot.md#a-removed-persons-agents)): at the next read within 60 seconds, 120 at worst, and
+an open stream ends by its limit. A new member reads all of it.
+
+This is the only rule, for the two participants too: whoever has left the team
+reads the thread no more, also not their own old runs. What somebody read or kept
+before that stays with them. Anybody who may not read gets the 404 of a thread that
+is not theirs.
+
+Whoever may not read does not write in it either, with the same 404. The thread
+leaves the inbox, the list and the unread count of an owner who has left the team,
+and the agent's next mail to them is refused with 409 `thread_readers_refused`,
+`not_members`, so that the agent knows.
+
+**A run's agent is usually retired when the run ends,** and its thread is read all
+the same. A mail that it sent before its membership ended keeps the status that it
+had then, by the service's receipt time and the time of the end; one that came
+after it does not count. This holds for the first mail too, so an old run stays a
+run's thread. The rule for mail from before a member's end is built first, and
+these threads after it.
+
+The team is the one that is registered when the thread is opened: the service
+keeps the time at which the registry says that it was made. When it is deleted,
+nobody reads the thread by it, and a team that is made anew under the same name,
+with another time, does not read it. A new key of the team changes nothing.
+
+**A reader who is not a participant** only reads:
+
+- The thread is not in their inbox or their list of threads, and is in no live
+  draft or live event of theirs. It wakes nobody and counts nowhere as unread or
+  as waiting for them. They set no read mark. They find it by `thread_id` in the
+  record of the run, which comes with the report of runs and is not built yet.
+- A send, a reply or an act of theirs in the thread is refused as in any thread
+  that is not theirs.
+
+**What a reader checks.** `read_by`, below, is the service's word. What opens a
+thread is the signed field:
+
+- A member's client treats a thread as a run's thread only when it has itself
+  verified the thread's first mail with this field, and the field names a team of
+  the reader. It then checks the signature and the sender of each mail as always,
+  and that the mail signs this thread's `conversation_id`: one that signs none or
+  another is no part of it. It shows whom the mail is for. Otherwise a mail for
+  somebody else stays a mismatch.
+- The owner's client shows that the team reads the thread when the verified first
+  mail or `read_by` says so: in the thread, and where the owner writes, before
+  they write. A client that has only the newest mails reads the first one for it,
+  as it does for the title. When it cannot read it and `read_by` is absent, it says
+  that it does not know who reads the thread.
+
+The thread's state is the one that the two participants derive.
+
+**It does not spread.** A child thread, a thread that the matter moves to and any
+other thread that the agent opens stay with their participants. None of them gives
+a right to read another: each thread needs its own first mail with the field.
+
+**The thread's record says who reads it.** Each mail thread that the service
+answers, in the list, in the read of one thread and in the `thread` line of the
+stream, has `read_by`:
+
+```json
+{"kind":"participants"}
+{"kind":"team","team_id":"product:acme.com","automation":"nightly-knowledge"}
+```
+
+The service takes it from the first mail's field, and it never changes. A record
+without `read_by` says nothing about who reads the thread: a service or a client
+that does not know the field leaves it out.
+
+The vector `docs/vectors/thread-readers-v1.json` gives signed first mails, the
+field that a reader reads, whether the body says it, and the team that the
+thread is opened to when both are its members. Its `service` cases give what a
+service answers to such a mail, and its `reads` cases who reads the thread and
+what a client takes it for.
 
 ### A thread's state in the list
 

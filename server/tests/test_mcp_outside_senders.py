@@ -14,7 +14,6 @@ import awid.registry
 import pytest
 import pytest_asyncio
 from awid.did import did_key_from_signing_key
-from awid.external_authority import RegistryAuthority
 from awid.registry_transport import (
     MAX_NAMED_REGISTRY_READS,
     MAX_READS_PER_NAMED_REGISTRY,
@@ -291,23 +290,12 @@ async def test_a_page_asks_a_domains_dns_and_its_namespace_once(pair):
 
 @pytest.mark.asyncio
 async def test_only_the_registry_that_a_domain_names_can_say_no_such_address(pair):
-    """A domain without a record is asked at the default registry, whose silence
-    about it proves nothing."""
+    """A domain without a record is asked at the reader's own registry, whose
+    silence about it proves nothing."""
     sender, reader = pair.source.global_actor, pair.target.global_actor
     await _written(sender, reader)
-    activation = pair.target.server.app.state.federation_authority
-
-    async def no_record(domain):
-        return RegistryAuthority(
-            selection="public_default",
-            authority_name="",
-            controller_did=None,
-            inherited=False,
-            registry_explicit=False,
-            registry_origin=pair.target.registry_origin,
-        )
-
-    activation._discover_registry_authority = no_record
+    await _forget(pair)
+    del pair.dns.records[(f"_awid.{sender.node.domain}", "TXT")]
     [mail] = (await _tool(reader, "check_mail", unread_only=False))["messages"]
     assert mail["verification_status"] == "verification_stale", mail
     assert mail["body"], mail

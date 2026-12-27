@@ -25,6 +25,10 @@ type personMail struct {
 	// line is another line of the thread, which goes before the mail. With no
 	// text, it is the mail.
 	line threadLine
+	// asked are the questions that --question gave, which are also in act and in
+	// the words, and noText whether nothing was said before them.
+	asked  []awid.ThreadQuestion
+	noText bool
 	// messageID is the mail's chosen message ID, or "".
 	messageID string
 	// check refuses the mail in a thread that exists.
@@ -41,8 +45,8 @@ type personThread struct {
 }
 
 // agentsPerson is the selected agent's client, and the person whom it answers
-// to, whom the client then knows. what names, in a refusal, what is not sent.
-func agentsPerson(ctx context.Context, cmd *cobra.Command, what string, setsParent bool) (messaging, whoAnswer, error) {
+// to, whom the client then knows, for mail.
+func agentsPerson(ctx context.Context, cmd *cobra.Command, mail personMail) (messaging, whoAnswer, error) {
 	c, err := newMessagingClient(ctx, cmd, keysUnused)
 	if err != nil {
 		return messaging{}, whoAnswer{}, err
@@ -51,7 +55,10 @@ func agentsPerson(ctx context.Context, cmd *cobra.Command, what string, setsPare
 		c.Close()
 		return messaging{}, whoAnswer{}, err
 	}
-	if setsParent {
+	if err := mail.refuseActInARun(ctx, c); err != nil {
+		return fail(err)
+	}
+	if mail.parent != "" {
 		// The parent's check of the agent comes first, so that a
 		// check that could not be made now refuses as that
 		// (checkParentAgent), and not as no person.
@@ -65,10 +72,26 @@ func agentsPerson(ctx context.Context, cmd *cobra.Command, what string, setsPare
 		return fail(fmt.Errorf("find the person you answer to: %w", err))
 	}
 	if who.Outcome != "nearest_human" || who.HumanID == nil {
-		return fail(refuse("no_person", "the person you answer to could not be established (%s), so %s was not sent", who.Reason, what))
+		return fail(refuse("no_person", "the person you answer to could not be established (%s), so %s was not sent", who.Reason, mail.what))
 	}
 	c.setPersonID(*who.HumanID)
 	return c, who, nil
+}
+
+// refuseActInARun refuses mail in the session of a permanent agent when it
+// carries an act.
+func (mail personMail) refuseActInARun(ctx context.Context, c messaging) error {
+	switch {
+	case mail.act == nil:
+		return nil
+	case mail.act.Act == awid.ThreadUpdate:
+		return refuseActInARun(c, "send news with this command", func() string {
+			return "Send it as an ordinary mail: aweb mail send --conversation-id " + mail.conversationID + ` --body "..."`
+		})
+	}
+	return refuseActInARun(c, "send a question with choices", func() string {
+		return "Ask in an ordinary mail: aweb mail send " + toOwnPerson(ctx, c) + ` --subject "..." --body "..."`
+	})
 }
 
 // readPersonThread is the thread conversationID of c, whose person is person.
@@ -92,7 +115,7 @@ func sendToPerson(cmd *cobra.Command, mail personMail) (threadActAnswer, error) 
 		return fail(err)
 	}
 	ctx := commandContext(cmd)
-	c, who, err := agentsPerson(ctx, cmd, mail.what, mail.parent != "")
+	c, who, err := agentsPerson(ctx, cmd, mail)
 	if err != nil {
 		return fail(err)
 	}
@@ -148,21 +171,15 @@ func sendToPerson(cmd *cobra.Command, mail personMail) (threadActAnswer, error) 
 		}
 	}
 	return sendThreadActWithLines(ctx, c, req, func(send mailRequestSender) (*awid.SendMessageResponse, []string, error) {
-		if mail.line.name == "" {
-			return sendMailWithLines(send, req, mail.parent, mail.task, false)
+		again := sendAgain{mailbox: mailSelectionOf(cmd).flags(), asked: mail.asked, noText: mail.noText}
+		if mail.line.name != "" && body != mail.line.body {
+			return sendMailAfterLine(c, send, req, mail.line, again)
 		}
-		var beside []threadLine
-		if body != mail.line.body {
-			beside = []threadLine{mail.line}
-			if mail.messageID != "" {
-				beside[0].messageID = lineMessageID(mail.messageID, mail.line.name)
-			}
+		resp, lines, err := sendMailWithLines(c, send, req, mail.parent, mail.task, false, again)
+		if err == nil && mail.line.name != "" {
+			lines = []string{mail.line.name} // It is the mail.
 		}
-		resp, err := sendMailAndLines(send, req, beside)
-		if err != nil {
-			return nil, nil, chosenSendError(err)
-		}
-		return resp, []string{mail.line.name}, nil
+		return resp, lines, err
 	})
 }
 

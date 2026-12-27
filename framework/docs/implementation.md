@@ -166,7 +166,7 @@ and the rules its tests pin.
 | `login-environment.mjs` | the user's login environment a server OATS starts gets: the login shell's answer as one nonce-framed block on its stdout, bounded and accepted only whole ([execution targets](execution-targets.md#the-servers-start-environment)) |
 | `capability-contract.mjs`, `provider-binding.mjs` | manifest validation (launch environment, hooks, `retirement`, `workBriefing`, `requiresLayers` and its `compatibility.oats` floor) as problems and warnings (`manifestContract`: an unknown, non-required hook event is a warning every reader reports), the hook environment rules, the readiness wire |
 | `retire-output.mjs` | the lines `oats retire` prints for preserved work, one function for the local and the remote path |
-| `status-words.mjs` | the word `oats status`, `oats status --server` and `oats server roster` print for an instance row (RUNNING, LOST, idle, unknown, RETIRING; the roster keeps its own suffixes) and the line under a LOST row that names the way back; rows in, strings out, the JSON untouched |
+| `status-words.mjs` | the word `oats status`, `oats status --server` and `oats server roster` print for an instance row (RUNNING, LOST, ENDED, idle, unknown, RETIRING; the roster keeps its own suffixes) and the line under a LOST or an ENDED row that names the way back; rows in, strings out, the JSON untouched |
 | `turn-activity.mjs` | the turn fact (feature `status-activity`, #2122): a status row's `activity`, `"working"`, `"idle"` or `null`. For a tmux home whose harness runs, the read of `<home>/.oats/turn.json`, the last turn boundary its harness's hooks wrote (oats.core for Claude Code, `packages/pi` for pi), counted only from the row's `startedAt`; for a provider home, the rule of the value its provider answers (`session-providers.mjs` judgeInspect) and of the one a remote roster relays (`servers.mjs`). A leaf the status read loads without `core.mjs` |
 | `retire-git-forms.mjs` | which of a retire's Git commands read no work-tree file, by their exact form: the ones `core.mjs` runs without the overrides of the repository's filter drivers |
 | `retire-admission.mjs` | the shared internal preflight for Remove plans and retire apply: the record reader, cleanup descriptor validator, positive hook-cleanup proof and spawn liveness read. Both callers import it directly. `core.mjs` re-exports only its existing record readers and constants from this leaf, by reference; admission itself is not public API |
@@ -633,14 +633,23 @@ long for its triggers' or agents' names) is refused at its place before it is
 applied.
 
 `lib/org-tick.mjs` decides which organisation directories the host timer
-ticks, for the launcher's private `tick-install` (run by `aweb machine add`)
-and `tick-remove` (run by `aweb wake service remove`). It registers a
+ticks, for the launcher's private `tick-install` (run by `aweb machine add`),
+`tick-renew` (run by `aweb wake service install`, so by an update) and
+`tick-remove` (run by `aweb wake service remove`). It registers a
 directory only when its `aweb-local.yaml` names a machine, using
 `lib/schedule.mjs` for the registry and `lib/schedule-host.mjs` for the unit.
 The tick (`tickHost`) drops a directory that names no machine any more
 (`lib/org-machine.mjs` `namesNoMachine`). The commands the tick starts run
 `lib/kernel-command.mjs`'s `kernelCommand`, so under the pair an
 organisation's start keeps the pair's path.
+
+`lib/keys-in-git.mjs` keeps the private keys in an agent's home out of Git
+under aweb's launcher: a spawn and a start write a `.gitignore` in the home that
+names where they are, and, where the organisation's directory is in a
+repository, the homes and every other key there into its `info/exclude`. The first keeps the keys out whatever the repository is
+like; where the second can't be written, the spawn or start says so and goes
+on. Nothing is written into a directory that holds an identity. A start warns
+when Git tracks a key of the home already.
 
 `lib/org-souls.mjs` is what `aweb org check` reads of the souls once the
 file is valid: for each team that lists souls, whether one of them may hold

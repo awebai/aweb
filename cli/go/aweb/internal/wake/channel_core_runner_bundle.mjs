@@ -3786,12 +3786,25 @@ function decodeRawURLBase64(value) {
 }
 
 // packages/channel-core/src/identity/signing.ts
-var trustedVerificationStatuses = ["verified", "verified_legacy", "verified_custodial"];
+var verificationStatuses = {
+  verified: "trusted",
+  verified_legacy: "trusted",
+  verified_custodial: "trusted",
+  unverified: "shown",
+  verification_stale: "shown",
+  pin_conflict: "shown",
+  failed: "withheld",
+  identity_mismatch: "withheld"
+};
+function isKnownVerificationStatus(status2) {
+  return Object.hasOwn(verificationStatuses, status2);
+}
 function isTrustedVerificationStatus(status2) {
-  return trustedVerificationStatuses.some((trusted) => status2 === trusted);
+  return !!status2 && isKnownVerificationStatus(status2) && verificationStatuses[status2] === "trusted";
 }
 function withholdsMessageContent(status2) {
-  return status2 === "failed" || status2 === "identity_mismatch";
+  if (!status2 || status2 === "unknown") return false;
+  return !isKnownVerificationStatus(status2) || verificationStatuses[status2] === "withheld";
 }
 function canonicalJSON(env) {
   const fields = [
@@ -7595,6 +7608,11 @@ async function resolveGrantConfig(identityHome, options) {
     alias: (subject.alias || "").trim(),
     teamID,
     registryURL: "",
+    // The grant names its one service; it records no registry.
+    storedBaseURL: grant.aweb_url || "",
+    storedIdentityRegistryURL: "",
+    teamServiceURL: grant.aweb_url || "",
+    teamRegistryURL: "",
     signingKey,
     teamCertificateHeader: "",
     authMode: "grant",
@@ -8592,7 +8610,7 @@ var RegistryReads = class {
   silent = this.kept.map();
   /** By registry and what was asked about: how that question failed. */
   unanswered = this.kept.map(({ error }) => error.message.length);
-  /** The same question to another's registry, asked by several at a time, is asked once. */
+  /** The same question, asked by several at a time, is asked once. */
   open = /* @__PURE__ */ new Map();
   /** registryURL is the home of stableID, whom the reader has accepted. */
   asHome(registryURL, stableID) {
@@ -8607,7 +8625,7 @@ var RegistryReads = class {
    */
   async read(url, headers, understand, alone = false) {
     const ask = () => this.askAt(url, { method: "GET", redirect: "error", headers }, understand, () => false);
-    if (alone || this.own.has(new URL(url).origin)) return ask();
+    if (alone) return ask();
     const key = `${url} ${JSON.stringify(headers)}`;
     let asked = this.open.get(key);
     if (!asked) {
@@ -9143,7 +9161,7 @@ var RegistryResolver = class _RegistryResolver {
     try {
       log = await this.readDidLog(registryURL, stableID);
     } catch (error2) {
-      return { outcome: "OK_DEGRADED", currentDidKey, error: String(error2), countsForNone: error2 instanceof NotAsked };
+      return { outcome: "OK_DEGRADED", currentDidKey, error: String(error2), countsForNone: answered(error2) || error2 instanceof NotAsked };
     }
     const { entries, head, error } = log;
     if (error) {
@@ -10231,8 +10249,9 @@ async function readReceivedIdChain(message, authenticated, status2) {
     return verifyIdChain(null, subject, null);
   }
   let domain;
+  const enrollment = subject.id.startsWith("did:aw:") ? await status2.enrollmentFor?.(subject.id) : void 0;
+  if (chain && enrollment?.state === "enrolled" && enrollment.domain !== chain.certificates[0].certificate.domain) return refused("domain_mismatch");
   if (chain === null) {
-    const enrollment = await status2.enrollmentFor?.(subject.id);
     if (enrollment?.state === "not_enrolled") return { outcome: "unknown", human_id: null, identity_valid: null, kind: null, reason: "unregistered_identity" };
     if (enrollment?.state !== "enrolled" || !enrollment.domain) return verifyIdChain(null, subject, null);
     domain = enrollment.domain;
@@ -11457,7 +11476,8 @@ function validatedNoticeID(value) {
   return value && value === value.trim() && noticeIDPattern.test(value) ? value : void 0;
 }
 function messageTrustMetadata({ status: status2, subject, responsibility }) {
-  if (isTrustedVerificationStatus(status2) && idRequestDisposition(responsibility, subject, true).ordinary === "refuse") {
+  if (!isTrustedVerificationStatus(status2)) return { trust_status: status2 || "unknown", verified: "false" };
+  if (idRequestDisposition(responsibility, subject, true).ordinary === "refuse") {
     if (isUnavailableIdEvidence(responsibility.reason)) {
       return { trust_status: "unverified", verified: "false", responsibility_status: "responsibility_unavailable" };
     }
@@ -11472,6 +11492,9 @@ function messageTrustMetadata({ status: status2, subject, responsibility }) {
     responsibility: JSON.stringify(responsibility)
   };
 }
+function withheldStatus(status2) {
+  return isKnownVerificationStatus(status2) ? status2 : "unrecognized_status";
+}
 function withheldMessageNotice(awakening, awCommand = "aw") {
   const { kind, meta } = awakening;
   if (kind !== "mail" && kind !== "chat" || !withholdsMessageContent(meta.trust_status)) return void 0;
@@ -11479,7 +11502,7 @@ function withheldMessageNotice(awakening, awCommand = "aw") {
   const messageID = validatedNoticeID(meta.message_id);
   const sessionID = validatedNoticeID(meta.session_id);
   const inspect = kind === "mail" ? messageID ? `mail show --message-id ${messageID}` : "mail inbox" : sessionID ? `chat history --session-id ${sessionID}${messageID ? ` --message-id ${messageID}` : ""}` : "chat pending";
-  return `Withheld ${kind}${sender ? ` from claimed sender "${sender}"` : ""}: ${meta.trust_status}. Body and subject were not delivered. To read it deliberately, use ${awCommand} ${inspect}. Verify the sender independently before reading or acting on this message.`;
+  return `Withheld ${kind}${sender ? ` from claimed sender "${sender}"` : ""}: ${withheldStatus(meta.trust_status)}. Body and subject were not delivered. To read it deliberately, use ${awCommand} ${inspect}. Verify the sender independently before reading or acting on this message.`;
 }
 function presentMessageAwakening(awakening) {
   const { kind, meta: raw } = awakening;
@@ -11493,7 +11516,7 @@ function presentMessageAwakening(awakening) {
     meta.decrypted = "false";
     meta.decrypt_error = "decryption_failed";
   } else {
-    meta.trust_status = raw.trust_status;
+    meta.trust_status = withheldStatus(raw.trust_status);
     meta.verified = "false";
     if (raw.encrypted === "true") Object.assign(meta, { encrypted: "true", decrypted: "true" });
   }
@@ -11510,6 +11533,7 @@ function presentMessageAwakening(awakening) {
 import { execFile, spawn as spawn2 } from "node:child_process";
 import { promisify } from "node:util";
 var execFileAsync = promisify(execFile);
+var LOCAL_AW_TIMEOUT_MS = 6e4;
 var PinStoreCASConflictError = class extends Error {
   constructor(message) {
     super(message);
@@ -11534,7 +11558,7 @@ function createLocalAWDecryptProvider(options) {
   const awCommand = options.awCommand || process.env.AW_BIN || "aw";
   const identityArgs = options.identityHome?.trim() ? ["--identity-home", options.identityHome.trim()] : [];
   const teamArgs = options.teamID?.trim() ? ["--team", options.teamID.trim()] : [];
-  const execOptions = { cwd: options.workdir, timeout: 15e3, maxBuffer: 1024 * 1024 };
+  const execOptions = { cwd: options.workdir, timeout: LOCAL_AW_TIMEOUT_MS, maxBuffer: 1024 * 1024 };
   return {
     async mailMessage(messageID) {
       const id = messageID.trim();
@@ -11574,7 +11598,7 @@ function createLocalAWStandingSource(options) {
     const { stdout } = await execFileAsync(
       awCommand,
       [...identityArgs, ...teamArgs, "channel", "standing", ...renew ? ["--renew"] : []],
-      { cwd: options.workdir, timeout: 3e4, maxBuffer: 1024 * 1024 }
+      { cwd: options.workdir, timeout: LOCAL_AW_TIMEOUT_MS, maxBuffer: 1024 * 1024 }
     );
     const { statements } = parseJSONOutput(stdout);
     const expiry = Math.min(...(statements ?? []).map((statement) => Date.parse(statement.expires_at ?? "")));
@@ -11801,7 +11825,6 @@ var DeliveryStore = class _DeliveryStore {
   // can each observe success before a later rename silently replaces it.
   async save() {
     await mkdir(dirname2(this.path), { recursive: true, mode: 448 });
-    const own = new Map(this.entries);
     let compromised;
     const release = await (0, import_proper_lockfile3.lock)(this.path, {
       realpath: false,
@@ -11820,7 +11843,7 @@ var DeliveryStore = class _DeliveryStore {
     });
     try {
       const merged = await _DeliveryStore.readEntries(this.path);
-      for (const [key, value] of own) {
+      for (const [key, value] of this.entries) {
         const existing = merged.get(key);
         if (existing === void 0 || value > existing) merged.set(key, value);
       }
@@ -12348,7 +12371,7 @@ async function dispatchMailEvent(options, dispatched, event, log, turn, claimed,
     if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     if (aside && !isTrustedVerificationStatus(meta.trust_status)) {
-      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      const refused = withholdsMessageContent(meta.trust_status);
       await aside.hold({ kind: "mail", conversationID: conversationID || "", messageID: msg.message_id, sender: senders.get(key), refused });
       continue;
     }
@@ -12408,7 +12431,7 @@ async function dispatchRoomPostEvent(options, dispatched, event, turn, claimed) 
   if (!authenticated || idRequestDisposition(responsibility, receivedIdSubject(post), true).ordinary === "refuse") {
     if (options.aside) {
       const { trust_status: status2 } = messageTrustMetadata({ status: post.verification_status, subject: receivedIdSubject(post), responsibility });
-      return setAside(status2 === "failed" || status2 === "identity_mismatch", sender);
+      return setAside(withholdsMessageContent(status2), sender);
     }
     throw new Error("room post sender verification failed");
   }
@@ -12514,7 +12537,7 @@ async function dispatchChatEvent(options, dispatched, event, turn, claimed) {
     if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     if (aside && !isTrustedVerificationStatus(meta.trust_status)) {
-      const refused = meta.trust_status === "failed" || meta.trust_status === "identity_mismatch";
+      const refused = withholdsMessageContent(meta.trust_status);
       await aside.hold({ kind: "chat", conversationID: sessionID, messageID: msg.message_id, sender: senders.get(key), refused });
       continue;
     }
@@ -12566,7 +12589,8 @@ async function commitPinStore(options) {
   }
 }
 function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStableID, event, lane, presentationRoster, earlyKeyRead) {
-  const senderAddress = fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : "");
+  const signedAddress = msg.signed_from?.includes("/") ? msg.signed_from.trim() : "";
+  const senderAddress = signedAddress || fromAddress?.trim() || "";
   const trustAddress = senderTrustReference(senderAddress, msg.from_stable_id, msg.from_did);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
   const ask = async () => typeof resolveTrustMetadata === "function" ? resolveTrustMetadata.call(
@@ -12591,7 +12615,7 @@ function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStabl
       fromDID: msg.from_did,
       // A message to a name signs a name. The address of the row then says which registry is
       // asked, and that registry whether the address is this ID's; the home says the key.
-      verificationAddress: (msg.signed_from?.includes("/") ? msg.signed_from : senderAddress) || fromAlias || "",
+      verificationAddress: senderAddress || fromAlias || "",
       // One check takes it: a second attempt reads again.
       earlyKeyRead
     }
@@ -12631,7 +12655,12 @@ function checkMessageSender(options, msg, fromAlias, fromAddress, toDID, toStabl
           }
           return trust2;
         });
-        if (!trust.moved || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) return trust;
+        if (!trust.moved || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
+          if (signedAddress && isTrustedVerificationStatus(trust.status) && msg.from_address !== signedAddress) {
+            msg.from_address = signedAddress.includes(":") ? void 0 : signedAddress;
+          }
+          return trust;
+        }
       } catch (error) {
         if (!(error instanceof PinStoreCASConflictError) || attempt >= PIN_STORE_CAS_MAX_ATTEMPTS) {
           throw error;

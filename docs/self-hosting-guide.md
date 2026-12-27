@@ -400,7 +400,12 @@ For `aweb`:
   that holds the URL, so the database password is in no environment
 - `AWEB_REDIS_URL` or `REDIS_URL`, or `AWEB_REDIS_URL_FILE`: a file that
   holds the URL, so a Redis password is in no environment
-- `AWID_REGISTRY_URL`
+- `AWID_REGISTRY_URL`: your registry, by the public URL that domains' `_awid`
+  records name. It also answers for a domain that names no registry
+- `AWEB_REGISTRY_DISCOVERY`: `dns` (the default) asks the registry that a
+  domain's `_awid` record names; `own` asks `AWID_REGISTRY_URL` for every domain
+  and looks nothing up, for a server with no access to public DNS
+  (`docs/aweb-sot.md`, "Which registry answers")
 - `AWEB_PUBLIC_ORIGIN` for federated mail/chat delivery
 - `APP_ENV=development` when using an internal `http://awid:8010` registry
 - `AWEB_APP_INTERNAL_ORIGINS` and `AWEB_APP_INTERNAL_CIDR`, together, when the
@@ -474,12 +479,10 @@ trusted and is plainly private or uses HTTP.
 ### Cross-Registry Authority and Migration
 
 `AWID_REGISTRY_URL` selects this aweb service's home registry. It does not route
-or authorize a global sender whose client-signed address belongs to another
-registry. Cross-registry ingress independently discovers `_awid.<sender-domain>`,
+or authorize a global sender whose address's domain names another registry. Cross-registry ingress independently discovers `_awid.<sender-domain>`,
 uses the DNS-selected HTTPS registry, and verifies the exact namespace
 controller, address, stable DID, current key, identity log, and route origin.
-Do not place a sender-supplied registry URL in a message or configure the home
-client as a fallback for external addresses.
+Do not place a sender-supplied registry URL in a message.
 
 PostgreSQL is required security state for cross-registry checkpoints, complete
 address-authority cohorts, fences, leases, limits, receiver-wide message
@@ -540,6 +543,47 @@ it restarts every replica during a Redis or database outage, into the same
 outage. The shipped images' `HEALTHCHECK`s probe `/live`, and the compose
 healthchecks, which only order start-up, probe `/ready`.
 
+### Restoring the Registry's Database
+
+A restore of `awid`'s database from a backup undoes every revocation made
+after the backup. Revoke those certificates again. The same holds after a
+switch to a second copy of the database that did not have the newest writes.
+
+You do not have to tell your aweb servers. They notice that the lists of revoked
+certificates are not the ones that they read before, and read them whole again.
+A running server goes on refusing the certificates that it knew to be revoked,
+and its log names the ones to revoke again. It knows them only for as long as it
+keeps the team's list, some minutes after the last use, so revoke them soon.
+With `AWEB_MEMBER_STANDING=true` a server goes on refusing them for about 30
+minutes, and its log may not name them: revoke them again within that time.
+
+If the lost writes include a change of a team's key, or a new certificate for a
+member, the registry has the old certificate again and not the new one, and the
+server still refuses the old one. That member, and the agents that answer to
+them, are refused until the team issues the member a certificate again and the
+agents connect again.
+
+One step is needed only if a server of yours runs with
+`AWEB_MEMBER_STANDING=true`, as the
+[installation of your own servers](own-servers-install.md) sets it, and that
+server or the registry is older than the release whose notes name registry
+migration 013. Run this in the restored database before you start `awid` on it,
+one time only, so that the servers go on reading from it:
+
+```sql
+WITH head AS (
+  UPDATE awid.standing_feed_head SET position = position + 10000
+  RETURNING position
+)
+INSERT INTO awid.standing_feed_entries (position, handle)
+SELECT head.position - 10000 + n, uuid_send(gen_random_uuid())
+FROM head, generate_series(1, 10000) AS n;
+```
+
+Replace `awid` with your `AWID_DB_SCHEMA` if you set one. The number, 10000,
+must be more than the members, identities and certificates whose standing ended
+after the backup. A restart of the aweb servers does not replace this step.
+
 ## Customer server using the public AWID registry
 
 A standalone aweb server can verify a private team at the public registry
@@ -587,7 +631,7 @@ put private keys into the JSON, environment variables or repository. Then run
 aweb with:
 
 ```bash
-export AWID_REGISTRY_URL=https://api.awid.ai
+export AWID_REGISTRY_URL=https://api.awdid.org
 export AWID_MEMBER_KEYS_FILE=/etc/aweb/member-keys.json
 unset AWID_SERVICE_TOKEN
 aweb serve

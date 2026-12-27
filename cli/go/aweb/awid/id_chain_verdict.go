@@ -1,6 +1,9 @@
 package awid
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 // IDChainVerdict is the typed result of current ID-chain verification. A valid
 // identity with no HumanID is an agent without verified human ancestry. Nil
@@ -12,7 +15,15 @@ type IDChainVerdict struct {
 	IdentityValid *bool
 	Kind          *IDCertificateKind
 	Refusal       IDRefusal
-	diagnostic    string
+	// EndedAt is, for the sender of a message received before it
+	// (CheckIDAsReceived), since when the ID no longer stands; zero while it does.
+	EndedAt    time.Time
+	diagnostic string
+}
+
+// ended reports whether the ID, a person above it or its namespace's root ended.
+func (verdict IDChainVerdict) ended() bool {
+	return verdict.Refusal == IDRefusalRevoked || verdict.Refusal == IDRefusalRootReplaced
 }
 
 // Diagnostic names the failed snapshot rule for optional debug output. It is

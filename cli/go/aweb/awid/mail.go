@@ -142,7 +142,7 @@ func (c *Client) AddressMailConversation(ctx context.Context, req *SendMessageRe
 	target, err := c.targetForMailConversation(ctx, strings.TrimSpace(req.ConversationID), req.EncryptE2EE)
 	if err != nil {
 		if RegistryUnavailable(err) {
-			return &UnansweredReadError{Err: err}
+			return NotSent("Who takes part in this thread could not be checked now.", &UnansweredReadError{Err: err})
 		}
 		return err
 	}
@@ -296,7 +296,7 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 		}
 		var out SendMessageResponse
 		if err := c.Post(ctx, "/v1/messages", &payload, &out); err != nil {
-			if req.SettleByMessageID {
+			if req.SettleByMessageID || errors.As(err, new(*SendOutcomeUnknownError)) {
 				ours := encryptedChosenMail(payload.Encrypted, req.Subject, req.Body, newThread)
 				return c.settleChosenMail(ctx, ours, serverCustodialRefusal(err, payload.Encrypted))
 			}
@@ -350,7 +350,7 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 
 	var out SendMessageResponse
 	if err := c.Post(ctx, "/v1/messages", &payload, &out); err != nil {
-		if req.SettleByMessageID {
+		if req.SettleByMessageID || errors.As(err, new(*SendOutcomeUnknownError)) {
 			ours, ok := plainChosenMail(sf.SignedPayload, newThread)
 			if !ok {
 				// A chosen ID with no payload that this client signed:
@@ -932,7 +932,10 @@ func (c *Client) mailInboxAliasTarget(msg InboxMessage) string {
 }
 
 type InboxMessage struct {
-	IDChain                 ReceivedIDChain          `json:"id_chain,omitempty"`
+	IDChain ReceivedIDChain `json:"id_chain,omitempty"`
+	// Responsibility is this client's own finding (senderAnswers), and never the
+	// service's: whatever a row says of it is dropped.
+	Responsibility          *SenderAnswers           `json:"responsibility,omitempty"`
 	Attachments             []AttachmentDescriptor   `json:"attachments,omitempty"`
 	AttachmentsAvailable    bool                     `json:"attachments_available"`
 	SenderMembership        *SenderMembership        `json:"sender_membership,omitempty"`
@@ -1442,6 +1445,7 @@ func (r *receivedMessage) applyToMail(m *InboxMessage) {
 	m.Attachments = r.attachments
 	m.AttachmentsAvailable = r.attachmentsAvailable
 	m.VerificationStatus, m.checked, m.marks = r.status, r.checked, r.marks
+	m.Responsibility = r.answers
 	m.waitsFor = r.waitsFor
 	m.IsContact = r.isContact
 	m.DecryptError = r.decryptError

@@ -78,6 +78,8 @@ func noIdentity(home standinghome.Home) error {
 	return fmt.Errorf("There is no aweb ID at %s. Name the directory that holds an agent's ID with --identity-home DIR, or run the command in that agent's own directory.", home.Root)
 }
 
+var errGrantSeat = usage("this is a grant seat; run from the resident's own standing home")
+
 // selectedHome resolves the standing home through the one resolver, passing
 // --identity-home by presence so an empty value is refused, not ignored.
 func selectedHome(cmd *cobra.Command) (standinghome.Home, error) {
@@ -88,7 +90,7 @@ func selectedHome(cmd *cobra.Command) (standinghome.Home, error) {
 	if home.State == standinghome.StateGrantSeat {
 		// A grant seat holds no resident authority, as aw refuses a grant
 		// home's root commands (cli/go/cmd/aw/id_grant.go:99-158).
-		return standinghome.Home{}, usage("this is a grant seat; run from the resident's own standing home")
+		return standinghome.Home{}, errGrantSeat
 	}
 	if home.State != standinghome.StateStanding {
 		return standinghome.Home{}, noIdentity(home)
@@ -137,7 +139,7 @@ func creatableHome(cmd *cobra.Command) (standinghome.Home, error) {
 		if flag := cmd.Flag("identity-home"); flag == nil || !flag.Changed {
 			return standinghome.Home{}, errors.New("This directory holds no aweb ID. To make one, name a new, empty directory to keep it in, with --identity-home DIR.")
 		}
-		return home, nil
+		return home, newKeyPlace(home.Root, "signing.key")
 	}
 	if home.State != standinghome.StateStanding {
 		return standinghome.Home{}, noIdentity(home)

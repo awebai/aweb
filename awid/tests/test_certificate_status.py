@@ -47,7 +47,12 @@ async def test_status_active_revoked_and_private_read_boundary(
     response = await client.get(path)
     assert response.status_code == 200, response.text
     body = response.json()
-    assert set(body) == {"team_id", "team_did_key", "status", "revoked_at"}
+    assert set(body) == {
+        "team_id",
+        "team_did_key",
+        "status",
+        "revoked_at",
+    }
     assert body["team_id"] == team["team_id"]
     assert body["team_did_key"] == did
     assert body["status"] == "revoked"

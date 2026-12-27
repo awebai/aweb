@@ -18,7 +18,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -201,8 +203,23 @@ func newFrameworkActs(t *testing.T) frameworkActs {
 			for _, dir := range found {
 				servers, _ := os.ReadDir(filepath.Join(sockets, dir.Name()))
 				for _, server := range servers {
-					kill := exec.Command(filepath.Join(tmux, "tmux"), "-S", filepath.Join(sockets, dir.Name(), server.Name()), "kill-server")
-					_ = kill.Run()
+					socket := []string{"-S", filepath.Join(sockets, dir.Name(), server.Name())}
+					panes, _ := exec.Command(filepath.Join(tmux, "tmux"), append(socket, "list-panes", "-a", "-F", "#{pane_pid}")...).Output()
+					_ = exec.Command(filepath.Join(tmux, "tmux"), append(socket, "kill-server")...).Run()
+					// The shell of a pane whose harness ended writes its history
+					// into the test's HOME as it closes.
+					for _, pane := range strings.Fields(string(panes)) {
+						pid, err := strconv.Atoi(pane)
+						if err != nil {
+							continue
+						}
+						for until := time.Now().Add(10 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(20 * time.Millisecond) {
+							if time.Now().After(until) {
+								t.Errorf("the pane process %d lives on after its tmux server", pid)
+								break
+							}
+						}
+					}
 				}
 			}
 			_ = os.RemoveAll(sockets)

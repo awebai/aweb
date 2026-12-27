@@ -60,6 +60,7 @@ class SenderIDTests(unittest.TestCase):
             "failed",
             "verification_stale",
             "identity_mismatch",
+            "a_status_nobody_has_defined",
             None,
         ):
             with self.subTest(status=status):

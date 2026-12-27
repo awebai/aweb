@@ -6,6 +6,7 @@ import httpx
 from fastapi import HTTPException
 
 from awid.dns_verify import DnsVerificationError
+from awid.external_authority import RegistryLookupFailed
 from awid.registry import MalformedTeamKeyError, RegistryError
 
 from aweb.config import get_awid_service_token
@@ -100,7 +101,7 @@ def classify_awid_dependency_error(
 
     if isinstance(exc, MalformedTeamKeyError):
         return _unusable_registry_response(operation)
-    if isinstance(exc, DnsVerificationError):
+    if isinstance(exc, (DnsVerificationError, RegistryLookupFailed)):
         return _retryable_registry_failure(
             operation, f"DNS resolution failed ({class_name})"
         )

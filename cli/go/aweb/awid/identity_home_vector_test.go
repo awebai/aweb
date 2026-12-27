@@ -147,14 +147,14 @@ func (v homeVectors) world(t *testing.T, c homeVectorCase, how string) homeVecto
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"address_id": "a", "domain": "acme.com", "name": "alice", "did_aw": v.StableID, "current_did_key": current, "created_at": "2026-11-01T00:00:00Z"})
 		case keyOnly && strings.HasSuffix(r.URL.Path, "/key"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": v.StableID, "current_did_key": v.Keys[key]})
+			_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": v.StableID, "current_did_key": v.Keys[key], "id_tree": map[string]any{"enrolled": false}})
 		case keyOnly || slices.Contains(c.UnreadHistory, registry) && strings.HasSuffix(r.URL.Path, "/log"):
 			http.Error(w, "{}", http.StatusServiceUnavailable)
 		case v.Logs[*name] == nil: // no such ID
 			http.Error(w, "{}", http.StatusNotFound)
 		case strings.HasSuffix(r.URL.Path, "/key"):
 			head := last(*name)
-			_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": v.StableID, "current_did_key": head.NewDIDKey, "log_head": head, "encryption_key": v.encryptionKey(t, head.NewDIDKey)})
+			_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": v.StableID, "current_did_key": head.NewDIDKey, "id_tree": map[string]any{"enrolled": false}, "log_head": head, "encryption_key": v.encryptionKey(t, head.NewDIDKey)})
 		default:
 			_ = json.NewEncoder(w).Encode(v.Logs[*name])
 		}
