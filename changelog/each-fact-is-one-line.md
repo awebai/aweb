@@ -1,1 +1,1 @@
-- In the text of an event that an agent is given, each metadata value is one line and each line of a message's body begins with `> `. `aweb chat pending` prints a sender's name on one line.
+- In the text of an event that an agent is given, a sender's name and each other fact about the message are on one line. For Codex and pi, each line of a message's body also begins with `> `. In Claude Code the body looks as before. `aweb chat pending` prints a sender's name on one line.
