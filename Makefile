@@ -105,13 +105,22 @@ help:
 	@echo "  release-publish TAG=<tag>             publish one local tag without GitHub Actions"
 	@echo "  clean        Remove all build artifacts and caches"
 
-.PHONY: e2e-folio-wakes e2e-folio-wakes-native
+.PHONY: e2e-folio-wakes e2e-folio-wakes-native e2e-tasks-wakes-native
 e2e-folio-wakes:
 	bash scripts/e2e-folio-wakes.sh
 
 # The same lane with the native aweb client on the normal registry profile.
 e2e-folio-wakes-native:
 	FOLIO_WAKES_NATIVE_ONLY=1 bash scripts/e2e-folio-wakes.sh
+
+# App-to-harness delivery requires the installed pair on a private systemd
+# guest, where the ordinary and permanent agents actually run.
+e2e-tasks-wakes-native:
+	@test "$$(uname -s)" = Linux
+	@: "$${AWEB_PERMANENT_JOURNEY_PAIR:?set the installed pair directory}" \
+	   "$${AWEB_PERMANENT_JOURNEY_HOME:?set the guest login home}" \
+	   "$${AWEB_PERMANENT_JOURNEY_RECEIPT:?set the receipt path}"
+	cd cli/go && go test ./aweb/cmd/aweb -v -count=1 -timeout=15m -run '^TestInstalledPairAgentsWakeByTasks$$'
 
 build: sync-doc-copies
 	cd cli/go && $(MAKE) build

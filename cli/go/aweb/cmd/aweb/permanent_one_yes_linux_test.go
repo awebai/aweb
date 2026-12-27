@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/creack/pty"
 )
 
@@ -126,6 +127,12 @@ type installedPerson struct {
 }
 
 func newInstalledPerson(t *testing.T, limit time.Duration) installedPerson {
+	return newInstalledPersonOn(t, limit, func(t *testing.T, ctx context.Context, home string) (foundedWorld, personlocal.Selection, []string) {
+		return installedPairStack(t, ctx, home)
+	})
+}
+
+func newInstalledPersonOn(t *testing.T, limit time.Duration, startStack func(*testing.T, context.Context, string) (foundedWorld, personlocal.Selection, []string)) installedPerson {
 	t.Helper()
 	pair := os.Getenv("AWEB_PERMANENT_JOURNEY_PAIR")
 	home := os.Getenv("AWEB_PERMANENT_JOURNEY_HOME")
@@ -162,7 +169,7 @@ func newInstalledPerson(t *testing.T, limit time.Duration) installedPerson {
 		t.Fatal(err)
 	}
 	useFramework(t, newOrgClient(t).framework)
-	w, selection, env := installedPairStack(t, ctx, home)
+	w, selection, env := startStack(t, ctx, home)
 	t.Chdir(w.directory)
 	remote, _, mirror, _ := frameworkMirror(t, ctx, source, filepath.Join(pair, "framework"))
 	env = append(env, "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=url.file://"+mirror+".insteadOf", "GIT_CONFIG_VALUE_0="+remote,

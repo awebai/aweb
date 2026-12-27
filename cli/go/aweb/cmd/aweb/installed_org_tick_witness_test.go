@@ -461,7 +461,7 @@ func installStandIn(t *testing.T, home, name, script string) string {
 // heard-claude has each push as a line, and deaf-claude why there is none.
 func standInClaude(markers string) string {
 	return `const fs = require('fs');
-fs.writeFileSync(` + strconv.Quote(markers) + ` + '/started-' + process.pid, (process.env.PWD || process.cwd()) + '\n' + (process.env.OATS_INSTANCE_HOME || '') + '\n');
+fs.writeFileSync(` + strconv.Quote(markers) + ` + '/started-' + process.pid, (process.env.PWD || process.cwd()) + '\n' + (process.env.OATS_INSTANCE_HOME || '') + '\n' + (process.env.AWEB_STANDING_IDENTITY_HOME || '') + '\n');
 const markers = ` + strconv.Quote(markers) + ` + '/', resumes = process.argv.indexOf('--resume');
 if (resumes > 0) fs.writeFileSync(markers + 'resumed', process.argv[resumes + 1]);
 else if (process.env.OATS_INSTANCE_HOME) {
@@ -493,7 +493,7 @@ const listen = () => {
       require('readline').createInterface({ input: child.stdout }).on('line', line => {
         const message = JSON.parse(line);
         if (message.id === 1) say({ method: 'notifications/initialized' });
-        if (message.method === 'notifications/claude/channel') fs.appendFileSync(markers + 'heard-claude', JSON.stringify(message.params) + '\n');
+        if (message.method === 'notifications/claude/channel') fs.appendFileSync(markers + 'heard-claude', JSON.stringify({ ...message.params, instance: process.env.OATS_INSTANCE_HOME }) + '\n');
       });
       say({ id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: { experimental: { 'claude/channel': {} } }, clientInfo: { name: 'stand-in', version: '1' } } });
     }

@@ -206,11 +206,11 @@ func TestInstalledUnitManagerWitness(t *testing.T) {
 // name. The installed pair and the units it installs then reach the stack as a
 // person's would. It returns the world, the founder's selection and the
 // environment the installed pair runs with.
-func installedPairStack(t *testing.T, ctx context.Context, home string) (foundedWorld, personlocal.Selection, []string) {
+func installedPairStack(t *testing.T, ctx context.Context, home string, settings ...string) (foundedWorld, personlocal.Selection, []string) {
 	t.Helper()
 	foundingHome = home
 	t.Cleanup(func() { foundingHome = "" })
-	w := newFoundedWorld(t, ctx)
+	w := newFoundedWorld(t, ctx, settings...)
 	selection, _ := selectedFounder(t, w)
 	sudo := func(args ...string) {
 		t.Helper()
