@@ -13,7 +13,7 @@
 //
 // Incremental by source byte offset (cache under index/, derived state:
 // losing it requires comparison against the journal's positional prefix
-// before resuming, never blind re-appending). Reconciliation is the capture: hooks and watchers
+// before resuming, never blind re-appending). Reconciliation is the capture: callers
 // only decide when to run it.
 //
 // Files matching the record's ignore list (`<root>/ignore`, see

@@ -2,19 +2,8 @@
 
 The record package owns source cursors, journal validation, indexing and capture
 status. Ordinary/source-selected capture and explicit retry use the fixed
-supervised worker. Explicit hooks launch a detached supervisor. Setup migrates
-supported service definitions through the preflight/apply gate described below;
-the package also owns offline installation/receipt/issue diagnosis. Root
-registration and real-manager qualification remain separate. Deployment doctor
-delegates to the package diagnosis through the bounded command boundary below.
-
-The integration described below is service A, which ships in the next release
-after 0.61.0; source and fake manager fixtures do not establish real manager
-qualification. OATS 0.56.0 through 0.61.0 shipped without the bounded periodic
-service. See
-[capture service release order](../../../docs/upgrading.md#capture-service-release-order)
-for the distinction between upgrading those releases and a future setup
-conversion after installing a release that ships service A.
+supervised worker; the package also diagnoses its own receipts and issues.
+Nothing runs capture in the background.
 
 ## Input contract
 
@@ -142,7 +131,7 @@ or clear a refusal. Public synchronous retry/reset APIs keep their contracts.
 
 `capture --status` keeps its existing store summary. `capture --health [--json]`
 reads current active set-aside rows from `index/capture.db`, without capturing,
-rebuilding, creating an absent root/database, or contacting a service manager.
+rebuilding or creating an absent root/database.
 The shared `capture-status.json` is the atomic **last command snapshot**: direct
 synchronous library calls update active issues but do not rewrite that snapshot
 or acquire an implicit root capture lock. Health gets historical run fields from
@@ -152,9 +141,7 @@ snapshot still exposes its active issues.
 A supervised pass that finds the snapshot unreadable, malformed or future-dated
 treats it as absent: under the root lock and before any worker, it moves the
 file aside, never overwriting it, to `capture-status.json.invalid-<UTC stamp>`
-(the root directory synced after the rename). A foreground, setup, watch or
-service pass names that path on stderr; a hook pass, whose output is detached,
-leaves only the moved-aside file. A system error reading the snapshot
+(the root directory synced after the rename). That pass names the path on stderr. A system error reading the snapshot
 (permission, I/O) fails the pass and leaves the file in place.
 The pass then publishes a new snapshot with no history: no success is carried
 over or invented. One moved-aside copy is kept; a newer one replaces it. An
@@ -164,8 +151,7 @@ file in place and fails the pass.
 
 ### Stopping capture and the lock owner record
 
-SIGTERM and SIGINT stop a supervised pass (manual, watch, hook, setup, service
-and retry) cooperatively. They are observed from before the root lock is taken
+SIGTERM and SIGINT stop a supervised pass (manual and retry) cooperatively. They are observed from before the root lock is taken
 until after it is released. The first one ends admission: no further worker,
 continuation or finalization starts. A worker not yet started is killed at
 once. A started worker is asked to stop through its own lock owner record,
@@ -205,160 +191,46 @@ The lock's `owner.json` holds the owner's `pid`, a per-acquisition `nonce`,
 `startedAt` and `host`, and, while a supervised pass runs, its `worker`'s pid,
 nonce, start and host. A lock taken by this release also says who took it:
 `command` (`pass`, `retry`, `home`, `file` or `reset-cursors`), `caller`
-(`entry`, the program: `oats`, `turn-record`, `hook-runner` or
-`service-runner`, left out when the command runs in another program; `trigger`,
-from `manual`, `watch`, `hook`, `setup` and `service`) and `ppid`, the owner's immediate parent process. A cooperative stop
+(`entry`, the program: `oats` or `turn-record`, left out when the command runs in
+another program; `trigger`, now always `manual`; records of earlier releases
+also say `watch`, `hook`, `setup` or `service`) and `ppid`, the owner's immediate parent process. A cooperative stop
 adds `stop: true`. These are fixed labels and process facts. No argv,
 environment or shell text is recorded, and nothing names an external caller or
 why it stopped the command. The fields are diagnostic only: liveness, release
 and reclaim read only the pid, nonce, start, host and worker, so records from
 earlier releases, without them, are read and reclaimed exactly as before.
 
-### Offline installation and run diagnosis
+### Health
 
 The package owns `captureHealth` and `turn-record capture --health [--json]`.
-Its existing `schemaVersion: 1` health envelope remains separate from the
+Its `schemaVersion: 1` health envelope is separate from the
 [status file schema](capture-status.schema.json): `rows` contains `{code,message}`,
 `lastRun`/`lastSuccess`/`lastFailure` retain historical receipt values, and
-`backlog` is the current issue projection. A warning diagnosis exits zero;
-an installation/issue reader failure exits nonzero, without an empty successful
-projection. No store is constructed on the health CLI branch.
+`backlog` is the current issue projection. A warning diagnosis exits zero; a
+reader failure exits nonzero, without an empty successful projection. Health
+constructs no store, creates no root and never falls through into capture. No
+status and no issues mean `ok`: nothing has been captured there, or nothing is
+wrong. The age of the last success is reported, never judged.
 
-Capture CLI terminal branches return from a single command dispatch and retain
-their exit code while Node drains stdout and stderr naturally. Health cannot
-fall through into capture, including on reader failure. The same boundary
-applies to usage/help, recovery, hook launch reporting, explicit-file receipts,
-install hints, status and ordinary errors; exact-home receipts already finish
-naturally. It adds no stream closure or timed delay. Privacy failures print once
-and stop dispatch before admission; a later watch privacy failure closes future
-watch scheduling. Lock cleanup and admitted-child ownership remain with their
-existing owners; hook launch still unrefs its detached child, and foreground
-watch retains its signal lifecycle. Output delivery is distinct from diagnosis
-and durably confirmed processing counts.
+- `capture-status-invalid`: the status is malformed, unsupported, unreadable or
+  future-dated. The next supervised pass moves it aside and writes a new one.
+- `capture-input-set-aside`: inputs that wait for the operator, with the remedy
+  for each reason ([operator recovery](#operator-recovery)).
+- `capture-pass-failed`: a failure newer than the last success, current
+  unresolved stream failures, or an unfinished run beyond its recorded deadline,
+  without inventing its termination cause. Before that deadline, death evidence
+  requires an unchanged local lock registration whose worker PID matches the
+  receipt and whose acquisition predates the run, with both supervisor and
+  worker positively dead (each judged by the boot and process start its record
+  names). Missing, off-host, hostless, changed or uncertain registration and
+  live PIDs supply no death proof. The receipt is reread before accepting that
+  observation; health never repairs, reclaims, signals, writes counters or
+  invents a finished receipt.
 
-Installation evidence means service definitions, hooks or setup's pending marker, any of:
-
-- On macOS, `~/Library/LaunchAgents/ai.aweb.turn-record-capture.plist` parses as
-  a supported owned periodic or legacy definition. On Linux, the candidates
-  are `~/.config/systemd/user/turn-record-capture.service` and
-  `turn-record-capture.timer`. Health shares setup's strict template/argv
-  ownership reader; a basename, marker or mention alone is insufficient.
-- A `settings.json` in a top-level `~/.claude*` directory or directory symlink
-  has a recognized command in a Stop or SessionEnd hook group. Health shares
-  setup's unchanged tokenizer: script in the second word ending in
-  `/capture-hook.mjs` (this release's hook entry) or `/capture.mjs` (earlier
-  releases' forms), whole `--owner` and `--quiet` words, supported plain/single
-  quoted words, and no shell expansion, operator or second command.
-- Setup's pending-activation marker, `capture-service-pending.json`, is in the
-  selected root. Only setup writes it, so a setup that failed after writing it
-  is diagnosed (the marker's row) even with no definition or hook.
-
-A record root alone is not an installation: one `oats recall` or one manual
-capture creates it (with `index/`), and such a host has never set capture up.
-The selected root (`--root`, then `TURN_RECORD_ROOT`, then `~/.turn-record`)
-still has to be a directory when it exists. Readable foreign service files alone do not establish installation. No evidence
-means `ok`, no warnings and no root creation. That includes a host that runs
-capture by other means, or was set up with `--no-hooks --no-service`: health
-reads `ok` and withholds its history and backlog, even when a status file or
-set-aside inputs exist. Unreadable candidates, dangling
-links, malformed hook settings, observed changes or exceeded reader limits are
-unknown and fail diagnosis, even if another candidate establishes installation.
-Only named files and the top level of the caller home are inspected; source
-roots, journal content, network and managers are never visited. Definition bytes
-show installation evidence, **not** registered/enabled scheduling. Even an `ok`
-receipt diagnosis does not certify a manager schedule or a permanent service PID.
-
-Installation reads accept regular files up to 1 MiB each, with 16 MiB total,
-64 hook candidates, 4,096 home entries and 256 path components. These are private
-fail-closed reader guards, not capture policy or truncation-based absence proof.
-The reader uses a 15-second cooperative monotonic deadline between operations;
-the isolated issue reader retains its hard 10-second child deadline. Synchronous
-filesystem calls still depend on the host filesystem returning. Deployment
-doctor supplies the separate finite command timeout described below; it does
-not turn the synchronous library's cooperative deadline into a hard one.
-
-Installed but absent status produces `capture-status-missing` with a setup
-remedy; malformed, unsupported, unreadable or future-dated status produces
-`capture-status-invalid` until the next supervised pass moves it aside and
-writes a new status, as the setup remedy's pass does. Valid older nullable
-receipts remain valid absence of run evidence. `capture-success-stale` means no recorded success or one **older
-than** 3,600 seconds, not exactly that age. It names the last success and committed
-progress, with an asleep/off-host caveat. Recent progress is not full success.
-A failure newer than success and current unresolved stream failures produce
-`capture-pass-failed` independently of current set-asides. An unfinished run
-beyond its recorded deadline also warns, without inventing its termination cause.
-Before that deadline, death evidence requires an unchanged local lock registration
-whose worker PID matches the receipt and whose acquisition predates the run,
-with both supervisor and worker positively dead (each judged by the boot and
-process start its record names). Missing/off-host/hostless,
-changed or uncertain registration and live PIDs supply no death proof.
-The receipt is reread before accepting that observation; health never repairs,
-reclaims, signals termination, writes counters or invents a finished receipt.
-Owned legacy watcher definitions additionally produce `capture-setup-required`,
-as does an owned capture hook whose entry is not this release's
-`bin/capture-hook.mjs` (the `capture.mjs` forms earlier releases' setup wrote),
-hooks-only installations included; the row names the settings files.
-Until setup converts it, the hook line from before this release,
-`<node> <package>/bin/capture.mjs --owner <owner> --quiet` run asynchronously
-with a 120-second timeout, still works against this release: it is one
-ordinary quiet foreground pass under the root lock, attributed `manual`, up to
-its 300-second deadline. A harness that stops it at 120 seconds with SIGTERM or
-SIGINT stops it cooperatively: the worker ends at its next unit boundary, or is
-killed after a 5-second grace, the pass ends as interrupted and the lock is
-released ([stopping capture](#stopping-capture-and-the-lock-owner-record)).
-With SIGKILL the supervisor dies holding the lock, which the next pass reclaims
-as a dead owner. Either way the next pass continues from the durable
-checkpoints.
-Setup's pending-activation marker (`<root>/capture-service-pending.json`, see
-[setup service migration](#setup-service-migration)) produces
-`capture-service-pending` from file evidence only: beside setup's own marked
-definitions it says the periodic schedule's activation was not verified (hooks
-may be installed, the schedule is not confirmed), and with no such definition
-it names the marker as stale. Both say "not verified", never "not running": a
-crash after a verified activation can leave the marker until the next setup
-clears it. The remedy is a setup rerun; health never removes the marker. It is
-a warning and hides no other row.
-Standalone remedies name `turn-record`; the private doctor entry, and
-`capture --health` when the kernel runs it (`oats capture --health`) or a node
-was handed in (`OATS_NODE_BIN`, as for setup), select `oats` when constructing
-authored remedy literals, before interpolating paths/errors or receipt data. It never replaces substrings in completed messages. All diagnosis
-is local observed evidence, not full service qualification.
-
-### Kernel doctor delegation
-
-Deployment `oats doctor` (text or JSON) starts exactly one fixed package health
-entry with `process.execPath`. `--soul` stays composition-only and starts none.
-The kernel maps validated package `{code,message}` rows into its existing
-`warnings` list; it does not read status, open the database, probe managers or
-reimplement installation/freshness/issue rules. The package validates its
-existing `schemaVersion: 1` envelope and reuses receipt/backlog validation.
-Nullable historical values remain absence of evidence. No doctor schema field
-or public capture option is added.
-
-The child keeps the caller cwd and HOME selection; `TURN_RECORD_ROOT` selects
-the root, otherwise `~/.turn-record` applies. A relative root is relative to the
-calling process cwd, not doctor's deployment positional argument. Only the
-reader's home/temp/cache/root environment and an explicit experimental SQLite
-Node flag are forwarded; no inherited Node options, worker/executable override
-or shell dispatch. The private entry constructs no store and exits naturally,
-so queued JSON output can drain.
-
-Transport uses a 20-second command timeout, SIGKILL on timeout/overflow and a
-1 MiB output cap. These are private fail-closed guards, not a response-time
-measurement or public tuning policy. The synchronous child transport waits for
-its direct child to terminate. The package's isolated SQLite reader retains its
-own 10-second timeout; if the outer reader is killed while that child is active,
-its existing finite lifetime still applies. OS scheduling/filesystem response
-and process termination remain host dependencies; no real-manager or storage
-qualification follows from these source guards.
-
-Timeout, launch/transport/reader failure, excessive output or invalid JSON/envelope
-produces `capture-health-unavailable`, never an empty successful diagnosis or
-rows reconstructed from partial output. Doctor retains its warning exit/output
-contract; standalone package reader failures remain nonzero. Valid package
-warnings are forwarded as diagnosis, not command failure. Text output applies
-the kernel's terminal escaping; JSON retains literal values. Even no warnings
-does not establish enabled/registered scheduling or a permanent service PID.
+Remedies name `turn-record`, or `oats` when the kernel runs the command
+(`oats capture --health`) or a node was handed in (`OATS_NODE_BIN`). The words
+are chosen before paths and receipt data are put in; completed messages are
+never rewritten.
 
 Both command snapshots and health use the same transactional count/sample
 projection. Source set-asides have `setAsideCount`, at most 100 deterministic
@@ -418,8 +290,8 @@ Command snapshots reuse their owned connection for the shared projection.
 The shared schema is [capture-status.schema.json](capture-status.schema.json).
 Existing algorithm-phase snapshots retain null `policy`, `lastRun`,
 `lastSuccess`, `lastFailure` and `lastProgressAt`: evidence has not been supplied.
-They never mean a completed pass or prove service activation. The same version-1
-schema accepts the fixed service policy and evidenced worker run/history fields;
+They never mean a completed pass. The same version-1
+schema accepts the fixed policy and evidenced worker run/history fields;
 no second status file is used. Run identities name their trigger, worker PID and
 start; a running receipt has no finish/reason. Complete, partial and failed
 receipts have a finish, and failure has an explicit reason. Success/failure
@@ -440,7 +312,7 @@ Explicit `--file`/`--home` receipt semantics are unchanged.
 `capture-status.mjs` validates this shared format and atomically replaces a
 private same-directory temporary file after its fsync. Publication failure is
 reported; the prior snapshot is not replaced by an invented success. Exact
-receipt commands refresh backlog while preserving all prior service history,
+receipt commands refresh backlog while preserving all prior history,
 without claiming their own unbounded operation was a bounded pass. Snapshot
 format support alone does not produce run evidence: the admitted command worker
 must supply committed facts.
@@ -465,7 +337,7 @@ below. A due retry may need it even for a tiny source after an interrupted
 append. Cleanup failure is a failure in the current pass and preserves
 confirmed work; it cannot be ignored to make a later receipt successful.
 The private worker dispatcher also routes these units; fixture coverage is
-separate from ordinary-command and installed-service qualification.
+separate from ordinary-command qualification.
 
 ## Resource model
 
@@ -555,12 +427,10 @@ truncate clear; the content-storing FTS table is dropped and recreated using the
 owning schema instead of deleting text rows individually. Readers retain the
 existing old-union/empty-union semantics, including already-open connections.
 An interrupted transaction rolls back the entire reset. Successful timing alone
-does not establish remaining deadline budget; the operator-only
-[reset benchmark](../../../scripts/benchmark-record-reset.md) measures the full
-commit separately from sampled reader blocking on a disposable SQLite backup.
+does not establish remaining deadline budget.
 
 The [operator's real-index qualification](https://github.com/awebai/oats/issues/1108#issuecomment-6165193608)
-used benchmark commit `16c62e39aaa43c2bb510cc446c7528359a9a4bd2` on two fresh
+used a reset benchmark, since removed, at commit `16c62e39aaa43c2bb510cc446c7528359a9a4bd2` on two fresh
 online backups with identical counts: 4.82 GB, 2,286,985 turns and 1,313 streams.
 On macOS ARM/APFS internal SSD, Node 26.11.1/SQLite 3.54.0 with DELETE/FULL,
 the original reset took 45,291 ms and atomic drop/recreate took 824 ms, including
@@ -1009,10 +879,7 @@ The first capture after upgrade must reconcile existing journals and rebuild the
 search index. Capture and index groups amortize connections and transactions
 over their member streams ([internal transaction groups](#internal-transaction-groups)):
 a changed index group of several streams commits once per database, and an
-unchanged one begins no index transaction. The bounded service must separately
-qualify first-upgrade and unchanged passes beside actual v0.53.0 on a Linux
-runner, including filesystem/runtime details, connection/transaction/sync
-counts, resumable prefix proof and deadline progress.
+unchanged one begins no index transaction.
 
 ## Downgrade and re-upgrade
 
@@ -1115,8 +982,7 @@ one publication transaction before its file pages; retries/reconciliation and
 directory identity stats add work as well. All belong in hosted allowance and
 storage/synchronization qualification. The ordinary CLI uses this plan, including
 append-only `--no-index`. Protected exact-home/file operations retain their
-separate synchronous path. Foreground watch may also enumerate roots in the
-parent for advisory notification hints; those hints cannot change this plan.
+separate synchronous path.
 
 Descriptors do not authorize access to protected captured history: existing
 path guards apply, and this ordinary-root bridge accepts no custody-proof
@@ -1283,8 +1149,7 @@ healthy work and complete audit evidence; an older failure remains history and
 does not poison a later success. Confirmed counts come only from their existing
 processing commits, never audit scans or reconstruction. Ordinary CLI dispatch
 uses this session. Protected exact-home/file operations retain their existing
-path; explicit hooks use a detached caller of the same session. Installed
-periodic service migration uses the setup gate below.
+path.
 
 ### Append-only worker mode
 
@@ -1322,9 +1187,7 @@ Even an empty or fully visited append-only sweep remains pending/partial, or
 failed for a current-pass failure: it supplies no fresh index/all-stage proof.
 Prior success/failure history and confirmed counts remain distinct from that
 decision. The ordinary CLI uses this mode without changing public synchronous
-APIs or protected exact-home/file receipts. Explicit hooks can select this mode;
-installed service integration and hosted qualification remain separate obligations.
-
+APIs or protected exact-home/file receipts.
 ### Fixed private command entry and issue preparation
 
 `runCaptureCommand(root, options)` fixes the package worker entry and existing
@@ -1332,8 +1195,9 @@ supervisor policy. Its private options require an owner, caller-bound default
 root plan, index-enabled boolean, explicit trigger and explicit retry boolean.
 Unknown options cannot supply a different worker path, executable, Node flags
 or timing/resource policy. Relative record roots resolve against the supplied
-caller cwd; source selectors still run only after worker admission. Triggers
-are manual, watch, hook, setup or service, never inferred from quiet output.
+caller cwd; source selectors still run only after worker admission. The
+trigger is `manual`; the status and lock readers also accept the triggers of
+earlier releases.
 The fixed worker requires the existing IPC/registered-lock bootstrap; direct
 invocation does not authorize capture.
 
@@ -1373,15 +1237,12 @@ generation updates; ignore loading/matching and total metadata scan/lock/sync
 costs remain hosted qualification obligations. Pages resume across workers,
 but preparation is not source enumeration or all-stage completion.
 
-### Ordinary CLI and foreground watch
+### Ordinary CLI
 
 Ordinary capture, `--sessions-only`, `--aw-only`, `--no-index` and
 `--retry-set-aside` await the fixed private entry. The CLI copies home, cwd and
 the selected native location environment into its plan. Quiet controls output,
-never trigger identity: ordinary and explicit retry use `manual`; the first
-foreground watch pass and later ticks use `watch`. Legacy quiet hook argv
-remains manual; the setup first pass explicitly uses `setup`. Quiet
-never invents hook attribution or a timeout cause. `--reset-cursors` remains reset-only;
+never trigger identity: ordinary and explicit retry use `manual`. `--reset-cursors` remains reset-only;
 exact-home/file proofs and public synchronous libraries keep their paths.
 
 Ordinary `--json` remains a usage error. Retry JSON retains exactly
@@ -1400,349 +1261,3 @@ that recovery was not performed and exits one. Lock reclamation, uncertain
 holders, initialization and release failures retain operator diagnostics.
 Nonquiet progress reports confirmed new turns and outcome; `index: updated`
 is emitted only for an enabled, fully completed pass, never a partial one.
-
-Foreground watch retains its two-second debounce and fifteen-minute fallback.
-Its parent may enumerate selected default directories to install best-effort
-filesystem notification hints. This metadata work is proportional to profile
-inventory and is not a worker memory/allowance claim. Neither a hint nor its
-absence selects capture inputs or grants custody; only the admitted saved plan
-does that. Enumeration/installation errors leave periodic reconciliation active.
-Notifications coalesce while a pass runs; at most one pass is active, with one
-pending rerun. Stop cancels timers and future work, closes watchers, and leaves
-an active supervisor responsible for child termination/reaping and lock release.
-A failed later tick reports the error and retains a nonzero eventual exit status
-while periodic scheduling continues. It cannot strand the queue as busy.
-
-The small-heap algorithm fixture invokes synchronous capture/index libraries
-directly: lowering the CLI parent's heap cannot lower its fixed-policy worker
-heap. Actual CLI fixtures separately cover worker routing, selected capture,
-append-only catch-up, recovery receipts, overlap and foreground scheduling.
-Package health and [kernel doctor delegation](#kernel-doctor-delegation) are
-implemented; health/doctor runtime qualification, fresh-audit/parent
-metadata/storage/synchronization and full hosted manager and rollback
-qualification are still required before service acceptance.
-
-### Detached hook launcher
-
-`capture --hook` copies owner, home/cwd, selected native location environment,
-source selection and index mode into the fixed package supervisor's argument.
-It performs argument validation and OS spawn only: no capture lock, status
-read/write, network, default-directory resolution or source scan. Root selection
-still belongs to the admitted worker. Caller options cannot replace the Node
-executable, package entry, worker or resource policy. The supervisor starts in
-its own session/process group with all three standard streams ignored and a
-filtered environment; it does not retain harness pipes or Node preload options.
-The launcher unrefs it after the spawn event and exits. Killing the launcher
-after spawn does not terminate that detached child.
-
-Exit zero means **capture launched**, not supervisor initialization, admission
-or capture completion. Nonquiet acknowledgement says so; quiet suppresses it.
-Spawn or argument failure prints one stderr line and exits one. Hook mode never
-uses exit two, including usage errors, because Claude interprets that status as
-Stop-blocking/model feedback. Ordinary usage errors outside hook mode retain
-their existing status. Proof, recovery, JSON, health, watch and reporting modes
-cannot be combined with `--hook`. Sessions-only/AW-only and append-only flags
-are copied explicitly, without resolving inputs in the launcher.
-
-The detached supervisor owns the usual root lock, registered workers, failure
-handling, child reaping and lock release. Admitted worker receipts use trigger
-`hook`; overlapping launches do not create another pass or overwrite history.
-The launcher writes no receipt. Failure after OS spawn but before a worker can
-publish status may leave absent or older status, and ignored stderr cannot
-report that failure back to the completed harness call. Launch acknowledgement
-is therefore not a health check: use `capture --health` or deployment doctor.
-Hosted lifecycle qualification remains a separate gate. No numeric launch
-latency is established by this implementation.
-
-Setup refreshes recognized owned Stop/SessionEnd entries to the hook entry,
-`<node> <package>/bin/capture-hook.mjs --owner <owner> --quiet --root <root>`
-(the same launch as `capture --quiet --hook`), with `async:false` and
-`timeout:10`, even when their command already matches. The hook runs its own
-entry because 0.61.0 and earlier releases do not have that file: after a
-rollback the persisted line fails to load with exit 1, which does not block
-Stop or SessionEnd, where an older `capture.mjs` would reject `--hook` with
-exit 2. Setup recognizes the `capture.mjs` forms earlier releases wrote and
-replaces them in place. The
-harness waits for the short launcher so its spawn result is ordered before
-harness shutdown; capture itself remains detached. The timeout applies to that
-launcher, not to the detached supervisor or its fixed worker allowance. The
-existing ownership recognition, duplicate groups, foreign commands and other
-fields are preserved; dry-run does not write settings. The same user
-`settings.json` (the person's `~/.claude`, or the Claude config a launch uses)
-has a second writer, oats.setup's `/oats-agent-permissions`, which merges only
-`permissions` and the `autoMode` block after keeping a `.before-oats` copy;
-setup touches only the capture `hooks` entries, so the two do not conflict. The install hint uses
-the same scheduling fields while retaining `--sessions-only --no-index`.
-This changes persisted settings from `async:true`/`timeout:120`; installing a
-CLI alone does not rewrite those settings. No release from 0.56.0 through 0.61.0
-shipped this hook migration. Periodic service conversion uses
-the separate setup gate below.
-
-### Setup first pass
-
-After its requested installation steps, non-dry setup awaits the same fixed
-private supervisor as ordinary capture, with explicit `setup` trigger,
-all sources and indexing enabled. It copies caller home/cwd and native location
-environment; the admitted worker resolves source directories. The first pass
-uses the running `process.execPath`, not the stable Node pathname being written
-into future hooks or manager definitions. `--no-service` skips only manager
-files and manager inspection/actions; it does not skip this pass. `--dry-run` starts no worker and
-creates no capture store, lock or status.
-
-Setup retains the foreground privacy-file preflight before lock acquisition.
-Shared foreground presentation uses only the matching worker projection for
-counts and pending state. Complete and partial return zero with their actual
-outcome; overlap returns zero with the holder/recovery and skip message without
-rewriting the holder's receipt. Operational failures and missing projections
-return nonzero; absent counts are unknown, never fabricated zero. Initialization,
-reclamation and release diagnostics retain their existing recovery guidance.
-The supervisor owns signal handling, child reaping and lock release; setup is
-not another status writer. Ordinary/retry text and JSON, protected exact-home/file
-receipts and public synchronous APIs retain their contracts.
-
-First-pass routing follows the service migration gate when service installation
-is requested. It does not provide health/doctor acceptance or hosted
-Linux/manager/rollback qualification. The shared presentation
-adds no status transaction or counter reconstruction; existing source/audit
-allowance, reservation and actual storage/synchronization costs remain gates.
-
-### Finite service entry and periodic definitions
-
-The private `capture-service-runner.mjs` entry takes one serialized request with
-explicit record root, owner and default-root plan. Relative record roots resolve
-against the copied caller cwd. Home, cwd and the four native location values
-come from that plan rather than the service process's ambient source selection.
-It requires all formats and fixes indexing enabled, retry preparation off and
-trigger `service`; the request cannot select an executable, worker or resource
-policy. After validation it reads the privacy policy before acquiring a lock,
-then uses the fixed supervisor and shared foreground presentation. Complete,
-partial, overlap, operational failure and absent receipt retain the setup/manual
-meanings above. There is no second status writer, repeated pass loop or manager
-operation in this entry.
-
-`capture-service-definition.mjs` constructs definitions without filesystem or
-manager access. Both formats carry `oats-turn-record-service:1`. The recorded
-absolute Node runs the fixed package entry with the explicit request as one
-argument, with XML/systemd-specific escaping and refusal of values the selected
-manager cannot represent safely. No shell evaluates the request. XML preserves
-literal carriage returns through character references; systemd arguments escape
-both specifier and environment expansion syntax. Unsupported executable quote
-or backslash spellings are refused for systemd rather than silently rewritten.
-
-The macOS definition names `ai.aweb.turn-record-capture`, uses `RunAtLoad` and
-`StartInterval` 900, and has no `KeepAlive` or watch argument. Linux pairs a finite
-`turn-record-capture.service` (`Type=exec`, `MemoryMax=2G`, `RuntimeMaxSec=300`, no
-restart loop) with `turn-record-capture.timer` (`OnBootSec=1min`,
-`OnUnitActiveSec=15min`). A timer/schedule is not a permanent worker PID.
-
-Setup uses these definitions through the migration gate below. Constructing a
-definition alone proves neither installation nor enabled/registered scheduling.
-Source-only argument-decoding fixtures do not replace hosted manager tests;
-this entry introduces no additional capture-state transactions beyond the
-existing fixed command path.
-
-### Setup service migration
-
-`setup --root <dir> --owner <name>` persists the resolved root and owner in
-hooks and the service request, alongside explicit caller home/cwd/native
-location selection. The recorded stable Node is used for future launches;
-the first pass still uses the running Node. These are user-manager definitions,
-not deployment automation timers. No external wrapper is removed.
-
-The setup coordinator prepares hook edits in memory, then
-`capture-service-install.mjs` uses `capture-setup-write.mjs` to snapshot every
-named service target and inspects applicable manager state before any
-service/file/hook/capture mutation. The shared module owns checked setup
-publication independently of manager policy; the service module retains its
-snapshot/recheck/write exports for existing callers.
-Snapshots retain regular-file bytes and identity or the symlink's own identity
-and target, plus ancestor identities and explicit missing-ancestor records. Reads are limited to 1 MiB per target;
-unknown reads, nonregular targets and unsupported manager output refuse.
-`capture-service-ownership.mjs` parses only supported marked templates and
-the actual unmarked direct-Node `capture.mjs --watch --owner` templates with
-their known structure. Paths may name a moved or missing install; recognition
-does not execute them. A basename, shell mention, wrapper, unsupported marker,
-malformed file or extra directive is not ownership.
-
-Foreign files or registered identities produce `E_CAPTURE_SERVICE_FOREIGN`;
-installed disabled/masked state produces `E_CAPTURE_SERVICE_DISABLED`, whose
-message states the manager state observed. It does not claim the operator
-disabled the unit: a timer that setup wrote but failed to enable reads as
-disabled too. Both refuse before mutation and print quoted recovery commands
-in the user-facing form preserving the selected owner/root: `oats setup …`
-when a node was handed in through the kernel environment (`OATS_NODE_BIN`,
-which `oats setup` sets and instance shells also carry), otherwise
-`turn-record setup …`; both commands work and record the same node: explicitly choose
-`--replace-service`, or `--no-service` to preserve the manager configuration.
-Other setup failures print the same form of retry command; none names the
-running Node or the package-internal setup script. New absent definitions
-are not disabled. A macOS `launchctl print-disabled` entry for the label is the
-exception: launchd keeps that override after the plist is gone and setup never
-writes one, so it is operator state and refuses even when the named plist is
-absent. Setup reads only the disabled-services block of that output, accepting
-both `true`/`false` and `disabled`/`enabled` values; any other entry refuses. Replacement intent never waives unknown state, read errors,
-unsupported drop-ins, backup failure or identity changes. On macOS, a
-registration of `ai.aweb.turn-record-capture` loaded from any plist other than
-the named one is foreign and is refused naming that path, even with
-`--replace-service`; setup never unlinks or boots out that file. `--no-service`
-bypasses service target reads and manager calls entirely. `--dry-run` reads
-target files but writes nothing and calls no manager; unloaded/disabled state
-is explicitly unexamined; a dry run also names a present pending-activation
-marker and whether a run would retry it or remove it as stale.
-
-Apply rechecks file/ancestor identities and manager ownership/enablement.
-Replaced bytes or symlinks are saved nonoverwriting in a reported datable
-`<root>/service-backups/<date>-<unique-id>/` directory. Symlink backups
-preserve the link instead of reading or removing an external wrapper target.
-Backup bytes and directory/symlink entries are not fsynced and cannot be relied
-on as power-loss-safe recovery. Durability of a replacement does not establish
-backup durability; this is tracked separately in
-[backup durability follow-up #1410](https://github.com/awebai/oats/issues/1410).
-
-An ancestor absent at preflight must remain absent until this apply creates it.
-Creation proceeds one directory at a time without recursive adoption of an
-existing path; each created non-link directory's identity is retained in a
-per-apply map shared by subsequent service and hook writes. Newly introduced
-directories or links are not accepted as extra ancestry. Existing ancestor
-identities and observed symlink targets remain binding. The extra metadata
-checks and directory creation do not establish an atomic filesystem operation.
-Each setup hook, service definition and pending-marker write uses the same
-checked publisher. It creates an exclusive 0600 temporary file, checks its
-open descriptor against the pathname, writes the complete contents and fsyncs
-the file before rename. After rechecking the saved target, temporary file and
-ancestors, it renames and fsyncs the containing directory through a checked
-directory descriptor. Newly created ancestor entries are synced in their
-containing directories, from the first missing parent toward the target,
-before creating the next child. A directory whose entry sync/open/close failed
-is not authorized for reuse by a subsequent write through the per-apply map.
-Required directory fsync failures, including an unsupported operation, refuse;
-there is no fallback that reports durability without the required sync.
-
-A failure reports the target and stage, retains the primary cause and any
-scratch/descriptor cleanup failure, and exits nonzero. Before publication,
-the writer preserves the old target and removes only scratch whose saved
-identity and unchanged ancestry still prove ownership. Changed ancestry or a
-substituted temporary file revokes pathname cleanup; an interrupted/refused
-write can leave its original temporary file. After rename, a failed sync,
-close or identity recheck reports that publication may have occurred and
-durability was not established. It neither unlinks the new target nor claims
-rollback. A refused rename whose original target cannot be re-established is
-reported with the same uncertainty.
-
-These are ordered filesystem durability operations, subject to the filesystem
-and storage device honoring fsync. Recording and injected I/O-fault fixtures
-check process-visible bytes, identities, permissions, failures and ordering;
-they do not reproduce or prove survival of a physical power loss. This setup
-publisher does not change ordinary capture transaction sync policy or the
-pending marker's activation/removal lifecycle.
-An expected manager unmask can remove only the saved named `/dev/null` link;
-other observed replacements refuse. These checks detect observed races, not
-an OS-wide atomic transaction over files and managers.
-
-On macOS, changed/legacy registered jobs are booted out before replacement;
-missing registration is bootstrapped. An unchanged enabled registered periodic
-job receives no restart. On Linux, conversion stops the timer before the
-service, disables the legacy service's boot activation, writes the finite
-service and timer, reloads and enables/starts the timer. Explicit replacement
-can unmask only the named units. An unchanged enabled active timer preserves
-an in-flight pass; an inactive finite service between ticks is normal.
-Setup verifies registration/enablement and expected definitions before saying
-“periodic capture scheduled (every 15 minutes)”. It does not promise a permanent
-PID or infer worker completion. Manager and setup first passes can overlap;
-the capture root lock admits one.
-
-Manager commands have finite time/output limits; completed mutation commands
-and definition writes are reported before subsequent steps. Failure reports the action,
-reason and recovery without inventing scheduling or capture results. Apply
-can leave backups, stopped jobs or written definitions before a later failure;
-there is no global atomic rollback. Inspect the reported state and rerun.
-
-**Pending activation.** Before its first replacement backup, manager change or
-definition write, setup writes a private (0600) pending-activation marker,
-`<root>/capture-service-pending.json`, the way it writes every setup target:
-against what preflight saw, refusing a marker or record root that was replaced,
-linked or created since (`setup target changed since preflight` / `setup target
-parent changed since preflight`; re-run setup). It removes the marker only once
-activation is verified (`service: activation verified; pending-activation marker removed`).
-A failure in between leaves it. On a rerun, a loaded, unmasked disabled unit
-beside setup's own marked definitions and a live marker is setup's own
-unverified activation (on Linux, the timer a failed `enable --now` left): it is
-retried with no flag. Without the marker, the same state is an operator's
-disable and is refused with `E_CAPTURE_SERVICE_DISABLED` and both remedies. A
-marker with no unit, or beside a unit without setup's mark, is stale: setup
-removes it and names it, and it authorizes nothing. A verified activation,
-including an explicit `--replace-service`, removes the marker. The package has
-no service uninstall command. On macOS an unfinished activation leaves the
-plist unregistered, which a plain rerun already bootstraps; a launchd disable
-entry is always an operator's. `capture --health` reports a present marker as
-`capture-service-pending` ([offline diagnosis](#offline-installation-and-run-diagnosis)).
-
-**Service failure.** Preflight refusals (foreign, operator-disabled,
-indeterminate state) change nothing. When apply fails after preflight passed,
-setup still writes the hooks and runs the bounded first pass, then exits 1:
-capture is never skipped for a service failure, and the failure is never
-hidden in the exit status. Capture receipts retain their own failure and
-partial meanings. A rerun after the remedy changes nothing that is already
-right; it only completes the activation.
-
-**Setup summary.** Once setup starts changing things (every run but
-`--dry-run` and preflight refusals), it ends with one setup summary on stdout:
-fixed labels, one item per line, in this order on every run. With a nonzero
-exit it is the setup failure summary.
-
-```
-setup summary:
-  status: complete | incomplete (exit 1)
-  hooks written: <settings path>        (one line per file written, or "none")
-  first capture pass: appended <n>, pending yes|no | skipped: another pass holds the record root | failed: <reason> | not run
-  service: scheduled | failed: <reason> | skipped (--no-service) | no service template for <platform> | not changed
-  service changed: <change>             (after a service failure: one line per change it had already made)
-  remedy: none | rerun <oats|turn-record> setup --owner <owner> --root <root> [flags] | inspect <oats|turn-record> capture --health --json, then rerun …
-```
-
-A caller reads a nonzero exit with this block as "these changes were made",
-never as "nothing happened". After a service failure, `service changed` lines
-name, in order, what the failed apply had already changed: the replacement
-backup directory, each manager action completed (units stopped, disabled or
-unmasked, a job booted out), each definition written, and the pending-activation
-marker written or a stale one removed. A failed publication also retains any
-created-parent evidence and names a possibly published target and its failed
-stage in these lines. A hook published before a later durability failure is
-listed under `hooks written` with the same uncertainty and stage, rather than
-reported as `none`. These annotations describe possible changes, not successful
-durability or rollback. Setup has no `--json` mode.
-
-Fake-manager and isolated CLI fixtures exercise this ordering and refusal
-contract. Real-manager cases live in `test/capture-service-real-darwin.test.mjs`
-(launchd) and `test/capture-service-real-linux.test.mjs` (systemd --user). They
-run only when `GITHUB_EVENT_NAME` is `workflow_dispatch`, `GITHUB_WORKFLOW`
-names their own workflow ("macOS tests" or "Linux tests") and the platform
-matches, and skip with that reason everywhere else, pull-request CI and any
-developer machine included; a skip is not evidence. They cover the real
-`print-disabled` output against setup's parser (first), first install,
-conversion from an owned legacy watcher with no surviving watcher, an
-unchanged rerun preserving an active pass, a changed definition taking effect,
-the #1099 failed-enable rerun, unloaded recovery, the next idle trigger, the
-effective `MemoryMax`/`RuntimeMaxSec`, and missing, failing or signalled
-managers. The idle-trigger case uses the definition's internal interval seam
-(default and production value 900 seconds; no CLI or setting reaches it).
-The qualification harness (`test/capture-qualify-*-linux.test.mjs`, helpers in
-`test/fixtures/qualify*.mjs`) runs under the same guard on the dispatched
-"Linux tests" runner only. It measures, and reports as JSON lines and tables,
-first upgrade and no-op at 1,300 and 3,000 synthetic streams (scaled against
-a population of about 1,300 streams and 8.4 GB of journals by a stated factor), an
-operator-shaped first upgrade at both counts with most bytes in sessions over
-8 MiB on the retained path, caps-off
-memory scaling, the outgoing 0.61.0 and 0.53.0 releases side by side,
-8/16/22.3 MB journal frames and near-limit records under the capped worker,
-Codex in-prefix recovery, old-new-old-new rollback with released 0.61.0, the
-rollback of the hooks and the periodic service to 0.61.0 (the hook entry exits
-1, a service start fails, and 0.61.0's setup restores its watcher and hooks),
-and hook launcher latency. It runs the production operation under the real
-supervisor through the existing worker seam with the test counting patches;
-its assertions are structural, and its numbers are evidence only from an
-executed run.
-Quoting qualification remains a hosted obligation.
-Health/doctor runtime qualification, final schema delivery and full service
-acceptance remain separate; audit allowance/reservation/storage/synchronization
-gates are unchanged.
