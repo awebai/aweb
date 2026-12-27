@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
@@ -95,14 +96,31 @@ func newOrgCheckCommand() *cobra.Command {
 				return err
 			}
 			unchecked := definition.unchecked()
-			threads, defaults := definition.readSouls(cmd.Context())
-			warnings, soulsUnchecked := threads.said()
-			if defaults != nil {
-				defaultWarnings, defaultsUnchecked := defaults.said(definition.Organization)
+			souls := definition.readSouls(cmd.Context())
+			if len(souls.Missing) > 0 {
+				if err := writeOrgProblems(out, souls.Missing, asJSON); err != nil {
+					return err
+				}
+				return &retainedResult{exit: 2, message: orgDefinitionFile + " lists a soul that is not there"}
+			}
+			if len(souls.Teams) > 0 {
+				// Each soul was looked for, and one that could not be is named below.
+				unchecked = slices.DeleteFunc(unchecked, func(kind string) bool { return kind == "souls" })
+			}
+			warnings, soulsUnchecked := souls.orgTopLevelThreads.said()
+			if souls.Defaults != nil {
+				defaultWarnings, defaultsUnchecked := souls.Defaults.said(definition.Organization)
 				warnings, soulsUnchecked = append(warnings, defaultWarnings...), append(soulsUnchecked, defaultsUnchecked...)
 			}
+			for _, soul := range souls.Unread {
+				why := "aweb couldn't read " + soul.Repository + " during this offline check"
+				if soul.FirstStart {
+					why = "aweb checks the package when you first start the agent"
+				}
+				soulsUnchecked = append(soulsUnchecked, fmt.Sprintf("%s's files for %s. %s", soul.Soul, soul.Team, why))
+			}
 			if asJSON {
-				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams, "not_checked": unchecked, "warnings": warnings, "top_level_threads": threads, "defaults": defaults})
+				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams, "not_checked": unchecked, "warnings": warnings, "top_level_threads": souls.orgTopLevelThreads, "defaults": souls.Defaults, "souls_unread": souls.Unread})
 			}
 			names := make([]string, len(definition.Teams))
 			for i, team := range definition.Teams {
@@ -171,20 +189,38 @@ type orgReadError struct {
 	Message string `json:"message"`
 }
 
-// readSouls reads, from this host's cache only, whether each team of d has a
-// soul that may hold top-level threads, and which defaults wait for a
-// repository. It never fails the check: what it could not read, it says it did
-// not check.
-func (d *orgDefinition) readSouls(ctx context.Context) (orgTopLevelThreads, *orgDefaults) {
+// orgSouls is the framework's answer about the souls: Missing is each listed
+// soul that is not where a start looks for it, or is not valid there, which
+// alone fails the check; Unread is each that may be in a place not read.
+type orgSouls struct {
+	orgTopLevelThreads
+	Defaults *orgDefaults    `json:"defaults"`
+	Missing  []orgProblem    `json:"missing"`
+	Unread   []orgSoulUnread `json:"soulsUnread"`
+}
+
+type orgSoulUnread struct {
+	Team       string `json:"team"`
+	Soul       string `json:"soul"`
+	Repository string `json:"repository"`
+	// FirstStart: the place is aweb's own package, which nothing here has
+	// started an agent from yet.
+	FirstStart bool `json:"firstStart,omitempty"`
+}
+
+// readSouls reads the souls that d lists: from this host's cache only, or in
+// the repository's own folder when it is on this computer. What it could not
+// read never fails the check: it says that it did not check it.
+func (d *orgDefinition) readSouls(ctx context.Context) orgSouls {
 	lists := len(d.DefaultCapabilities) > 0 && len(d.Repositories) == 0
 	for _, team := range d.Teams {
 		lists = lists || (team.Name != "admin" && len(team.Souls) > 0)
 	}
 	if !lists {
-		return orgTopLevelThreads{Teams: []orgTeamThreads{}}, nil
+		return orgSouls{orgTopLevelThreads: orgTopLevelThreads{Teams: []orgTeamThreads{}}, Unread: []orgSoulUnread{}}
 	}
-	unread := func(format string, args ...any) (orgTopLevelThreads, *orgDefaults) {
-		return orgTopLevelThreads{Error: &orgReadError{Code: "souls_reader_failed", Message: fmt.Sprintf(format, args...)}}, nil
+	unread := func(format string, args ...any) orgSouls {
+		return orgSouls{orgTopLevelThreads: orgTopLevelThreads{Error: &orgReadError{Code: "souls_reader_failed", Message: fmt.Sprintf(format, args...)}}, Unread: []orgSoulUnread{}}
 	}
 	var stdout, stderr bytes.Buffer
 	reader := exec.CommandContext(ctx, d.node, d.launcher, "org-souls")
@@ -193,10 +229,7 @@ func (d *orgDefinition) readSouls(ctx context.Context) (orgTopLevelThreads, *org
 	if err := reader.Run(); err != nil {
 		return unread("the framework could not read the souls: %v %s", err, strings.TrimSpace(stderr.String()))
 	}
-	var answer struct {
-		orgTopLevelThreads
-		Defaults *orgDefaults `json:"defaults"`
-	}
+	answer := orgSouls{Unread: []orgSoulUnread{}}
 	if err := json.Unmarshal(stdout.Bytes(), &answer); err != nil || (answer.Teams == nil) == (answer.Error == nil) {
 		return unread("the framework's answer about the souls is malformed")
 	}
@@ -205,7 +238,7 @@ func (d *orgDefinition) readSouls(ctx context.Context) (orgTopLevelThreads, *org
 			return unread("the framework's answer about the souls is malformed")
 		}
 	}
-	return answer.orgTopLevelThreads, answer.Defaults
+	return answer
 }
 
 // said is what the check says of t: a warning for each team none of whose

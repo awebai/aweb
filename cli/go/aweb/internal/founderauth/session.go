@@ -89,6 +89,9 @@ type Options struct {
 	// forward for a person's ID; an error of it stops there, with nothing
 	// asked of any organisation.
 	OwnKey func(context.Context) error
+	// SettingUp is called once, when WaitOrganisation begins to wait for the
+	// service to set up the organization domain.
+	SettingUp func(domain string)
 }
 type Session struct {
 	ID            string   `json:"session_id"`

@@ -3239,8 +3239,14 @@ async function spawnCmd() {
       // An agent the organisation does not offer, in the person's words (the first-run analysis, J41).
       if (e?.code === "E_SOUL_UNKNOWN" && isFrameworkPair() && basename(found.path) === ORG_FILE) {
         const { readOrganisation } = await import("../lib/organisation.mjs");
-        let offered;
-        try { offered = offeredSouls(readOrganisation(readFileSync(found.path), found.path).teams); } catch (read) { bail(read.code, read.message, read.details); }
+        let teams, offered;
+        try { teams = readOrganisation(readFileSync(found.path), found.path).teams; offered = offeredSouls(teams); } catch (read) { bail(read.code, read.message, read.details); }
+        // One that a team lists: what is wrong is where its files are, or what is in them, and never the name.
+        const { listedSouls, namesListed, outOfPlace, outOfPlaceRefusal, spawnAgain } = await import("../lib/missing-souls.mjs");
+        for (const listed of listedSouls(discovery, teams).filter((l) => namesListed(name, l) && (teamFlag === undefined || l.team === String(teamFlag)))) {
+          const at = await outOfPlace(listed, discovery, { remoteOptions: remoteOptionsFromEnv() });
+          if (at) bail(e.code, outOfPlaceRefusal(at, flag("owner-act") === undefined ? spawnAgain(args) : spawnCommand({ soul: listed.reference, team: listed.team })), e.details);
+        }
         const names = [...new Set(offered.map((o) => o.soul))];
         bail(e.code, offered.length
           ? `No agent called "${name}" can be started in this organization. The ones you can start are: ${names.join(", ")}. To start one, run:\n\n  ${spawnCommand(offered[0])}`
