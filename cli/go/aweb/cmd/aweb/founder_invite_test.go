@@ -71,6 +71,11 @@ func newFoundedWorldIn(t *testing.T, ctx context.Context, founder string, env ..
 // service manager runs the unit.
 var foundingHome string
 
+// foundingTrust, when set, is given the stack's CA before the founding's first
+// request: where the platform's own verifier reads no environment, the witness
+// adds it to the machine's trust.
+var foundingTrust func(caFile string)
+
 func prepareFoundingWorld(t *testing.T, ctx context.Context, founder string, env ...string) (foundedWorld, orgcreate.Options, publishedRecordStack, orgcreate.Result) {
 	t.Helper()
 	if foundingHome != "" {
@@ -95,6 +100,9 @@ func prepareFoundingWorld(t *testing.T, ctx context.Context, founder string, env
 		"AW_COMMAND_STANDING=true",
 		"AW_COMMAND_TEAM_REGISTRY_DOMAIN=" + idDomain,
 		"AW_COMMAND_TEAM_REGISTRY_CONTROLLER=" + didOf(idKey)}, env...)...)
+	if foundingTrust != nil {
+		foundingTrust(stack.RegistryCAFile)
+	}
 	trustStackRegistry(t, stack)
 	pin, err := awid.CanonicalRegistryServerOrigin(stack.TeamRegistryURL)
 	if err != nil {
