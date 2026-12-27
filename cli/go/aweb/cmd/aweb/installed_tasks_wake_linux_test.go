@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"os"
@@ -32,6 +33,9 @@ func TestInstalledPairAgentsWakeByTasks(t *testing.T) {
 		t.Skip("runs on a disposable systemd guest with the installed pair and Docker")
 	}
 	address := hostAddress(t)
+	if !net.ParseIP(address).IsPrivate() {
+		t.Fatal("the Tasks witness requires a private address on the guest")
+	}
 	app := bindFixtureTLS(t, address, address)
 	front := bindFixtureTLS(t, "0.0.0.0", teamRegistryHost)
 	var connections sync.Map

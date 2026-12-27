@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -91,6 +92,16 @@ func startInstalledTasks(t *testing.T, p installedPerson, app *fixtureTLS, addre
 	}
 
 	scope := t.TempDir()
+	// The outbound guard performs DNS queries itself. It must see a private
+	// answer for the team service, while all other queries go to the stack's
+	// real AWID zone.
+	corefile := filepath.Join(scope, "Corefile")
+	writeFileMode(t, corefile, fmt.Sprintf(".:53 {\n bind %s\n hosts {\n %s %s\n fallthrough\n }\n forward . %s\n}\n",
+		address, address, teamRegistryHost, stack.zoneAddress()), 0o444)
+	runTasksWakeContainer(t, p.ctx, scope, "dns", "--network", "host", "--read-only",
+		"--mount", "type=bind,source="+corefile+",target=/Corefile,readonly",
+		"coredns/coredns:1.11.3", "-conf", "/Corefile")
+
 	secrets := map[string]string{
 		"database-url": dsn, "awid-member-key": string(key), "awid-member-certificate": string(cert),
 		"emit": hex.EncodeToString(newKey(t).Seed()) + "\n", "grant-read": hex.EncodeToString(newKey(t).Seed()) + "\n",
@@ -134,36 +145,12 @@ func startInstalledTasks(t *testing.T, p installedPerson, app *fixtureTLS, addre
 
 	// Docker's endpoint is global; drop inherited Docker settings in the
 	// disposable guest and give the container only its release configuration.
-	run := []string{"--host", "unix:///var/run/docker.sock", "run", "--detach", "--cidfile", filepath.Join(scope, "container"),
-		"--network", "host", "--add-host", teamRegistryHost + ":" + address, "--read-only",
+	run := []string{"--network", "host", "--dns", address, "--read-only",
 		"--tmpfs", "/tmp", "--user", "10001:10001", "--env-file", envFile}
 	run = append(run, mounts...)
 	run = append(run, installedTasksImage, "/app/.venv/bin/uvicorn", "aweb_tasks.app:serve",
 		"--factory", "--host", "127.0.0.1", "--port", appPort)
-	docker := func(ctx context.Context, args ...string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, "docker", args...)
-		cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + scope}
-		return cmd.CombinedOutput()
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		cid, err := os.ReadFile(filepath.Join(scope, "container"))
-		if errors.Is(err, os.ErrNotExist) {
-			return
-		}
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		id := strings.TrimSpace(string(cid))
-		if out, err := docker(ctx, "--host", "unix:///var/run/docker.sock", "rm", "-f", id); err != nil {
-			t.Errorf("remove the Tasks fixture: %v %s", err, out)
-		}
-	})
-	if out, err := docker(p.ctx, run...); err != nil {
-		t.Fatalf("start the released Tasks: %v %s", err, out)
-	}
+	runTasksWakeContainer(t, p.ctx, scope, "tasks", run...)
 	client := stack.RegistryHTTPClient(t)
 	client.Timeout = 2 * time.Second
 	waitTasksWake(t, p.ctx, "the released Tasks manifest to be served", func() bool {
@@ -175,6 +162,37 @@ func startInstalledTasks(t *testing.T, p installedPerson, app *fixtureTLS, addre
 		return res.StatusCode == http.StatusOK
 	})
 	p.receipt["tasks_image"] = installedTasksImage
+}
+
+// Each container has its own ID file and is removed before the fixture's
+// PostgreSQL database is dropped.
+func runTasksWakeContainer(t *testing.T, ctx context.Context, scope, name string, arguments ...string) {
+	t.Helper()
+	cidFile := filepath.Join(scope, name+".cid")
+	docker := func(ctx context.Context, args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, "docker", append([]string{"--host", "unix:///var/run/docker.sock"}, args...)...)
+		cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + scope}
+		return cmd.CombinedOutput()
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		cid, err := os.ReadFile(cidFile)
+		if errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if out, err := docker(ctx, "rm", "-f", strings.TrimSpace(string(cid))); err != nil {
+			t.Errorf("remove the %s fixture: %v %s", name, err, out)
+		}
+	})
+	args := append([]string{"run", "--detach", "--cidfile", cidFile}, arguments...)
+	if out, err := docker(ctx, args...); err != nil {
+		t.Fatalf("start the %s fixture: %v %s", name, err, out)
+	}
 }
 
 func mustTasksWakeRead(t *testing.T, path string) []byte {
