@@ -54,7 +54,7 @@ func newMachineRemoveCommand() *cobra.Command {
 			"It takes the agents started there out of their teams, where you may, and\n" +
 			"then revokes the machine's ID. It names each agent that it could not remove,\n" +
 			"and what to do about it. An agent whose machine aweb does not know is only\n" +
-			"named; if it ran there, take it out with --also and its certificate's ID.",
+			"named; if it ran there, take it out with --also and its team certificate's ID.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
@@ -105,7 +105,7 @@ func newMachineRemoveCommand() *cobra.Command {
 			return printOutput(cmd, out, func(any) string { return out.lines() })
 		},
 	}
-	cmd.Flags().StringArrayVar(&also, "also", nil, "Certificate ID of another agent of yours that ran on the lost machine; may be repeated")
+	cmd.Flags().StringArrayVar(&also, "also", nil, "Team certificate ID of another agent of yours that ran on the lost machine; may be repeated")
 	addPersonFlags(cmd, &human, &humanDomain, "Remove a lost machine")
 	return cmd
 }
