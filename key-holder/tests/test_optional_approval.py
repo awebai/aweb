@@ -25,7 +25,7 @@ def target():
 
 def name_founder_as(holder):
     person, key = target()
-    name_founder(holder, person, key)
+    name_founder(holder.store, person, key)
     return person, key
 
 
@@ -37,7 +37,7 @@ def test_absent_policy_is_off_and_the_founding_issues_without_awsign(tmp_path):
         }
     holder = Holder(store, registry=None, origin="https://holder.example")
     person, key = target()
-    name_founder(holder, person, key)
+    name_founder(holder.store, person, key)
     result = founder_certificate(holder, person, key)
     assert set(result) == {"certificate"}
     verify_id_certificate(result["certificate"], issuer_key=store.descriptor().did_key)

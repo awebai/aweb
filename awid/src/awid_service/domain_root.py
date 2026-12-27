@@ -25,8 +25,6 @@ from awid_service.id_tree_gate import current_root
 
 logger = logging.getLogger(__name__)
 
-SIGNED_PAYLOAD_HEADER = "X-AWEB-Signed-Payload"
-
 
 def coded(code: str, status: int, message: str | None = None) -> HTTPException:
     return HTTPException(
@@ -67,10 +65,6 @@ async def dns_authority(
 
 
 async def covering_signer(request: Request, *, domain: str, operation: str) -> str:
-    if request.headers.get(SIGNED_PAYLOAD_HEADER) is None:
-        raise HTTPException(
-            status_code=401, detail="Covering AWID request envelope required"
-        )
     return await verify_controller_json_request(
         request, payload_dict={"domain": domain, "operation": operation}
     )

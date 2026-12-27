@@ -10,6 +10,7 @@ import {
   createRegistryResolver,
   createTerminalAwakeningHandler,
   nameRequests,
+  quotedAbsolutePath,
   normalizeTerminalReadiness,
   DeliveryStore,
   loadPinStore,
@@ -243,6 +244,8 @@ async function start(init: InitLine): Promise<void> {
     const pinStore = await loadPinStore(binding.pin_store_path);
     const trust = new SenderTrustManager(client, createRegistryResolver({ ...config, defaultRegistryURL: null }), config.teamID, config.did, config.stableID);
     const deliveryStore = await DeliveryStore.load(binding.delivery_store_path);
+    const several = init.bindings.length > 1;
+    const command = [quotedAbsolutePath(awCommand), ...(several ? ["--identity-home", quotedAbsolutePath(binding.identity_home)] : [])].join(" ");
     consumers.push(consumeAgentEvents({
       client,
       pinStore,
@@ -258,7 +261,8 @@ async function start(init: InitLine): Promise<void> {
       workdir: init.home,
       awCommand,
       roomReader: "",
-      onAwakening: (awakening) => onAwakening(awakening, init.bindings.length > 1 ? binding.identity_home : undefined),
+      onAwakening: (awakening) => onAwakening(awakening, several ? binding.identity_home : undefined),
+      setAside: { command },
       mailAcknowledgment: config.authMode === "grant" && !grantScopes.has("mail.send") ? "manual" : "delivery",
       onTrace: (entry) => traceStatus(binding.binding_id, entry),
       // A failed fetch is a failed receipt at once: the broker replays it

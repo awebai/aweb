@@ -40,6 +40,10 @@ services:
       APP_ENV: production
       AWID_PUBLIC_ORIGINS: https://${REGISTRY_HOSTNAME}
       AWID_STANDING_SIGNING_KEY_FILE: /run/registry-key/standing.pem
+      # Each person and each computer that joins registers an ID, and an office
+      # has one address: the built-in 10 an hour would stop it on its first
+      # morning. The other limits stay as they are built in.
+      AWID_RATE_LIMITS: ${AWID_RATE_LIMITS:-did_register=200}
       # Only the front and the server reach it; the front says who asks
       # (docs/awid-sot.md, "Client IP rate attribution").
       FORWARDED_ALLOW_IPS: "*"
@@ -57,7 +61,10 @@ services:
       AWID_REGISTRY_URL: https://${REGISTRY_HOSTNAME}
       AWID_PUBLIC_REGISTRY_URL: https://${REGISTRY_HOSTNAME}
       # Every member proves standing with a statement its registry signs
-      # (docs/team-auth-envelope-v2.md); mail sync needs it.
+      # (docs/team-auth-envelope-v2.md); mail sync needs it. The registry must
+      # be reachable: about 30 seconds without it, the service refuses members'
+      # requests until it is back (without this setting, up to 15 minutes, by
+      # the answers it has kept). Nothing is lost, and no membership ends.
       AWEB_MEMBER_STANDING: "true"
     depends_on:
       front:

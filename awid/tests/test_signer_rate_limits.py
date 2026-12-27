@@ -15,7 +15,6 @@ from awid.db_config import build_database_config
 from awid.did import (
     did_from_public_key,
     generate_keypair,
-    stable_id_from_did_key,
 )
 from awid.e2ee_keys import build_encryption_key_assertion
 from awid.log import identity_state_hash, log_entry_payload, sha256_hex
@@ -30,7 +29,7 @@ from pgdbm import AsyncDatabaseManager
 from redis.asyncio import Redis
 
 from conftest import _OwnCounters, _awid_db_infra
-from conftest import build_signed_headers as _sign, dns_record_removed
+from conftest import controller_auth, dns_record_removed
 from id_tree_support import at, certificate, certificate_id, did_aw
 from test_certificate_lifecycle import _register_cert, _setup_team
 from test_id_certificate_registration import _enroll_normal_tree, tree  # noqa: F401
@@ -71,9 +70,8 @@ async def _try_certificate(client, team_key, team_did, team):
             "lifetime": "persistent",
             "certificate": "",
         },
-        headers=_sign(
+        auth=controller_auth(
             team_key,
-            team_did,
             domain=DOMAIN,
             operation="register_certificate",
             team_name=team,
@@ -94,8 +92,8 @@ async def test_a_teams_signed_writes_spend_its_own_budget_and_not_the_addresss(
     created = await client.post(
         f"/v1/namespaces/{DOMAIN}/teams",
         json={"name": "web", "team_did_key": other_did},
-        headers=_sign(
-            *controller_identity,
+        auth=controller_auth(
+            controller_identity[0],
             domain=DOMAIN,
             operation="create_team",
             team_did_key=other_did,
@@ -177,8 +175,10 @@ async def test_the_namespace_controllers_writes_spend_the_namespaces_budget(
     monkeypatch.setattr(app.state, "rate_limiter", limiter)
     address = f"/v1/namespaces/{DOMAIN}/addresses"
 
-    def headers(operation, **extra):
-        return _sign(*controller_identity, domain=DOMAIN, operation=operation, **extra)
+    def signed(operation, **extra):
+        return controller_auth(
+            controller_identity[0], domain=DOMAIN, operation=operation, **extra
+        )
 
     new_team = did_from_public_key(generate_keypair()[1])
     writes = [
@@ -187,14 +187,14 @@ async def test_the_namespace_controllers_writes_spend_the_namespaces_budget(
             "POST",
             f"/v1/namespaces/{DOMAIN}/teams",
             {"name": "web", "team_did_key": new_team},
-            headers("create_team", team_did_key=new_team, name="web"),
+            signed("create_team", team_did_key=new_team, name="web"),
         ),
         (
             "team_delete",
             "DELETE",
             f"/v1/namespaces/{DOMAIN}/teams/web",
             None,
-            headers("delete_team", team_name="web"),
+            signed("delete_team", team_name="web"),
         ),
         (
             "address_register",
@@ -205,35 +205,35 @@ async def test_the_namespace_controllers_writes_spend_the_namespaces_budget(
                 "did_aw": body["did_aw"],
                 "current_did_key": body["new_did_key"],
             },
-            headers("register_address", name="alice"),
+            signed("register_address", name="alice"),
         ),
         (
             "address_update",
             "PUT",
             f"{address}/alice",
             {},
-            headers("update_address", name="alice"),
+            signed("update_address", name="alice"),
         ),
         (
             "address_reassign",
             "POST",
             f"{address}/alice/reassign",
             {"did_aw": body["did_aw"], "current_did_key": body["new_did_key"]},
-            headers("reassign_address", name="alice"),
+            signed("reassign_address", name="alice"),
         ),
         (
             "address_delete",
             "DELETE",
             f"{address}/alice",
             None,
-            headers("delete_address", name="alice"),
+            signed("delete_address", name="alice"),
         ),
         (
             "namespace_update",
             "PATCH",
             f"/v1/namespaces/{DOMAIN}",
             {"default_delivery_origin": "https://mail.example.com"},
-            headers(
+            signed(
                 "update_namespace", default_delivery_origin="https://mail.example.com"
             ),
         ),
@@ -242,13 +242,13 @@ async def test_the_namespace_controllers_writes_spend_the_namespaces_budget(
             "DELETE",
             f"/v1/namespaces/{DOMAIN}",
             None,
-            headers("delete_namespace"),
+            signed("delete_namespace"),
         ),
     ]
-    for bucket, method, path, content, signed in writes:
+    for bucket, method, path, content, auth in writes:
         without_record = bucket == "namespace_delete"
         with dns_record_removed(client) if without_record else nullcontext():
-            response = await client.request(method, path, json=content, headers=signed)
+            response = await client.request(method, path, json=content, auth=auth)
         assert response.status_code == 200, (bucket, response.text)
         assert _spent(limiter)[f"{bucket}_signer:namespace:{DOMAIN}"] == 1
         assert _address_spent(limiter) == [], bucket

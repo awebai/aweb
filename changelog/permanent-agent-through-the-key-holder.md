@@ -1,1 +1,0 @@
-- `aweb id create --name N --domain D --founder-home F` makes a permanent agent's ID and address also for an organization whose own key is kept on a server (`aweb org create --holder`). Before, it refused `namespace_key_at_holder`. The agent's key never leaves the computer it is made on; the person the agent answers to issues its ID certificate, as before.

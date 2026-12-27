@@ -9,6 +9,7 @@ import { PinStoreCASConflictError } from "../src/local_aw.js";
 import { SenderTrustManager } from "../src/identity/trust.js";
 import { computeDIDKey } from "../src/identity/did.js";
 import type { AgentEvent } from "../src/api/events.js";
+import { registryOf } from "./support/registry_answer.js";
 
 // COMPOSITION of aweb-abdk (last_seen coalescing) with aweb-abbu (bounded CAS
 // retry). Neither change is sufficient alone and the two arms attribute to
@@ -201,8 +202,8 @@ describe("last_seen coalescing composed with the bounded CAS retry", () => {
         trust: new SenderTrustManager(
           rosterClient(did),
           {
-            idStatus: { enrollmentFor: async () => ({ state: "not_enrolled", domain: null }) },
-            verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
+            enrollmentAt: async () => ({ state: "not_enrolled", domain: null }),
+            verifyStableIdentity: async (address: string, id: string, key: string) => registryOf({ [id]: did })(address, id, key),
           } as never,
           TEAM,
           "",

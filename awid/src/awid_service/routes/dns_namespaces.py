@@ -210,9 +210,7 @@ def _rotation_body(raw: bytes, domain: str) -> dict:
 
 
 async def _verify_rotation_proofs(request: Request, body: dict) -> None:
-    """Both keys sign the same covering-v2 request; there is no legacy form."""
-    if request.headers.get("X-AWEB-Signed-Payload") is None:
-        raise coded("invalid_signature", 401)
+    """Both keys sign the same covering-v2 request."""
     try:
         previous = await verify_controller_json_request(request, payload_dict=body)
         new = await verify_controller_json_request(
@@ -595,11 +593,6 @@ async def update_namespace(
             else None
         ),
     )
-    if sets_record and request.headers.get("X-AWEB-Signed-Payload") is None:
-        raise HTTPException(
-            status_code=401,
-            detail="An organisation record needs the covering controller request",
-        )
 
     async def write(charge: SignerCharge) -> NamespaceResponse:
         async with db.transaction() as tx:

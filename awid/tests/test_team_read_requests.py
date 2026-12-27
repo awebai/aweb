@@ -9,7 +9,6 @@ import httpx
 import pytest
 from awid.controller_request import (
     COVERING_CONTROLLER_AUTH_EVENT,
-    LEGACY_CONTROLLER_AUTH_EVENT,
     MAX_TRACKED_AW_VERSIONS,
     PATH_SIGNED_READ_EVENT,
     client_family,
@@ -319,9 +318,10 @@ async def test_accepted_auth_is_logged_by_form_operation_and_client(
     caplog.set_level(logging.INFO, logger="awid.controller_request")
     agent = {"User-Agent": "aw/9.8.7 (plan9/arm)"}
     team_key = keypair()[1]
-    legacy = await env.client.post(
+    content = b'{"name":"logged","team_did_key":"' + team_key.encode() + b'"}'
+    created = await env.client.post(
         "/v1/namespaces/local/teams",
-        content=b'{"name":"logged","team_did_key":"' + team_key.encode() + b'"}',
+        content=content,
         headers={
             **headers(
                 *env.controller,
@@ -333,13 +333,13 @@ async def test_accepted_auth_is_logged_by_form_operation_and_client(
                 },
                 "POST",
                 "/v1/namespaces/local/teams",
-                covering=False,
+                content,
             ),
             "Content-Type": "application/json",
             **agent,
         },
     )
-    assert legacy.status_code == 200, legacy.text
+    assert created.status_code == 200, created.text
     path = TEAM + "/members/member"
     claims = {"domain": "local", "name": "base", "operation": "read_team"}
     covering = await env.client.get(
@@ -357,7 +357,7 @@ async def test_accepted_auth_is_logged_by_form_operation_and_client(
     assert signed.status_code == 200, signed.text
     lines = [r.getMessage() for r in caplog.records]
     assert (
-        f"event={LEGACY_CONTROLLER_AUTH_EVENT} metric={LEGACY_CONTROLLER_AUTH_EVENT} value=1 operation=create_team client=aw/9.8.7 form=legacy"
+        f"event={COVERING_CONTROLLER_AUTH_EVENT} metric={COVERING_CONTROLLER_AUTH_EVENT} value=1 operation=create_team client=aw/9.8.7 form=covering"
         in lines
     )
     assert (

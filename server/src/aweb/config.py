@@ -12,6 +12,7 @@ from awid.did import did_from_public_key, public_key_from_did
 from awid.dns_verify import DEFAULT_AWID_REGISTRY_URL
 from awid.log import canonical_server_origin
 from awid.ratelimit import normalize_service_token
+from awid.registry import RegistryDiscovery
 from awid.utc_timestamps import parse_utc_seconds
 from awid.team_ids import build_team_id, parse_team_id
 from awid.signing import load_signing_key_pem
@@ -189,6 +190,7 @@ class Settings:
     database_statement_cache_size: Optional[int]
     presence_ttl_seconds: int
     awid_registry_url: str
+    registry_discovery: RegistryDiscovery
     awid_service_token: str | None
     public_origin: str
     dashboard_jwt_secret: str
@@ -209,6 +211,21 @@ def get_awid_registry_url() -> str:
             "AWID_REGISTRY_URL=local is no longer supported. Run the awid service separately and point AWEB at its HTTP origin."
         )
     return value
+
+
+def get_registry_discovery() -> RegistryDiscovery:
+    """Whether a domain's record names its registry, or this server's answers for all."""
+    value = os.getenv("AWEB_REGISTRY_DISCOVERY")
+    if value is None:
+        return RegistryDiscovery.DNS
+    try:
+        return RegistryDiscovery(value)
+    except ValueError:
+        raise ValueError(
+            f"AWEB_REGISTRY_DISCOVERY is {value!r}; it is dns (the registry that a "
+            "domain's _awid record names, else AWID_REGISTRY_URL) or own "
+            "(AWID_REGISTRY_URL for every domain, with no look-up)"
+        ) from None
 
 
 def get_awid_service_token() -> str | None:
@@ -586,6 +603,7 @@ def get_settings() -> Settings:
         ),
         presence_ttl_seconds=presence_ttl,
         awid_registry_url=get_awid_registry_url(),
+        registry_discovery=get_registry_discovery(),
         awid_service_token=service_token,
         awid_member_signing_keys=member_keys,
         public_origin=get_public_origin(),

@@ -16,6 +16,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/spf13/cobra"
 )
 
@@ -42,6 +43,9 @@ func newIDHumanCommand() *cobra.Command {
 				Keychain:        awconfig.HumanKeychain{},
 				Prompt:          awid.TerminalPassphrasePrompt(),
 				Progress:        func(line string) { fmt.Fprintln(cmd.ErrOrStderr(), line) },
+				OwnKey: func() error {
+					return foundercli.IssuedKeyNotice().Say(cmd.Context(), cmd, atControllingTerminal)
+				},
 			})
 			if err != nil {
 				return err
@@ -73,6 +77,8 @@ type idHumanInitOptions struct {
 	Keychain        awid.HumanKeyStore
 	Prompt          awid.PassphrasePrompt
 	Progress        func(string)
+	// OwnKey is called before the person's key is made; an error stops there.
+	OwnKey func() error
 }
 
 func executeIDHumanInit(ctx context.Context, opts idHumanInitOptions) (idHumanInitOutput, error) {
@@ -103,6 +109,11 @@ func prepareRequestedHuman(domain string, opts idHumanInitOptions, progress func
 	} else {
 		if err := refuseQuietSecondHuman(domain); err != nil {
 			return idHumanInitOutput{}, err
+		}
+		if opts.OwnKey != nil {
+			if err := opts.OwnKey(); err != nil {
+				return idHumanInitOutput{}, err
+			}
 		}
 		if rec, err = prepareHuman(domain, awconfig.HumanPathRequest, opts); err != nil {
 			return idHumanInitOutput{}, err
@@ -164,6 +175,9 @@ func registeredHumans(domain string) ([]string, error) {
 	return ids, nil
 }
 
+// passphraseAgain has a new passphrase typed a second time.
+const passphraseAgain = "Type the passphrase again: "
+
 // prepareHuman makes the human key, stores it in the keychain under a new
 // passphrase, then writes the record that later steps resume from.
 func prepareHuman(domain, path string, opts idHumanInitOptions) (*awconfig.HumanRecord, error) {
@@ -184,7 +198,7 @@ func prepareHuman(domain, path string, opts idHumanInitOptions) (*awconfig.Human
 	if err != nil {
 		return nil, err
 	}
-	again, err := opts.Prompt("Type the passphrase again: ")
+	again, err := opts.Prompt(passphraseAgain)
 	defer wipeBytes(again)
 	if err != nil {
 		return nil, err

@@ -5,8 +5,14 @@ from __future__ import annotations
 from dataclasses import replace
 from uuid import UUID
 
-from aweb.member_team_key import MemberProjection, current_member_projections
+from aweb.member_team_key import (
+    MemberProjection,
+    current_member_projections,
+    members_in_standing,
+    verified_addresses,
+)
 from aweb.messaging.recipient import Recipient
+from aweb.messaging.refusals import RecipientLeftTeam, before_a_message_is_stored
 from aweb.service_errors import ConflictError, ValidationError
 
 
@@ -20,9 +26,11 @@ def _agent_uuid(agent_id: str) -> UUID:
 
 
 async def get_agent_by_id(
-    db, *, agent_id: str, team_id: str | None = None
+    db, *, agent_id: str, team_id: str | None = None, registry_client
 ) -> Recipient | None:
-    """Select an exact current member, using the shared member rule.
+    """Select an exact current member, using the shared member rule. One whose
+    certificate has ended is refused, as by its name (participants.py); a
+    caller outside the team is not told that it was in it.
 
     This roster selector is distinct from an independently admitted identity's
     residence or existing participation. Those reads do not require membership.
@@ -30,7 +38,16 @@ async def get_agent_by_id(
     rows = await current_member_projections(
         db, agent_id=_agent_uuid(agent_id), team_id=team_id
     )
-    return Recipient.from_member_projection(rows[0]) if rows else None
+    if not rows:
+        return None
+    team = str(rows[0]["team_id"])
+    with before_a_message_is_stored():
+        current = await members_in_standing(registry_client, team, rows)
+    if not current:
+        if team_id is None:
+            return None
+        raise RecipientLeftTeam(names=[str(rows[0]["alias"])], team_id=team)
+    return Recipient.from_member_projection(rows[0])
 
 
 async def resolve_agent_by_did(
@@ -78,4 +95,9 @@ def _recipient_from_rows(rows: list[MemberProjection]) -> Recipient | None:
             "Identity matches several current memberships. Select a team member name or address."
         )
     # Several memberships of one verified identity choose no team or address.
-    return replace(recipient.as_identity(), address=None, alias=recipient.did_aw)
+    return replace(
+        recipient.as_identity(),
+        address=None,
+        known_addresses=verified_addresses(rows),
+        alias=recipient.did_aw,
+    )

@@ -964,8 +964,19 @@ with a `--settings` of the launch's own, is refused before Claude starts
 ## Retire
 
 Explicit retirement of a local seat ends its membership and releases its
-name. Stopping a runtime keeps its identity. Ending a permanent agent's run
-leaves its permanent identity and address in place.
+name. Stopping a runtime keeps its identity.
+
+**A permanent agent** has one working home, by its own name, and it stays
+between runs with the agent's notes and files. Each start gives it a new
+session grant and ends the ones before; `aweb stop` ends its grant, also when
+its program was killed. Every start checks again what the first one checked:
+the organization's file as it is applied now, the agent's owner, who has to be
+signed in here, and that they added this computer. `aweb retire` ends its runs
+and removes that home; its identity, address, membership and mail stay, and
+`aweb spawn … --permanent` gives it a new home. A home runs the soul that it was
+made from: when the file gives the agent another one, retire it and spawn it
+again. Homes made before 0.1.11 keep the grant that they were made with; retire
+them, and spawn the agent again.
 
 Retire undoes the effects the seat receipt proves. After confirmation the
 kernel removes the home and the seat's key. The recovery copy excludes the

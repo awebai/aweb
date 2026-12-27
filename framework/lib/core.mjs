@@ -47,7 +47,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { accessSync, constants as fsConstants } from "node:fs";
-import { hasForegroundRetirement, permanentForegroundFD, permanentForegroundHook } from "./permanent-run-foreground.mjs";
+import { isPermanentRun, pairHook } from "./pair-hook.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { initializeNativeHistory, prepareNativeStart } from "../packages/record/lib/native-history.mjs";
 import { sameDirectory, unconfirmedRemount } from "../packages/record/lib/directory-identity.mjs";
@@ -71,6 +71,7 @@ import { refuseHomeOfAnotherUser } from "./home-owner.mjs";
 import { oatsError, afterEndedSteps, afterFirstEffect, asKernelError, BEFORE_EFFECT_CODES, checkHolderByHand, errorCause, ifItDoesNotEnd, isAnswerCode, isDefect, isKernelCode, kernelCode, lifecycleBusy, nothingAfter, reportDefect, OWN_NAME_FAILURES, OWN_START_REMEDY, herdrInstanceBusy, herdrInstanceRemoved, herdrSettingRemoved, HERDR_REMOVED } from "./errors.mjs";
 import { envRows, recordedTeams } from "./teams.mjs";
 import { safeText } from "./refused-text.mjs";
+import { OLDEST_PI, PI_PACKAGE, tooOldPi } from "./pi-version.mjs";
 import { PANE_PATH_FIX, harnessNotOnPanePath, harnessUnavailable, launchConfigAmbiguous, launchConfigUnknown, launchConfigUnknownFix, launchLayers, launchPreferenceUnmatched, launchPreferenceUnmatchedProblem, launchReport, selectionFrom } from "./launch-preference.mjs";
 import { shq, shellWord } from "./shell-word.mjs";
 import { CONFIG_DIR_VAR, HARNESS_FOLDER_VAR, awebTrusts, claudeTrusts, codexTrustsRoot, harnessConfigFile, harnessTrustWarning, launchConfigFolder } from "./harness-trust.mjs";
@@ -79,7 +80,7 @@ async function materializePreparedDefault(prepared, home) { const m = await impo
 /** What a home's record says of the workspace and the teams, from the prepared resolution: the
  *  final record's, the spawn-in-progress marker's, and a preview's question to a session provider. */
 const workspaceRecordOf = (prepared) => (prepared ? {
-  workspace: { key: prepared.discovery?.key ?? null, name: prepared.discovery?.workspace?.name ?? null, deployment: prepared.deployment ?? null, commit: prepared.discovery?.commit ?? null, resolution: prepared.resolution.revision, standalone: prepared.discovery?.standalone === true, soul: { id: preparedSoulIdOf(prepared.soulEntry), repoKey: prepared.soulEntry.repoKey, commit: prepared.soulEntry.commit, ...(typeof prepared.soulEntry.package === "string" ? { name: prepared.soulEntry.name, qualifiedName: prepared.soulEntry.qualifiedName, package: { id: prepared.soulEntry.package, version: prepared.soulEntry.version, commit: prepared.soulEntry.commit, digest: prepared.soulEntry.digest, path: prepared.soulEntry.path } } : {}) }, layers: layerRows(prepared.resolution) },
+  workspace: { key: prepared.discovery?.key ?? null, name: prepared.discovery?.workspace?.name ?? null, deployment: prepared.deployment ?? null, commit: prepared.discovery?.commit ?? null, resolution: prepared.resolution.revision, standalone: prepared.discovery?.standalone === true, ...(prepared.resolution.soulRepository ? { soulRepository: prepared.resolution.soulRepository } : {}), soul: { id: preparedSoulIdOf(prepared.soulEntry), repoKey: prepared.soulEntry.repoKey, commit: prepared.soulEntry.commit, ...(typeof prepared.soulEntry.package === "string" ? { name: prepared.soulEntry.name, qualifiedName: prepared.soulEntry.qualifiedName, package: { id: prepared.soulEntry.package, version: prepared.soulEntry.version, commit: prepared.soulEntry.commit, digest: prepared.soulEntry.digest, path: prepared.soulEntry.path } } : {}) }, layers: layerRows(prepared.resolution) },
   teams: envRows(prepared.resolution.teams ?? []),
   defaultTeam: structuredClone(prepared.resolution.defaultTeam ?? null),
   // The start's chosen team (`oats spawn --team`), which the home's live team reads keep to.
@@ -175,6 +176,7 @@ import { LAYERS, PACKAGE_ID_RE } from "./package-catalog.mjs";
 import { RESERVED_LAUNCH_ENV } from "./reserved-launch-env.mjs";
 import { INSTANCE_IDENTITY_ENV, callerInstance } from "./caller-instance.mjs";
 import { clientCommand, isFrameworkPair } from "./framework-pair.mjs";
+import { keepHomeOut, keysAtStart, notesTaken } from "./keys-in-git.mjs";
 import { readAutomation } from "./made-by-automation.mjs";
 import { workspaceOf } from "./agents-root.mjs";
 export { RESERVED_LAUNCH_ENV } from "./reserved-launch-env.mjs";
@@ -561,6 +563,8 @@ function retainedPromptError(home, instance, target, parentLineageCommitted, lau
   const message = isFrameworkPair()
     ? harness === "antigravity"
       ? `${name} did not finish starting Antigravity (${launchPrompts.reason}). Inspect its pane with tmux${socket} attach -t ${shellWord(target?.session ?? name)}. ${advice}`
+      : launchPrompts.asks
+      ? `${name} is running, but Claude waits for an answer: it asks ${launchPrompts.asks}. Answer it here: tmux${socket} attach -t ${shellWord(target?.session ?? name)}. Then start ${name} again: aweb stop ${name}, and aweb start ${name}`
       : `${name} is running, but Claude is not ready (${launchPrompts.reason}). If Claude is not set up on this computer yet, run claude once and sign in. Then start ${name} again: aweb stop ${name}, and aweb start ${name}. To see what Claude shows: tmux${socket} attach -t ${shellWord(target?.session ?? name)}`
     : `${launchPrompts.reason}; home and pane retained: inspect ${home}, then use oats session start --home ${shellWord(home)}. ${advice}${hint}`;
   return Object.assign(oatsError("E_SPAWN_INCOMPLETE", message), {
@@ -1026,7 +1030,7 @@ function layerRows(resolution) {
 export function resolvedFromPrepared(prepared, contextDir, { launchConfigs = true } = {}) {
   return {
     capabilities: Array.isArray(prepared.capabilityRows) && prepared.capabilityRows.length ? prepared.capabilityRows : plannedCapabilityRows(prepared.resolution),
-    workspace: { key: prepared.discovery?.key ?? null, name: prepared.discovery?.workspace?.name ?? null, deployment: prepared.deployment ?? null, commit: prepared.discovery?.commit ?? null, standalone: prepared.discovery?.standalone === true, revision: prepared.resolution.revision, slots: prepared.resolution.slots },
+    workspace: { key: prepared.discovery?.key ?? null, name: prepared.discovery?.workspace?.name ?? null, deployment: prepared.deployment ?? null, commit: prepared.discovery?.commit ?? null, standalone: prepared.discovery?.standalone === true, soulRepository: prepared.resolution.soulRepository ?? null, revision: prepared.resolution.revision, slots: prepared.resolution.slots },
     payloads: prepared.resolution.payloads ?? {},
     teams: prepared.resolution.teams ?? [], defaultTeam: prepared.resolution.defaultTeam ?? null, teamsSource: "live",
     layers: layerRows(prepared.resolution),
@@ -1545,7 +1549,7 @@ function receiptHookTimeoutMs(env = process.env) {
  *  `receipts.onStart` records the hook's group, `{ hookPgid, hookStart, hookScope }`, before it can
  *  do anything long; `receipts.survived` is told when that group survived SIGTERM and SIGKILL.
  *  → what takeHookAnswer takes (`receipt: true`), with `receiptFailure` for a broken contract. */
-async function runReceiptHook(cap, command, { home, env, results, receipts, ownerFD, foregroundHook }) {
+async function runReceiptHook(cap, command, { home, env, results, receipts }) {
   const commit = (seq, receipt) => {
     try { receipts.commit({ ...results.meta, [cap.id]: receipt }); }
     catch (e) {
@@ -1560,7 +1564,7 @@ async function runReceiptHook(cap, command, { home, env, results, receipts, owne
   const timeoutMs = receiptHookTimeoutMs();
   let group = null;
   const run = await runHookGroup({ id: cap.id, command }, {
-    env, cwd: home, label: `${cap.id} spawn hook`, timeoutMs, receipt: { commit }, ownerFD, foregroundHook,
+    env, cwd: home, label: `${cap.id} spawn hook`, timeoutMs, receipt: { commit },
     onStart: ({ pgid, hookStart }) => { group = pgid; receipts.onStart({ hookPgid: pgid, hookStart, hookScope: thisScope() }); },
   });
   results.warnings.push(...run.warnings);
@@ -1636,30 +1640,15 @@ function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId
     // (A hook whose environment cannot be made has failed, as one that ran and failed.)
     try { env = lifecycleHookEnv(event, cap, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta, extraEnv }); }
     catch (e) { ran = { error: e }; }
-    // Only the explicitly selected permanent messaging hook receives the
-    // disposable selection. A later retire uses its exact recorded run.
-    const permanentOrigin = cap.settingsOrigins?.["/permanent_run/organization"];
-    const usesOwner = cap.id === "aweb.messaging" && (
-      (event === "spawn" && permanentOrigin?.kind === "host" && permanentOrigin.at === "aweb spawn --permanent") ||
-      (event === "retire" && priorMeta[cap.id]?.kind === "permanent-run")
-    );
-    const foregroundHook = usesOwner ? permanentForegroundHook(event, cap, priorMeta[cap.id]) : null;
-    if (usesOwner && permanentForegroundFD() !== null && !foregroundHook) {
-      ran = { error: new Error("the permanent hook does not match the verified foreground pair") };
-    }
-    const ownerFD = foregroundHook?.ownerFD ?? null;
-    if (foregroundHook) delete env?.NODE_OPTIONS;
+    const ofPair = pairHook(event, cap, priorMeta[cap.id]);
+    if (ofPair) delete env?.NODE_OPTIONS;
     if (!ran && event === "spawn" && cap.spawnReceipt === true) {
       if (!receipts) throw new Error(`lifecycleHookSteps: ${cap.id}'s spawn hook publishes its receipt, and this spawn has no marker for it`);
-      ran = yield () => runReceiptHook(cap, cmd, { home, env, results, receipts, ownerFD, foregroundHook });
+      ran = yield () => runReceiptHook(cap, cmd, { home, env, results, receipts });
     } else if (!ran) {
       try {
-        const stdio = ["ignore", "pipe", "pipe"];
-        if (ownerFD !== null) stdio.push("ignore", "ignore", ownerFD);
-        const options = { cwd: home, encoding: "utf8", stdio, timeout: SPAWN_HOOK_TIMEOUT_MS, env };
-        const stdout = foregroundHook
-          ? execFileSync(foregroundHook.file, foregroundHook.args, options)
-          : execSync(hookCommandLine(cmd), options);
+        const options = { cwd: home, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: SPAWN_HOOK_TIMEOUT_MS, env };
+        const stdout = ofPair ? execFileSync(ofPair.file, ofPair.args, options) : execSync(hookCommandLine(cmd), options);
         ran = { stdout: stdout.trim() };
       } catch (e) {
         ran = { error: e };
@@ -1707,7 +1696,10 @@ function takeHookAnswer(results, cap, event, ran, { envOwners, envDeclarations, 
     // which settings and trust. A later start or harness switch reads this.
     // A launch hook's run is recorded even when its answer is empty: an
     // empty answer replaces what the provider contributed before.
-    if (event === "launch" || (o.launch && typeof o.launch === "object" && Object.keys(o.launch).length) || (o.env && typeof o.env === "object" && Object.keys(o.env).length)) {
+    // One that answers `unchanged` keeps what is recorded, and answers no launch or env.
+    const unchanged = event === "launch" && o.unchanged === true;
+    if (unchanged && (o.launch !== undefined || o.env !== undefined)) throw new Error(`${cap.id}'s launch hook answered unchanged and a contribution`);
+    if ((event === "launch" && !unchanged) || (o.launch && typeof o.launch === "object" && Object.keys(o.launch).length) || (o.env && typeof o.env === "object" && Object.keys(o.env).length)) {
       results.contributions.push({ capability: cap.id, layer: cap.layer || null, level: cap.level || null, settings: { ...(cap.settings || {}) }, settingsOrigins: { ...(cap.settingsOrigins || {}) }, trust: { trusted: !!cap.trust?.trusted, integrity: cap.trust?.integrity || null }, launch: o.launch && typeof o.launch === "object" ? { ...o.launch } : {}, env: o.env && typeof o.env === "object" ? Object.keys(o.env).sort() : [] });
     }
     if (o.env !== undefined) {
@@ -2068,9 +2060,9 @@ function oatsTmuxSessionSocket(session, io, missingSocket) {
 const KERNEL_ENV_NAMES = new Set([...RESERVED_LAUNCH_ENV, "COLORFGBG", "TMUX", "TMUX_PANE",
   "OATS_CAPABILITY", "OATS_LAYER", "OATS_LEVEL", "OATS_META", "OATS_DEPLOYMENT", "OATS_RESOLUTION", "OATS_OPERATION",
   "OATS_REPO", "OATS_BRANCH", "OATS_WORK", "OATS_KIND", "OATS_TASK", "OATS_HARNESS", "OATS_PREVIOUS_HARNESS", "OATS_RUNTIME", "OATS_PREVIOUS_RUNTIME",
-  "OATS_BACKEND", "OATS_PREVIOUS_BACKEND", "OATS_LAUNCH_PREVIEW", "OATS_RETIRE_INTENT", "OATS_TRIGGER_EVENT_FILE",
+  "OATS_BACKEND", "OATS_PREVIOUS_BACKEND", "OATS_LAUNCH_PREVIEW", "OATS_LAUNCH_UNCHANGED", "OATS_RETIRE_INTENT", "OATS_TRIGGER_EVENT_FILE",
   "OATS_TEAM_NAME", "OATS_TEAM_SCOPE", "OATS_TEAM_ID", "OATS_TEAM_LABEL", "OATS_TEAM_LABELS", "OATS_TEAMS", "OATS_TEAMS_SOURCE",
-  "OATS_DEFAULT_TEAM", "OATS_DEFAULT_TEAM_ID", "OATS_DEFAULT_TEAM_FROM", "OATS_WORKSPACE_NAME", "OATS_WORKSPACE_KEY",
+  "OATS_DEFAULT_TEAM", "OATS_DEFAULT_TEAM_ID", "OATS_DEFAULT_TEAM_FROM", "OATS_WORKSPACE_NAME", "OATS_WORKSPACE_KEY", "OATS_SOUL_REPOSITORY",
   // A worktree hook's tree (#796): never inherited by what such a hook starts.
   "OATS_TREE", "OATS_TREE_CLONE", "OATS_TREE_REMOTE", "OATS_TREE_MEMBER", "OATS_TREE_BASE", "OATS_TREE_BASE_OID", "OATS_PURPOSE", "OATS_TREE_ORIGIN"]);
 function withoutKernelEnvironment(source) {
@@ -2910,13 +2902,16 @@ function executableNotOnPanePath(executable, { harness, config, from, at }) {
   if (!executable.declared) return harnessNotOnPanePath({ harness, from, at, why: executable.missing });
   return oatsError("E_LAUNCH_EXECUTABLE", `launch configuration ${config?.name}: ${executable.missing}; ${PANE_PATH_FIX}`);
 }
-/** null when `path` is a regular executable file; otherwise why not. */
-export function checkLaunchExecutable(path) {
+/** What is wrong with a launch's executable, with the launch configuration that chose it, if one did. */
+const ofLaunchConfig = (config, why) => config?.name ? `launch configuration ${config.name}: ${why}` : why;
+/** null when `path` is a regular executable file, and a `harness` that aweb can run; otherwise why not. */
+export function checkLaunchExecutable(path, harness) {
   try {
     const st = statSync(path);
     if (!st.isFile()) return `${path} is not a regular file`;
     accessSync(path, fsConstants.X_OK);
-    return null;
+    const old = harness === "pi" ? tooOldPi(path) : null;
+    return old && `the pi here is ${old.version}, and agents need ${OLDEST_PI} or newer: update pi (npm install -g ${PI_PACKAGE}), then run the same command. It is ${path}`;
   } catch (e) { return `${path} ${e.code === "ENOENT" ? "does not exist" : e.code === "EACCES" ? "is not executable" : e.message}`; }
 }
 /** Source names of host references that cannot be resolved. Status recipes redact literals
@@ -3055,9 +3050,11 @@ export function selectNewLaunch({ launchConfigs = {}, agent, flags = {}, layers 
  *  (`model` is the configured id) and a spawn's refusal becomes `problem` {code, message, fix}. `contextDir`
  *  is the deployment (where a harness executable resolves). A key of souls.launch that names no soul
  *  (E_LAUNCH_PREFERENCE_UNMATCHED) is the problem before any other, as in a spawn; `effective` stays the
- *  launch the fall-through would have given. */
-export function launchReportFor({ layers, launchConfigs = {}, contextDir }) {
-  const choice = selectionFrom({ layers });
+ *  launch the fall-through would have given. With `flags`, a spawn's, it is the report of
+ *  that spawn. With `cwd`, the home that it would make, the harness is looked up where that spawn looks it up
+ *  (launchLookup on the pane it expects), and a session that could not be made is the problem too. */
+export function launchReportFor({ layers, flags = {}, launchConfigs = {}, contextDir, cwd }) {
+  const choice = selectionFrom({ flags, layers });
   const unmatched = launchPreferenceUnmatchedProblem({ choice, layers });
   const report = (harness, model, launchConfig, problem = null) => launchReport({ declared: layers?.declared ?? null, harness, model, launchConfig, from: choice.from, at: choice.at,
     problem: unmatched ?? problem });
@@ -3069,15 +3066,27 @@ export function launchReportFor({ layers, launchConfigs = {}, contextDir }) {
     if (!Object.hasOwn(launchConfigs, name)) { const e = launchConfigUnknown({ name, from: choice.from, at: choice.at }); return report(defaultHarness(), null, null, { code: e.code, message: e.message, fix: launchConfigUnknownFix(name, choice.from) }); }
     config = launchConfigs[name]; harness = config.harness; model = typeof config.model === "string" && config.model ? config.model : null;
   } else if (choice.preference) { harness = choice.preference.harness; model = choice.preference.model ?? null; }
+  else if (choice.selection.harness !== undefined) harness = choice.selection.harness;
   // As a spawn: a layer naming "none" asks for the bare harness; otherwise no configuration is the harness default.
   if (!config && !(choice.selection.launchConfig === "none" && !choice.preference)) { config = harnessDefaultConfig(launchConfigs, harness); if (config && !model) model = typeof config.model === "string" && config.model ? config.model : null; }
   const ambiguous = launchConfigAmbiguous({ launchConfigs, harness, config, choice });
   if (ambiguous) return report(harness, model, null, { code: ambiguous.code, message: ambiguous.message, fix: ambiguous.details.fix });
+  const lookup = () => {
+    if (cwd === undefined || config?.executable?.includes("/")) return undefined;
+    const { tmuxSession } = sessionDefaults(contextDir);
+    return launchLookup(launchEnvironment({ configEnv: config?.env, configName: config?.name, cwd, pane: () => expectedPaneEnvironment(planOatsTmuxSession(tmuxSession), tmuxSession, undefined, cwd) }));
+  };
   let exe;
-  try { exe = resolveLaunchExecutable({ harness, declared: config?.executable, declaringDir: config?.source, contextDir }); }
-  catch (e) { if (e?.code !== "E_CLAUDE_CONFIG_REMOVED") throw e; return report(harness, model, config?.name, { code: e.code, message: e.message, fix: `declare a claude default launch configuration (oats launch-config set), then delete ${e.details.file}` }); }
+  try { exe = resolveLaunchExecutable({ harness, declared: config?.executable, declaringDir: config?.source, contextDir, lookup: lookup() }); }
+  catch (e) {
+    if (cwd !== undefined && isKernelCode(e?.code) && e.code !== "E_CLAUDE_CONFIG_REMOVED") return report(harness, model, config?.name, { code: e.code, message: e.message, fix: e.details?.fix ?? "" });
+    if (e?.code !== "E_CLAUDE_CONFIG_REMOVED") throw e; return report(harness, model, config?.name, { code: e.code, message: e.message, fix: `declare a claude default launch configuration (oats launch-config set), then delete ${e.details.file}` });
+  }
+  if (!exe.path && exe.lookup) { const e = executableNotOnPanePath(exe, { harness, config, from: choice.from, at: choice.at }); return report(harness, model, config?.name, { code: e.code, message: e.message, fix: PANE_PATH_FIX }); }
   if (!exe.path && !config?.executable) { const e = harnessUnavailable({ harness, from: choice.from, at: choice.at, why: exe.missing }); return report(harness, model, config?.name, { code: e.code, message: e.message, fix: e.details.fix }); }
   if (!exe.path) return report(harness, model, config.name, { code: "E_LAUNCH_EXECUTABLE", message: `launch configuration ${config.name}: ${exe.missing}`, fix: `fix the executable of launch configuration ${config.name} (oats launch-config set)` });
+  const bad = checkLaunchExecutable(exe.path, harness);
+  if (bad) return report(harness, model, config?.name, { code: "E_LAUNCH_EXECUTABLE", message: ofLaunchConfig(config, bad), fix: config?.executable ? `fix the executable of launch configuration ${config.name} (oats launch-config set)` : `update or reinstall ${harness}` });
   return report(harness, model, config?.name);
 }
 /** The pane environment carrying each reference's value under a
@@ -3138,13 +3147,19 @@ export function writeKernelShim(home) {
     throw oatsError("E_LAUNCH_SHIM", `cannot write the kernel shim ${shim}${target ? ` (to ${target})` : ""}: ${e.message}; nothing was started`);
   }
 }
-/** A parsed launch command's environment prefix with the home's shim directory first on PATH: a
- *  configuration's PATH (literal or reference) follows it, else the PATH the command runs under. */
-function shimPathPrefix(tokens, binary, home) {
-  const dir = shq(kernelShimDir(home));
+/** What a start puts around the PATH its harness runs under. `prepend`: the home's kernel shim.
+ *  `append`: the directory of this kernel's Node, for the harness's channel, hooks and `oats`, which
+ *  run `node` by name: a tmux server keeps the PATH it was born with, and that may name only a Node
+ *  that is gone. Last, so a `node` the PATH does have wins. */
+const startPath = (home) => ({ prepend: [kernelShimDir(home)], append: [dirname(kernelNode().node)] });
+/** A parsed launch command's environment prefix with startPath's directories around PATH: a
+ *  configuration's PATH (literal or reference), else the PATH the command runs under. */
+function startPathPrefix(tokens, binary, home) {
+  const { prepend, append } = startPath(home);
+  const around = (path) => `PATH=${[...prepend.map(shq), path, ...append.map(shq)].join(":")}`;
   const prefix = tokens.slice(0, binary);
-  const texts = prefix.map((t) => t.name !== "PATH" ? t.text : t.kind === "env" ? `PATH=${dir}:${shq(t.value)}` : `PATH=${dir}:"$${t.source}"`);
-  if (!prefix.some((t) => t.name === "PATH")) texts.push(`PATH=${dir}:"$PATH"`);
+  const texts = prefix.map((t) => t.name !== "PATH" ? t.text : around(t.kind === "env" ? shq(t.value) : `"$${t.source}"`));
+  if (!prefix.some((t) => t.name === "PATH")) texts.push(around(`"$PATH"`));
   return texts;
 }
 /** codex runs tool commands with the PATH it is given here, the one the launching shell has (the
@@ -3161,7 +3176,7 @@ function executionArgv(tokens, binary, harness) {
  *  first on PATH. The persisted bytes never carry it (they stay a shape parseLaunchCommand reads). */
 export function launchShellCommand(command, home, harness) {
   const { tokens, binary } = parseLaunchCommand(command);
-  return [...shimPathPrefix(tokens, binary, home), ...executionArgv(tokens, binary, harness)].join(" ");
+  return [...startPathPrefix(tokens, binary, home), ...executionArgv(tokens, binary, harness)].join(" ");
 }
 
 /** The deployment directory a home belongs to: the one its spawn recorded, else the nearest
@@ -3250,7 +3265,8 @@ function trustAgentHome({ harness, home, launch, launchConfig }) {
  *  `resume` ({ sessionId, prompt }, feature session-resume): the same launch continuing the harness's
  *  own conversation. Claude takes `--resume <id>` among its own options, before contributed ones, and
  *  the prompt after `--` in place of the task; pi takes `--session <id>`, and the prompt as the
- *  positional where `@TASK.md` stands. Codex has none yet. Only the executed window command is rendered
+ *  positional where `@TASK.md` stands. Codex takes its `resume` command with the same options, then
+ *  `<id> -- <prompt>` (codex-cli 0.177.1). Antigravity has none yet. Only the executed window command is rendered
  *  so: what is persisted stays the ordinary launch. */
 export function renderLaunchRecipe(recipe, { home, instance, redact = false, trustHome = false, resume = null }) {
   const { harness, executable, model, yolo } = recipe;
@@ -3270,9 +3286,6 @@ export function renderLaunchRecipe(recipe, { home, instance, redact = false, tru
   if (harness === "claude") {
     cmdline = `${shq(executable)}${yolo ? " --dangerously-skip-permissions" : ""}${model ? ` --model ${shq(model)}` : ""}${resume ? ` --resume ${shq(resume.sessionId)}` : ""}${tail} -- ${shq(resume ? resume.prompt : TASK_PROMPT.claude)}`;
   } else if (harness === "codex") {
-    // No resume selector until a Codex resume is proven end to end on a signed-in host: start
-    // --resume takes a Codex home's fresh path (resume-unproven) and never asks for one.
-    if (resume) throw new Error("renderLaunchRecipe: codex has no resume rendering");
     // Codex compares the key with its own working directory, in its on-disk spelling.
     const codexTrust = `projects={${JSON.stringify(canonicalHomePath(home))}={trust_level="trusted"}}`;
     // Codex may run tool commands outside the session's process (its shared app-server daemon),
@@ -3280,7 +3293,7 @@ export function renderLaunchRecipe(recipe, { home, instance, redact = false, tru
     // never goes on argv, and PATH is the execution's (CODEX_TOOL_PATH: the shim first).
     const toolEnvArgs = env.filter((e) => !e.reference && e.name !== "PATH")
       .map((e) => ` -c ${shq(`shell_environment_policy.set.${e.name}=${JSON.stringify(e.value)}`)}`).join("");
-    cmdline = `${shq(executable)} --cd ${shq(home)} -c check_for_update_on_startup=false${yolo ? " --yolo" : ""}${yolo || trustHome ? ` -c ${shq(codexTrust)}` : ""}${toolEnvArgs}${model ? ` --model ${shq(model)}` : ""}${tail} -- ${shq(TASK_PROMPT.codex)}`;
+    cmdline = `${shq(executable)}${resume ? " resume" : ""} --cd ${shq(home)} -c check_for_update_on_startup=false${yolo ? " --yolo" : ""}${yolo || trustHome ? ` -c ${shq(codexTrust)}` : ""}${toolEnvArgs}${model ? ` --model ${shq(model)}` : ""}${tail}${resume ? ` ${shq(resume.sessionId)}` : ""} -- ${shq(resume ? resume.prompt : TASK_PROMPT.codex)}`;
   } else if (harness === "antigravity") {
     // A lost agy session starts fresh (resume-unproven): no resume selector is ever asked for.
     if (resume) throw new Error("renderLaunchRecipe: antigravity has no resume rendering");
@@ -3322,7 +3335,7 @@ function nativeRecordCommand(command, home, harness, { start, scope } = {}) {
   const id = nativeRecorded(harness) ? start ?? prepareNativeStart(home, harness) : null;
   const inner = `${id ? `${shq(process.execPath)} ${shq(recorder)} ${shq(home)} ${shq(id)} ${shq(harness)} ${shq(JSON.stringify(args))} && ` : ""}exec ${executionArgv(tokens, binary, harness).join(" ")}`;
   const wrapper = scope ? agentScopeArgv(scope, agentScopeUnit({ home })).map(shq) : [];
-  return `${[...shimPathPrefix(tokens, binary, home), ...wrapper].join(" ")} /bin/sh -c ${shq(inner)}`;
+  return `${[...startPathPrefix(tokens, binary, home), ...wrapper].join(" ")} /bin/sh -c ${shq(inner)}`;
 }
 /** The agent's scope of the launch of `command` in a pane with `pane`'s environment (paneEnvironment)
  *  → agentScope's answer. The values the probe gets for SCOPE_ENV_NAMES are the ones systemd-run
@@ -3471,8 +3484,8 @@ export function planLaunch({ home, instance, meta, contextDir, agentLike, select
     if (!preview) throw e;
     problems.push({ check: "executable", ok: false, detail: e.message, code: e.code });
   }
-  const exeProblem = executable.path ? checkLaunchExecutable(executable.path) : notOnPane || (!config?.executable && launchChoice) ? null : executable.missing;
-  if (sessionProvider) { /* a session provider's launch was judged above: it has no executable */ } else if (exeProblem) fail("executable", "E_LAUNCH_EXECUTABLE", `launch configuration ${config?.name || "(harness default)"}: ${exeProblem}`); else if (!notOnPane) problems.push({ check: "executable", ok: true, detail: `${executable.path} (${executable.resolvedFrom})${lookupNote ? `; ${lookupNote}` : ""}` });
+  const exeProblem = executable.path ? checkLaunchExecutable(executable.path, harness) : notOnPane || (!config?.executable && launchChoice) ? null : executable.missing;
+  if (sessionProvider) { /* a session provider's launch was judged above: it has no executable */ } else if (exeProblem) fail("executable", "E_LAUNCH_EXECUTABLE", ofLaunchConfig(config, exeProblem)); else if (!notOnPane) problems.push({ check: "executable", ok: true, detail: `${executable.path} (${executable.resolvedFrom})${lookupNote ? `; ${lookupNote}` : ""}` });
   // Capability contributions: recorded at spawn with provenance; a harness
   // switch needs the new harness's launch args from the same capabilities.
   let hooks = { launch: {}, env: {}, contributions: [], pending: true };
@@ -3704,9 +3717,9 @@ export function describeLaunchCommand(command) {
  *  `launch-config-reference` (a configuration's fromEnv/fromFile: a secret source, `secret: true`,
  *  its value read on this host as a window's would be). `unset`: the names the launch removes.
  *  `pathPrepend`: the home's kernel shim directory, first on a window's PATH, so the agent's plain
- *  `oats` is this kernel. `args`: the configuration's arguments, then the capabilities' launch
- *  arguments for the harness; never the kernel's own flags, which are `model`, `yolo` and the
- *  prompt (`promptFile`, the home's TASK.md). `previous`: the endpoint of the session this launch
+ *  `oats` is this kernel. `pathAppend`: the directory of this kernel's Node, last on it. `args`: the
+ *  configuration's arguments, then the capabilities' launch arguments for the harness; never the
+ *  kernel's own flags, which are `model`, `yolo` and the prompt (`promptFile`, the home's TASK.md). `previous`: the endpoint of the session this launch
  *  replaces (a start, a restart), null for a home's first launch. */
 /** The trees of a home, as a provider's launch (and its check) is handed them: `<home>/work`,
  *  always and first, then every extra tree of the home by its name. An extra tree is what Git
@@ -3760,7 +3773,7 @@ function providerLaunchInput({ home, instance, recipe, env: hostEnv, removed = [
   }
   return {
     home, instance, harness: recipe.harness, model: recipe.model ?? null, yolo: recipe.yolo ?? null,
-    env, unset: [...removed], pathPrepend: [kernelShimDir(home)],
+    env, unset: [...removed], pathPrepend: startPath(home).prepend, pathAppend: startPath(home).append,
     args: [...(recipe.args || []), ...hookWords], promptFile: join(home, "TASK.md"), previous,
     // The launch's choices (feature launch-choices): names this provider declares, values it reads as data.
     ...(recipe.choices ? { choices: { ...recipe.choices } } : {}),
@@ -4081,7 +4094,7 @@ export async function suggestSpawnName({ dir = process.cwd(), soul, task, harnes
       const executable = resolveLaunchExecutable({ harness, declared: config?.executable, declaringDir: config?.source, contextDir: deployment ?? undefined, lookup: config?.executable?.includes("/") ? undefined : launchLookup(launchEnv) });
       if (!executable.path) problem = config?.executable ? `launch configuration ${config.name}: ${executable.missing}` : `${harness} is not installed on this machine (${executable.missing})`;
       else {
-        const bad = checkLaunchExecutable(executable.path);
+        const bad = checkLaunchExecutable(executable.path, harness);
         if (bad) problem = config ? `launch configuration ${config.name}: ${bad}` : bad; else bin = executable.path;
       }
     } catch (e) { if (!isKernelCode(e?.code)) throw e; problem = e.message; }
@@ -4645,7 +4658,7 @@ function* spawnBody(root, agent, o = {}) {
   // layer that chose it and the fix. Never a fallback to another harness.
   else if (!executable.path && !launchConfig?.executable) { previewPreflightBudget = null; throw harnessUnavailable({ harness, from: launchChoice.from, at: launchChoice.at, why: executable.missing }); }
   else if (!executable.path) throw oatsError("E_LAUNCH_EXECUTABLE", `launch configuration ${launchConfig.name}: ${executable.missing}`);
-  else { const bad = checkLaunchExecutable(executable.path); if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", `launch configuration ${launchConfig?.name || "(harness default)"}: ${bad}`); }
+  else { const bad = checkLaunchExecutable(executable.path, harness); if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", ofLaunchConfig(launchConfig, bad)); }
   const bin = executable.path;
   const missingRefs = missingLaunchEnvRefs(launchConfig?.env || {}, process.env);
   if (missingRefs.length) throw oatsError("E_LAUNCH_ENV_MISSING", missingRefs.some((name) => name.startsWith("file:")) ? launchEnvMissingMessage(missingRefs, harness) : `launch configuration ${launchConfig.name} references ${missingRefs.join(", ")}, not set in this environment; nothing was created${fileReferenceRemedy(missingRefs, harness)}`);
@@ -4934,6 +4947,9 @@ function* spawnBody(root, agent, o = {}) {
     catch (x) { e.message += ` — rollback INCOMPLETE, remove ${home} manually: ${x.message}`; unconfirmedSpawn(e); }
     return e;
   };
+  // Before anything can write a key into it.
+  const kept = isFrameworkPair() ? keepHomeOut(home) : { keys: null, notes: null };
+  if (kept.keys) throw rollbackEmptyOrPreparedHome(oatsError("E_KEYS_IN_GIT", `${instance} was not made: its private keys can't be kept out of Git's commits here: ${kept.keys}`));
   // Workspace model: copy every resolved capability WHOLE into the new home
   // (.oats/modules/<cap>/, its skills flat in .agents/skills/<skill>/) and record modules/providers
   // in instance.json. Then REBUILD the capability rows against the copies that
@@ -5195,7 +5211,7 @@ function* spawnBody(root, agent, o = {}) {
   }
 
   // What the composed modules declare and this kernel ignores (an unknown hook event), as the preview said.
-  const warnings = [...(launchPromptNotice ? [launchPromptNotice] : []), ...contractWarningMessages(resolutionContractWarnings(o.prepared?.resolution)), ...resolutionWarningMessages(o.prepared?.resolution)];
+  const warnings = [...(launchPromptNotice ? [launchPromptNotice] : []), ...(kept.notes ? [notesTaken(home, kept.notes)] : []), ...contractWarningMessages(resolutionContractWarnings(o.prepared?.resolution)), ...resolutionWarningMessages(o.prepared?.resolution)];
 
   // Establish directory ownership while these are still the kernel's own roots.
   // A hook may replace either path; it must never mint authority for that target.
@@ -5891,8 +5907,8 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       if (executable.lookup) {
         const actual = resolveLaunchExecutable({ harness, declared: launchConfig?.executable, declaringDir: launchConfig?.source, lookup: lookupFor(actualEnv) });
         if (!actual.path) throw executableNotOnPanePath(actual, { harness, config: launchConfig, from: launchChoice.from, at: launchChoice.at });
-        const bad = checkLaunchExecutable(actual.path);
-        if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", `launch configuration ${launchConfig?.name || "(harness default)"}: ${bad}`);
+        const bad = checkLaunchExecutable(actual.path, harness);
+        if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", ofLaunchConfig(launchConfig, bad));
         if (actual.path !== recipe.executable) {
           recipe.executable = actual.path;
           meta.command = cmdline = renderLaunchRecipe(recipe, { home, instance, trustHome: folderTrust.trustHome });
@@ -6626,7 +6642,8 @@ function treeDigests(root, { excludeRoot = new Set(), excludePaths = [], instanc
       const childRel = rel.length ? Buffer.concat([rel, PATH_SEPARATOR_BYTES, nameBytes]) : nameBytes;
       if ((!relText && excludeRoot.has(name)) || (excluded.size && excluded.has(childRel.toString("hex")))) continue;
       const childRelText = relText ? join(relText, name) : name;
-      const storedPassesOver = instanceHome && ((!relText && (KERNEL_HOME_RECEIPTS.has(name) || KERNEL_HOME_RECEIPT_PATTERNS.some((p) => p.test(name)))) || HARNESS_HOME_SETTINGS.has(childRelText) || KERNEL_HOME_STATE_DIRS.has(childRelText) || (relText === ".oats" && (UPGRADE_RECEIPT_NAME_RE.test(name) || /^\.staging-upgrade-[a-f0-9]+$/.test(name) || KERNEL_HOME_TURN_RECORD_RE.test(name))));
+      // (`.gitignore`: a start writes it into a home that an earlier version made, lib/keys-in-git.mjs.)
+      const storedPassesOver = instanceHome && ((!relText && (name === ".gitignore" || KERNEL_HOME_RECEIPTS.has(name) || KERNEL_HOME_RECEIPT_PATTERNS.some((p) => p.test(name)))) || HARNESS_HOME_SETTINGS.has(childRelText) || KERNEL_HOME_STATE_DIRS.has(childRelText) || (relText === ".oats" && (UPGRADE_RECEIPT_NAME_RE.test(name) || /^\.staging-upgrade-[a-f0-9]+$/.test(name) || KERNEL_HOME_TURN_RECORD_RE.test(name))));
       if (storedPassesOver && !x) continue;
       const on = storedOn && !storedPassesOver;
       const s = on ? outerS : null, v = on ? outerV : null;
@@ -7483,13 +7500,14 @@ function stopStartId(home) {
 function recordStop(home, stop, { withHost = false } = {}) {
   writeJsonAtomic(join(home, STOP_RECEIPT_FILE), { instance: basename(home), at: new Date().toISOString(), stop, retained: ["home", "work", "transcript", "launch"], startId: stopStartId(home), ...(withHost ? { resume: true, reason: HOST_STOP_REASON } : {}) });
 }
-/** An explicit stop of a launched home found idle whose session reads `lost` (the host went down or
- *  its tmux server died; or a home from before 0.69 whose harness ended): nothing is signalled, but
- *  the stop is recorded (`stop: null`), so a resume does not bring the home back. Best effort: a
- *  home that cannot be written (a full disk) answers as any idle stop, and stays `lost`. */
+/** An explicit stop of a launched home found idle, however its session ended (`lost`: the host went
+ *  down or its tmux server died; `exited`: its program ended by itself): nothing is signalled, but
+ *  the stop is recorded (`stop: null`), so that no resume and no automation that keeps the agent on
+ *  brings the home back. A person stops an agent just when it keeps falling over. Best effort: a
+ *  home that cannot be written (a full disk) answers as any idle stop, and stays as it was. */
 function recordIdleStop(realHome) {
   const meta = readJsonOrUndefined(join(realHome, "instance.json"));
-  if (meta?.launched !== true || sessionEndOf(realHome, meta) !== SESSION_END.LOST) return;
+  if (meta?.launched !== true || sessionEndOf(realHome, meta) === SESSION_END.STOPPED) return;
   try { recordStop(realHome, null); }
   catch { /* the idle stop's answer is unchanged: see above */ }
 }
@@ -8248,7 +8266,7 @@ export function prepareLaunchHooks({ frozen, harness, resolvedCfg, home, meta, c
   let hookDialogClaims;
   if (runs.length) {
     const previousBackend = previousBackendOf(home);
-    const results = runs.map(([caps, asPreview]) => ({ asPreview, res: runLifecycleHooks("launch", { assertRoots, home, instance: meta.instance, agentName: meta.agent, soulDir: instanceSoulDir(home, meta), contextDir: ctx, rootDir: dirname(dirname(dirname(home))), resolved: { ...(resolvedCfg || {}), capabilities: caps }, priorMeta: meta.capabilityMeta || {}, extraEnv: { OATS_HARNESS: harness, OATS_PREVIOUS_HARNESS: frozen.harness || "", OATS_RUNTIME: harness, OATS_PREVIOUS_RUNTIME: frozen.harness || "", OATS_BACKEND: homeBackendOf(meta), ...(previousBackend ? { OATS_PREVIOUS_BACKEND: previousBackend } : {}), ...(asPreview ? { OATS_LAUNCH_PREVIEW: "1" } : {}), ...extraEnv } }) }));
+    const results = runs.map(([caps, asPreview]) => ({ asPreview, res: runLifecycleHooks("launch", { assertRoots, home, instance: meta.instance, agentName: meta.agent, soulDir: instanceSoulDir(home, meta), contextDir: ctx, rootDir: dirname(dirname(dirname(home))), resolved: { ...(resolvedCfg || {}), capabilities: caps }, priorMeta: meta.capabilityMeta || {}, extraEnv: { OATS_HARNESS: harness, OATS_PREVIOUS_HARNESS: frozen.harness || "", OATS_RUNTIME: harness, OATS_PREVIOUS_RUNTIME: frozen.harness || "", OATS_BACKEND: homeBackendOf(meta), ...(previousBackend ? { OATS_PREVIOUS_BACKEND: previousBackend } : {}), ...(asPreview ? { OATS_LAUNCH_PREVIEW: "1" } : {}), OATS_LAUNCH_UNCHANGED: "1", ...extraEnv } }) }));
     const failed = results.flatMap(({ res }) => res.failures || []).map((f) => `${f.capability}: ${f.message}`);
     if (failed.length) throw oatsError("E_LAUNCH_PREPARATION", `a capability could not prepare the ${harness} launch:\n  ${failed.join("\n  ")}`);
     const fresh = results.flatMap(({ res }) => res.contributions || []);
@@ -8336,12 +8354,12 @@ export function preWorkspaceHome(home, what) {
  *  transcript of this incarnation whose cwd is the home, in the locations its native-record receipts
  *  name (packages/record lib/last-conversation.mjs), `since` its recorded `createdAt` (a reused name
  *  reuses the path). → { harness, sessionId } or { harness, reason, unread?, warning? }: no conversation (R2)
- *  is the ordinary fresh start on TASK.md. Codex and agy are never resumed until a signed-in host
+ *  is the ordinary fresh start on TASK.md. agy is never resumed until a signed-in host
  *  proves it end to end (`resume-unproven`). A lookup that fails is a fresh start too, and says why;
  *  `unread` is that failure alone, for a start that opens no fresh conversation (--continue). */
 export function resumeConversation(home, meta) {
   const harness = meta.launch?.harness ?? meta.harness;
-  if (harness === "codex" || harness === "antigravity") return { harness, reason: FRESH_REASON.RESUME_UNPROVEN };
+  if (harness === "antigravity") return { harness, reason: FRESH_REASON.RESUME_UNPROVEN };
   let found;
   try { found = lastConversation(home, { harness, since: meta.createdAt }); }
   catch (e) { const unread = `the last conversation of ${meta.instance} could not be looked up (${e?.message ?? e})`; return { harness, reason: FRESH_REASON.NO_CONVERSATION, unread, warning: `${unread}: it starts a fresh conversation on TASK.md` }; }
@@ -8398,11 +8416,12 @@ function startClaimed(verb, home, o) {
   }
   const held = claimHomeFor(verb, basename(real), real);
   try {
+    const keys = isFrameworkPair() ? keysAtStart(real) : [];
     let started;
     try { started = startSession(real, requested ? { ...o, [REQUESTED_HOME_GUARD]: requested } : o); }
     catch (e) { noteStartFailed(real, e); throw e; }
     noteStartFailed(real, null);
-    return started;
+    return keys.length ? { ...started, warnings: [...(started.warnings ?? []), ...keys] } : started;
   } finally { releaseHomeClaim(held); }
 }
 /** Feature thread-tie (lib/live-state.mjs): the home's record of a failed start, under the start's claim.
@@ -8818,8 +8837,8 @@ function startSession(home, o) {
     const { config, launchChoice } = launchPlan;
     const actual = resolveLaunchExecutable({ harness: launchPlan.harness, declared: config?.executable, declaringDir: config?.source, lookup: launchLookup(launchEnvironment({ configEnv: config?.env, configName: config?.name, env: o.env || process.env, pane, cwd: realHome })) });
     if (!actual.path) throw executableNotOnPanePath(actual, { harness: launchPlan.harness, config, from: launchChoice?.from, at: launchChoice?.at });
-    const bad = checkLaunchExecutable(actual.path);
-    if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", `launch configuration ${config?.name || "(harness default)"}: ${bad}; nothing was started`);
+    const bad = checkLaunchExecutable(actual.path, launchPlan.harness);
+    if (bad) throw oatsError("E_LAUNCH_EXECUTABLE", `${ofLaunchConfig(config, bad)}; nothing was started`);
     launchPlan.executablePaneSide = !!actual.lookup;
     if (actual.path === launchPlan.recipe.executable) return false;
     launchPlan.recipe = { ...launchPlan.recipe, executable: actual.path };
@@ -8836,9 +8855,37 @@ function startSession(home, o) {
     appendEvent(realHome, { kind: "launch-warning", data: { message: replaced } });
   };
   lookAgain(retained ? () => paneEnvironment(target.socket, target.session, o.io, realHome) : () => expectedPaneEnvironment(tmuxSessionPlan, planSession, o.io, realHome));
+  let stopReceipt = null;
+  const stopRunning = () => {
+    if (!state.present || state.state === "shell") return;
+    // Restart: every preflight above passed, so ask the running harness to
+    // end and wait, bounded. A harness still there afterwards is reported
+    // as running; nothing is escalated and nothing is launched.
+    // The stop is recorded first, for the start instance.json still names (recordStop, as a
+    // retire does), so a relaunch that fails, or a process that dies before it, leaves a home
+    // that reads `stopped`, never `lost`: no resume brings back what was being restarted. The
+    // relaunch records a new start, which the record does not name. A stop refused here leaves
+    // the record with the harness running: should that harness die later, the home reads
+    // `stopped`. A record that cannot be written (a full disk) does not block the restart.
+    try { recordStop(realHome, null); } catch { /* see above */ }
+    stopReceipt = stopHarness(target, { graceMs: o.stopGraceMs ?? 20000, io: o.io, kill: o.io?.kill, sleep: o.io?.sleep });
+    writeJsonAtomic(join(realHome, ".oats-restart.json"), { instance: meta.instance, at: new Date().toISOString(), stop: stopReceipt, next: { harness: launchPlan?.harness || harness, launchConfig: launchPlan?.recipe.launchConfig ?? null, model: model ?? null } }, 0o600);
+    appendEvent(realHome, { kind: stopReceipt.exited ? "restarted" : "stop-refused", data: { phase: "restart-stop", signal: stopReceipt.signal, waitedMs: stopReceipt.waitedMs, stillRunning: stopReceipt.stillRunning ?? [] } });
+    if (!stopReceipt.exited) throw oatsError("E_SESSION_STOP_FAILED", `${meta.instance} was asked to stop (${stopReceipt.signal} to ${stopReceipt.requested.map((r) => `${r.comm} pid ${r.pid}`).join(", ")} at ${stopReceipt.sentAt}) and was still running after ${stopReceipt.waitedMs} ms (${stopReceipt.state}); nothing was escalated and nothing was started; stop it yourself, or retry with a longer --stop-grace. Receipt: ${join(realHome, ".oats-restart.json")}`);
+    try { state = inspectSessionTarget(target, o.io); }
+    catch (e) {
+      const lost = lostServer(e);
+      if (lost.stopped) state = { present: false, state: "stopped" };
+      else throw oatsError("E_SESSION_UNKNOWN", `after the stop, cannot establish the state of ${meta.instance}, so nothing was started: ${lost.why ?? (String(e.stderr ?? e.message ?? "").trim() || e.message)}`);
+    }
+    if (state.present && state.state !== "shell") throw oatsError("E_SESSION_UNKNOWN", `${meta.instance} read as stopped and then as ${state.state} again; nothing was started`);
+  };
+  // A permanent agent's launch hook ends the grant that its session speaks by. So its restart stops that
+  // session first: none is left running without its grant, whatever then fails.
+  if (isPermanentRun(meta.capabilityMeta)) stopRunning();
   // Every preflight has passed: the preview-aware launch hooks run for real
   // (they may register the home with their provider), before a restart's
-  // stop, and must contribute exactly what they contributed as a preview,
+  // stop (but a permanent agent's, above), and must contribute exactly what they contributed as a preview,
   // which is what the command was rendered and preflighted from, except the
   // values of the env their preview declared volatile: those come from this
   // run, and the command is rendered again with them.
@@ -8883,30 +8930,7 @@ function startSession(home, o) {
   const launchHarness = launchPlan?.harness || harness;
   const channel = launchDevelopmentChannel(launchHarness, command);
   const engaged = promptEngaged(launchHarness, channel);
-  let stopReceipt = null;
-  if (state.present && state.state !== "shell") {
-    // Restart: every preflight above passed, so ask the running harness to
-    // end and wait, bounded. A harness still there afterwards is reported
-    // as running; nothing is escalated and nothing is launched.
-    // The stop is recorded first, for the start instance.json still names (recordStop, as a
-    // retire does), so a relaunch that fails, or a process that dies before it, leaves a home
-    // that reads `stopped`, never `lost`: no resume brings back what was being restarted. The
-    // relaunch records a new start, which the record does not name. A stop refused here leaves
-    // the record with the harness running: should that harness die later, the home reads
-    // `stopped`. A record that cannot be written (a full disk) does not block the restart.
-    try { recordStop(realHome, null); } catch { /* see above */ }
-    stopReceipt = stopHarness(target, { graceMs: o.stopGraceMs ?? 20000, io: o.io, kill: o.io?.kill, sleep: o.io?.sleep });
-    writeJsonAtomic(join(realHome, ".oats-restart.json"), { instance: meta.instance, at: new Date().toISOString(), stop: stopReceipt, next: { harness: launchPlan?.harness || harness, launchConfig: launchPlan?.recipe.launchConfig ?? null, model: model ?? null } }, 0o600);
-    appendEvent(realHome, { kind: stopReceipt.exited ? "restarted" : "stop-refused", data: { phase: "restart-stop", signal: stopReceipt.signal, waitedMs: stopReceipt.waitedMs, stillRunning: stopReceipt.stillRunning ?? [] } });
-    if (!stopReceipt.exited) throw oatsError("E_SESSION_STOP_FAILED", `${meta.instance} was asked to stop (${stopReceipt.signal} to ${stopReceipt.requested.map((r) => `${r.comm} pid ${r.pid}`).join(", ")} at ${stopReceipt.sentAt}) and was still running after ${stopReceipt.waitedMs} ms (${stopReceipt.state}); nothing was escalated and nothing was started; stop it yourself, or retry with a longer --stop-grace. Receipt: ${join(realHome, ".oats-restart.json")}`);
-    try { state = inspectSessionTarget(target, o.io); }
-    catch (e) {
-      const lost = lostServer(e);
-      if (lost.stopped) state = { present: false, state: "stopped" };
-      else throw oatsError("E_SESSION_UNKNOWN", `after the stop, cannot establish the state of ${meta.instance}, so nothing was started: ${lost.why ?? (String(e.stderr ?? e.message ?? "").trim() || e.message)}`);
-    }
-    if (state.present && state.state !== "shell") throw oatsError("E_SESSION_UNKNOWN", `${meta.instance} read as stopped and then as ${state.state} again; nothing was started`);
-  }
+  stopRunning();
   // The kernel that launches the harness is the one the agent's plain `oats` runs.
   checkRoots();
   writeKernelShim(realHome);
@@ -9206,6 +9230,15 @@ function startProviderSession(realHome, o, { receipt, meta, checkRoots, drift, c
   let recipe = plan.recipe, hookMeta = plan.hookMeta, hookDialogClaims = plan.hookDialogClaims;
   let warnings = [...plan.warnings];
   for (const message of plan.warnings) appendEvent(realHome, { kind: "launch-warning", data: { message } });
+  let stop = null;
+  const stopReplaced = () => {
+    const { unconfirmed, waitedMs } = stopProviderSessionRecorded(realHome, meta, session, { graceMs: o.stopGraceMs, io: o.io });
+    appendEvent(realHome, { kind: unconfirmed ? "stop-refused" : "restarted", data: { phase: "restart-stop", signal: null, waitedMs, stillRunning: [] } });
+    if (unconfirmed) throw oatsError("E_SESSION_STOP_FAILED", `${name} is recorded as stopped by OATS, but session backend ${backend} did not confirm that its session stopped (${unconfirmed}); nothing was started. Start it once its session is gone: oats session start --home ${realHome}`);
+    stop = { stopped: true, waitedMs };
+  };
+  // A permanent agent's session is stopped before its launch hook ends the grant that it speaks by, as on tmux.
+  if (replaced && !receipt.unsettled && isPermanentRun(meta.capabilityMeta)) stopReplaced();
   // The preview-aware launch hooks run for real now, over the planned contributions, and must
   // contribute what they contributed as a preview (apart from the values of their volatile env).
   if (plan.previewedHooks.length) {
@@ -9242,12 +9275,8 @@ function startProviderSession(realHome, o, { receipt, meta, checkRoots, drift, c
   const unsettled = settleSentLaunch(realHome, meta, receipt.unsettled, o.stopGraceMs, o.io);
   if (unsettled) throw oatsError("E_SESSION_STOP_FAILED", `a launch of ${name} was sent to session backend ${backend} before and never recorded, and the backend did not confirm that the session recorded before it, and what that launch started, are stopped (${unsettled}); nothing was started`);
   // 3. The session at the recorded endpoint. A restart's stop: recorded first, then the provider's.
-  let stop = null;
   if (replaced) {
-    const { unconfirmed, waitedMs } = stopProviderSessionRecorded(realHome, meta, session, { graceMs: o.stopGraceMs, io: o.io });
-    appendEvent(realHome, { kind: unconfirmed ? "stop-refused" : "restarted", data: { phase: "restart-stop", signal: null, waitedMs, stillRunning: [] } });
-    if (unconfirmed) throw oatsError("E_SESSION_STOP_FAILED", `${name} is recorded as stopped by OATS, but session backend ${backend} did not confirm that its session stopped (${unconfirmed}); nothing was started. Start it once its session is gone: oats session start --home ${realHome}`);
-    stop = { stopped: true, waitedMs };
+    if (!stop) stopReplaced();
   } else if (session && session.stoppedAt !== null && !receipt.unsettled) {
     // A home OATS stopped: its last stop may not have been confirmed (E_SESSION_STOP_FAILED leaves
     // it recorded as stopped). The launch replaces the endpoint, after which OATS could no longer
@@ -11811,9 +11840,6 @@ function retireSteps(root, name, o, found, at) {
   // the cleanup descriptor in the same shape, so retire can rerun compensation
   // instead of silently skipping every hook and deleting the credentials.
   const admission = retireCleanupAdmission(found.home, name, o, instanceWork);
-  if (permanentForegroundFD() !== null && (self || !hasForegroundRetirement(found.home, admission))) {
-    throw oatsError("E_BAD_ARGS", "--identity-home before retire requires a separate foreground retirement of the exact permanent run");
-  }
   const { meta, liveMeta, workIs, repoFromGit, hookRepo, directoryFallbackPath, quarantinePath, quarantine, hooksKnown, spawnGroupWarnings } = admission;
   let inProgressUnverified = admission.inProgressUnverified;
   // What this retire did to the hook group an interrupted spawn left, when it signalled it. Ending

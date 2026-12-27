@@ -219,7 +219,7 @@ func captureFramework(ctx context.Context, framework frameworkbundle.Framework, 
 	}
 	var stdout, stderr bytes.Buffer
 	run := exec.CommandContext(ctx, interpreter.Path, append([]string{proof.Launcher}, args...)...)
-	run.Dir, run.Env, run.Stdin, run.Stdout, run.Stderr = dir, foregroundExecEnv(), bytes.NewReader(stdin), &stdout, &stderr
+	run.Dir, run.Env, run.Stdin, run.Stdout, run.Stderr = dir, os.Environ(), bytes.NewReader(stdin), &stdout, &stderr
 	err = run.Run()
 	var exited *exec.ExitError
 	if errors.As(err, &exited) {

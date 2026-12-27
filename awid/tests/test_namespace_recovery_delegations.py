@@ -22,7 +22,7 @@ from redis.asyncio import Redis
 from awid.dns_verify import awid_txt_value
 from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid_service.main import create_app
-from conftest import build_signed_headers
+from conftest import controller_auth
 from id_tree_support import (
     ORIGIN,
     Tree,
@@ -111,29 +111,20 @@ def resolver_at(authority):
     return resolver
 
 
-def parent_headers(parent, domain, child, *, recovery=False):
-    claims = {
-        "child_domain": domain,
-        "new_controller_did" if recovery else "controller_did": did_key(child),
-    }
-    signed = build_signed_headers(
+def parent_authorization(parent, domain, child, *, recovery=False):
+    controller = "new_controller_did" if recovery else "controller_did"
+    return (
         seed(parent),
-        did_key(parent),
-        domain=domain,
-        operation="authorize_subdomain_rotation"
+        "authorize_subdomain_rotation"
         if recovery
         else "authorize_subdomain_registration",
-        **claims,
+        {"child_domain": domain, controller: did_key(child)},
     )
-    return {
-        "X-AWEB-Parent-Authorization": signed["Authorization"],
-        "X-AWEB-Parent-Timestamp": signed["X-AWEB-Timestamp"],
-    }
 
 
 async def register_child(world, *, domain=DOMAIN, child="root", parent="depth1"):
     return await world.tree.register_namespace(
-        child, domain=domain, headers=parent_headers(parent, domain, child)
+        child, domain=domain, parent=parent_authorization(parent, domain, child)
     )
 
 
@@ -162,7 +153,9 @@ async def recover(world, *, domain=PARENT, new="root_rotated", parent=None):
     return await world.tree.replace_controller(
         new,
         domain=domain,
-        headers=parent_headers(parent, domain, new, recovery=True) if parent else None,
+        parent=parent_authorization(parent, domain, new, recovery=True)
+        if parent
+        else None,
     )
 
 
@@ -279,12 +272,12 @@ async def test_recovery_withdraws_children_and_explicit_restore_keeps_data(
             },
         ),
     ]:
-        headers = build_signed_headers(
-            seed("root"), did_key("root"), domain=DOMAIN, operation=operation, **claims
+        auth = controller_auth(
+            seed("root"), domain=DOMAIN, operation=operation, **claims
         )
         ok(
             await world.tree.client.post(
-                f"/v1/namespaces/{DOMAIN}/{route}", json=body, headers=headers
+                f"/v1/namespaces/{DOMAIN}/{route}", json=body, auth=auth
             )
         )
     before = {
