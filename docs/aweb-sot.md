@@ -1343,7 +1343,7 @@ transient `did:key`.
 | `PATCH /v1/agents/me` | Update workspace info |
 | `PUT /v1/agents/me/machine` | A permanent agent's run, under its session grant, names the computer it is on, once: that computer may then report its state ([agent-state.md](agent-state.md)) |
 | `POST /v1/machines/agent-states` | A computer's signed report of what its agents do, or that it is there ([agent-state.md](agent-state.md)). Each member that the roster and the keyed reads give carries it as `live`. It also holds the automations that the computer runs, and their runs ([automation-runs.md](automation-runs.md)) |
-| `GET /v1/automations` | The automations of the caller's team, as its members' computers reported them, each with its last run ([automation-runs.md](automation-runs.md)) |
+| `GET /v1/automations` | The automations of the caller's team, as its members' computers reported them, each with its last run, and whether any computer tells of them at all ([automation-runs.md](automation-runs.md)) |
 | `GET /v1/automations/runs?automation=&machine=` | The runs that are kept of one of them, newest first |
 | `POST /v1/agents/{alias}/replace-key` | Compare-and-swap a local identity key and append the audit record; auth is a request signature by the team's controller `did:key`, not member team-cert auth |
 | `POST /v1/agents/{alias}/control` | Control signals |

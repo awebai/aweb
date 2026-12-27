@@ -22,6 +22,7 @@ from aweb.automation_runs import (
     follow_agents,
     forget_gone,
     keep_automations,
+    keep_reported,
     keep_membership,
     keep_runs,
     reporting_teams,
@@ -107,6 +108,8 @@ class _Report(Closed):
         default=None, max_length=MAX_AUTOMATIONS
     )
     runs: list[ReportedRun] | None = Field(default=None, max_length=MAX_RUNS)
+    # Of each team that is told of agents, whether it is told of automations.
+    automations_reported: dict[str, bool] | None = None
 
     @property
     def subjects(self) -> set[str]:
@@ -397,6 +400,7 @@ async def report_states(
     teams_named = {team for team, _ in automations_named} | {
         run.team for run in report.runs or ()
     }
+    teams_named |= set(report.automations_reported or ())
     if (
         len({entry.subject for entry in report.agents}) != len(report.agents)
         or len(automations_named) != len(report.automations or ())
@@ -564,6 +568,17 @@ async def report_states(
             },
             now=now,
         )
+        if report.automations_reported is not None:
+            run_teams |= await keep_reported(
+                tx,
+                machine_id=machine.id,
+                reported={
+                    team: said
+                    for team, said in report.automations_reported.items()
+                    if member_of.get(team)
+                },
+                whole=report.automations_reported if report.whole else None,
+            )
         if report.automations is not None:
             run_teams |= await keep_automations(
                 tx,
