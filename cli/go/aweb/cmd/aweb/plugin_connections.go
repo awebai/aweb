@@ -256,7 +256,7 @@ func (t *connectionsTurn) says(team, name string, updates bool) string {
 	var b strings.Builder
 	b.WriteString("\n")
 	if t.key == nil {
-		fmt.Fprintf(&b, "%s works together with other apps. That can't be turned on from here yet, so it stays off.\n\n", name)
+		fmt.Fprintf(&b, "%s works together with other apps. That can't be turned on from here yet, so it stays off.\n", name)
 		return b.String()
 	}
 	b.WriteString(t.turnsOn(team, name))

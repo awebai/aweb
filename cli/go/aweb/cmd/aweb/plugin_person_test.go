@@ -99,7 +99,7 @@ func TestAPersonInstallsAnAppForTheirTeam(t *testing.T) {
 	if out, refused := run("install", w.appOrigin, "--json"); out.exit == 0 || refused.Code != "install_not_confirmed" || refused.Message != "fixture wasn't added. Nothing has changed." {
 		t.Fatalf("a no: exit %d %+v", out.exit, refused)
 	}
-	if len(questions) != 1 || !strings.HasPrefix(questions[0], "fixture at "+w.appOrigin+"\n") || !strings.HasSuffix(questions[0], "\nRequested permissions: "+strings.Join(scopes, ", ")+"\nAdd fixture ("+w.appOrigin+") to "+teamInWords(w.teamID)+"? [y/N] ") {
+	if len(questions) != 1 || !strings.HasPrefix(questions[0], "fixture at "+w.appOrigin+"\n") || !strings.HasSuffix(questions[0], "\nRequested permissions: "+strings.Join(scopes, ", ")+"\n\nfixture works together with other apps. That can't be turned on from here yet, so it stays off.\nAdd fixture ("+w.appOrigin+") to "+teamInWords(w.teamID)+"? [y/N] ") {
 		t.Fatalf("the person was asked %q", questions)
 	}
 	// With every permission named a person at a terminal is asked all the same.
