@@ -227,7 +227,7 @@ type hearing struct {
 func (p installedPerson) retires(t *testing.T, name string) {
 	t.Helper()
 	t.Cleanup(func() {
-		cmd := exec.CommandContext(p.ctx, p.bin, "retire", name, "--json")
+		cmd := exec.CommandContext(p.ctx, p.bin, "retire", name, "--yes", "--json")
 		cmd.Env, cmd.Dir = p.env, p.w.directory
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Errorf("retire %s: %v %s", name, err, out)

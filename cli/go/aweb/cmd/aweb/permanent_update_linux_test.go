@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/awebai/aw/aweb/internal/personlocal"
 )
 
 // The computer's background service is changed while permanent agents are
@@ -108,8 +110,33 @@ func TestInstalledPairChangesItsServiceUnderPermanentAgents(t *testing.T) {
 		must(when+": stop the sleeper", run(bin, p.w.directory, "stop", "sleeper", "--json"))
 	}
 	install := func(bin string) awebRun { return run(bin, p.home, "wake", "service", "install", "--json") }
+	// Another person saved on this computer is selected, and they did not add
+	// it: the service is changed for the person who did, and starts for them.
+	owner, err := personlocal.Selected()
+	if err != nil {
+		t.Fatal(err)
+	}
+	another := func(change func()) {
+		t.Helper()
+		guest := personlocal.Selection{Version: 1, Kind: "founder", ID: "did:aw:guest", Domain: "guest.example", Home: filepath.Join(p.home, "guest"), Registry: owner.Registry}
+		if err := personlocal.Choose(guest); err != nil {
+			t.Fatal(err)
+		}
+		change()
+		if now, err := personlocal.Selected(); err != nil || now != guest {
+			t.Fatalf("the change selected %+v, %v", now, err)
+		}
+		if err := personlocal.Choose(owner); err != nil {
+			t.Fatal(err)
+		}
+	}
 
-	must("the update", install(later))
+	another(func() {
+		must("the update, with another person selected", install(later))
+		if removed := run(later, p.home, "wake", "service", "remove", "--json"); removed.exit == 0 || !strings.Contains(string(removed.stdout)+string(removed.stderr), "This machine was added by") {
+			t.Fatalf("another person's removal: exit %d\n%s%s", removed.exit, removed.stdout, removed.stderr)
+		}
+	})
 	whole("after an update", later)
 
 	// The service and its custody die at once; systemd would start it again
@@ -215,7 +242,7 @@ func TestInstalledPairChangesItsServiceUnderPermanentAgents(t *testing.T) {
 	if fenced, err := machineCustodyDrainRecorded(store.Dir()); err != nil || !fenced {
 		t.Fatalf("the update was over before it was killed, so this shows nothing: %v, %v", fenced, err)
 	}
-	must("the update again", install(later))
+	another(func() { must("the update again, with another person selected", install(later)) })
 	whole("after an update that was killed, and run again", later)
 
 	// The clean-up is this version's, on the usual Node: the other one goes.

@@ -284,6 +284,19 @@ func rerun(login, again, lead, after string) string {
 	return lead + " this" + after + ":\n\n  " + login
 }
 
+// wrongCode is what a person is told whose code was not the attempt's. It
+// says nothing of another email: none is sent while the attempt lasts.
+func wrongCode(login, again string) string {
+	const said = "That code didn't match — try again with the latest code you received for this sign-in."
+	if again != "" {
+		return said + " " + rerun(login, again, "Run", "")
+	}
+	if login == "" {
+		login = personlocal.AuthCommand("login", "")
+	}
+	return said + "\n\n  " + login
+}
+
 // keptElsewhere is what a person is told whose ID has its key on another
 // computer or in their browser.
 const keptElsewhere = "This email address already has an ID whose key is kept somewhere else: on another machine, or by the sign-in in your browser. Use it there; signing in here cannot make a second ID for the same address, and this cannot be changed from here yet."
@@ -299,7 +312,7 @@ func (e *Error) Error() string {
 	ended := "This sign-in has ended. " + rerun(e.Login, e.Again, "Run", " to start a new one")
 	closed := "This invitation is no longer open. Ask the person who invited you for another."
 	advice := map[string]string{
-		"code_wrong":      "That code was not accepted. A code expires after a few minutes, and a newer email replaces it. " + rerun(e.Login, e.Again, "Run", ", and enter the code from the newest email"),
+		"code_wrong":      wrongCode(e.Login, e.Again),
 		"expired":         ended,
 		"consumed":        ended,
 		"session_gone":    ended,
@@ -827,6 +840,9 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 				return p.accept(sessionAnswer{answer.Session, answer.Person})
 			case "pending":
 				resumed, permissions = true, answer.Permissions
+				if answer.ExpiresAt != "" {
+					p.state.AttemptExpires = answer.ExpiresAt
+				}
 			default:
 				return fmt.Errorf("unrecognised retained sign-in status")
 			}
@@ -885,12 +901,8 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 	if err := p.showSignIn(permissions); err != nil {
 		return err
 	}
-	if resumed {
-		// No new email is sent for a pending attempt: the person is asked
-		// for the code they were sent before.
-		if err := p.showResumed(); err != nil {
-			return err
-		}
+	if err := p.showCode(resumed, time.Now()); err != nil {
+		return err
 	}
 	{
 		code, err := readCode(ctx)
@@ -900,7 +912,7 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 		if errors.Is(err, context.DeadlineExceeded) {
 			// No code came before the command stopped waiting; the attempt
 			// is kept, so a rerun asks for it again.
-			return refusal("sign_in_out_of_time", "No code was entered before this command stopped waiting. Signing in again asks for the code from the email again while that code is valid, or sends a new one. "+p.rerun("Run", ""))
+			return refusal("sign_in_out_of_time", "No code was entered before this command stopped waiting. Signing in again asks for the code from the email again while that code is valid, or requests a new one. "+p.rerun("Run", ""))
 		}
 		if err != nil {
 			return err
@@ -908,7 +920,7 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			// A code was read after the command stopped waiting; the attempt
 			// is kept, so a rerun asks for it again.
-			return refusal("sign_in_out_of_time", "The code was entered after this command stopped waiting, so it was not sent. Signing in again asks for the code from the email again while that code is valid, or sends a new one. "+p.rerun("Run", ""))
+			return refusal("sign_in_out_of_time", "The code was entered after this command stopped waiting, so it was not sent. Signing in again asks for the code from the email again while that code is valid, or requests a new one. "+p.rerun("Run", ""))
 		}
 		code = strings.TrimSpace(code)
 		if !signInCode.MatchString(code) {
@@ -989,15 +1001,38 @@ func (p *Profile) showSignIn(permissions *[]string) error {
 	return err
 }
 
-// showResumed tells the person that the code emailed earlier still works
-// and that no new email was sent.
-func (p *Profile) showResumed() error {
+// showCode says where the code is and what to do when none comes, the same
+// to everybody: whether an email went out is not known here. While an
+// attempt lasts the service makes no other, so it names when it ends.
+func (p *Profile) showCode(resumed bool, now time.Time) error {
 	show := p.options.Show
 	if show == nil {
 		show = os.Stderr
 	}
-	_, err := fmt.Fprintf(show, "We emailed a code to %s earlier and it still works, so no new email was sent: enter that code.\n", p.state.Address)
+	text := fmt.Sprintf("Check %s for your sign-in code.\n", p.state.Address)
+	if resumed {
+		text = fmt.Sprintf("You're continuing your earlier sign-in for %s. No new code was requested.\n", p.state.Address)
+	}
+	text += "If no code arrives, check your spam folder and wait a few minutes.\n"
+	if ends, err := time.Parse(time.RFC3339Nano, p.state.AttemptExpires); err == nil {
+		text += "To request another code, run this command again after " + strings.TrimSuffix(clockTime(ends, now), ".") + ".\n"
+	}
+	_, err := io.WriteString(show, text)
 	return err
+}
+
+// clockTime is at on this computer's clock, to the next full minute, so that
+// who waits for it is not early, with the day where it is not today.
+func clockTime(at, now time.Time) string {
+	at, now = at.Local(), now.Local()
+	if whole := at.Truncate(time.Minute); !whole.Equal(at) {
+		at = whole.Add(time.Minute)
+	}
+	said := at.Format("3:04 ") + map[bool]string{true: "a.m.", false: "p.m."}[at.Hour() < 12]
+	if at.YearDay() != now.YearDay() || at.Year() != now.Year() {
+		said += at.Format(" on Monday, January 2")
+	}
+	return said
 }
 func (p *Profile) Logout(ctx context.Context) error {
 	if p.state.Session == nil {

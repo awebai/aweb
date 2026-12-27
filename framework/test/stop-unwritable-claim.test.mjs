@@ -263,7 +263,7 @@ for (const shape of UNWRITABLE_SHAPES) {
     const text = d.fx.cli(["instance", "stop", b.name, "--apply", "--plan-revision", plans.b.planRevision, "--idempotency-key", "k1"]);
     assert.equal(text.status, 0, text.stdout + text.stderr);
     assert.equal(text.stderr, warning(b, "EACCES"));
-    assert.match(text.stdout, /^ {2}b1: stopped\nstopped; home, work, transcript and launch configuration retained/);
+    assert.match(text.stdout, /^ {2}b1 has stopped\.\nstopped; home, work, transcript and launch configuration retained/);
     await waitUntil(() => !alive(b.pid), "the harness of b1 to be gone");
 
     // The way out, and the receipt's shape: once the claim can be written a stop takes it, warns

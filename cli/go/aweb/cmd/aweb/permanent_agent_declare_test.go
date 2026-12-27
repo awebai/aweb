@@ -312,3 +312,16 @@ func TestOneYesAddsAnAgentThatTheFileDoesNotName(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(line []byte) (int, error) { return f(line) }
+
+func TestAPermanentAgentWhereAwebHoldsTheKeyInWords(t *testing.T) {
+	const refused = "This version of aweb can't create a permanent agent in acme.aweb.ai because aweb holds the organization's key. Nothing changed."
+	for soul, want := range map[string]string{
+		"librarian": refused + "\n\nIf an ordinary agent will do, run:\n\n  aweb spawn librarian --team main",
+		// The team doesn't have this one, so an ordinary start is refused too.
+		"archivist": refused,
+	} {
+		if got := notWithAKeyThatAwebHolds("acme.aweb.ai", orgTeam{Name: "main", Souls: []string{"librarian"}}, soul).Error(); got != want {
+			t.Errorf("%s: said %q, want %q", soul, got, want)
+		}
+	}
+}

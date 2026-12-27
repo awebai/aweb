@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standingwake"
@@ -108,6 +109,9 @@ func runWakeServiceInstall(cmd *cobra.Command, service func() (wakeservice.Servi
 	}
 	out.TickRenewed, out.TickActive = renewal.Renewed, renewal.Active
 	out.Warnings = append(out.Warnings, renewal.Warnings...)
+	if note := endedOwnerNote(cmd.Context(), &awid.NetTXTResolver{}); note != "" {
+		out.Warnings = append(out.Warnings, note)
+	}
 	if renewal.Failed != "" {
 		out.Warnings = append(out.Warnings, tickNotRenewed(renewal))
 	}
@@ -284,6 +288,15 @@ func bareWakeService() (wakeservice.Service, error) {
 			}
 			if store == nil {
 				return nil, refuse("permanent_custody_unavailable", "The machine's original custody store is unavailable.")
+			}
+			if keepRuns {
+				// The unit changes, and nobody's run ends: whoever uses this
+				// computer may do that, for the person who added it.
+				owner, err := installedMachineOwner(ctx, &awid.NetTXTResolver{})
+				if err != nil {
+					return nil, err
+				}
+				return beginConfirmedMachineCustodyDrain(store.Dir(), initialize, true, owner.ID, owner.whileStanding, confirm)
 			}
 			actor, err := selectedMachineCustodyOwner(ctx)
 			if err != nil {

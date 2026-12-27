@@ -1,0 +1,1 @@
+- **A computer that you removed can be added again.** `aweb machine add` on it says that it was removed, what becomes of the agents that ran there, and asks once. It refused for good before, and `aweb status` said that the computer was added. `aweb status` now asks the registry, and says when it could not.

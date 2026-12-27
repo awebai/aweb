@@ -45,7 +45,7 @@ func TestServiceRefusalsSayWhatToDo(t *testing.T) {
 		elsewhere = "This email address already has an ID whose key is kept somewhere else: on another machine, or by the sign-in in your browser. Use it there; signing in here cannot make a second ID for the same address, and this cannot be changed from here yet."
 	)
 	for code, want := range map[string]string{
-		"code_wrong":                    "That code was not accepted. A code expires after a few minutes, and a newer email replaces it. Run this, and enter the code from the newest email:\n\n  aweb auth login alice@example.test",
+		"code_wrong":                    "That code didn't match — try again with the latest code you received for this sign-in.\n\n  aweb auth login alice@example.test",
 		"expired":                       ended,
 		"consumed":                      ended,
 		"session_gone":                  ended,
@@ -73,7 +73,7 @@ func TestServiceRefusalsSayWhatToDo(t *testing.T) {
 	// command again, not aweb auth login, which cannot resume it.
 	const again = "the same aweb join command again, with the same invitation and flags"
 	for code, want := range map[string]string{
-		"code_wrong": "That code was not accepted. A code expires after a few minutes, and a newer email replaces it. Run " + again + ", and enter the code from the newest email.",
+		"code_wrong": "That code didn't match — try again with the latest code you received for this sign-in. Run " + again + ".",
 		"expired":    "This sign-in has ended. Run " + again + " to start a new one.",
 		"throttled":  "There have been too many sign-in attempts for this address. Wait a minute, then run " + again + ".",
 	} {
@@ -136,7 +136,7 @@ func TestSignInRefusalsInWords(t *testing.T) {
 		want string
 	}{
 		"J7, not 8 digits": {typed("1234"), "sign_in_code_malformed", "That is not an 8-digit code. Check the email, then run this:\n\n  " + command},
-		"J8, not accepted": {typed("68195342"), "code_wrong", "That code was not accepted. A code expires after a few minutes, and a newer email replaces it. Run this, and enter the code from the newest email:\n\n  " + command},
+		"J8, not accepted": {typed("68195342"), "code_wrong", "That code didn't match — try again with the latest code you received for this sign-in.\n\n  " + command},
 		"J6, no terminal":  {nil, "sign_in_pending", "aweb needs you to type the emailed code at a terminal. Open a terminal and run this:\n\n  " + command},
 		"J6, no terminal to read from": {func(context.Context) (string, error) { return "", ErrNoTerminal }, "sign_in_pending",
 			"aweb needs you to type the emailed code at a terminal. Open a terminal and run this:\n\n  " + command},
@@ -151,7 +151,7 @@ func TestSignInRefusalsInWords(t *testing.T) {
 	// The late code (PR 535) names the command too.
 	ctx := &expiring{Context: t.Context(), done: make(chan struct{})}
 	err := login(ctx, func(context.Context) (string, error) { close(ctx.done); return "68195342", nil })
-	if want := "The code was entered after this command stopped waiting, so it was not sent. Signing in again asks for the code from the email again while that code is valid, or sends a new one. Run this:\n\n  " + command; err == nil || err.Error() != want {
+	if want := "The code was entered after this command stopped waiting, so it was not sent. Signing in again asks for the code from the email again while that code is valid, or requests a new one. Run this:\n\n  " + command; err == nil || err.Error() != want {
 		t.Errorf("a late code: %v", err)
 	}
 
@@ -553,9 +553,8 @@ func TestSignInShowsWhatTheServiceSaysItAllows(t *testing.T) {
 					continue
 				}
 				_, said, _ := strings.Cut(shown.String(), "aweb.ai.\n")
-				if run == 2 {
-					said, _, _ = strings.Cut(said, "We emailed a code")
-				}
+				// What follows is where the code is (code_words_test.go).
+				said, _, _ = strings.Cut(said, []string{"Check ", "You're continuing your earlier sign-in"}[run-1])
 				if !errors.Is(err, stopped) || said != tc.shown {
 					t.Fatalf("run %d: %v; before the code the person read %q, want %q", run, err, said, tc.shown)
 				}
@@ -832,8 +831,8 @@ func TestAResumedSignInSaysTheEarlierCodeStillWorks(t *testing.T) {
 		if !errors.Is(err, stopped) {
 			t.Fatalf("run %d: %v", run, err)
 		}
-		told := strings.Contains(before, "still works")
-		if run == 1 && told || run == 2 && !(told && strings.Contains(before, "alice@example.test") && strings.Contains(before, "no new email")) {
+		told := strings.Contains(before, "You're continuing your earlier sign-in for alice@example.test.")
+		if run == 1 && told || run == 2 && !(told && strings.Contains(before, "No new code was requested.")) {
 			t.Fatalf("run %d was told before the prompt: %q", run, before)
 		}
 		shown.Reset()

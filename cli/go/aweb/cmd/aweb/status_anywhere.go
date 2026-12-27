@@ -58,7 +58,10 @@ type statusPerson struct {
 
 // statusMachine is this machine's identity: not_added, unfinished (an add
 // that stopped before its chain was installed), added (by the person
-// signed in) or other_person, with added_by the person who added it.
+// signed in), removed (the same, and the person removed it since), ended (the
+// same, and its ID no longer stands for another reason), unknown
+// (the same, and the registry did not say) or other_person, with added_by
+// the person who added it.
 type statusMachine struct {
 	State   string `json:"state"`
 	ID      string `json:"did_aw,omitempty"`
@@ -157,7 +160,13 @@ func readStatusAnywhere(cmd *cobra.Command) (statusAnywhere, error) {
 		// knows: one made on the site, or on another computer.
 		if selected.Kind == "hosted" && session == "held" {
 			served, undirected, err := servedOrganizations(cmd.Context(), selected)
-			if err != nil {
+			if sessionEnded(err) {
+				// The service ended it, as when a person removes the
+				// computer that signed in.
+				s.Person.SignedOut = true
+				s.login = "aweb auth login " + strings.TrimPrefix(selected.SelectCommand(), "aweb auth select ")
+				s.lines = []string{"Your sign-in has ended."}
+			} else if err != nil {
 				s.OrganizationsUnread = err.Error()
 			}
 			s.undirected = undirected
@@ -188,7 +197,7 @@ func readStatusAnywhere(cmd *cobra.Command) (statusAnywhere, error) {
 		s.lines = append(s.lines, "If "+o.Domain+" has no directory on this computer yet, run: "+foundercli.DirectoryCommand(o))
 	}
 
-	if s.Machine, err = thisMachine(); err != nil {
+	if s.Machine, err = thisMachine(cmd.Context()); err != nil {
 		return statusAnywhere{}, err
 	}
 	switch s.Machine.State {
@@ -198,6 +207,12 @@ func readStatusAnywhere(cmd *cobra.Command) (statusAnywhere, error) {
 		s.lines = append(s.lines, "Adding this machine stopped before it finished.")
 	case "added":
 		s.lines = append(s.lines, "This machine is added, for "+selected.Name()+".")
+	case "removed":
+		s.lines = append(s.lines, "This computer was removed from your account.")
+	case "ended":
+		s.lines = append(s.lines, "This computer's ID no longer stands.")
+	case "unknown":
+		s.lines = append(s.lines, "This computer has a saved setup for "+selected.Name()+". We couldn't check whether it's still on your account. Try aweb status again in a moment.")
 	default:
 		if name := signInName(s.Machine.AddedBy); name != "" {
 			s.lines = append(s.lines, "This machine was added by "+name+".")
@@ -245,6 +260,10 @@ func nextStep(s statusAnywhere) (string, string) {
 			return "To carry on as " + adder.Name() + ", run", adder.SelectCommand()
 		}
 		return "To remove it, so that you can add it, run", "aweb machine remove"
+	case s.Machine.State == "removed", s.Machine.State == "ended":
+		return "To add it again," + inOrg, "aweb machine add"
+	case s.Machine.State == "unknown":
+		return "To check again, run", "aweb status"
 	case s.Machine.State != "added" && len(s.undirected) > 0:
 		return foundercli.DirectoryStep(s.undirected[0]), foundercli.DirectoryCommand(s.undirected[0])
 	case s.Machine.State != "added":
@@ -255,9 +274,17 @@ func nextStep(s statusAnywhere) (string, string) {
 	return "To start an agent," + inOrg, foundercli.FirstAgentCommand()
 }
 
+// sessionEnded reports whether the service answered that this sign-in is
+// over: only a new one goes on.
+func sessionEnded(err error) bool {
+	var refused *founderauth.Error
+	return errors.As(err, &refused) && slices.Contains([]string{"session_gone", "expired", "consumed"}, refused.Code)
+}
+
 // thisMachine reads this machine's identity from its home: its installed
-// chain's leaf, and that leaf's parent, the person who added it.
-func thisMachine() (statusMachine, error) {
+// chain's leaf, and that leaf's parent, the person who added it; and, where
+// that is the person signed in, from the registry, whether they removed it.
+func thisMachine(ctx context.Context) (statusMachine, error) {
 	root, err := machineHomePath()
 	if err != nil {
 		return statusMachine{}, err
@@ -283,6 +310,19 @@ func thisMachine() (statusMachine, error) {
 	machine := statusMachine{State: "other_person", ID: leaf.ID(), AddedBy: leaf.Parent().ID()}
 	if selected, err := personlocal.Selected(); err == nil && selected.ID == machine.AddedBy {
 		machine.State = "added"
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(ctx, removedMachineRead)
+		defer cancel()
+		switch owner, err := installedMachineOwner(ctx, agentMachineResolver); {
+		case err != nil:
+			machine.State = "unknown"
+		case owner.reason == awid.IDRefusalRevoked:
+			machine.State = "removed"
+		case owner.ended:
+			machine.State = "ended"
+		}
 	}
 	return machine, nil
 }

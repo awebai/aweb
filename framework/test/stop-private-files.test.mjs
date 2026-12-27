@@ -277,13 +277,20 @@ test("with no space for any write under the home (each file is made, then its wr
   assert.deepEqual(stopFiles(j.home), [], "no record, no receipt, and no private file of either");
 });
 
-test("a harness that SIGTERM does not end: the text closes with the sentence it closed with, some targets are still running, exit 1 (#963)", TMUX, async (t) => {
+test("a harness that SIGTERM does not end: the text says that it is still running, and how to look again, exit 1; ended since, a second stop and status say that it stopped (#963, aweb-aeld.144)", TMUX, async (t) => {
   const d = deployment(t);
   const i = await d.add("unended", { stubborn: true });
   const plan = await d.runningPlan(i.name);
   const r = d.fx.cli(d.applyArgs(i.name, plan.planRevision, "k1", ["--grace-ms", "400"]));
   assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.match(r.stdout, new RegExp(`^ {2}unended: E_SESSION_STOP_FAILED — unended was asked to stop \\(SIGTERM to .*\\) and is still running after \\d+ ms; nothing was escalated\\n${STILL_RUNNING}\\n$`));
+  assert.match(r.stdout, /^ {2}unended is still running\. I asked it to stop\. Check again with `oats status`\.\n$/);
   assert.equal(alive(i.pid), true, "nothing was escalated: the harness runs");
   assert.equal(existsSync(i.record), true, "the stop's record is written for a stop that was refused too");
+  const word = () => d.fx.cli(["status"]).stdout.split("\n").find((line) => line.includes("• unended"))?.replace(/^ *• unended +/, "").split("  ")[0];
+  assert.equal(word(), "RUNNING", "status says what runs");
+  process.kill(i.pid, "SIGKILL");
+  await waitUntil(() => word() === "stopped", "the harness to end");
+  const again = d.fx.cli(["stop", "unended"]);
+  assert.equal(again.status, 0, again.stdout + again.stderr);
+  assert.match(again.stdout, /^ {2}unended has stopped\. It stays stopped until you start it\.\n/);
 });

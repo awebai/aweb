@@ -104,6 +104,7 @@ const { planStop, applyStop, planRetire, retireDefaultsLine, stopClosingLine, de
 const { extraWorktreeLines, formatBytes, warningLines, workRecoveryLines } = await kernelImport("retire-output", () => import("../lib/retire-output.mjs"));
 const { livenessWord, wayBackLine, statusWord, waitingLine } = await kernelImport("status-words", () => import("../lib/status-words.mjs"));
 const { retainedRecoveryLines, retainedWorktreeLines, retainedWorktrees } = await kernelImport("retained-after-retire", () => import("../lib/retained-after-retire.mjs"));
+const { isPermanentRun } = await kernelImport("pair-hook", () => import("../lib/pair-hook.mjs"));
 const { retireIncompleteProblems } = await kernelImport("retire-incomplete", () => import("../lib/retire-incomplete.mjs"));
 const await_import_lifecycle = () => ({ resolveInstance: resolveInstanceForCli });
 const { homeTarget, soulTarget, isWorkspaceContext, inspectDocument, withComposition, withSkills, readinessDocument, policyOf, policySoul, manifestMissingRequires, INSPECT_OPERATIONS_API } = await kernelImport("instance-inspect", () => import("../lib/instance-inspect.mjs"));
@@ -153,7 +154,7 @@ const AWEB_USAGE = {
     "      --resume            carry on from where it was, after a crash or a restart",
     "      --continue          carry on from where it was, after it was stopped",
   ],
-  retire: ["  aweb retire <agent>", "      End an ordinary agent: its id stops being valid, and its files are removed.", "      For a permanent agent, end its run and its grant, and remove its files here. Its id, team and mail stay."],
+  retire: ["  aweb retire <agent>", "      End an ordinary agent: its id stops being valid, and its files are removed.", "      For a permanent agent, end its run and its grant, and remove its files here. Its id, team and mail stay.", "      It asks first; in a script, add --yes."],
   session: [
     "  aweb session input --home <home> --text-file <file>",
     "      Type the file's text into an agent's session, as one line that it reads as a turn.",
@@ -3119,7 +3120,6 @@ async function spawnCmd() {
         if (canonicalFile !== found.path) verifyPermanentAgentDefinition(canonicalFile, selection, binding);
       };
       recheck();
-      const { isPermanentRun } = await import("../lib/pair-hook.mjs");
       const has = (home) => { try { return isPermanentRun(JSON.parse(readFileSync(join(home, "instance.json"), "utf8")).capabilityMeta); } catch { return false; } };
       permanent = { binding, client, recheck, withPermanentSelectionOrigins, has };
     } catch (e) {
@@ -3594,6 +3594,9 @@ function retireCmd() {
     revalidate = () => { const recorded = descendantsOf(root, name); return { ...(recorded.length ? { children: recorded } : {}), ...(recorded.ambiguous?.length ? { ambiguous: recorded.ambiguous } : {}) }; };
   }
   let r;
+  // A permanent agent's run ends here, and the agent goes on: the closing line says which it was.
+  let onlyHere = false;
+  try { onlyHere = isPermanentRun(readHomeRecord(resolveInstanceForCli(dirFlag(), root, name, { home: homeFlag }).home).meta?.capabilityMeta); } catch { /* the retire says what is wrong */ }
   try { r = retireInstance(root, name, { home: homeFlag, self: isSelf, discardWorktree: args.includes("--discard-worktree"), keepDir: args.includes("--keep-dir"), force: args.includes("--force"), [RETIRE_UNDER_CLAIM]: revalidate }); }
   catch (e) {
     // The plan could not be read, or its revision is not the one shown: the answers they always had.
@@ -3650,7 +3653,7 @@ function retireCmd() {
     console.error(`Fix the cause and re-run \`${clientCommand()} retire ${r.retired}\`; the home holds the state that cleanup needs.`);
     process.exit(1);
   }
-  console.log(`Retired ${r.retired} (agent ${r.agent})${r.worktreeRemoved ? ", worktree removed" : ""}`);
+  console.log(onlyHere ? `Retired ${r.retired} on this computer.` : `Retired ${r.retired} (agent ${r.agent})${r.worktreeRemoved ? ", worktree removed" : ""}`);
   // An attached child the retire repointed to a retained worktree, work/ (#718) or an extra tree
   // (#964), as its link now reads.
   const retainedAt = [...(r.retention?.worktree === "retained" ? [r.retention.movedTo] : []), ...(r.extraWorktrees || []).filter((t) => t.outcome === "retained").map((t) => t.movedTo)];
@@ -4200,10 +4203,22 @@ function stopAnswer(receipt) {
   const idle = (r) => {
     const record = readHomeRecord(r.home);
     const kept = record.state === "record" && record.meta.launched === true && sessionEndOf(r.home, record.meta) === SESSION_END.STOPPED;
-    return kept ? ` wasn't running. It stays stopped until you start it${untilItsAutomations(r.instance)}.` : `: already ${r.state}`;
+    return kept ? ` has stopped. It stays stopped until you start it${untilItsAutomations(r.instance)}.` : `: already ${r.state}`;
   };
-  for (const r of receipt.results) console.log(`  ${r.instance}${r.ok ? (r.stopped ? ": stopped" : idle(r)) : `: ${r.code} — ${r.message}`}`);
-  console.log(stopClosingLine(receipt));
+  // One that its time limit found running is looked at again now, and said as it is: it may have ended since.
+  const timedOut = (r) => !r.ok && r.code === "E_SESSION_STOP_FAILED" && !(Array.isArray(r.stillRunning) && r.stillRunning.length === 0);
+  const now = (r) => { try { return inspectInstanceSession(r.home).running; } catch { return null; } };
+  const late = (r) => {
+    const runs = now(r);
+    // The processes are the receipt's (--json). A stop that names none failed on something else too: that is said.
+    const why = Array.isArray(r.stillRunning) ? "" : `\n    ${r.code} — ${r.message}`;
+    if (runs === true) return `${r.instance} is still running. I asked it to stop. Check again with \`${clientCommand()} status\`.${why}`;
+    if (runs === false) return `${r.instance} has stopped.${why}`;
+    return `I asked ${r.instance} to stop, but couldn't check whether it stopped. Run \`${clientCommand()} status\` to check again.${why}`;
+  };
+  for (const r of receipt.results) console.log(`  ${timedOut(r) ? late(r) : `${r.instance}${r.ok ? (r.stopped ? " has stopped." : idle(r)) : `: ${r.code} — ${r.message}`}`}`);
+  // A row that ran into its limit has said what is so; the closing line is for the others.
+  if (!receipt.results.some(timedOut)) console.log(stopClosingLine(receipt));
   if (!receipt.ok) process.exit(1);
 }
 

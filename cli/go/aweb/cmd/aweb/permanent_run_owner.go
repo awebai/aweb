@@ -29,16 +29,35 @@ func openPermanentOwner(ctx context.Context, operation string, homeOf func(did s
 	if err != nil {
 		return permanentRunOwner{}, err
 	}
-	checkActor := func() error {
-		current, err := personlocal.Selected()
-		if err != nil {
-			return err
-		}
-		if current != actor {
-			return refuse("permanent_owner_mismatch", "The selected person changed during this permanent run operation.")
-		}
-		return nil
-	}
+	return openPermanentOwnerOf(ctx, operation, ownerInUse{actor: actor,
+		check: func() error {
+			current, err := personlocal.Selected()
+			if err != nil {
+				return err
+			}
+			if current != actor {
+				return refuse("permanent_owner_mismatch", "The selected person changed during this permanent run operation.")
+			}
+			return nil
+		},
+		retain: func(action string, effect func() error) error {
+			return retainSelectedActor(actor, action, effect)
+		},
+	}, homeOf, custody)
+}
+
+// ownerInUse is the person whom an operation is for: check refuses once they
+// are not, and retain runs an effect while they are.
+type ownerInUse struct {
+	actor  personlocal.Selection
+	check  func() error
+	retain func(action string, effect func() error) error
+}
+
+// openPermanentOwnerOf is openPermanentOwner for the person given: whoever is
+// in use here, or, in the background service, who added this computer.
+func openPermanentOwnerOf(ctx context.Context, operation string, in ownerInUse, homeOf func(did string) (standinghome.Home, error), custody permanentCustody) (permanentRunOwner, error) {
+	actor, checkActor := in.actor, in.check
 	resolver := &awid.NetTXTResolver{}
 	if operation == "start" {
 		if custody == nil {
@@ -57,9 +76,7 @@ func openPermanentOwner(ctx context.Context, operation string, homeOf func(did s
 	}
 	return permanentRunOwner{
 		resolver: resolver, actorDID: actor.ID, custody: custody, confirmActor: checkActor,
-		retainActor: func(action string, effect func() error) error {
-			return retainSelectedActor(actor, action, effect)
-		},
+		retainActor: in.retain,
 		lookup: func(resident, team string) (permanentResidentSelection, error) {
 			home, err := homeOf(resident)
 			if err != nil {
@@ -120,12 +137,11 @@ func installedCustody() permanentCustody {
 // signed its service for.
 type ownerMembership func(context.Context, standinghome.SignedService) (*awid.TeamCertificate, error)
 
-// openOwnerStanding checks now that actor, the person in use on this machine,
-// is current at their registry, and answers how their membership is read.
+// openOwnerStanding checks now that actor is current at their registry, and answers how their membership is read.
 // A run is signed by its resident alone, so nothing here opens the person's
 // key: one whose key their service holds owns a permanent agent like anybody.
 func openOwnerStanding(ctx context.Context, actor personlocal.Selection, resolver awid.TXTResolver) (ownerMembership, error) {
-	held, _, err := heldSignIn(ctx, actor.ID, actor.Domain, resolver)
+	held, err := openHeldSignIn(ctx, actor, resolver)
 	if err != nil {
 		return nil, heldRefusal(err)
 	}
@@ -136,7 +152,7 @@ func openOwnerStanding(ctx context.Context, actor personlocal.Selection, resolve
 		}
 		return func(ctx context.Context, signed standinghome.SignedService) (*awid.TeamCertificate, error) {
 			// Open only while it is read: the machine's custody reads it too.
-			held, _, err := heldSignIn(ctx, actor.ID, actor.Domain, resolver)
+			held, err := openHeldSignIn(ctx, actor, resolver)
 			if err != nil {
 				return nil, heldRefusal(err)
 			}

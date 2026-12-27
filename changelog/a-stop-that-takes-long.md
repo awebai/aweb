@@ -1,0 +1,1 @@
+- When an agent does not stop in time, `aweb stop` looks again and says whether it still runs. A second `aweb stop` says that it has stopped, and no longer that it wasn't running.

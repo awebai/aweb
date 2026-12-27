@@ -123,8 +123,8 @@ func TestTheCodePromptInWords(t *testing.T) {
 			var errOut bytes.Buffer
 			cmd.SetIn(bytes.NewBufferString(c.input))
 			cmd.SetErr(&errOut)
-			code, err := codeReader(cmd, "alice@example.com")(t.Context())
-			if errOut.String() != "We emailed an 8-digit code to alice@example.com. Type it here: " {
+			code, err := codeReader(cmd)(t.Context())
+			if errOut.String() != "Type the 8-digit code: " {
 				t.Fatalf("prompted %q", errOut.String())
 			}
 			if code != c.code || (c.err == "") != (err == nil) || (err != nil && !errors.Is(err, founderauth.ErrNoTerminal)) {
@@ -144,7 +144,7 @@ func TestTheCodeReadEndsWithTheDeadline(t *testing.T) {
 	cmd.SetErr(io.Discard)
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	code, err := codeReader(cmd, "alice@example.com")(ctx)
+	code, err := codeReader(cmd)(ctx)
 	if code != "" || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("read %q, %v", code, err)
 	}

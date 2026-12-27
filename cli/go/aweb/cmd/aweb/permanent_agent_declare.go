@@ -18,6 +18,18 @@ import (
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
+// notWithAKeyThatAwebHolds is the refusal in an organization on aweb's own
+// service, whose key the service holds. It is true for its founder and for a
+// member alike, so it sends nobody to an administrator, and it names no entry
+// to add by hand: one that nothing applies stops the next start.
+func notWithAKeyThatAwebHolds(organization string, team orgTeam, soul string) error {
+	text := fmt.Sprintf("This version of aweb can't create a permanent agent in %s because aweb holds the organization's key. Nothing changed.", organization)
+	if slices.Contains(team.Souls, soul) {
+		text += fmt.Sprintf("\n\nIf an ordinary agent will do, run:\n\n  aweb spawn %s --team %s", shellQuoteIfNeeded(soul), shellQuoteIfNeeded(team.Name))
+	}
+	return refuse("permanent_agent_not_declared", "%s", text)
+}
+
 // declare adds agent's missing entry to the file, commits that change alone,
 // and makes the agent, by one yes of the person who answers for it. The yes
 // covers what the question shows. Where anything else would take effect, or
@@ -45,7 +57,7 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 	}
 	if _, err := os.Lstat(founder); errors.Is(err, os.ErrNotExist) {
 		if record, err := readOrgRecord(ctx, m.resolver, definition.Organization); err == nil && record.hosted {
-			return refuse("permanent_agent_not_declared", "aweb-org.yaml doesn't name %s yet. Nothing was changed. Ask an administrator of %s: a permanent agent can't be made from a terminal in this organization yet.", agent.Name, definition.Organization)
+			return notWithAKeyThatAwebHolds(definition.Organization, team, agent.Soul)
 		}
 		return byHand("the organization's key, which applies the file, isn't on this computer")
 	} else if err != nil {

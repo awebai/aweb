@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -148,7 +149,7 @@ func TestSpawnHandsEveryArgumentToTheFramework(t *testing.T) {
 // The other everyday verbs reach the framework as spawn does.
 func TestTheEverydayVerbsReachTheFramework(t *testing.T) {
 	for _, args := range [][]string{
-		{"status"}, {"stop", "helper-1"}, {"start", "helper-1", "--resume"}, {"retire", "helper-1"},
+		{"status"}, {"stop", "helper-1"}, {"start", "helper-1", "--resume"}, {"retire", "helper-1", "--yes"},
 		{"session", "input", "--home", "/agents/helper/instances/helper-1", "--text-file", "/tmp/line"},
 		{"session", "inspect", "--home", "/agents/helper/instances/helper-1", "--json"},
 		{"schedule", "list"}, {"schedule", "show", "product/nightly"}, {"schedule", "test", "product/nightly"},
@@ -165,8 +166,10 @@ func TestTheEverydayVerbsReachTheFramework(t *testing.T) {
 
 		handedOff(t, oats, org, "", nil, args...)
 
-		if got := recordedArgs(t, record); !reflect.DeepEqual(got, args) {
-			t.Fatalf("framework argv = %q, want %q", got, args)
+		// --yes is aweb's own answer to its question (retire_question.go).
+		want := slices.DeleteFunc(slices.Clone(args), func(arg string) bool { return arg == "--yes" })
+		if got := recordedArgs(t, record); !reflect.DeepEqual(got, want) {
+			t.Fatalf("framework argv = %q, want %q", got, want)
 		}
 	}
 }

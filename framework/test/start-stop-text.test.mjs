@@ -21,7 +21,7 @@ test("status, start and stop in words, over an agent's life", { skip: !HAS_TMUX 
   assert.equal(word(), "not started yet");
   assert.equal(run("start", "w1").split("\n")[0], "w1: started", "its first conversation needs no word");
   assert.equal(word(), "RUNNING");
-  assert.match(run("stop", "w1"), /^ {2}w1: stopped\nstopped; .* start it again with `oats start`, in a new conversation, or with --continue in its last one$/m);
+  assert.match(run("stop", "w1"), /^ {2}w1 has stopped\.\nstopped; .* start it again with `oats start`, in a new conversation, or with --continue in its last one$/m);
   assert.equal(word(), "stopped");
   assert.equal(run("start", "w1").split("\n")[0], "w1: started, in a new conversation");
 });

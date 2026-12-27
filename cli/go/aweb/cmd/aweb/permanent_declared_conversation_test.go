@@ -63,7 +63,7 @@ func checkDeclaredPermanentConversation(
 	t.Cleanup(func() {
 		for instance, home := range running {
 			if _, err := os.Stat(home); err == nil {
-				if retired := call(t, "retire", instance, "--json"); retired.exit != 0 {
+				if retired := call(t, "retire", instance, "--yes", "--json"); retired.exit != 0 {
 					t.Errorf("retire disposable instance %s: %s", instance, retired.stdout)
 				}
 			}
@@ -150,7 +150,7 @@ func checkDeclaredPermanentConversation(
 			}
 		}
 		requireMailCLIAnswer(t, "framework retires the exact run",
-			call(t, "retire", run.instance, "--json"), &answer)
+			call(t, "retire", run.instance, "--yes", "--json"), &answer)
 		released := p.readGrant(t, run.grant.GrantID)
 		messaging := answer.CapabilityMeta["aweb.messaging"]
 		if answer.Retired != run.instance || !answer.RemovedDir || !messaging.Retired ||

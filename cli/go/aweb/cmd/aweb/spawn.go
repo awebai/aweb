@@ -201,6 +201,15 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 			return 0, true, nil
 		}
 	}
+	if verb == "retire" {
+		before := ""
+		if globals.identityHome != nil {
+			before = " --identity-home " + shellQuoteIfNeeded(*globals.identityHome)
+		}
+		if frameworkArgs, err = retireAnswered(root.Context(), before, frameworkArgs); err != nil {
+			return 1, true, err
+		}
+	}
 	if globals.json {
 		frameworkArgs = withFrameworkJSON(verb, frameworkArgs)
 	}

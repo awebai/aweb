@@ -167,7 +167,7 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		if standing := installed(t, "status", "--json"); strings.Contains(string(standing.stdout), d.name) {
-			if retired := installed(t, "retire", d.name, "--json"); retired.exit != 0 {
+			if retired := installed(t, "retire", d.name, "--yes", "--json"); retired.exit != 0 {
 				t.Errorf("retire %s: %s%s", d.name, retired.stdout, retired.stderr)
 			}
 		}
@@ -448,23 +448,40 @@ func TestInstalledPairRunsAPermanentAgent(t *testing.T) {
 	ended("the stop of one that is kept on", kept)
 	step("kept on: killed, it went on in the same conversation with a new grant and read its mail; and stopped for as long as its owner wants")
 
+	// The owner removes this computer on Home and adds it again: the computer
+	// has a new ID, and the agent, which is its owner's and not the
+	// computer's, starts again in its home, and hears.
+	removeThisMachineElsewhere(t, ctx, w.stack.TXTResolver())
+	if again, err := executeMachineAdd(ctx, person, selection.Registry, w.stack.TXTResolver()); err != nil || again.Status != "added" {
+		t.Fatalf("add the computer again: %+v, %v", again, err)
+	}
+	must("start it on the computer that was added again", installed(t, "start", d.name, "--json"), nil)
+	back := current()
+	if back.id == kept.id || back.grant.GrantID == kept.grant.GrantID {
+		t.Fatalf("it goes on with the last grant: %+v after %+v", back, kept)
+	}
+	const afterwards = "Written after the computer was added again"
+	fourth := d.send(t, afterwards, first.ConversationID)
+	received(back.grantHome, fourth, afterwards)
+	step("the computer removed elsewhere and added again: the agent started in its home and read its mail")
+
 	// 9. Its owner ends it here: the run, its grant and its files. The agent
 	// keeps its identity and its mail, and can be started afresh.
-	must("retire the agent", installed(t, "retire", d.name, "--json"), nil)
-	ended("the retire", kept)
+	must("retire the agent", installed(t, "retire", d.name, "--yes", "--json"), nil)
+	ended("the retire", back)
 	if _, err := os.Stat(place); !os.IsNotExist(err) {
 		t.Fatalf("the retired agent's home is still there: %v", err)
 	}
 	four := launch()
 	received(four.grantHome, later, stopped)
-	must("retire the agent again", installed(t, "retire", d.name, "--json"), nil)
+	must("retire the agent again", installed(t, "retire", d.name, "--yes", "--json"), nil)
 	ended("the second retire", four)
 	step("retired; a new home of the same agent has its mail")
 	starts, _ := filepath.Glob(filepath.Join(markers, "started-*"))
 	receipt["harness_starts"] = len(starts)
 	receipt["runs"] = []map[string]string{
 		{"run": one.id, "grant": one.grant.GrantID}, {"run": two.id, "grant": two.grant.GrantID},
-		{"run": three.id, "grant": three.grant.GrantID}, {"run": nightly.id, "grant": nightly.grant.GrantID}, {"run": kept.id, "grant": kept.grant.GrantID}, {"run": four.id, "grant": four.grant.GrantID},
+		{"run": three.id, "grant": three.grant.GrantID}, {"run": nightly.id, "grant": nightly.grant.GrantID}, {"run": kept.id, "grant": kept.grant.GrantID}, {"run": back.id, "grant": back.grant.GrantID}, {"run": four.id, "grant": four.grant.GrantID},
 	}
 	done = true
 }
