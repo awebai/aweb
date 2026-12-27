@@ -93,7 +93,7 @@ if (command === 'kill-window' && !${stubbornWindow}) rmSync(state, {force:true})
   const run = (args) => spawnSync(process.execPath, [CLI, ...args, "--dir", dep, "--json"], { cwd: dep, env, encoding: "utf8" });
   // The harness is a spawn choice (a v2 soul declares none); pi is the default.
   const harnessFlag = harnessName === "pi" ? [] : ["--harness", harnessName];
-  const spawn = (launch = true) => run(["spawn", "dev", "--purpose", "probe", ...harnessFlag, ...(launch ? [] : ["--no-launch"])]);
+  const spawn = (launch = true, ...more) => run(["spawn", "dev", "--purpose", "probe", ...harnessFlag, ...(launch ? [] : ["--no-launch"]), ...more]);
   return { base, dep, repo, root, home, resource, events, window, tmuxCalls, spawn, run, env, harnessFlag };
 }
 
@@ -162,6 +162,18 @@ test("post-hook failure preserves the spawn receipt when compensation cannot fin
   const marker = JSON.parse(readFileSync(join(f.home, ".oats-rollback-incomplete.json"), "utf8"));
   assert.deepEqual(marker.cleanup.capabilityMeta["test.messaging"], { alias: "test-resource" });
   assert.deepEqual(marker.cleanup.outstanding.hooks, ["test.messaging"]);
+  // The marker says of the spawn that left it that it was given no key and sent no launch.
+  assert.deepEqual(marker.spawn, { idempotencyKey: null, launchDispatched: false });
+});
+
+test("the marker of a home a failed spawn left names the spawn by the idempotency key it was given", () => {
+  const f = fixture({ taskDirectory: true, retireFailure: true });
+  assert.notEqual(f.spawn(false, "--idempotency-key", "k-kept").status, 0);
+  const marker = JSON.parse(readFileSync(join(f.home, ".oats-rollback-incomplete.json"), "utf8"));
+  assert.deepEqual(marker.spawn, { idempotencyKey: "k-kept", launchDispatched: false });
+  // And the status row and the retire plan show the marker whole.
+  const row = JSON.parse(f.run(["status", "--json"]).stdout).agents.flatMap((a) => a.instances).find((i) => i.instance === "dev-probe");
+  assert.deepEqual(row.rollbackIncomplete.spawn, marker.spawn);
 });
 
 test("an unquiesced partial launch retains work and credentials for retry", () => {
@@ -175,6 +187,8 @@ test("an unquiesced partial launch retains work and credentials for retry", () =
   assert.equal(readFileSync(f.events, "utf8"), "spawn\n", "no credentials removed while harness still runs");
   const marker = JSON.parse(readFileSync(join(f.home, ".oats-rollback-incomplete.json"), "utf8"));
   assert.equal(marker.cleanup.launched, true);
+  // A launch was sent, whatever came of it.
+  assert.deepEqual(marker.spawn, { idempotencyKey: null, launchDispatched: true });
   assert.deepEqual(marker.cleanup.outstanding.git, ["worktree", "branch"]);
 });
 

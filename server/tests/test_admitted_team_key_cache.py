@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+from request_signing import team_auth
 import pytest
 from awid.registry import CachedRegistryClient
 from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app as privacy_app
 from test_member_team_key import _certificate, _change_key, _connect, _new_member, _row
-from test_messages_http import _signed_team_headers
 from test_team_key_pinning import pinning as pinning
 
 __all__ = ["pinning"]
@@ -52,13 +52,13 @@ async def test_cached_key_refresh_admits_only_the_real_controller_rotation(pinni
             # stale cached key is admitted through the pin the act moved.
             ordinary = await env.client.get(
                 "/v1/agents",
-                headers=_signed_team_headers(member[0], member[1], TEAM, reissued),
+                auth=team_auth(member[0], member[1], TEAM, reissued),
             )
             assert ordinary.status_code == 200, ordinary.text
 
             obsolete = await env.client.get(
                 "/v1/agents",
-                headers=_signed_team_headers(member[0], member[1], TEAM, original),
+                auth=team_auth(member[0], member[1], TEAM, original),
             )
             assert obsolete.status_code == 401, obsolete.text
             assert obsolete.json()["detail"]["code"] == "team_key_not_current"

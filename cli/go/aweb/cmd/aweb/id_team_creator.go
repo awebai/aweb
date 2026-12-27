@@ -42,7 +42,7 @@ func admitFounder(ctx context.Context, resolver awid.TXTResolver, founder orgcre
 		if revoked {
 			return nil
 		}
-		person, err := resolveInvitedPerson(ctx, resolver, founder.FounderID, domain)
+		person, err := resolveInvitedPerson(ctx, resolver, founder.FounderID, domain, "")
 		if err != nil {
 			return err
 		}

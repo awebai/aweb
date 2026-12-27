@@ -85,7 +85,8 @@ test("oats-operate quotes only drift markers the CLI renders", () => {
 // No published skill (framework, oats.framework package, this repository's capabilities and package mirrors, or a soul's own) may teach a verb the kernel refuses (REMOVED_VERBS in bin/oats.mjs).
 // The captured selector form of trust (`--deployment` plus `--resolution` or
 // `--artifact-set`) is routed before that table and stays live; bare `trust` is removed.
-const removedVerbs = Object.keys(Function(`return (${cliSource.match(/const REMOVED_VERBS = (\{[^\n]*\});/)[1]})`)());
+// The table's texts name the client's own command (clientCommand()): only its keys are read here.
+const removedVerbs = Object.keys(Function("clientCommand", `return (${cliSource.match(/const REMOVED_VERBS = (\{[^\n]*\});/)[1]})`)(() => "oats"));
 const capturedTrust = (line) => /--deployment\b/.test(line) && /--(resolution|artifact-set)\b/.test(line);
 function skillFiles(dir) {
   const out = [];

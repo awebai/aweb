@@ -163,23 +163,23 @@ Before the cutover, connect does not read `standing`, records no handle and
 follows no other registry's feed. After it, a member with such an identity
 connects again before its first ordinary request.
 
-## Compatibility: compact v1
+## No signed payload: refused
 
-Version 2 above is the current protocol for new clients. When
-`X-AWEB-Signed-Payload` is absent, current aweb verifiers retain a bounded
-compatibility path for the legacy compact payload:
+A request without `X-AWEB-Signed-Payload` is refused with HTTP 401 and
+`detail.code = "client_too_old"`, by a team certificate and by an identity alone.
+There is no other form: a signature over only the caller, the time and the body
+hash names no method, path or audience, so whoever saw such a request could
+replay it to any route of any server.
 
-```json
-{
-  "body_sha256": "<hex sha256 of request body bytes>",
-  "team_id": "default:aweb.ai",
-  "timestamp": "2026-06-12T10:00:00Z"
-}
-```
+These released programs sign that way and are cut off by it:
 
-This v1 shape does not bind method, path, or audience and must not be used for
-new relying-party clients. Accepting it is compatibility behavior, not evidence
-that v1 and v2 provide equivalent security.
+- `@awebai/claude-channel`, every release up to the last, 1.8.3: every ordinary
+  request; only its grant path signs v2.
+- `@awebai/pi`, every release up to the last, 0.5.0: the same.
+- `aw` before 1.36.45: the event stream, the chat stream and connect.
+
+`detail.message` says that the program is too old for this server and to use the
+`aweb` client, which has its own channel. The two plugins have no later release.
 
 ## Identity-only requests
 
@@ -189,26 +189,6 @@ with the required `did_aw` claim in place of `team_id`. Its value equals
 resolves a nonempty `did_aw` against AWID's current key. This proves possession
 of that identity, not team membership; certificate, grant and route authority
 checks remain separate. Missing `did_aw` is invalid, including for local identities.
-
-Identity-only compact v1 (`body_sha256`, `did_aw`, `timestamp`) remains accepted
-alongside the certificate compact v1 above. Deploy server support, update and
-deploy every embedding host's verifier, then publish clients that emit v2.
-Clients must not fall back to v1 after v2 refusal.
-
-## Legacy usage metric
-
-`aweb.auth_metrics.LEGACY_REQUEST_AUTH_ACCEPTED` exports the Prometheus counter
-`aweb_legacy_request_auth_accepted_total`. It counts requests after successful
-compact-v1 authentication, once per request, labelled by `auth_family`
-(`certificate` or `identity`), HTTP `method`, matched `route` template and
-`client_version`. Authenticated requests that subsequently fail route authorization
-or resource lookup still count; refused authentication and v2 requests do not.
-The CLI version comes from `User-Agent: aw/<version>`; absent or unrecognized
-versions use `unknown`. No signatures, credential headers, raw paths, query strings,
-or member identifiers are recorded. Embedding hosts expose the Prometheus registry
-through their own instrumentation; the OSS app installs no public metrics endpoint.
-The metric provides evidence for a later separately approved v1 cutoff, and
-never changes request acceptance.
 
 ## Replay
 

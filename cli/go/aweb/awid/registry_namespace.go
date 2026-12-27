@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -439,34 +440,77 @@ func (c *RegistryClient) ClaimIdentityAddressAt(
 	registryURL string,
 	params AtomicAddressClaimParams,
 ) (*AtomicAddressClaimResult, error) {
+	if params.NamespaceControllerSigningKey == nil {
+		return nil, fmt.Errorf("namespace controller signing key is required")
+	}
+	body, namespaceCanonical, err := c.identityAddressClaim(ctx, registryURL, params)
+	if err != nil {
+		return nil, err
+	}
+	registryURL = body.RegistryURL
+	body.NamespaceSignature = base64.RawStdEncoding.EncodeToString(
+		signaturewire.SignBytes(params.NamespaceControllerSigningKey, []byte(namespaceCanonical)),
+	)
+
+	path := "/v1/namespaces/" + urlPathEscape(canonicalizeDomain(params.Domain)) + "/addresses/claims"
+	var out AtomicAddressClaimResult
+	if err := c.requestJSON(ctx, http.MethodPost, registryURL, path, nil, body, &out); err != nil {
+		return nil, atomicAddressClaimConflictFromError(err)
+	}
+	return &out, nil
+}
+
+// SignIdentityAddressClaimAt is the claim of ClaimIdentityAddressAt with the
+// identity's signature alone, for a namespace whose key somebody else holds and
+// countersigns with: the members that name the claim and prove it.
+func (c *RegistryClient) SignIdentityAddressClaimAt(ctx context.Context, registryURL string, params AtomicAddressClaimParams) (map[string]any, error) {
+	claim, _, err := c.identityAddressClaim(ctx, registryURL, params)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(claim.DIDLogProof)
+	if err != nil {
+		return nil, err
+	}
+	var proof map[string]any
+	if err := json.Unmarshal(raw, &proof); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"address_name": claim.AddressName, "did_aw": claim.DIDAW, "current_did_key": claim.CurrentDIDKey, "timestamp": claim.Timestamp,
+		"identity_custody": claim.IdentityCustody, "namespace_custody": claim.NamespaceCustody,
+		"identity_signature": claim.IdentitySignature, "did_log_proof": proof,
+	}, nil
+}
+
+// identityAddressClaim is a claim that the identity has signed, and the text
+// that the namespace's controller signs for it.
+func (c *RegistryClient) identityAddressClaim(ctx context.Context, registryURL string, params AtomicAddressClaimParams) (*atomicAddressClaimRequest, string, error) {
 	registryURL, err := CanonicalRegistryServerOrigin(registryURL)
 	if err != nil {
-		return nil, fmt.Errorf("registry_url: %w", err)
+		return nil, "", fmt.Errorf("registry_url: %w", err)
 	}
 	params.Domain = canonicalizeDomain(params.Domain)
 	params.AddressName = strings.ToLower(strings.TrimSpace(params.AddressName))
 	params.DIDAW = strings.TrimSpace(params.DIDAW)
 	params.CurrentDIDKey = strings.TrimSpace(params.CurrentDIDKey)
 	if params.Domain == "" {
-		return nil, fmt.Errorf("domain is required")
+		return nil, "", fmt.Errorf("domain is required")
 	}
 	if params.AddressName == "" {
-		return nil, fmt.Errorf("address name is required")
+		return nil, "", fmt.Errorf("address name is required")
 	}
 	if !strings.HasPrefix(params.DIDAW, "did:aw:") {
-		return nil, fmt.Errorf("did_aw must start with did:aw:")
+		return nil, "", fmt.Errorf("did_aw must start with did:aw:")
 	}
 	if !strings.HasPrefix(params.CurrentDIDKey, "did:key:") {
-		return nil, fmt.Errorf("current_did_key must start with did:key:")
+		return nil, "", fmt.Errorf("current_did_key must start with did:key:")
 	}
 	if params.IdentitySigningKey == nil {
-		return nil, fmt.Errorf("identity signing key is required")
-	}
-	if params.NamespaceControllerSigningKey == nil {
-		return nil, fmt.Errorf("namespace controller signing key is required")
+		return nil, "", fmt.Errorf("identity signing key is required")
 	}
 	if did := ComputeDIDKey(params.IdentitySigningKey.Public().(ed25519.PublicKey)); did != params.CurrentDIDKey {
-		return nil, fmt.Errorf("identity signing key does not match current_did_key")
+		return nil, "", fmt.Errorf("identity signing key does not match current_did_key")
 	}
 	identityCustody := strings.TrimSpace(params.IdentityCustody)
 	if identityCustody == "" {
@@ -480,7 +524,7 @@ func (c *RegistryClient) ClaimIdentityAddressAt(
 	timestamp := c.now().Format(time.RFC3339)
 	logProof, err := c.atomicAddressClaimDIDLogProof(ctx, registryURL, params.DIDAW, params.CurrentDIDKey, params.IdentitySigningKey, timestamp)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	fields := AtomicAddressClaimFields{
 		Operation:        AtomicAddressClaimOperation,
@@ -496,35 +540,30 @@ func (c *RegistryClient) ClaimIdentityAddressAt(
 	}
 	identityCanonical, err := AtomicAddressClaimIdentityCanonical(fields)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	identitySignature := base64.RawStdEncoding.EncodeToString(
 		signaturewire.SignBytes(params.IdentitySigningKey, []byte(identityCanonical)),
 	)
 	identityProofHash, err := AtomicAddressClaimIdentityProofHash(identityCanonical, identitySignature)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	namespaceCanonical, err := AtomicAddressClaimNamespaceCanonical(fields, identityProofHash)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	namespaceSignature := base64.RawStdEncoding.EncodeToString(
-		signaturewire.SignBytes(params.NamespaceControllerSigningKey, []byte(namespaceCanonical)),
-	)
-
-	body := atomicAddressClaimRequest{
-		Operation:          AtomicAddressClaimOperation,
-		AddressName:        params.AddressName,
-		DIDAW:              params.DIDAW,
-		CurrentDIDKey:      params.CurrentDIDKey,
-		RegistryURL:        registryURL,
-		Timestamp:          timestamp,
-		DryRun:             params.DryRun,
-		IdentityCustody:    identityCustody,
-		NamespaceCustody:   namespaceCustody,
-		IdentitySignature:  identitySignature,
-		NamespaceSignature: namespaceSignature,
+	claim := &atomicAddressClaimRequest{
+		Operation:         AtomicAddressClaimOperation,
+		AddressName:       params.AddressName,
+		DIDAW:             params.DIDAW,
+		CurrentDIDKey:     params.CurrentDIDKey,
+		RegistryURL:       registryURL,
+		Timestamp:         timestamp,
+		DryRun:            params.DryRun,
+		IdentityCustody:   identityCustody,
+		NamespaceCustody:  namespaceCustody,
+		IdentitySignature: identitySignature,
 		DIDLogProof: atomicClaimDIDLogProof{
 			DIDAW:          params.DIDAW,
 			Seq:            logProof.Seq,
@@ -538,13 +577,7 @@ func (c *RegistryClient) ClaimIdentityAddressAt(
 			Signature:      strings.TrimSpace(logProof.Signature),
 		},
 	}
-
-	path := "/v1/namespaces/" + urlPathEscape(params.Domain) + "/addresses/claims"
-	var out AtomicAddressClaimResult
-	if err := c.requestJSON(ctx, http.MethodPost, registryURL, path, nil, body, &out); err != nil {
-		return nil, atomicAddressClaimConflictFromError(err)
-	}
-	return &out, nil
+	return claim, namespaceCanonical, nil
 }
 
 func (c *RegistryClient) atomicAddressClaimDIDLogProof(ctx context.Context, registryURL, didAW, currentDIDKey string, signingKey ed25519.PrivateKey, timestamp string) (*DidKeyEvidence, error) {

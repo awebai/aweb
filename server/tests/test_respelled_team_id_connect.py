@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+from request_signing import team_auth
 import pytest
 
 from test_dashboard_privacy import TEAM
@@ -22,7 +23,6 @@ from test_messages_http import (
     _encode_certificate,
     _make_certificate,
     _make_keypair,
-    _signed_team_headers,
 )
 
 __all__ = ["privacy_app"]
@@ -46,10 +46,8 @@ async def _connect(env, team_id: str):
     response = await env.client.post(
         "/v1/connect",
         content=body,
-        headers={
-            **_signed_team_headers(sk, did_key, team_id, certificate, body),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(sk, did_key, team_id, certificate),
+        headers={"Content-Type": "application/json"},
     )
     return response, did_key
 

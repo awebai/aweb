@@ -32,6 +32,11 @@ func newMailThreadsCmd() *cobra.Command {
 			if rowsOnly && withState {
 				return usage("--rows-only and --state cannot be used together: --state reads the whole of each thread")
 			}
+			if held, err := heldMailOf(cmd); err != nil {
+				return err
+			} else if held != nil {
+				return held.runThreads(cmd, limit, withState)
+			}
 			ctx := commandContext(cmd)
 			c, err := newMessagingClient(ctx, cmd, keysForReading)
 			if err != nil {
@@ -47,7 +52,7 @@ func newMailThreadsCmd() *cobra.Command {
 					return printOutput(cmd, mailThreadRows{ConversationsResponse: resp, RowsOnly: true}, nil)
 				}
 				return printOutput(cmd, threadsWithoutSelf(resp, c.DID(), c.StableID()), func(v any) string {
-					return formatMailThreadsWith(v, nil) + rowsOnlyNote
+					return formatMailThreadsWith(v, nil, "") + rowsOnlyNote
 				})
 			}
 			states := map[string]threadState{}
@@ -68,12 +73,15 @@ func newMailThreadsCmd() *cobra.Command {
 				// parent line, is read whole, and its lines (lineCounts) leave
 				// its unread count and its last line; a thread with no unread
 				// mail whose last mail is another line keeps that line as its
-				// preview here. The cheap list is --rows-only.
+				// preview here. A thread whose rows show no line needs no read
+				// (threadsWithoutLines). The list with no such read is
+				// --rows-only.
 				reader := c.identity()
+				noLines := threadsWithoutLines(ctx, c, resp.Conversations)
 				for i := range resp.Conversations {
 					item := &resp.Conversations[i]
 					_, previewIsParent := parentLine(item.LastMessagePreview)
-					if item.ConversationID == "" || (!previewIsParent && item.UnreadCount == 0) {
+					if item.ConversationID == "" || (!previewIsParent && item.UnreadCount == 0) || noLines[item.ConversationID] {
 						continue
 					}
 					rows, state, err := readThread(ctx, c, item.ConversationID, item)
@@ -88,7 +96,7 @@ func newMailThreadsCmd() *cobra.Command {
 			if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" {
 				return printOutput(cmd, resp, formatMailThreads)
 			}
-			return printOutput(cmd, threadsWithoutSelf(resp, c.DID(), c.StableID()), func(v any) string { return formatMailThreadsWith(v, states) })
+			return printOutput(cmd, threadsWithoutSelf(resp, c.DID(), c.StableID()), func(v any) string { return formatMailThreadsWith(v, states, "") })
 		},
 	}
 	cmd.Flags().IntVar(&limit, "limit", 50, "Max threads per page")
@@ -125,6 +133,57 @@ func listMailThreads(ctx context.Context, c messaging, limit int, cursor string)
 	}
 	readEncryptedThreadTitles(ctx, c, resp)
 	return resp, nil
+}
+
+// threadWalkPages bounds the walk of the unread inbox for one page of threads:
+// 10 pages of 200 rows.
+const threadWalkPages = 10
+
+// threadsWithoutLines are the threads of items, with unread mail, whose unread
+// count and last line hold no line, so that plain `mail threads` shows them as
+// the service gives them, with no read of the thread. One walk of the unread
+// inbox (walkUnreadRows) says so: it met as many unread mails of the thread as
+// its row counts, and neither one of them nor the row's last line starts with
+// a line's key.
+//
+// The walk reads rows with no identity check, so it never says that a mail is
+// a line. A thread with a mail that may be one, with an encrypted mail, or not
+// all seen, is not in the answer: it is read whole, each mail checked, and
+// only that read takes a line out (lineCounts). When the walk fails, every
+// thread is read.
+//
+// The walk reads at most one page for each thread whose read it can save, and
+// at most threadWalkPages.
+func threadsWithoutLines(ctx context.Context, c messaging, items []awid.ConversationItem) map[string]bool {
+	// left is how many unread mails of each thread the walk has still to meet.
+	left := map[string]int{}
+	for _, item := range items {
+		// An encrypted last mail has no preview.
+		if preview := strings.TrimSpace(item.LastMessagePreview); item.UnreadCount > 0 && preview != "" && threadLineKey(preview) == "" {
+			left[item.ConversationID] = item.UnreadCount
+		}
+	}
+	if len(left) == 0 {
+		return nil
+	}
+	found := map[string]bool{}
+	_, err := walkUnreadRows(ctx, c.Client, min(threadWalkPages, len(left)), func(msg awid.InboxMessage) bool {
+		thread := msg.ConversationID
+		if _, wanted := left[thread]; !wanted {
+			return true
+		}
+		if awid.StoredRowEncrypted(msg.ContentMode, msg.MessageVersion, msg.Encrypted) || rowLineKey(msg) != "" {
+			delete(left, thread)
+		} else if left[thread]--; left[thread] == 0 {
+			delete(left, thread)
+			found[thread] = true
+		}
+		return len(left) > 0
+	})
+	if err != nil {
+		return nil
+	}
+	return found
 }
 
 // readEncryptedThreadTitles is aw's (cli/go/cmd/aw/mail.go): an end-to-end
@@ -198,11 +257,12 @@ func threadsWithoutSelf(resp *awid.ConversationsResponse, dids ...string) *awid.
 
 // formatMailThreads is aw's (cli/go/cmd/aw/format.go:145-180), naming this
 // client in its continuation lines.
-func formatMailThreads(v any) string { return formatMailThreadsWith(v, nil) }
+func formatMailThreads(v any) string { return formatMailThreadsWith(v, nil, "") }
 
 // formatMailThreadsWith is formatMailThreads with the state of each thread
-// that states has.
-func formatMailThreadsWith(v any, states map[string]threadState) string {
+// that states has. browser is where a person whose key their service holds
+// answers (mailSelection).
+func formatMailThreadsWith(v any, states map[string]threadState, browser string) string {
 	resp := v.(*awid.ConversationsResponse)
 	var sb strings.Builder
 	if len(resp.Conversations) == 0 {
@@ -236,6 +296,9 @@ func formatMailThreadsWith(v any, states map[string]threadState) string {
 	if cursor := strings.TrimSpace(resp.NextCursor); cursor != "" {
 		sb.WriteString("\nMore threads are not shown on this page.\n")
 		sb.WriteString("Continue with: aweb mail threads --cursor " + termtext.Line(cursor) + "\n")
+	}
+	if browser != "" {
+		return sb.String() + answerInBrowser(browser)
 	}
 	sb.WriteString("\n" + mailThreadTeaching + "\n")
 	if len(resp.Conversations) > 0 {

@@ -6,6 +6,7 @@ No routing, identity discovery, delivery, or cryptography is mocked.
 
 from __future__ import annotations
 
+from request_signing import identity_auth, team_auth
 from identity_binding_support import register_global_identity
 
 import asyncio
@@ -27,7 +28,7 @@ from awid.signing import (
     verify_signature,
     VerifyResult,
 )
-from test_messages_http import _make_keypair, _make_certificate, _signed_team_headers
+from test_messages_http import _make_keypair, _make_certificate
 from aweb.e2ee_messages import (
     decrypt_e2ee_message,
     encrypt_e2ee_mail,
@@ -99,12 +100,12 @@ async def test_custodial_human_receives_encrypted_cli_reply(
     peer = identities["carol"]
     peer_body = json.dumps(peer["encryption_key"]).encode()
     peer_actor = env.actors["carol"]
-    peer_headers = _signed_team_headers(
-        peer_actor.sk, peer_actor.did, TEAM, peer_actor.certificate, peer_body
-    )
-    peer_headers["Content-Type"] = "application/json"
+    peer_auth = team_auth(peer_actor.sk, peer_actor.did, TEAM, peer_actor.certificate)
     published = await env.client.put(
-        "/v1/agents/me/encryption-key", content=peer_body, headers=peer_headers
+        "/v1/agents/me/encryption-key",
+        content=peer_body,
+        auth=peer_auth,
+        headers={"Content-Type": "application/json"},
     )
     assert published.status_code == 200, published.text
     message_id, conversation_id = str(uuid4()), str(uuid4())
@@ -128,25 +129,20 @@ async def test_custodial_human_receives_encrypted_cli_reply(
     if global_resident:
         # Registering the mapping is not asserting a global messaging subject.
         # Prove each exact DID/key through real auth before using that projection.
-        from test_messages_http import _signed_identity_headers
 
         for name in ("alice", "bob"):
             identity = identities[name]
-            headers = _signed_identity_headers(
-                identity["signing_key"], identity["did"], identity["stable_id"], b""
+            auth = identity_auth(
+                identity["signing_key"], identity["did"], identity["stable_id"]
             )
-            checked = await env.client.get("/v1/messages/inbox", headers=headers)
+            checked = await env.client.get("/v1/messages/inbox", auth=auth)
             assert checked.status_code == 200, checked.text
         raw = json.dumps(payload).encode()
         sent = await env.client.post(
             "/v1/messages",
             content=raw,
-            headers={
-                "Content-Type": "application/json",
-                **_signed_identity_headers(
-                    human["signing_key"], human["did"], human["stable_id"], raw
-                ),
-            },
+            auth=identity_auth(human["signing_key"], human["did"], human["stable_id"]),
+            headers={"Content-Type": "application/json"},
         )
     else:
         sent = await _request(env, "alice", "POST", "/v1/messages", payload)

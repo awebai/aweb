@@ -253,7 +253,9 @@ func decodePredicate(raw json.RawMessage) (Predicate, error) {
 }
 
 func validateSessionAction(action SessionAction, declaredRoles map[string]bool) error {
-	if err := validateTool(action.tool()); err != nil {
+	// A session action is an owner_acts (version 3) tool: its auth is never
+	// "identity".
+	if err := validateTool(action.tool(), 3); err != nil {
 		return err
 	}
 	if strings.Contains(action.Path, "%") {

@@ -2,9 +2,10 @@
 
 from uuid import UUID, uuid4
 
+from request_signing import identity_auth
 import pytest
 
-from test_messages_http import _make_keypair, _signed_identity_headers
+from test_messages_http import _make_keypair
 from test_mcp_mail_conversation_parity import mail_server  # noqa: F401
 from test_participant_identity_migration import seed_thread
 
@@ -37,29 +38,25 @@ async def test_normalized_history_inbox_unread_exact_read_and_incoming_ack(
             recipient,
         )
         others.append(mid)
-    headers = _signed_identity_headers(
-        env.pilot_key, env.pilot_did, env.pilot_stable, b""
-    )
-    listed = await env.client.get(
-        "/v1/conversations?conversation_type=mail", headers=headers
-    )
+    auth = identity_auth(env.pilot_key, env.pilot_did, env.pilot_stable)
+    listed = await env.client.get("/v1/conversations?conversation_type=mail", auth=auth)
     assert listed.status_code == 200, listed.text
     assert listed.json()["conversations"][0]["unread_count"] == 1
     counts = await env.client.get(
         f"/v1/conversations/unread-counts?participant_did={env.human_stable}",
-        headers=headers,
+        auth=auth,
     )
     assert counts.status_code == 200, counts.text
     assert counts.json()["counts"] == [
         {"participant_did": env.human_stable, "unread_count": 1}
     ]
     for mid in [incoming, *others]:
-        exact = await env.client.get(f"/v1/messages/{mid}", headers=headers)
+        exact = await env.client.get(f"/v1/messages/{mid}", auth=auth)
         assert exact.status_code == 200, exact.text
     outsider_key, _, outsider_did = _make_keypair()
     outsider = await env.client.get(
         f"/v1/messages/{incoming}",
-        headers=_signed_identity_headers(outsider_key, outsider_did, "", b""),
+        auth=identity_auth(outsider_key, outsider_did, ""),
     )
     assert outsider.status_code == 404, outsider.text
     assert (
@@ -69,7 +66,7 @@ async def test_normalized_history_inbox_unread_exact_read_and_incoming_ack(
         == 0
     )
     if reader == "http":
-        inbox = await env.client.get("/v1/messages/inbox", headers=headers)
+        inbox = await env.client.get("/v1/messages/inbox", auth=auth)
         assert inbox.status_code == 200, inbox.text
         assert {UUID(m["message_id"]) for m in inbox.json()["messages"]} == {incoming}
         assert (
@@ -78,7 +75,7 @@ async def test_normalized_history_inbox_unread_exact_read_and_incoming_ack(
             )
             == 0
         )
-        ack = await env.client.post(f"/v1/messages/{incoming}/ack", headers=headers)
+        ack = await env.client.post(f"/v1/messages/{incoming}/ack", auth=auth)
         assert ack.status_code == 200, ack.text
     else:
         inbox = await env.mcp_call("check_mail")
@@ -90,11 +87,11 @@ async def test_normalized_history_inbox_unread_exact_read_and_incoming_ack(
         == 1
     )
     for mid in others:
-        refused = await env.client.post(f"/v1/messages/{mid}/ack", headers=headers)
+        refused = await env.client.post(f"/v1/messages/{mid}/ack", auth=auth)
         assert refused.status_code == 404, refused.text
     counts = await env.client.get(
         f"/v1/conversations/unread-counts?participant_did={env.human_stable}",
-        headers=headers,
+        auth=auth,
     )
     assert counts.json()["counts"][0]["unread_count"] == 0
     # Knowledge of a key from some other thread is never attribution here.
@@ -105,7 +102,7 @@ async def test_normalized_history_inbox_unread_exact_read_and_incoming_ack(
         separate,
         env.pilot_did,
     )
-    inbox = await env.client.get("/v1/messages/inbox", headers=headers)
+    inbox = await env.client.get("/v1/messages/inbox", auth=auth)
     assert inbox.status_code == 200, inbox.text
     assert {UUID(m["message_id"]) for m in inbox.json()["messages"]} == {incoming}
 
@@ -122,15 +119,13 @@ async def test_pre_thread_mail_keeps_canonical_only_legacy_behavior(mail_server)
             recipient,
         )
         ids[recipient] = mid
-    headers = _signed_identity_headers(
-        env.pilot_key, env.pilot_did, env.pilot_stable, b""
-    )
+    auth = identity_auth(env.pilot_key, env.pilot_did, env.pilot_stable)
     for recipient, mid in ids.items():
-        exact = await env.client.get(f"/v1/messages/{mid}", headers=headers)
+        exact = await env.client.get(f"/v1/messages/{mid}", auth=auth)
         assert exact.status_code == (200 if recipient == env.pilot_stable else 404), (
             exact.text
         )
-    inbox = await env.client.get("/v1/messages/inbox", headers=headers)
+    inbox = await env.client.get("/v1/messages/inbox", auth=auth)
     assert {UUID(m["message_id"]) for m in inbox.json()["messages"]} == {
         ids[env.pilot_stable]
     }
@@ -228,12 +223,8 @@ async def test_literal_key_cannot_read_count_or_ack_a_normalized_global_thread(
         local,
         env.pilot_did,
     )
-    owner_headers = _signed_identity_headers(
-        env.pilot_key, env.pilot_did, env.pilot_stable, b""
-    )
-    owner_read = await env.client.get(
-        f"/v1/messages/{protected}", headers=owner_headers
-    )
+    owner_auth = identity_auth(env.pilot_key, env.pilot_did, env.pilot_stable)
+    owner_read = await env.client.get(f"/v1/messages/{protected}", auth=owner_auth)
     assert owner_read.status_code == 200, owner_read.text
     # Supply the literal-key subject explicitly at each adapter's auth seam:
     # the signing key must not silently become the migrated global participant.
@@ -241,30 +232,28 @@ async def test_literal_key_cannot_read_count_or_ack_a_normalized_global_thread(
     app.dependency_overrides[get_messaging_auth] = lambda: MessagingAuth(
         did_key=env.pilot_did, did_aw=None, address=None
     )
-    literal = _signed_identity_headers(env.pilot_key, env.pilot_did, "", b"")
-    exact = await env.client.get(f"/v1/messages/{protected}", headers=literal)
+    signer = identity_auth(env.pilot_key, env.pilot_did, "")
+    exact = await env.client.get(f"/v1/messages/{protected}", auth=signer)
     assert exact.status_code == 404, exact.text
     if seam == "inbox":
-        response = await env.client.get("/v1/messages/inbox", headers=literal)
+        response = await env.client.get("/v1/messages/inbox", auth=signer)
         assert response.status_code == 200, response.text
         assert {UUID(m["message_id"]) for m in response.json()["messages"]} == {local}
     elif seam == "total":
-        response = await env.client.get("/v1/messages/unread-count", headers=literal)
+        response = await env.client.get("/v1/messages/unread-count", auth=signer)
         assert response.json() == {"unread_count": 1}
     elif seam == "peer":
         response = await env.client.get(
             f"/v1/conversations/unread-counts?participant_did={env.human_stable}",
-            headers=literal,
+            auth=signer,
         )
         assert response.json()["counts"] == [
             {"participant_did": env.human_stable, "unread_count": 1}
         ]
     elif seam == "ack":
-        response = await env.client.post(
-            f"/v1/messages/{protected}/ack", headers=literal
-        )
+        response = await env.client.post(f"/v1/messages/{protected}/ack", auth=signer)
         assert response.status_code == 404, response.text
-        valid = await env.client.post(f"/v1/messages/{local}/ack", headers=literal)
+        valid = await env.client.post(f"/v1/messages/{local}/ack", auth=signer)
         assert valid.status_code == 200, valid.text
     else:
         monkeypatch.setattr(
@@ -297,7 +286,5 @@ async def test_literal_key_cannot_read_count_or_ack_a_normalized_global_thread(
         is None
     )
     app.dependency_overrides.pop(get_messaging_auth)
-    owner_ack = await env.client.post(
-        f"/v1/messages/{protected}/ack", headers=owner_headers
-    )
+    owner_ack = await env.client.post(f"/v1/messages/{protected}/ack", auth=owner_auth)
     assert owner_ack.status_code == 200, owner_ack.text

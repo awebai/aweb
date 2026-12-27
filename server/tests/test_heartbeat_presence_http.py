@@ -1,11 +1,11 @@
 """Real aweb/AWID/PostgreSQL/Redis heartbeat and roster integration."""
 
+from request_signing import team_auth
 import pytest
 
 from aweb.presence import clear_workspace_presence
 
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
-from test_messages_http import _signed_team_headers
 from member_rows import member_name_prefix
 
 __all__ = ["privacy_app"]
@@ -17,17 +17,14 @@ async def test_heartbeat_makes_distinct_workspace_active_in_rosters(privacy_app)
     actor = env.actors["alice"]
     assert actor.id != actor.workspace
 
-    def headers():
-        return _signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate)
+    auth = team_auth(actor.sk, actor.did, TEAM, actor.certificate)
 
     try:
-        heartbeat = await env.client.post("/v1/agents/heartbeat", headers=headers())
+        heartbeat = await env.client.post("/v1/agents/heartbeat", auth=auth)
         assert heartbeat.status_code == 200, heartbeat.text
-        roster = await env.client.get(
-            "/v1/workspaces?include_presence=true", headers=headers()
-        )
+        roster = await env.client.get("/v1/workspaces?include_presence=true", auth=auth)
         assert roster.status_code == 200, roster.text
-        listed = await env.client.get("/v1/agents", headers=headers())
+        listed = await env.client.get("/v1/agents", auth=auth)
         assert listed.status_code == 200, listed.text
 
         assert await env.redis.exists(f"presence:{actor.workspace}")
@@ -68,7 +65,7 @@ async def test_an_agent_with_two_workspaces_lists_its_most_recently_seen(privacy
 
     listed = await env.client.get(
         "/v1/agents",
-        headers=_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate),
+        auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
     )
 
     assert listed.status_code == 200, listed.text

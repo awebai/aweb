@@ -92,6 +92,12 @@ type Daemon struct {
 	// KeyHolder is what the broker's team key holder reports: the teams it
 	// holds, or why it holds none, and its last error.
 	KeyHolder *wake.KeyHolderStatus `json:"key_holder,omitempty"`
+	// MachineActs is which service the broker asks for the acts of this
+	// machine's owner, or why it asks none.
+	MachineActs *wake.MachineActsStatus `json:"machine_acts,omitempty"`
+	// AgentStates is each service that the broker tells what this computer's
+	// agents do.
+	AgentStates []wake.AgentStatesStatus `json:"agent_states,omitempty"`
 }
 
 // Service is the wake service of one user of this machine. Program, Version
@@ -103,11 +109,15 @@ type Service struct {
 	Commit  string
 	Broker  func() (Daemon, error)
 	Custody bool
+	// Harnesses are the commands the service runs for the machine's owner,
+	// by name: the unit's PATH has the directory of each one found when it
+	// is installed.
+	Harnesses []string
 	// CustodyDrain begins a drain. A non-nil confirm runs under the drain's
 	// lease, after the index is read and before anything is written, told
 	// whether an earlier drain is recorded; its error ends the attempt with
 	// the index untouched.
-	CustodyDrain func(ctx context.Context, initialize bool, confirm func(retained bool) error) (finish func(completed bool) error, err error)
+	CustodyDrain func(ctx context.Context, initialize, keepRuns bool, confirm func(retained bool) error) (finish func(completed bool) error, err error)
 	// CustodyDrainRecorded reports a drain that an interrupted install or
 	// remove left recorded, which the ordinary command then takes over.
 	CustodyDrainRecorded func(context.Context) (bool, error)
@@ -192,7 +202,7 @@ func (s Service) Install(ctx context.Context) (started bool, warnings []string, 
 	if installed == text && s.runs(broker, pid) {
 		return false, warnings, s.endRetainedDrain(ctx, installed, pid, func() int { return s.pid(ctx) })
 	}
-	finish, err := s.beforeCustodyChange(ctx, installed)
+	finish, err := s.beforeCustodyChange(ctx, installed, true)
 	if err != nil {
 		return false, warnings, err
 	}
@@ -229,8 +239,8 @@ func (s Service) runs(broker Daemon, pid int) bool {
 // endRetainedDrain settles an install that has nothing left to change: the
 // unit is already this release and runs as pid. An install interrupted after
 // the manager started it completed its change but left its drain recorded;
-// the owner's rerun takes that drain over and ends it, discharging the runs
-// that have closed. With no drain recorded it changes nothing.
+// the owner's rerun takes that drain over and ends it, keeping the recorded
+// runs. With no drain recorded it changes nothing.
 func (s Service) endRetainedDrain(ctx context.Context, installed string, pid int, current func() int) error {
 	if !strings.Contains(installed, custodyMarker) {
 		return nil
@@ -239,7 +249,7 @@ func (s Service) endRetainedDrain(ctx context.Context, installed string, pid int
 	if err != nil || !retained {
 		return err
 	}
-	finish, err := s.beforeCustodyChange(ctx, installed)
+	finish, err := s.beforeCustodyChange(ctx, installed, true)
 	if err != nil {
 		return err
 	}
@@ -311,7 +321,7 @@ func (s Service) custodyDrainRecorded(ctx context.Context) (bool, error) {
 	return s.CustodyDrainRecorded(ctx)
 }
 
-func (s Service) beforeCustodyChange(ctx context.Context, installed string) (func(bool) error, error) {
+func (s Service) beforeCustodyChange(ctx context.Context, installed string, keepRuns bool) (func(bool) error, error) {
 	protected := strings.Contains(installed, custodyMarker)
 	if !protected && !s.Custody {
 		return func(bool) error { return nil }, nil
@@ -319,7 +329,7 @@ func (s Service) beforeCustodyChange(ctx context.Context, installed string) (fun
 	if s.CustodyDrain == nil {
 		return nil, fail(CodeManager, "the machine custody drain is unavailable")
 	}
-	return s.CustodyDrain(ctx, !protected, nil)
+	return s.CustodyDrain(ctx, !protected, keepRuns, nil)
 }
 
 // Remove stops the service and removes its unit, and reports whether there
@@ -349,7 +359,7 @@ func (s Service) Remove(ctx context.Context) (removed bool, err error) {
 		// install and remove takes before changing the unit: nothing can
 		// create the unit or start its job between the answer and the
 		// takeover. It settles only the drain still recorded there.
-		finish, err := s.CustodyDrain(ctx, false, func(retained bool) error {
+		finish, err := s.CustodyDrain(ctx, false, false, func(retained bool) error {
 			if !retained {
 				return errNoRetainedDrain
 			}
@@ -376,7 +386,7 @@ func (s Service) Remove(ctx context.Context) (removed bool, err error) {
 	if strings.Contains(installed, custodyMarker) {
 		s.trustedManager = true
 		pid := s.pid(ctx)
-		finish, err := s.beforeCustodyChange(ctx, installed)
+		finish, err := s.beforeCustodyChange(ctx, installed, false)
 		if err != nil {
 			return false, err
 		}
@@ -537,6 +547,24 @@ func (s Service) warnings(ctx context.Context) []string {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		warnings = append(warnings, "tmux is not on PATH, so mail cannot wake the agents that run in it: install tmux, then rerun.")
 	}
+	var missing []string
+	for _, harness := range s.Harnesses {
+		if harnessDir(harness) == "" {
+			missing = append(missing, harness)
+		}
+	}
+	switch len(missing) {
+	case 0:
+	case 1:
+		warnings = append(warnings, missing[0]+" is not on PATH, so the wake service will not find it, and it cannot be signed in from your page on this machine: install it, then rerun.")
+	default:
+		names := strings.Join(missing[:len(missing)-1], ", ") + " and " + missing[len(missing)-1]
+		none := "none of them"
+		if len(missing) == 2 {
+			none = "neither"
+		}
+		warnings = append(warnings, names+" are not on PATH, so the wake service will not find them, and "+none+" can be signed in from your page on this machine: install them, then rerun.")
+	}
 	if s.GOOS == "linux" {
 		if _, err := exec.LookPath("loginctl"); err == nil {
 			r := s.run(ctx, "loginctl", "show-user", s.User, "--property=Linger")
@@ -613,9 +641,29 @@ WantedBy=default.target
 `, nil
 }
 
+// HarnessFound is whether this computer has the command name, where the
+// unit or a person's own terminal finds it.
+func HarnessFound(name string) bool { return harnessDir(name) != "" }
+
+// harnessDir is the directory the unit will find the command name in: where
+// the install finds it on its own PATH, or a directory every unit's PATH
+// ends with. It is empty when the unit will not find it.
+func harnessDir(name string) string {
+	if found, err := exec.LookPath(name); err == nil && filepath.IsAbs(found) {
+		return filepath.Dir(found)
+	}
+	for _, dir := range fallbackPath {
+		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
+			return dir
+		}
+	}
+	return ""
+}
+
 // searchPath is the unit's PATH: the directories of the program's own
-// executables and of tmux, then the system's. The broker's session commands
-// find tmux and ps on it.
+// executables, of tmux and of each harness found, then the system's. The
+// broker's session commands find tmux and ps on it, and a sign-in finds the
+// harness's own command.
 func (s Service) searchPath() string {
 	var dirs []string
 	for _, arg := range s.Program {
@@ -625,6 +673,11 @@ func (s Service) searchPath() string {
 	}
 	if tmux, err := exec.LookPath("tmux"); err == nil && filepath.IsAbs(tmux) {
 		dirs = append(dirs, filepath.Dir(tmux))
+	}
+	for _, harness := range s.Harnesses {
+		if dir := harnessDir(harness); dir != "" {
+			dirs = append(dirs, dir)
+		}
 	}
 	var unique []string
 	for _, dir := range append(dirs, fallbackPath...) {

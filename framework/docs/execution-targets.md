@@ -420,6 +420,12 @@ remedies: declare the executable's absolute path in the launch configuration,
 set `PATH` in the launch configuration, or start the server from your own
 shell. It never prints a `PATH`'s contents.
 
+A pi older than 0.85.1 is refused with `E_LAUNCH_EXECUTABLE`, by a spawn, a
+preview and a start, before a home or a session is made. The version is read
+from the `package.json` of pi's npm package that the executable belongs to; pi
+is not run for it. An executable that belongs to no such package, such as a
+wrapper of your own, is taken as it is.
+
 <a id="the-checks-read-the-pane"></a>
 **Every check of a launch reads the environment its pane will have.** The
 lookup above is one of them. The others read the account the harness will
@@ -1224,6 +1230,7 @@ saved route that records `herdrPath` still loads; the field is ignored.
 | `oats spawn <soul> [--no-launch]` | Creates the home and launches the harness. `--no-launch` creates the home only. |
 | `oats session start --home <abs>` | Starts a stopped or never-launched instance again in its existing home. |
 | `oats session start --resume --home <abs>` | Starts an instance whose session was lost again, in its own last conversation ([Resume after a shutdown](#resume-after-a-shutdown)). |
+| `oats session start --continue --home <abs>` | Starts a stopped instance again in its own last conversation, or refuses ([Continuing a stopped home](#continuing-a-stopped-home---continue)). |
 | `oats session resume [--deployment <dir>] [--plan [--without-provider-inspect]]` | Resumes every lost session of this machine's deployments ([Resume after a shutdown](#resume-after-a-shutdown)). |
 | `oats session restart --home <abs>` | Stops the running harness and starts it again in place. |
 | `oats instance stop <instance> --plan` / `--apply` | Stops the harness and keeps home, work and launch recipe. |
@@ -1520,7 +1527,8 @@ fourth value and the row carries no reason.
 
 The window a spawn or a start makes writes the exit marker,
 `.oats-start-exited`, when the harness exits; `oats instance stop` writes its
-record, `.oats-stop.json`, and so do a retire, before it ends the window
+record, `.oats-stop.json`, also for a home that it finds down however its
+session ended, and so do a retire, before it ends the window
 (0.69.2), and `oats session restart`, before it stops the harness (#1601). Both are kernel-private files of the home, not a
 contract: read `sessionEnd`. One part of the stop record is a contract: when
 `oats host run` stops a home because the host is stopping, the record says
@@ -1558,9 +1566,23 @@ delivery comes back). It refuses a home that did not lose its session
 
 No conversation found (never filed, deleted, or no receipt names where it
 went): the ordinary fresh start on `TASK.md`, answered `resumed: false` with
-the reason. **Codex is never resumed yet:** a Codex home takes that fresh
-start, reason `resume-unproven`, until a Codex resume is proven end to end on
-a signed-in host.
+the reason. Codex is resumed with `codex resume <id>`, in the conversation that
+the home opened itself, never in one of its helpers or of `codex exec`.
+That is proven with codex-cli 0.177.1 against a stand-in for its service, and
+not yet end to end on a signed-in host.
+**Antigravity is never resumed yet:** its home takes that fresh start, reason
+`resume-unproven`.
+
+#### Continuing a stopped home (`--continue`)
+
+`oats start <instance> --continue`, or `oats session start --continue --home
+<abs>`, starts a tmux home that does not run in its own last conversation, also
+when an operator stopped it. `--resume` stays for a lost session only
+(`E_RESUME_NOT_LOST`). With no conversation recorded, on Antigravity, and on a
+session provider, `--continue` is refused `E_CONTINUE_UNAVAILABLE` and starts
+nothing: it never opens a fresh conversation in place of the one that you asked
+for. It runs under the same launch environment check as a resume (below). A
+later ordinary start opens a fresh conversation.
 
 #### The launch environment a resume runs under
 

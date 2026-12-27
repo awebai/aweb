@@ -163,8 +163,8 @@ func TestACatalogServingVersions2And3ResolvesToVersion3(t *testing.T) {
 		"catalog_version": 1,
 		"app_id":          "logs",
 		"variants": []map[string]any{
-			{"manifest_version": 2, "url": "/v2.json", "digest": manifestDigest(v2)},
-			{"manifest_version": 3, "url": "/v3.json", "digest": manifestDigest(v3)},
+			{"manifest_version": 2, "url": "/v2.json", "digest": ManifestDigest(v2)},
+			{"manifest_version": 3, "url": "/v3.json", "digest": ManifestDigest(v3)},
 		},
 	})
 	files := map[string][]byte{DiscoveryCatalogPath: catalog, "/v2.json": v2, "/v3.json": v3}

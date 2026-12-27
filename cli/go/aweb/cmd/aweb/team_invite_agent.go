@@ -40,7 +40,7 @@ type agentInviteOutput struct {
 
 func newTeamInviteAgentCmd() *cobra.Command {
 	var req agentInviteRequest
-	var human, humanDomain string
+	var human, humanDomain, ownerAct string
 	cmd := &cobra.Command{
 		Use:   "invite-agent",
 		Short: "Mint a hosted team's invitation for one agent you issued",
@@ -53,6 +53,23 @@ func newTeamInviteAgentCmd() *cobra.Command {
 			"`aweb id team accept-invitation`.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			req.Team = selectedTeam(cmd)
+			if cmd.Flags().Changed("owner-act") {
+				for _, flag := range []string{"human", "human-domain", "request", "response", "name"} {
+					if cmd.Flags().Changed(flag) {
+						return usage("--owner-act does not take --%s: the invitation is the one the service gave with the act", flag)
+					}
+				}
+				acts, err := machineActsOfThisMachine(teamServiceResolver)
+				if err != nil {
+					return err
+				}
+				out, err := acts.handedInvitation(cmd.Context(), ownerAct, req.Team, req.Service, req.Out)
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, formatAgentInvite)
+			}
 			p, err := selectPerson(cmd, human, humanDomain)
 			if err != nil {
 				return err
@@ -60,7 +77,6 @@ func newTeamInviteAgentCmd() *cobra.Command {
 			if err := personAtTerminal(p); err != nil {
 				return err
 			}
-			req.Team = selectedTeam(cmd)
 			out, err := executeAgentInvite(cmd.Context(), p, req, teamServiceResolver)
 			if err != nil {
 				return err
@@ -73,6 +89,7 @@ func newTeamInviteAgentCmd() *cobra.Command {
 	cmd.Flags().StringVar(&req.Response, "response", "", "Its issuer's response file")
 	cmd.Flags().StringVar(&req.Out, "out", "", "The new file the invitation is written to")
 	cmd.Flags().StringVar(&req.Name, "name", "", "Fix the agent's name in the team")
+	cmd.Flags().StringVar(&ownerAct, "owner-act", "", "In place of minting: write the invitation the service gave with the act this machine handed to the start")
 	addPersonFlags(cmd, &human, &humanDomain, "Invite")
 	return cmd
 }
@@ -84,37 +101,22 @@ func newTeamInviteAgentCmd() *cobra.Command {
 // checking that the team's server record names exactly the service. The
 // answer must be the invitation of exactly that agent, its creator and
 // issuer domain, to that team at that service. The token is written to a
-// new file at req.Out, mode 0600, and never printed. Nothing is retried.
+// new file at req.Out, mode 0600, and never printed. Nothing is retried. For
+// a person whose key their service holds, the service signs the mint
+// (heldAgentInvite).
 func executeAgentInvite(ctx context.Context, p *personSelection, req agentInviteRequest, resolver awid.TXTResolver) (agentInviteOutput, error) {
 	var none agentInviteOutput
-	teamID := strings.TrimSpace(req.Team)
-	teamDomain, _, err := awid.ParseTeamID(teamID)
-	if err != nil {
-		return none, usage("--team must be a canonical team ID, name:domain")
-	}
-	out := strings.TrimSpace(req.Out)
-	if out == "" {
-		return none, usage("--out is required: the new file the invitation is written to")
-	}
-	base, err := checkServiceBase(req.Service)
+	m, err := checkAgentMint(req)
 	if err != nil {
 		return none, err
 	}
-	// The token can be given only once, so its file is ready before the mint.
-	file, err := prepareInvitationFile(out)
-	if err != nil {
+	defer m.file.discard()
+	if held, selection, err := heldSignIn(ctx, p.ID, p.Domain, resolver); err != nil {
 		return none, err
+	} else if held != nil {
+		defer held.Close()
+		return heldAgentInvite(ctx, held, selection, m, resolver)
 	}
-	defer file.discard()
-	prepared, err := preparedAgent(req.Request, req.Response)
-	if err != nil {
-		return none, err
-	}
-	mint, err := agentinvitation.BuildMint(prepared, agentinvitation.MintOptions{AliasHint: req.Name})
-	if err != nil {
-		return none, usage("%v", err)
-	}
-
 	custody, err := openPersonCustody(ctx, p)
 	if err != nil {
 		return none, err
@@ -125,14 +127,14 @@ func executeAgentInvite(ctx context.Context, p *personSelection, req agentInvite
 	if err != nil {
 		return none, err
 	}
-	membership, err := readPersonMembership(selected, teamID)
+	membership, err := readPersonMembership(selected, m.teamID)
 	if err != nil {
 		return none, err
 	}
-	if membership.domain != teamDomain {
-		return none, usage("--team %s is not a team of %s", teamID, teamDomain)
+	if membership.domain != m.domain {
+		return none, usage("--team %s is not a team of %s", m.teamID, m.domain)
 	}
-	if membership.awebURL != "" && membership.awebURL != base {
+	if membership.awebURL != "" && membership.awebURL != m.base {
 		return none, fmt.Errorf("human %s's membership of %s records another service; a membership is bound to one service", selected.record.StableID, membership.teamID)
 	}
 	if _, err := registrysel.CheckPin(ctx, resolver, membership.domain, membership.pin); err != nil {
@@ -142,15 +144,15 @@ func executeAgentInvite(ctx context.Context, p *personSelection, req agentInvite
 	if err != nil {
 		return none, err
 	}
-	subject := prepared.Subject()
-	session.operation = "invite agent " + subject.ID + " to " + teamID + " at " + base + " as " + membership.cert.Alias
+	subject := m.prepared.Subject()
+	session.operation = "invite agent " + subject.ID + " to " + m.teamID + " at " + m.base + " as " + membership.cert.Alias
 	session.watchSignals()
 	defer session.close()
 	sign := personSigner(session, personDomain, selected)
-	if _, err := verifyTeamServerRead(ctx, resolver, membership.pin, membership.domain, membership.team, membership.teamID, base, personTeamRead(membership, selected.record.DIDKey, sign)); err != nil {
+	if _, err := verifyTeamServerRead(ctx, resolver, membership.pin, membership.domain, membership.team, membership.teamID, m.base, personTeamRead(membership, selected.record.DIDKey, sign)); err != nil {
 		return none, err
 	}
-	client, err := awid.NewWithInteractiveSigner(base, selected.record.DIDKey, membership.cert, sign)
+	client, err := awid.NewWithInteractiveSigner(m.base, selected.record.DIDKey, membership.cert, sign)
 	if err != nil {
 		return none, err
 	}
@@ -158,9 +160,9 @@ func executeAgentInvite(ctx context.Context, p *personSelection, req agentInvite
 		return none, err
 	}
 	client.SetHTTPClient(&http.Client{Timeout: 30 * time.Second, Transport: awid.NewAPITransport()})
-	answer, err := client.PostAgentInvitation(ctx, awid.AgentInvitationMint, mint.Body())
+	answer, err := client.PostAgentInvitation(ctx, awid.AgentInvitationMint, m.request.Body())
 	if err != nil {
-		return none, fmt.Errorf("the agent invitation's mint has no confirmed result, and the service cannot give its token again; have an operator of %s check for an outstanding invitation of %s before minting another: %w", base, subject.ID, err)
+		return none, fmt.Errorf("the agent invitation's mint has no confirmed result, and the service cannot give its token again; have an operator of %s check for an outstanding invitation of %s before minting another: %w", m.base, subject.ID, err)
 	}
 	reply, err := awid.DecodeAgentInvitationResponse(awid.AgentInvitationMint, answer.StatusCode(), answer.Body())
 	if err != nil {
@@ -173,19 +175,67 @@ func executeAgentInvite(ctx context.Context, p *personSelection, req agentInvite
 		}
 		return none, refuse(fields.Code, "the service refused the agent invitation (HTTP %d)", fields.HTTPStatus)
 	}
-	token, ok := reply.MintToken()
-	c := fields.Commitment
-	if !ok || c.TeamID != teamID || c.ServerURL != base || c.SubjectID != subject.ID || c.SubjectDIDKey != subject.DIDKey ||
-		c.CreatorID != prepared.Creator() || c.SubjectIssuerDomain != prepared.Domain() || !token.MatchesService(base) {
-		return none, refuse("invitation_answer_invalid", "the service's answer is not an invitation of agent %s to %s at %s; nothing was written", subject.ID, teamID, base)
+	return m.commit(reply)
+}
+
+// agentMint is a checked `team invite-agent`: the team and the service the
+// invitation is for, the name it fixes, the agent its request and response
+// files prepare, the mint's request, and the new file its token goes to.
+type agentMint struct {
+	teamID, domain, team, base, name, out string
+	prepared                              idexchange.AdmissionSubject
+	request                               agentinvitation.Request
+	file                                  *invitationFile
+}
+
+// checkAgentMint checks req and readies the invitation's file, which the
+// caller discards. Nothing has reached a registry or a service.
+func checkAgentMint(req agentInviteRequest) (*agentMint, error) {
+	m := &agentMint{teamID: strings.TrimSpace(req.Team), name: strings.TrimSpace(req.Name), out: strings.TrimSpace(req.Out)}
+	var err error
+	if m.domain, m.team, err = awid.ParseTeamID(m.teamID); err != nil || awid.BuildTeamID(m.domain, m.team) != m.teamID {
+		return nil, usage("--team must be a canonical team ID, name:domain")
 	}
-	if name := strings.TrimSpace(req.Name); (name == "") != c.AliasHint.Null || (name != "" && c.AliasHint.Value != name) {
+	if m.out == "" {
+		return nil, usage("--out is required: the new file the invitation is written to")
+	}
+	if m.base, err = checkServiceBase(req.Service); err != nil {
+		return nil, err
+	}
+	// The token can be given only once, so its file is ready before the mint.
+	if m.file, err = prepareInvitationFile(m.out); err != nil {
+		return nil, err
+	}
+	if m.prepared, err = preparedAgent(req.Request, req.Response); err != nil {
+		m.file.discard()
+		return nil, err
+	}
+	if m.request, err = agentinvitation.BuildMint(m.prepared, agentinvitation.MintOptions{AliasHint: req.Name}); err != nil {
+		m.file.discard()
+		return nil, usage("%v", err)
+	}
+	return m, nil
+}
+
+// commit writes the token of reply, a mint's answer, to m's file once it is
+// the invitation of exactly m's agent, its creator and issuer domain, to
+// the team at the service, under the name m fixes.
+func (m *agentMint) commit(reply awid.AgentInvitationReply) (agentInviteOutput, error) {
+	var none agentInviteOutput
+	subject := m.prepared.Subject()
+	token, ok := reply.MintToken()
+	c := reply.Fields().Commitment
+	if !ok || c.TeamID != m.teamID || c.ServerURL != m.base || c.SubjectID != subject.ID || c.SubjectDIDKey != subject.DIDKey ||
+		c.CreatorID != m.prepared.Creator() || c.SubjectIssuerDomain != m.prepared.Domain() || !token.MatchesService(m.base) {
+		return none, refuse("invitation_answer_invalid", "the service's answer is not an invitation of agent %s to %s at %s; nothing was written", subject.ID, m.teamID, m.base)
+	}
+	if (m.name == "") != c.AliasHint.Null || (m.name != "" && c.AliasHint.Value != m.name) {
 		return none, refuse("invitation_answer_invalid", "the service's invitation does not carry the name you fixed; nothing was written")
 	}
-	if err := file.commit(token.Encoded()); err != nil {
+	if err := m.file.commit(token.Encoded()); err != nil {
 		return none, err
 	}
-	result := agentInviteOutput{Status: "invited", InviteID: c.InviteID, TeamID: c.TeamID, SubjectID: c.SubjectID, ExpiresAt: c.ExpiresAt, InvitationFile: out}
+	result := agentInviteOutput{Status: "invited", InviteID: c.InviteID, TeamID: c.TeamID, SubjectID: c.SubjectID, ExpiresAt: c.ExpiresAt, InvitationFile: m.out}
 	if !c.AliasHint.Null {
 		result.AliasHint = c.AliasHint.Value
 	}

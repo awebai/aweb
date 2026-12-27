@@ -13,15 +13,16 @@ import (
 	"github.com/awebai/aw/aweb/internal/personlocal"
 )
 
-// The retirement of a member whose own requests the team refuses as revoked:
-// its machine was removed, so its chain is dead and it cannot delete its own
-// workspace (aweb-aehv; Protocol 5c68e09f). Membership lives at the registry,
+// The retirement of a member that cannot delete its own workspace: the team
+// refuses its requests as revoked, since its machine was removed and its chain
+// is dead (aweb-aehv; Protocol 5c68e09f), or its own key is lost and it can
+// sign none. Membership lives at the registry,
 // so the team's controller ends it, as for any retirement. The service's
 // records of the member then follow: once the workspace has been idle for the
 // presence TTL, a live teammate may release it through the same route and
 // cascade as a self-delete (docs/aweb-sot.md, the stale rule), and the person
 // whose agent it is, a member of the team, is that teammate. Nothing signs
-// with the dead key, and no new authority is used.
+// with the dead or lost key, and no new authority is used.
 
 // errMemberRevoked is cleanup's answer when the team refused the member's
 // own delete as revoked; the receipt records it.
@@ -88,7 +89,7 @@ func (r *retirement) releaseRevoked(registry *awid.RegistryClient, base string, 
 	}
 	defer teammate.Close()
 	deleted, err := retireDeleteWorkspace(r.ctx, teammate.Client, receipt.Delete.WorkspaceID)
-	if words, ok := workspaceNotYetReleasable(err, receipt.Delete.Alias, time.Now()); ok {
+	if words, ok := workspaceNotYetReleasable(err, receipt.Delete.Alias, r.keyGone, time.Now()); ok {
 		return retained("pending", workspaceReleasePending, words, "%s", words)
 	}
 	if err != nil {
@@ -116,7 +117,7 @@ func (r *retirement) teammate(team string) (messaging, error) {
 		return errors.New("releasing the workspace signs as the person in use here only through custody that needs no terminal")
 	}}
 	personAt(person)
-	return personMessaging(r.ctx, person, team, "release the workspace of an agent whose machine was removed")
+	return personMessaging(r.ctx, person, team, "release the workspace of an agent that cannot release it itself")
 }
 
 // workspaceNotYetReleasable is what to say when err is the service's refusal
@@ -124,7 +125,7 @@ func (r *retirement) teammate(team string) (messaging, error) {
 // then when the workspace can be released, from the refusal's stale_after in
 // now's zone, to the minute rounded up, with the date when it is not now's;
 // from a service that names no time, the presence window.
-func workspaceNotYetReleasable(err error, name string, now time.Time) (string, bool) {
+func workspaceNotYetReleasable(err error, name string, keyGone bool, now time.Time) (string, bool) {
 	status, ok := awid.HTTPStatusCode(err)
 	if !ok || status != http.StatusConflict {
 		return "", false
@@ -139,7 +140,11 @@ func workspaceNotYetReleasable(err error, name string, now time.Time) (string, b
 	if json.Unmarshal([]byte(body), &answer) != nil || answer.Detail.Code != stillActive {
 		return "", false
 	}
-	ended := name + "'s membership has ended. Its machine was removed, so its workspace "
+	why := "Its machine was removed"
+	if keyGone {
+		why = "Its key is gone"
+	}
+	ended := name + "'s membership has ended. " + why + ", so its workspace "
 	again := " Run aweb retire " + name + " again then."
 	at, err := time.Parse(time.RFC3339, answer.Detail.StaleAfter)
 	if err != nil {

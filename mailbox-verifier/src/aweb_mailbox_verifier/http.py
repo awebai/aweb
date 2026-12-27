@@ -30,9 +30,7 @@ async def _signed_by(request: Request, audience: str):
         key, signature = parse_didkey_auth(request.headers.get("Authorization"))
         timestamp = require_timestamp(request)
         enforce_timestamp_skew(timestamp)
-        if "X-AWEB-DID-AW" in request.headers or not request.headers.get(
-            "X-AWEB-Signed-Payload"
-        ):
+        if "X-AWEB-DID-AW" in request.headers:
             raise ValueError("bare-key v2 request required")
         envelope = identity_auth_signature_payload(
             request,
@@ -41,8 +39,6 @@ async def _signed_by(request: Request, audience: str):
             body_sha256=hashlib.sha256(body).hexdigest(),
             allowed_audiences=[audience],
         )
-        if envelope.version != 2:
-            raise ValueError("bare-key v2 request required")
         verify_did_key_signature(
             did_key=key, payload=envelope.canonical_payload, signature_b64=signature
         )

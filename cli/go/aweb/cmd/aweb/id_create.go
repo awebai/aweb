@@ -56,6 +56,10 @@ type idCreateOutput struct {
 	RegistryStatus  string `json:"registry_status"`
 	RegistryURL     string `json:"registry_url,omitempty"`
 	RegistryError   string `json:"registry_error,omitempty"`
+	// HumanID is the person who signed for the agent as it was created.
+	// Unsigned says, when nobody did, how its owner signs for it.
+	HumanID  string `json:"human_id,omitempty"`
+	Unsigned string `json:"unsigned,omitempty"`
 }
 
 type idCreateRequest struct {
@@ -102,10 +106,10 @@ type idCreateProgress struct {
 }
 
 type preparedIDCreate struct {
-	Retained      *retainedIDCreate
-	Plan          *idCreatePlan
-	IdentityKey   ed25519.PrivateKey
-	ControllerKey ed25519.PrivateKey
+	Retained    *retainedIDCreate
+	Plan        *idCreatePlan
+	IdentityKey ed25519.PrivateKey
+	Authority   idCreateAuthority
 }
 
 const (
@@ -130,7 +134,10 @@ func newIDCreateCmd() *cobra.Command {
 			"Prepare the controller first with `aweb id namespace prepare-controller`.\n" +
 			"This registers the namespace if needed, mints a did:aw, stores the signing\n" +
 			"key, and claims the address atomically at the controller's pinned registry. Retry with the same\n" +
-			"home and parameters after an interruption.",
+			"home and parameters after an interruption.\n" +
+			"With --founder-home, the person at the terminal is asked to sign for the agent.\n" +
+			"The exit code is 0 whether they do or not: with --json, human_id names who\n" +
+			"signed, and unsigned says that nobody did and what to run.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("founder-home") {
@@ -175,13 +182,23 @@ func newIDCreateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			out, err := executeIDCreate(cmd.Context(), home, idCreateRequest{
-				Name: name, Domain: domain, Registry: registry, ControllerHome: controllerHome, FounderHome: founderHome, Resolver: &awid.NetTXTResolver{},
-				PromptIn: cmd.InOrStdin(), PromptOut: cmd.ErrOrStderr(),
-			})
+			resolver := &awid.NetTXTResolver{}
+			create := func(ctx context.Context) (idCreateOutput, error) {
+				return executeIDCreate(ctx, home, idCreateRequest{
+					Name: name, Domain: domain, Registry: registry, ControllerHome: controllerHome, FounderHome: founderHome, Resolver: resolver,
+					PromptIn: cmd.InOrStdin(), PromptOut: cmd.ErrOrStderr(),
+				})
+			}
+			var out idCreateOutput
+			if cmd.Flags().Changed("founder-home") {
+				out, err = createAndSign(cmd.Context(), home, name, domain, create, creatingPerson(cmd), resolver)
+			} else {
+				out, err = create(cmd.Context())
+			}
 			if err != nil {
 				return err
 			}
+			sayHoldsKey(cmd.ErrOrStderr(), home.Root)
 			return printOutput(cmd, out, formatIDCreate)
 		},
 	}
@@ -206,6 +223,11 @@ func executeIDCreate(ctx context.Context, home standinghome.Home, req idCreateRe
 	if err != nil {
 		return idCreateOutput{}, err
 	}
+	if home.State == standinghome.StateFresh {
+		if err := newKeyPlace(home.Root, "signing.key"); err != nil {
+			return idCreateOutput{}, err
+		}
+	}
 	identityPath := filepath.Join(home.Root, "identity.yaml")
 	signingKeyPath := filepath.Join(home.Root, "signing.key")
 	workspacePath := filepath.Join(home.Root, "workspace.yaml")
@@ -215,8 +237,7 @@ func executeIDCreate(ctx context.Context, home standinghome.Home, req idCreateRe
 		return idCreateOutput{}, err
 	}
 	defer authority.close()
-	controllerKey, pin := authority.key, authority.pin
-	controllerDID := awid.ComputeDIDKey(controllerKey.Public().(ed25519.PublicKey))
+	controllerDID, pin := authority.did, authority.pin
 	record := idCreateRecord(home.Root)
 	if _, err := record.Path(); err != nil {
 		return idCreateOutput{}, err
@@ -266,14 +287,14 @@ func executeIDCreate(ctx context.Context, home standinghome.Home, req idCreateRe
 	var prepared *preparedIDCreate
 	if err := withHomeLock(home, func() error {
 		var err error
-		if prepared, err = loadRetainedIDCreate(home.Root, name, domain, pin, req, identityPath, signingKeyPath, workspacePath, controllerKey); err != nil {
+		if prepared, err = loadRetainedIDCreate(home.Root, name, domain, pin, req, identityPath, signingKeyPath, workspacePath, authority); err != nil {
 			return err
 		}
 		if prepared == nil {
 			if err := ensureIDCreateTarget(identityPath, signingKeyPath, workspacePath); err != nil {
 				return err
 			}
-			if prepared, err = newIDCreatePlan(name, domain, pin, identityPath, signingKeyPath, controllerKey); err != nil {
+			if prepared, err = newIDCreatePlan(name, domain, identityPath, signingKeyPath, authority); err != nil {
 				return err
 			}
 		}
@@ -287,7 +308,7 @@ func executeIDCreate(ctx context.Context, home standinghome.Home, req idCreateRe
 		return idCreateOutput{}, err
 	}
 	if founder || req.ControllerHome != "" {
-		if err := validateMemberAddressForCertificate(ctx, registry, pin, plan.Address, plan.DIDAW, plan.DIDKey, controllerKey); err != nil {
+		if _, err := validateMemberAddressForCertificate(ctx, registry, pin, plan.Address, plan.DIDAW, plan.DIDKey, authority.key); err != nil {
 			return idCreateOutput{}, fmt.Errorf("read back the exact address claim: %w. %s", err, prepared.Retained.retryAdvice())
 		}
 	}
@@ -499,12 +520,11 @@ func ensureIDCreateTarget(identityPath, signingKeyPath, workspacePath string) er
 
 // newIDCreatePlan is aw's (id_create.go:444-507) with the home's controller
 // and pin: a fresh identity key and the plan for its claim.
-func newIDCreatePlan(name, domain, pin, identityPath, signingKeyPath string, controllerKey ed25519.PrivateKey) (*preparedIDCreate, error) {
+func newIDCreatePlan(name, domain, identityPath, signingKeyPath string, authority idCreateAuthority) (*preparedIDCreate, error) {
 	pub, identityKey, err := awid.GenerateKeypair()
 	if err != nil {
 		return nil, err
 	}
-	controllerDID := awid.ComputeDIDKey(controllerKey.Public().(ed25519.PublicKey))
 	return &preparedIDCreate{
 		Plan: &idCreatePlan{
 			Name:           name,
@@ -512,16 +532,16 @@ func newIDCreatePlan(name, domain, pin, identityPath, signingKeyPath string, con
 			Address:        domain + "/" + name,
 			DIDAW:          awid.ComputeStableID(pub),
 			DIDKey:         awid.ComputeDIDKey(pub),
-			ControllerDID:  controllerDID,
-			RegistryURL:    pin,
+			ControllerDID:  authority.did,
+			RegistryURL:    authority.pin,
 			DNSRecordName:  awid.AWIDTXTName(domain),
-			DNSRecordValue: fmt.Sprintf("awid=v1; controller=%s; registry=%s;", controllerDID, pin),
+			DNSRecordValue: fmt.Sprintf("awid=v1; controller=%s; registry=%s;", authority.did, authority.pin),
 			IdentityPath:   identityPath,
 			SigningKeyPath: signingKeyPath,
 			CreatedAt:      time.Now().UTC().Format(time.RFC3339),
 		},
-		IdentityKey:   identityKey,
-		ControllerKey: controllerKey,
+		IdentityKey: identityKey,
+		Authority:   authority,
 	}, nil
 }
 
@@ -529,7 +549,7 @@ func newIDCreatePlan(name, domain, pin, identityPath, signingKeyPath string, con
 // (id_create_recovery.go:69-136): absent state is nil; a retained plan is
 // reused only for the exact same selection, key and controller; a create
 // the registry definitively refused is cleaned up so a new one can start.
-func loadRetainedIDCreate(root, name, domain, pin string, req idCreateRequest, identityPath, keyPath, workspacePath string, controller ed25519.PrivateKey) (*preparedIDCreate, error) {
+func loadRetainedIDCreate(root, name, domain, pin string, req idCreateRequest, identityPath, keyPath, workspacePath string, authority idCreateAuthority) (*preparedIDCreate, error) {
 	record := idCreateRecord(root)
 	path, _ := record.Path()
 	raw, err := record.ReadBounded(maxIDCreateRecordBytes)
@@ -596,7 +616,7 @@ func loadRetainedIDCreate(root, name, domain, pin string, req idCreateRequest, i
 	if p.DIDKey != awid.ComputeDIDKey(pub) || p.DIDAW != awid.ComputeStableID(pub) {
 		return nil, fmt.Errorf("the retained ID creation key does not match %s", path)
 	}
-	if p.ControllerDID != awid.ComputeDIDKey(controller.Public().(ed25519.PublicKey)) {
+	if p.ControllerDID != authority.did {
 		return nil, fmt.Errorf("the retained ID creation's namespace controller changed")
 	}
 	if existing, err := awconfig.LoadWorktreeIdentityFrom(identityPath); err == nil {
@@ -606,7 +626,7 @@ func loadRetainedIDCreate(root, name, domain, pin string, req idCreateRequest, i
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	return &preparedIDCreate{Plan: p, IdentityKey: key, ControllerKey: controller, Retained: &saved}, nil
+	return &preparedIDCreate{Plan: p, IdentityKey: key, Authority: authority, Retained: &saved}, nil
 }
 
 func (saved *retainedIDCreate) write(root string) error {
@@ -799,7 +819,7 @@ func (p *preparedIDCreate) register(ctx context.Context, home standinghome.Home,
 			return err
 		}
 	} else {
-		namespace, err := ensureStandaloneNamespace(ctx, registry, p.Plan, p.ControllerKey, beforeWrite)
+		namespace, err := ensureStandaloneNamespace(ctx, registry, p.Plan, p.Authority.key, beforeWrite)
 		if namespace == namespaceCreated {
 			progress.NamespaceCreated = true
 			if writeErr := saved.save(home); writeErr != nil {
@@ -813,15 +833,14 @@ func (p *preparedIDCreate) register(ctx context.Context, home standinghome.Home,
 	if err := beforeWrite(); err != nil {
 		return err
 	}
-	_, err := registry.ClaimIdentityAddressAt(ctx, p.Plan.RegistryURL, awid.AtomicAddressClaimParams{
-		Domain:                        p.Plan.Domain,
-		AddressName:                   p.Plan.Name,
-		DIDAW:                         p.Plan.DIDAW,
-		CurrentDIDKey:                 p.Plan.DIDKey,
-		IdentitySigningKey:            p.IdentityKey,
-		NamespaceControllerSigningKey: p.ControllerKey,
-		IdentityCustody:               string(awid.AddressClaimCustodySelf),
-		NamespaceCustody:              string(awid.AddressClaimCustodySelf),
+	err := p.Authority.claim(ctx, registry, awid.AtomicAddressClaimParams{
+		Domain:             p.Plan.Domain,
+		AddressName:        p.Plan.Name,
+		DIDAW:              p.Plan.DIDAW,
+		CurrentDIDKey:      p.Plan.DIDKey,
+		IdentitySigningKey: p.IdentityKey,
+		IdentityCustody:    string(awid.AddressClaimCustodySelf),
+		NamespaceCustody:   string(awid.AddressClaimCustodySelf),
 	})
 	if err != nil {
 		clear := firstAttempt && !progress.NamespaceCreated && definitiveIDCreateRefusal(err)
@@ -1008,6 +1027,12 @@ func formatIDCreate(v any) string {
 	sb.WriteString(fmt.Sprintf("Registry:   %s (%s)\n", out.RegistryURL, out.RegistryStatus))
 	if out.RegistryError != "" {
 		sb.WriteString(fmt.Sprintf("Note:       %s\n", out.RegistryError))
+	}
+	if out.HumanID != "" {
+		sb.WriteString(fmt.Sprintf("Answers to: %s\n", out.HumanID))
+	}
+	if out.Unsigned != "" {
+		sb.WriteString("\n" + out.Unsigned + "\n")
 	}
 	return sb.String()
 }

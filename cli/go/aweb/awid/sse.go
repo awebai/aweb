@@ -23,6 +23,9 @@ type SSEStream struct {
 	r    *bufio.Reader
 	// onComment, when set, is called for every comment line read.
 	onComment func()
+	// GrantID is the identity grant that the stream was opened under, empty
+	// for a stream under none.
+	GrantID string
 }
 
 func NewSSEStream(body io.ReadCloser) *SSEStream {

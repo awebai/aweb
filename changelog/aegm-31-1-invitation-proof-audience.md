@@ -1,1 +1,0 @@
-- Security: accepting an agent invitation and an agent's leave now sign their proof of key possession for the origin of the server they are sent to, so the proof cannot be replayed at another service. A service must accept the audience-bound proof before a client with this change can use these two requests there.

@@ -161,30 +161,6 @@ func TestTrustRequestsDoNotFollowRedirects(t *testing.T) {
 			},
 		},
 		{
-			name:             "claim human",
-			expectsAuthority: true,
-			invoke: func(baseURL string) error {
-				client, err := NewWithIdentity(baseURL, signingKey, did)
-				if err != nil {
-					return err
-				}
-				_, err = client.ClaimHuman(context.Background(), &ClaimHumanRequest{Username: "alice", Email: "alice@example.com", DIDKey: did})
-				return err
-			},
-		},
-		{
-			name:             "spawn invite acceptance",
-			expectsAuthority: true,
-			invoke: func(baseURL string) error {
-				client, err := NewWithIdentity(baseURL, signingKey, did)
-				if err != nil {
-					return err
-				}
-				_, err = client.AcceptSpawnInvite(context.Background(), &SpawnAcceptInviteRequest{Token: "secret-invite-token", DID: did})
-				return err
-			},
-		},
-		{
 			name:             "signed registry request",
 			expectsAuthority: true,
 			invoke: func(baseURL string) error {

@@ -3,6 +3,7 @@ package awid
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -24,6 +25,9 @@ type ResolvedIdentity struct {
 	IdentityScope  string // "local" or "global"
 	ResolvedAt     time.Time
 	ResolvedVia    string // "did:key", "registry", "pin", ResolvedViaPinAfterRegistryMiss
+	// addressGone is, with ResolvedViaPinAfterRegistryMiss, the registry's
+	// answer, when it was one (addressGoneError).
+	addressGone *addressGoneError
 }
 
 // ResolvedViaPinAfterRegistryMiss marks an identity answered from a pin
@@ -47,12 +51,6 @@ type StableIdentityVerifier interface {
 
 type CurrentStableIdentityVerifier interface {
 	VerifyStableIdentityCurrent(ctx context.Context, address, stableID, expectedCurrentDIDKey string) *StableIdentityVerification
-}
-
-// CheckpointedStableIdentityVerifier verifies a stable identity against the
-// caller's anti-rollback checkpoint for whichever registry answers.
-type CheckpointedStableIdentityVerifier interface {
-	VerifyStableIdentityCheckpointed(ctx context.Context, address, stableID, expectedCurrentDIDKey string, checkpoint func(registryURL string) *VerifiedLogHead) *StableIdentityVerification
 }
 
 // HandleFromAddress extracts the handle/name portion from a public address.
@@ -208,12 +206,57 @@ func (r *ChainResolver) Resolve(ctx context.Context, identifier string) (*Resolv
 	if rosterErr != nil {
 		return nil, err
 	}
+	return r.withAddressCustody(ctx, member, false)
+}
+
+// errAddressOfAnother is a registry's answer that an address names another ID
+// than the one asked about.
+var errAddressOfAnother = errors.New("address did:aw mismatch")
+
+// withAddressCustody gives a team member the roster answered who holds their
+// key. The roster carries no custody, so a member with a registered address
+// is read at the registry, as an address is: a teammate reached by name
+// reads verified_custodial when their key is held, exactly as when reached by
+// address (docs/trust-model.md, "Hosted authority and custodial identity").
+// A member with no stable ID, or whose address the registry does not hold
+// (404), has no custody statement and holds their own key: a held person
+// always has a registered address. Any other failure of the read refuses.
+func (r *ChainResolver) withAddressCustody(ctx context.Context, member *ResolvedIdentity, forceRefresh bool) (*ResolvedIdentity, error) {
+	if r.Registry == nil || member.StableID == "" {
+		return member, nil
+	}
+	if _, _, teamMember := splitTeamMemberReference(member.Address); teamMember {
+		return member, nil
+	}
+	domain, name, ok := splitRegistryAddress(member.Address)
+	if !ok {
+		return member, nil
+	}
+	address, err := r.Registry.resolveAddressForRead(ctx, domain, name, forceRefresh)
+	if code, ok := HTTPStatusCode(err); ok && code == http.StatusNotFound {
+		return member, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(address.response.DIDAW) != member.StableID {
+		return nil, fmt.Errorf("ChainResolver: team member %w: %s", errAddressOfAnother, member.Address)
+	}
+	custody, err := addressIdentityCustody(address.response)
+	if err != nil {
+		return nil, fmt.Errorf("ChainResolver: %w", err)
+	}
+	member.Custody = custody
 	return member, nil
 }
 
 func (r *ChainResolver) resolveIdentifier(ctx context.Context, identifier string) (*ResolvedIdentity, error) {
 	if _, _, ok := splitTeamMemberReference(identifier); ok && r.Team != nil {
-		return r.Team.Resolve(ctx, identifier)
+		member, err := r.Team.Resolve(ctx, identifier)
+		if err != nil {
+			return nil, err
+		}
+		return r.withAddressCustody(ctx, member, false)
 	}
 	if strings.HasPrefix(identifier, didKeyPrefix) {
 		identity, err := r.DIDKey.Resolve(ctx, identifier)
@@ -242,6 +285,7 @@ func (r *ChainResolver) resolveIdentifier(ctx context.Context, identifier string
 					// The registry no longer has the address: the answer is the
 					// pin's, and says so (docs/trust-model.md).
 					pinIdentity.ResolvedVia = ResolvedViaPinAfterRegistryMiss
+					errors.As(err, &pinIdentity.addressGone)
 					return pinIdentity, nil
 				}
 			}
@@ -270,9 +314,9 @@ func (r *ChainResolver) resolveIdentifier(ctx context.Context, identifier string
 	return identity, nil
 }
 
-// ResolveRecipient binds an outbound address using the configured own-domain
-// pin or its foreign authority, with a configured fallback on DNS absence
-// or availability failures. All three cases require fresh evidence.
+// ResolveRecipient binds an outbound address at the sender's own-domain pin or
+// at the address's authority; the sender's registry stands in only for a domain
+// with no record. Each requires fresh evidence.
 func (r *ChainResolver) ResolveRecipient(ctx context.Context, identifier string) (*ResolvedIdentity, error) {
 	_, _, teamMember := splitTeamMemberReference(identifier)
 	if r.External == nil || teamMember || !strings.Contains(identifier, "/") {
@@ -296,7 +340,7 @@ func (r *ChainResolver) ResolveRecipient(ctx context.Context, identifier string)
 			DeliveryOrigin: evidence.DeliveryOrigin,
 			Custody:        CustodySelf,
 			IdentityScope:  IdentityModeGlobal,
-			ResolvedVia:    "external-registry",
+			ResolvedVia:    resolvedViaExternalRegistry,
 		}, nil
 	}
 	failure := &CrossRegistryNotFoundError{
@@ -311,6 +355,11 @@ func (r *ChainResolver) ResolveRecipient(ctx context.Context, identifier string)
 			if rosterErr == nil && member.IdentityScope == IdentityModeLocal && member.StableID == "" {
 				return member, nil
 			}
+			// Nobody has the address only when the team has answered too.
+			var unread *UnansweredReadError
+			if errors.As(rosterErr, &unread) {
+				failure.NotFound, failure.Err = false, rosterErr
+			}
 		}
 	}
 	return nil, failure
@@ -321,7 +370,7 @@ func (r *ChainResolver) ResolveFresh(ctx context.Context, identifier string) (*R
 		if _, _, ok := r.Team.reference(identifier); ok {
 			identity, err := r.Team.ResolveFresh(ctx, identifier)
 			if err == nil {
-				return identity, nil
+				return r.withAddressCustody(ctx, identity, true)
 			}
 			_, _, qualifiedTeamMember := splitTeamMemberReference(identifier)
 			_, _, projectedAddress := splitRegistryAddress(identifier)
@@ -336,8 +385,8 @@ func (r *ChainResolver) ResolveFresh(ctx context.Context, identifier string) (*R
 }
 
 func registryMissAllowsPinFallback(err error) bool {
-	apiErr, ok := err.(*APIError)
-	return ok && apiErr.StatusCode == http.StatusNotFound
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
 }
 
 func (r *ChainResolver) VerifyStableIdentity(ctx context.Context, address, stableID string) *StableIdentityVerification {
@@ -349,11 +398,4 @@ func (r *ChainResolver) VerifyStableIdentityCurrent(ctx context.Context, address
 		return &StableIdentityVerification{Outcome: StableIdentityDegraded}
 	}
 	return r.Registry.VerifyStableIdentityCurrent(ctx, address, stableID, expectedCurrentDIDKey)
-}
-
-func (r *ChainResolver) VerifyStableIdentityCheckpointed(ctx context.Context, address, stableID, expectedCurrentDIDKey string, checkpoint func(registryURL string) *VerifiedLogHead) *StableIdentityVerification {
-	if r.Registry == nil || !strings.Contains(strings.TrimSpace(address), "/") {
-		return &StableIdentityVerification{Outcome: StableIdentityDegraded}
-	}
-	return r.Registry.VerifyStableIdentityCheckpointed(ctx, address, stableID, expectedCurrentDIDKey, checkpoint)
 }

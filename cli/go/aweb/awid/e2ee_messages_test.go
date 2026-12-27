@@ -128,7 +128,6 @@ func TestE2EEMailEncryptDecryptRecipientAndSenderCopy(t *testing.T) {
 	}
 
 	bobPlain, err := DecryptE2EEMessage(env, E2EEDecryptIdentity{
-		Address:         bob.address,
 		DID:             bob.did,
 		StableID:        bob.stableID,
 		EncryptionKeyID: bob.assertion.EncryptionKeyID,
@@ -138,7 +137,6 @@ func TestE2EEMailEncryptDecryptRecipientAndSenderCopy(t *testing.T) {
 		t.Fatalf("bob decrypt: %v", err)
 	}
 	alicePlain, err := DecryptE2EEMessage(env, E2EEDecryptIdentity{
-		Address:         alice.address,
 		DID:             alice.did,
 		StableID:        alice.stableID,
 		EncryptionKeyID: alice.assertion.EncryptionKeyID,
@@ -247,7 +245,7 @@ func TestManagedMailProjectionRequiresAnOpenedSignedEnvelope(t *testing.T) {
 	}
 }
 
-func TestE2EERecipientFromEnvelopeSenderRequiresMatchingAssertion(t *testing.T) {
+func TestSenderKeyRequiresMatchingAssertion(t *testing.T) {
 	alice := newE2EETestLocalIdentity(t)
 	bob := newE2EETestLocalIdentity(t)
 
@@ -271,9 +269,9 @@ func TestE2EERecipientFromEnvelopeSenderRequiresMatchingAssertion(t *testing.T) 
 	if err != nil {
 		t.Fatalf("EncryptE2EEMail: %v", err)
 	}
-	recipient, err := E2EERecipientFromEnvelopeSender(env, time.Date(2026, 5, 26, 12, 1, 0, 0, time.UTC))
+	recipient, err := senderKey(Verified, env, time.Date(2026, 5, 26, 12, 1, 0, 0, time.UTC))
 	if err != nil {
-		t.Fatalf("E2EERecipientFromEnvelopeSender: %v", err)
+		t.Fatalf("senderKey: %v", err)
 	}
 	if recipient.DID != alice.did || recipient.EncryptionKey.EncryptionKeyID != alice.assertion.EncryptionKeyID {
 		t.Fatalf("recipient=%#v, want sender learned key", recipient)
@@ -298,7 +296,7 @@ func TestE2EERecipientFromEnvelopeSenderRequiresMatchingAssertion(t *testing.T) 
 	}
 
 	env.SenderEncryptionKey = bob.assertion
-	_, err = E2EERecipientFromEnvelopeSender(env, time.Date(2026, 5, 26, 12, 1, 0, 0, time.UTC))
+	_, err = senderKey(Verified, env, time.Date(2026, 5, 26, 12, 1, 0, 0, time.UTC))
 	if err == nil || !strings.Contains(err.Error(), "does not match envelope sender key id") {
 		t.Fatalf("err=%v, want sender key mismatch", err)
 	}
@@ -334,7 +332,6 @@ func TestE2EEChatEncryptDecryptGroupAndSenderCopy(t *testing.T) {
 	}
 	for _, recipient := range []e2eeTestIdentity{bob, carol, alice} {
 		plain, err := DecryptE2EEMessage(env, E2EEDecryptIdentity{
-			Address:         recipient.address,
 			DID:             recipient.did,
 			StableID:        recipient.stableID,
 			EncryptionKeyID: recipient.assertion.EncryptionKeyID,
@@ -390,7 +387,6 @@ func TestE2EEChatMembershipChangesAreFutureOnly(t *testing.T) {
 	decrypt := func(env *E2EEMessageEnvelope, identity e2eeTestIdentity) (*E2EEInnerPayload, error) {
 		t.Helper()
 		return DecryptE2EEMessage(env, E2EEDecryptIdentity{
-			Address:         identity.address,
 			DID:             identity.did,
 			StableID:        identity.stableID,
 			EncryptionKeyID: identity.assertion.EncryptionKeyID,
@@ -454,7 +450,6 @@ func TestE2EEMailDecryptRejectsNonRecipientAndTamper(t *testing.T) {
 		t.Fatalf("EncryptE2EEMail: %v", err)
 	}
 	if _, err := DecryptE2EEMessage(env, E2EEDecryptIdentity{
-		Address:         carol.address,
 		DID:             carol.did,
 		StableID:        carol.stableID,
 		EncryptionKeyID: carol.assertion.EncryptionKeyID,
@@ -469,7 +464,6 @@ func TestE2EEMailDecryptRejectsNonRecipientAndTamper(t *testing.T) {
 		tampered.Ciphertext = strings.TrimSuffix(env.Ciphertext, "B") + "B"
 	}
 	if _, err := DecryptE2EEMessage(&tampered, E2EEDecryptIdentity{
-		Address:         bob.address,
 		DID:             bob.did,
 		StableID:        bob.stableID,
 		EncryptionKeyID: bob.assertion.EncryptionKeyID,
@@ -480,7 +474,6 @@ func TestE2EEMailDecryptRejectsNonRecipientAndTamper(t *testing.T) {
 		t.Fatalf("tampered ciphertext code %q: %v", code, err)
 	}
 	if _, err := DecryptE2EEMessage(env, E2EEDecryptIdentity{
-		Address:         carol.address,
 		DID:             carol.did,
 		StableID:        carol.stableID,
 		EncryptionKeyID: carol.assertion.EncryptionKeyID,
@@ -488,7 +481,7 @@ func TestE2EEMailDecryptRejectsNonRecipientAndTamper(t *testing.T) {
 	}); decryptionErrorCode(err) != "decrypt_failed" {
 		t.Fatalf("non-recipient code: %v", err)
 	}
-	if _, err := DecryptE2EEMessage(env, E2EEDecryptIdentity{Address: bob.address, DID: bob.did, StableID: bob.stableID}); err == nil || err.Error() != "missing local encryption private key" || decryptionErrorCode(err) != "encryption_key_missing" {
+	if _, err := DecryptE2EEMessage(env, E2EEDecryptIdentity{DID: bob.did, StableID: bob.stableID}); err == nil || err.Error() != "missing local encryption private key" || decryptionErrorCode(err) != "encryption_key_missing" {
 		t.Fatalf("missing key: %v", err)
 	}
 	keyless, err := New("http://127.0.0.1:1")
@@ -546,7 +539,6 @@ func TestE2EEMailDecryptRejectsInvalidOuterSignature(t *testing.T) {
 	tampered := *env
 	tampered.Routing.To = "example.com/carol"
 	if _, err := DecryptE2EEMessage(&tampered, E2EEDecryptIdentity{
-		Address:         bob.address,
 		DID:             bob.did,
 		StableID:        bob.stableID,
 		EncryptionKeyID: bob.assertion.EncryptionKeyID,
@@ -566,7 +558,6 @@ func TestE2EEMailDecryptRejectsInnerHeaderMismatch(t *testing.T) {
 	tampered.Recipients = append([]E2EERecipientRef(nil), env.Recipients...)
 
 	cek, err := openE2EEKeyWrap(&tampered.KeyWraps[0], tampered.MessageID, tampered.ConversationID, tampered.From, E2EEDecryptIdentity{
-		Address:         bob.address,
 		DID:             bob.did,
 		StableID:        bob.stableID,
 		EncryptionKeyID: bob.assertion.EncryptionKeyID,
@@ -612,7 +603,6 @@ func TestE2EEMailDecryptRejectsInnerHeaderMismatch(t *testing.T) {
 	resignE2EETestEnvelope(t, &tampered, alice.priv)
 
 	if _, err := DecryptE2EEMessage(&tampered, E2EEDecryptIdentity{
-		Address:         bob.address,
 		DID:             bob.did,
 		StableID:        bob.stableID,
 		EncryptionKeyID: bob.assertion.EncryptionKeyID,

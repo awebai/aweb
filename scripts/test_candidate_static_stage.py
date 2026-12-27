@@ -59,6 +59,16 @@ class StaticStageTests(unittest.TestCase):
         self.assertTrue(targets)
         return targets
 
+    def test_every_static_target_is_in_the_one_static_list(self):
+        listed = subprocess.run(
+            ["make", "-s", "list-static-checks"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+        self.assertEqual(set(self.static_targets()) - set(listed), set())
+
     def test_static_targets_run_before_any_other_stage_target(self):
         static = self.static_targets()
         result, calls, rows, _ = self.exercise()

@@ -110,11 +110,11 @@ The shared gate reads the organisation's `human_approval` configuration.
 `organisation.human.add` is its first action, enforced by the key holder.
 The registry does not acquire an approval policy.
 
-With no requirement configured, a current person of the organisation can use
-`aw id human add` to request a new person's certificate without enrolling an
-approval key or contacting awsign. An agent, an identity with no standing in
-the organisation, a retired person and a revoked person cannot do this. The
-first person is bootstrapped through the holder's private operator command.
+With no requirement configured, a person is issued only on an invitation
+from a member of the team that holds issuing people
+([A person's address at issuance](id-certificates.md#a-persons-address-at-issuance)),
+which ends with their address; the key holder's `POST /v1/humans` then
+refuses. The first person is the founder, issued at the founding.
 With the action configured, the requester carries the exact 428 request to
 awsign and returns the receipt before issuance proceeds.
 
@@ -203,10 +203,82 @@ only as a backup encrypted to a key the operator keeps offline. The key of a
 parent domain is kept in a key holder as well. It offers a closed list of operations. Each is either routine, signed
 without a person under a fixed rule, or requires a receipt.
 
+A key holder that issues an organisation's people holds that organisation's
+own namespace key: people are issued under the organisation's domain, with
+their addresses in it ([A person's address at issuance](id-certificates.md#a-persons-address-at-issuance)),
+and there is no separate domain for people. That key can do whatever a
+namespace controller can; what limits it on the server is the holder's closed
+list of operations, not the key's reach. An organisation that does not accept
+that keeps the key with its owner and issues people by hand.
+
+Such an organisation is founded from its founder's own computer, as any
+organisation is. The holder makes and keeps the namespace key and no other
+key of the organisation, and the domain's `_awid` record names it. The
+founder's client makes the keys of the admin team and of `main` and keeps
+them, and asks the holder for each act of the namespace key: registering the
+namespace, the founder's ID certificate, the founder's address, the
+registration of the two teams under the keys the client made, and the first
+organisation record. The holder performs each act at the registry itself; no
+signature is handed out. Until the record is published it answers one person:
+the founder its operator named on the holder's host, by ID and key, which is
+the operator's one act in a founding. Once the founder has an ID, every
+further act needs it current, so an operator who revokes it ends the founding
+for that key. The founding ends with the same
+organisation and founder as one whose key is local (`aweb org create
+--root-domain`), with the team keys on the founder's computer, so teams are
+invited to, agents admitted and the definition applied from there. The
+founding is for a domain with no registered namespace. It refuses a domain
+whose namespace is registered under any other key, with or without an
+organisation record: naming the holder's new key in that domain's `_awid`
+record would be a controller-key change, which invalidates every ID issued
+before ([Namespace continuity and replacement](id-certificates.md#namespace-continuity-and-replacement)).
+A retry of the same founding reconciles the same keys and state.
+
+After the founding the holder performs a closed list of namespace acts on a
+signed request: a changed organisation record, the registration of a new team
+under the key its creator made, a permanent agent's address, claimed with the
+agent's own signature, and the domain's delivery origin. The asker
+is a current identity of the organisation that presents its current
+certificate of the admin team, read at the registry as an invitation's
+inviter is; for a new team, of the team the record gives `teams.create`, when
+it names one. Being the founder is then no authority, and does not become one
+again if a registry loses the record: the holder keeps that it saw it
+published, and serves nobody until the record is back. A changed record can
+move the admin team and who issues people: that is the record's rule wherever
+the key is kept. The first record is published only in the founding. The
+holder never rotates, resets or deletes the namespace on a request, issues no
+person outside the founding and an invitation, performs no act on a person's
+address or ID beyond their issuance, and acts only in its own namespace.
+
+A permanent agent gets its ID and address in one act. The asker presents its
+current certificate of the admin team, the agent's own key signs the claim, and
+the holder countersigns it; the registry takes both or neither. The holder
+issues the agent no ID certificate: that comes from the person it answers to,
+as for any agent. It refuses a claim for an ID that is registered already,
+unless it is this claim again, and it issues no person's ID for a key that has
+claimed an agent's address.
+
+Two acts of a namespace key are not on the list: ending an ID, which the
+holder's operator does on its host, and issuing an agent that answers to the
+organisation and to nobody (`aweb id child --as-root`), which such an
+organisation cannot do: a person issues it instead. Nothing else in the client signs with the namespace
+key: the ID certificates of a machine and of every agent come from the person
+or the agent they answer to, and a team's certificates from the team's key.
+
+A person the holder issues on an invitation has an ID and an address at once
+and no team membership: issuance ends before any admission is signed
+([the order](id-certificates.md#a-persons-address-at-issuance), step 4), and
+the team's key is on an admin's computer. They become a member when an admin
+invites them to a team from there, or when the inviter asked that computer, at
+the invitation, to admit them ([the same section](id-certificates.md#a-persons-address-at-issuance)).
+The holder is told nothing of that, and admits nobody.
+
 Issuing a person without an approval service is supported and yields an ID
 without evidence. The deployment file configures `organisation.human.add`, not
-a separate holder switch. Only a current person may use the unconfigured public
-issuance route; the initial operator bootstrap remains private. Any activated,
+a separate holder switch. Only an inviter that
+["Who may invite"](id-certificates.md#a-persons-address-at-issuance) admits
+may use the unconfigured public issuance route; the first person is the
+founder, issued at the founding. Any activated,
 currently valid person of the organisation, enrolled at creation or later,
 may approve when the action requires it.
 
@@ -219,7 +291,9 @@ An organisation whose keys existed before moves in by importing them and then
 rotating each to a key created inside: the controller keys first, with a
 rotation signed by both the old key and the new one, which keeps everything
 issued before valid; team keys afterwards, once members' clients can fetch a
-new certificate.
+new certificate. This is the one case in which the holder holds team keys;
+an organisation founded through its holder keeps them on its founder's
+computer.
 
 Recovery from a lost key holder is, first, its encrypted backup. The last
 resort is publishing a new controller key in the domain's DNS record, which

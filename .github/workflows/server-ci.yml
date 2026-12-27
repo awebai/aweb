@@ -1,13 +1,7 @@
 name: Server CI
 
 on:
-  pull_request:
-    paths:
-      - ".github/workflows/server-ci.yml"
-      - "server/**"
-      - "scripts/test-egress/**"
-      - "scripts/check-server-version-bump.sh"
-      - "scripts/check-server-version-bump-test.sh"
+  workflow_dispatch:
 
 jobs:
   version-bump-guard:

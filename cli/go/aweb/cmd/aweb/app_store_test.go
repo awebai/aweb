@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/awebai/aw/aweb/internal/appmanifest"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -110,11 +111,11 @@ func TestALinkedApprovalCatalogIsRefused(t *testing.T) {
 func TestAGrantSnapshotIsWrittenOnceAndReadBackExactly(t *testing.T) {
 	home := appStoreHome(t)
 	const grant = "0b5f4c1e-1d2a-4c3b-9e8f-7a6b5c4d3e2f"
-	snap := &grantAppToolsSnapshot{
-		Version: grantAppToolsSnapshotVersion,
+	snap := &grantapps.Snapshot{
+		Version: grantapps.SnapshotVersion,
 		GrantID: grant,
 		TeamID:  "pilot:example.test",
-		Apps: map[string]grantAppSnapshot{"tasks": {
+		Apps: map[string]grantapps.App{"tasks": {
 			InstallationID:  "inst-1",
 			ManifestVersion: 3,
 			ManifestSHA256:  "sha256:00",
@@ -122,20 +123,20 @@ func TestAGrantSnapshotIsWrittenOnceAndReadBackExactly(t *testing.T) {
 			Tools:           []appmanifest.Tool{{Name: "list"}},
 		}},
 	}
-	if err := saveGrantAppToolsSnapshot(home.Root, snap); err != nil {
+	if err := grantapps.Save(home.Root, snap); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveGrantAppToolsSnapshot(home.Root, snap); err == nil {
+	if err := grantapps.Save(home.Root, snap); err == nil {
 		t.Fatal("a grant's snapshot was written twice; it must never be replaced")
 	}
-	got, err := loadGrantAppToolsSnapshot(home.Root, grant)
+	got, err := grantapps.Load(home.Root, grant)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.GrantID != grant || got.Apps["tasks"].InstallationID != "inst-1" || got.Apps["tasks"].Tools[0].Name != "list" {
 		t.Fatalf("snapshot read back as %+v", got)
 	}
-	path, _ := grantAppToolsPath(home.Root, grant)
+	path, _ := grantapps.Path(home.Root, grant)
 	if !strings.HasSuffix(filepath.ToSlash(path), "grants/"+grant+"/app-tools.json") {
 		t.Fatalf("snapshot path %s is not aw's grants/<grant-id>/app-tools.json", path)
 	}
@@ -143,7 +144,7 @@ func TestAGrantSnapshotIsWrittenOnceAndReadBackExactly(t *testing.T) {
 
 func TestAGrantSnapshotNeedsAGrantID(t *testing.T) {
 	home := appStoreHome(t)
-	if _, err := grantAppToolsPath(home.Root, "../escape"); err == nil {
+	if _, err := grantapps.Path(home.Root, "../escape"); err == nil {
 		t.Fatal("a non-UUID grant id named a snapshot path")
 	}
 }

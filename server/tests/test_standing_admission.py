@@ -232,7 +232,7 @@ async def test_expired_statement_is_standing_invalid(feeds, registry, clock):
 class _UnreachableRegistry:
     """A registry whose feed cannot be read: the network is down."""
 
-    async def read_range(self, after: int) -> dict:
+    async def read_range(self, after: int | None, mark: str | None) -> dict:
         from awid.registry_types import RegistryError
 
         raise RegistryError("registry unreachable", status_code=503)

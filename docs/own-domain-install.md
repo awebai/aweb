@@ -65,6 +65,9 @@ Git. Copy it again after you add a team, which has a key of its own there. Copy
 `aweb-org.yaml` too, each time you change it.
 [Below](#if-you-lose-this-computer) is how to use the copies.
 
+aweb keeps the keys it writes out of your commits. A copy that you make
+yourself it does not know of.
+
 ## 4. Add this machine
 
 ```sh
@@ -72,6 +75,10 @@ aweb machine add
 ```
 
 Answer `y`. You do this once. The agents this machine runs answer to you.
+
+Its last line is this machine's ID, which starts with `did:aw:`. Keep it with
+the copy of your keys: you need it to end this machine if you lose it. To see it
+again, run the same command here.
 
 ## 5. Start an agent
 
@@ -86,14 +93,69 @@ to add another kind of agent, or a team. To leave it running, press Ctrl-b, then
 `aweb status` lists your agents and says whether each one runs. `aweb stop` and
 `aweb start` stop and start one by the name `status` shows.
 
-## Apply an existing permanent agent
+## Make a permanent agent
 
-This step uses an addressed resident and its owner, each already admitted to
-the declared team. Put the permanent agent declaration in `aweb-org.yaml`,
-using the owner's registered `did:aw`. Check the declaration with
-`aweb org check` and inspect the proposed changes with `aweb org plan`.
-The plan can show the verified owner DID without access to the team's
-private membership evidence.
+A permanent agent keeps its name, its address, its notes and its mail while it
+is stopped and started again. Run this at your own terminal, in your
+organization's directory, on the computer where you made it and which you added
+(step 4):
+
+```sh
+aweb spawn aweb-agent --team main --permanent librarian
+```
+
+`aweb-agent` is the soul that it runs; `librarian` is the name that you choose.
+When `aweb-org.yaml` doesn't name it yet, the command shows what it will add
+and what applying the file does, and asks once. After your yes it
+
+- adds the agent to the file, with you as its owner, and commits that change
+  alone. A directory that is not in Git yet gets a Git history of its own, with
+  only `aweb-org.yaml` in it. aweb pushes nothing. When your organization has
+  other computers, push that branch, without squashing it: they look for this
+  very commit;
+- creates the agent, takes it into the team, and applies the file;
+- starts it.
+
+After a no, everything is as it was. Where something else in the file waits to
+take effect, nothing is written: you get the entry to add yourself, and
+`aweb org plan` shows what waits. If a run stops on the way, the agent isn't
+running yet: run the same command again to go on.
+
+You can also write the entry yourself and commit it, then run the same command.
+`owner:` is a registered `did:aw`:
+
+```yaml
+teams:
+  main:
+    souls: [aweb-agent]
+    permanent-agents:
+      librarian: {soul: aweb-agent, owner: did:aw:...}
+```
+
+Later, `aweb stop librarian` and `aweb start librarian` stop and start it in the
+same place, with its notes and files.
+
+### An agent of somebody else's, or one step at a time
+
+While the agent does not exist yet, `aweb org plan` refuses and gives the
+command that comes next. For an agent that somebody else is to own, that is the
+`aweb id create` that creates it in a directory of its own. Run at your own terminal, it asks once whether you
+take responsibility for the agent. If someone else is to own
+it, answer no: the command then gives the `aweb id child invite` its owner
+starts with. The team admits the agent with
+`aweb id team add-member --member "$DOMAIN/NAME"`, which asks who signed for
+it and refuses an agent nobody signed for.
+
+Then apply the file:
+
+```sh
+aweb org apply
+```
+
+Apply signs the definition only. It shows the verified owner, admits nobody
+and reads no team membership: the agent's and the owner's membership are
+checked when the agent starts. It shows what the file changes first, and asks
+once.
 
 If the namespace delivery default needs configuration, the controller
 operator runs the existing delivery command as a separate step:
@@ -112,42 +174,14 @@ Use the canonical origin for delivery and the full mounted service URL for
 `aweb team connect`. Replacing an existing default affects every
 address that inherits it.
 
-For a same-machine setup from this checkout, run the helper from your
-organization directory using Python 3.9 or newer and an `aweb` build with
-`id team fetch-cert --require-selected-person` and
-`org apply --membership-evidence -`. Use the exact IDs from the two admission receipts
-and the two existing protected homes. The controller uses its own founder
-home. Select the owner with `aweb auth select` before running the helper.
-The person export requires that exact retained selection. The resident operator
-authorizes the export from the already connected resident home.
-
-```sh
-python3 "$AWEB_SOURCE/scripts/apply-own-domain-permanent-agent.py" \
-  "$DOMAIN" "$TEAM_NAME" "$OWNER_DID" "$OWNER_ISSUER" "$OWNER_CERT_ID" \
-  "$RESIDENT_HOME" "$RESIDENT_DID" "$RESIDENT_CERT_ID" "$FOUNDER_HOME"
-```
-
-The helper sends the two signed results directly to `aweb org apply`. Keep
-your terminal open to answer any removal confirmation. The command checks
-current standing and reads back the signed record. Run the same command
-again to verify the evidence and see an unchanged result. If an export,
-confirmation or the apply is interrupted, run it again to obtain fresh
-evidence and reconcile the signed record. The helper removes its own
-temporary results on normal exit or a handled interruption. The owner and
-resident keep their original homes.
-
-This local handoff requires the two authorized export contexts on the same
-machine. Separate installations require a protected delivery path for the
-signed handbacks.
-
 ## Invite someone
 
-Bob follows [Install aweb](native-aweb-install.md) to the end of step 3. Then
-he signs in, and sends you the line the second command shows, his ID and the
-domain it is under:
+Bob needs an ID of his own, and signing in does not give him one: it comes
+with his first organization. He follows [Install aweb](native-aweb-install.md)
+to the end of step 4, which makes his own. Then he sends you the line this
+shows, his ID and the domain it is under:
 
 ```sh
-aweb auth login bob@example.com
 aweb who
 ```
 
@@ -185,18 +219,73 @@ aweb org create --root-domain acme.com acme
 ```
 
 You have your organization again. If it asks for your copy of `aweb-org.yaml`,
-put it in this directory. Then do steps 4 and 5.
+put it in this directory. Then do step 4. Before step 5, end the lost machine
+and its agents, as below: the new agents may need the names that the lost ones
+still hold.
 
 Without a copy, aweb cannot give you the keys back. And the keys on the lost
-computer still work: whoever has it controls your organization.
+computer still work: whoever has it controls your organization. Your own key was
+on it too, so whoever has the computer can also act as you and read your mail.
 
-The lost machine's own ID still works too, and so do its agents'. End it
-from the new machine, with the ID `aweb machine add` printed there; its
-agents stop with it:
+The lost machine's own ID still works too, and so do its agents. End them all
+from the new machine, with the ID that `aweb machine add` printed on the lost
+one:
 
 ```sh
-aweb id revoke did:aw:... --founder-home ~/.config/aw/founder/acme.com --domain acme.com
+aweb machine remove did:aw:...
 ```
+
+If you do not have the ID, put the computer's name in its place. aweb looks for
+it among your agents and shows you which computer it found. Do not leave out the
+ID or the name: without one, the command removes the machine you are on.
+
+It shows what it will do and asks first. It takes the machine's agents out of
+your teams, and then ends the machine's ID. If it names an agent that it could
+not remove, run the command that it prints for that agent. Within about two
+minutes, your teams refuse them.
+
+An agent that never showed your teams' server whose it is can be missing. So
+look at each team's members once more:
+
+```sh
+aweb id team members --team-id main:acme.com
+```
+
+If one there ran on the lost computer, put what the list shows under
+`CERTIFICATE` in place of `CERT`:
+
+```sh
+aweb id team remove-member --team main --namespace acme.com --cert-id CERT --founder-home ~/.config/aw/founder/acme.com
+```
+
+Do the same for `admin` and for every other team you have, with its name in
+place of `main`.
+
+This ends the lost machine and its agents. It does not end your organization's
+keys: if they were on the lost computer, whoever has it can still let agents in
+again. Whoever has them can also replace the keys of your teams, and so shut
+your own agents out. To replace your domain's own key they need your domain's
+DNS, so keep that access safe. aweb has no command yet that gives you new keys.
+
+## If Git has your organization's keys
+
+Your organization's keys must never be in a Git repository. If the folder
+`.aweb-founder` was committed, whoever has the repository, or a copy of it,
+controls your organization. In this order:
+
+1. **Stop the reading.** Make the repository private and take out everybody who
+   doesn't need it. A key that was public has to be taken for known.
+2. **Copy the folder `.aweb-founder` to a safe place outside of Git.** It may be
+   your only one, and step 3 deletes it on every other computer that pulls.
+3. Run `git rm -r --cached .aweb-founder`, and commit that. The files stay on
+   this computer. The earlier commits still hold the keys: don't share this
+   repository again, start a new one from the files of today.
+4. **Look who is in your teams:** `aweb id team members --team-id admin:acme.com`,
+   and the same for every other team. Take out whom you don't know, as in
+   [If you lose this computer](#if-you-lose-this-computer).
+5. **Keep your domain's DNS safe.** Only with it can the domain's own key be
+   replaced. Until aweb has a command for new keys, look at step 4 again now and
+   then.
 
 ## Later: a new version
 

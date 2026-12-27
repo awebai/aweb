@@ -11,49 +11,13 @@ import { DerivedState } from "../lib/derived-state.mjs";
 import { captureHealth, writeCaptureStatus } from "../lib/capture-state.mjs";
 import { failureAfterAttempt } from "../lib/capture-failures.mjs";
 import { captureLockPath } from "../lib/capture-lock.mjs";
-import { writeCurrentHook } from "./fixtures/capture-hook-settings.mjs";
 
 const bin = resolve(import.meta.dirname, "../bin/capture.mjs");
-function fixture(t, { watchPrivacy = false, watchFailure = false } = {}) {
+function fixture(t) {
   const home = fs.mkdtempSync(join(tmpdir(), "capture-output-")), root = join(home, "record");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const driver = join(home, "gated.mjs");
-  const hint = join(home, ".config", "aw", "logs"), watchEvidence = join(home, "watch-evidence.json");
-  if (watchPrivacy) fs.mkdirSync(hint, { recursive: true });
   fs.writeFileSync(driver, `
-${watchPrivacy ? `import fs from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
-const evidence = { hints: [], watcherClosed: 0, intervalClosed: 0, postCloseTimers: 0 };
-let stopped = false, periodic;
-const timeout = globalThis.setTimeout, clear = globalThis.clearInterval;
-globalThis.setTimeout = (...args) => { if (stopped) evidence.postCloseTimers++; return timeout(...args); };
-fs.watch = (dir, options, notify) => {
-  evidence.hints.push({ dir, options });
-  if (dir !== ${JSON.stringify(hint)}) throw new Error('unexpected watch hint');
-  if (${watchFailure}) throw new Error('fixture watch unavailable');
-  return { on() { return this; }, close() {
-    evidence.watcherClosed++; notify(); // A notification after queue.close must not admit work.
-  } };
-};
-syncBuiltinESMExports();
-globalThis.clearInterval = handle => {
-  clear(handle); evidence.intervalClosed++; stopped = true;
-  periodic(); // Even a queued periodic notification cannot reopen a closed queue.
-};
-const interval = globalThis.setInterval;
-globalThis.setInterval = (callback, delay, ...args) => {
-  const handle = interval(callback, delay, ...args);
-  if (delay === 15 * 60 * 1000) {
-    periodic = () => callback(...args);
-    setImmediate(() => {
-      evidence.initialStatus = fs.readFileSync(${JSON.stringify(join(root, "capture-status.json"))}, 'utf8');
-      fs.mkdirSync(${JSON.stringify(join(root, "ignore"))}); periodic();
-    });
-  }
-  return handle;
-};
-process.once('beforeExit', () => fs.writeFileSync(${JSON.stringify(watchEvidence)}, JSON.stringify(evidence)));
-` : ""}
 const queues = {}, released = new Set();
 for (const name of ['stdout', 'stderr']) {
   const stream = process[name], write = stream.write.bind(stream);
@@ -87,7 +51,7 @@ process.argv.splice(1, 1);
 await import(${JSON.stringify(pathToFileURL(bin).href)});
 process.send({ type: 'ready', stdout: queues.stdout.entries.length, stderr: queues.stderr.entries.length });
 `);
-  return { home, root, driver, hint, watchEvidence, env: { HOME: home, TMPDIR: home, XDG_CACHE_HOME: home, NODE_NO_WARNINGS: "1" } };
+  return { home, root, driver, env: { HOME: home, TMPDIR: home, XDG_CACHE_HOME: home, NODE_NO_WARNINGS: "1" } };
 }
 
 async function command(f, args, gated = false, { stressStdout = false } = {}) {
@@ -159,7 +123,6 @@ function tree(root) {
 
 test("large piped health output delivers both complete samples, banners and JSON without mutation", async t => {
   const f = fixture(t), state = new DerivedState(f.root);
-  writeCurrentHook(f.home); // an installed host reports its backlog
   state.transaction(() => {
     for (let n = 150; n >= 0; n--) {
       // Long synthetic labels make each rendered category larger than a pipe
@@ -170,7 +133,7 @@ test("large piped health output delivers both complete samples, banners and JSON
       state.set("capture-failed", failed.stream, { ...failed, generation: "PRIVATE-GENERATION", admission: "PRIVATE-UNIT" });
     }
   }); state.close();
-  const snapshot = writeCaptureStatus(f.root), health = captureHealth(f.root, { home: f.home });
+  const snapshot = writeCaptureStatus(f.root), health = captureHealth(f.root);
   assert.deepEqual(health.backlog, snapshot.backlog);
   assert.equal(health.backlog.setAsideCount, 151); assert.equal(health.backlog.failedCount, 151);
   assert.equal(health.backlog.setAside.length, 100); assert.equal(health.backlog.failed.length, 100);
@@ -211,14 +174,14 @@ test("large piped health output delivers both complete samples, banners and JSON
   }
 });
 
-test("delayed health success and reader errors finish both pipes with no fallthrough/root creation", async t => {
+test("delayed health success and reader errors finish both pipes with no fallthrough or writes", async t => {
   const f = fixture(t);
   const healthy = await command(f, ["--health"], true);
   assert.equal(healthy.code, 0); assert.equal(healthy.stdout, "capture: ok\n"); assert.equal(healthy.stderr, "");
   assert.equal(tree(f.root), null);
-  fs.mkdirSync(join(f.home, ".claude")); fs.writeFileSync(join(f.home, ".claude", "settings.json"), "{");
+  const state = new DerivedState(f.root); state.db.exec("PRAGMA user_version = 999"); state.close();
   let error;
-  try { captureHealth(f.root, { home: f.home }); } catch (caught) { error = caught.message; }
+  try { captureHealth(f.root); } catch (caught) { error = caught.message; }
   assert.equal(typeof error, "string");
   const before = tree(f.home);
   const text = await command(f, ["--health"], true);
@@ -226,14 +189,14 @@ test("delayed health success and reader errors finish both pipes with no fallthr
   const json = await command(f, ["--health", "--json"], true);
   assert.equal(json.code, 1); assert.equal(json.stderr, "");
   assert.equal(json.stdout, JSON.stringify({ status: "failed", error }) + "\n");
-  assert.equal(tree(f.root), null); assert.deepEqual(tree(f.home), before);
+  assert.deepEqual(tree(f.home), before);
 });
 
 test("other terminal CLI branches preserve delayed output and usage/privacy exit contracts", async t => {
   const f = fixture(t);
   for (const [args, code] of [[ ["--help"], 0 ], [ ["--not-an-option"], 2 ],
-    [ ["--not-an-option", "--json"], 2 ], [ ["--hook", "--not-an-option"], 1 ],
-    [ ["--install-hint"], 0 ], [ ["--status"], 0 ], [ ["--json"], 2 ],
+    [ ["--not-an-option", "--json"], 2 ], [ ["--hook"], 2 ],
+    [ ["--status"], 0 ], [ ["--json"], 2 ],
     [ ["--reset-cursors", "--json"], 0 ]]) {
     const plain = await command(f, args), delayed = await command(f, args, true);
     assert.equal(plain.code, code); assert.equal(delayed.code, code);
@@ -247,27 +210,4 @@ test("other terminal CLI branches preserve delayed output and usage/privacy exit
     assert.match(result.stderr, /ignore/); assert.doesNotMatch(result.stderr, /capture pass failed|PrintedCaptureFailure/);
     assert.equal(fs.existsSync(captureLockPath(f.root)), false);
   }
-});
-
-for (const watchFailure of [false, true]) test(`privacy refusal on a later foreground watch pass closes scheduling (${watchFailure ? "advisory hint failure" : "installed hint"})`, async t => {
-  // Keep all sources selected. Watch hints are independent of privacy; control
-  // their installation instead of counting an OS-dependent advisory as privacy.
-  const f = fixture(t, { watchPrivacy: true, watchFailure });
-  const result = await command(f, ["--watch", "--owner", "fixture", "--no-index"], true);
-  assert.equal(result.code, 1);
-  assert.equal(result.stdout, `capture: 0 new turns; partial (input)\n${watchFailure ? "" : `watching ${f.hint}\n`}`);
-  const advisory = watchFailure ? `cannot watch ${f.hint}: fixture watch unavailable\n` : "";
-  assert.equal(result.stderr, advisory + `cannot read capture ignore file ${join(f.root, "ignore")} (EISDIR); capture refuses to run with an unreadable privacy control — make it a readable text file of patterns, or remove it\n`);
-  assert.match(result.stderr, /ignore/); assert.doesNotMatch(result.stderr, /capture pass failed|PrintedCaptureFailure/);
-  assert.equal(fs.existsSync(captureLockPath(f.root)), false);
-  const status = fs.readFileSync(join(f.root, "capture-status.json"), "utf8");
-  const evidence = JSON.parse(fs.readFileSync(f.watchEvidence, "utf8"));
-  assert.equal(status, evidence.initialStatus, "privacy refusal cannot overwrite the committed run or confirmed counters");
-  assert.deepEqual(evidence.hints, [{ dir: f.hint, options: { recursive: true } }]);
-  assert.equal(evidence.intervalClosed, 1);
-  assert.equal(evidence.watcherClosed, watchFailure ? 0 : 1);
-  assert.equal(evidence.postCloseTimers, 0, "post-close hint/periodic notifications cannot schedule another pass");
-  const saved = JSON.parse(status);
-  assert.equal(saved.lastRun.trigger, "watch"); assert.equal(saved.lastRun.outcome, "partial");
-  assert.equal(saved.lastRun.counts.turnsAppended, 0);
 });

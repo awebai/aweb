@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/idexchange"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
@@ -26,41 +29,23 @@ type orgPermanentCheck struct {
 
 // resolvePermanentAgent proves the public configuration against the exact
 // address and the identity issuer. Team membership is checked separately.
-func (p *orgPlan) resolvePermanentAgent(ctx context.Context, resolver awid.TXTResolver, domain string, agent orgPermanentAgent) (orgPermanentIdentity, error) {
-	address, _, err := p.client.GetNamespaceAddressAt(ctx, p.registryURL, domain, agent.Name)
+func (p *orgPlan) resolvePermanentAgent(ctx context.Context, resolver awid.TXTResolver, domain, teamID string, agent orgPermanentAgent) (orgPermanentIdentity, error) {
+	address, err := namespaceAddress(ctx, p.client, p.registryURL, domain, agent.Name, nil)
 	if registryHasNo(err) {
-		return orgPermanentIdentity{}, refuse("agent_unresolved", "No registered address for %s at %s.", agent.Address, p.registryURL)
+		return orgPermanentIdentity{}, p.agentUnresolved(domain, teamID, agent)
 	}
 	if err != nil {
 		return orgPermanentIdentity{}, fmt.Errorf("resolve %s: %w", agent.Address, err)
 	}
-	if address.Domain != domain || address.Name != agent.Name || !awid.RegisteredIDValid(address.DIDAW) {
-		return orgPermanentIdentity{}, refuse("agent_identity_conflict", "The registry returned a different address or invalid identity for %s.", agent.Address)
-	}
-	key, err := p.client.ResolveKeyAtOnce(ctx, p.registryURL, address.DIDAW)
-	if err != nil {
-		return orgPermanentIdentity{}, fmt.Errorf("locate the issuer of %s: %w", agent.Address, err)
-	}
-	if key.DIDAW != address.DIDAW || key.CurrentDIDKey != address.CurrentDIDKey {
-		return orgPermanentIdentity{}, refuse("agent_identity_conflict", "The address and current key of %s disagree.", agent.Address)
-	}
-	enrollment := key.IDTreeEnrollmentOf(address.DIDAW, address.CurrentDIDKey, time.Now())
-	if enrollment.Domain == nil {
-		return orgPermanentIdentity{}, refuse("agent_identity_unverified", "The address registry supplied no identity issuer candidate for %s.", agent.Address)
-	}
-	issuer := *enrollment.Domain
-	authority, err := awid.DiscoverAuthoritativeRegistry(ctx, resolver, issuer)
-	if err != nil {
-		return orgPermanentIdentity{}, fmt.Errorf("find the identity issuer of %s: %w", agent.Address, err)
-	}
-	client, err := registrysel.Client(resolver, authority.RegistryURL)
+	checked, inTree, err := registeredIDChain(ctx, resolver, p.client, p.registryURL, address)
 	if err != nil {
 		return orgPermanentIdentity{}, err
 	}
-	status := idexchange.StatusFor(client, issuer, authority)
-	resolved := orgPermanentIdentity{agent: awid.IDChainSubject{ID: address.DIDAW, DIDKey: address.CurrentDIDKey}}
-	evidence := status.IDChainEvidence(ctx, nil, resolved.agent, issuer)
-	verdict := awid.CheckIDChain(nil, resolved.agent, evidence, issuer)
+	if !inTree {
+		return orgPermanentIdentity{}, agentUnsigned(agent, address.DIDAW)
+	}
+	issuer, evidence, verdict := checked.issuer, checked.evidence, checked.verdict
+	resolved := orgPermanentIdentity{agent: checked.subject}
 	if verdict.IdentityValid == nil {
 		return orgPermanentIdentity{}, refuse("agent_identity_unverified", "Could not verify the current identity of %s (%s).", agent.Address, verdict.Refusal)
 	}
@@ -88,12 +73,116 @@ func (p *orgPlan) resolvePermanentAgent(ctx context.Context, resolver awid.TXTRe
 	}
 	// The parent link proves responsibility. Read the person's own current
 	// identity for the key that their team membership must bind.
-	person, err := resolveRegisteredPerson(ctx, resolver, owner, issuer, true)
+	person, err := resolveRegisteredPerson(ctx, resolver, owner, issuer, "", true)
 	if err != nil {
 		return orgPermanentIdentity{}, fmt.Errorf("verify the declared owner of %s: %w", agent.Address, err)
 	}
 	resolved.owner = awid.IDChainSubject{ID: person.id, DIDKey: person.didKey}
 	return resolved, nil
+}
+
+// agentUnresolved refuses a declared permanent agent that has no address yet.
+// On a domain whose key is held here it names the command that creates the
+// agent, as plan names the one that creates a missing team.
+func (p *orgPlan) agentUnresolved(domain, teamID string, agent orgPermanentAgent) error {
+	const said = "No registered address for %s at %s."
+	if p.hosted {
+		return refuse("agent_unresolved", said, agent.Address, p.registryURL)
+	}
+	home, err := orgcreate.FounderHome(".", domain)
+	if err != nil {
+		return err
+	}
+	// The founding's home is named only where it is on this machine: an
+	// admin who did not found the organisation has none.
+	founder, which, here := "--founder-home "+shellQuote(home), "", true
+	if _, err := os.Stat(home); err != nil {
+		here = false
+		founder, which = "--founder-home DIR", fmt.Sprintf(", where the last DIR is the founder home that holds %s's controller", domain)
+	}
+	// Its owner, where the domain's key is, makes it by starting it.
+	if selected, err := personlocal.Selected(); here && err == nil && agent.Owner != nil && *agent.Owner == selected.ID {
+		if _, team, err := awid.ParseTeamID(teamID); err == nil {
+			return refuse("agent_unresolved", said+" Commit aweb-org.yaml, then make the agent by starting it: aweb spawn %s --team %s --permanent %s. Or take it out of aweb-org.yaml.",
+				agent.Address, p.registryURL, agent.Soul, team, agent.Name)
+		}
+	}
+	return refuse("agent_unresolved", said+" Create the agent in a new directory DIR of its own with aweb --identity-home DIR id create --name %s --domain %s %s%s, or take it out of aweb-org.yaml.",
+		agent.Address, p.registryURL, agent.Name, domain, founder, which)
+}
+
+// checkedIDChain is the current ID chain of a registered identity, checked at
+// the issuer its key record enrols it under.
+type checkedIDChain struct {
+	subject  awid.IDChainSubject
+	issuer   string
+	evidence *awid.IDChainEvidence
+	verdict  awid.IDChainVerdict
+}
+
+// registeredIDChain checks the ID chain of the identity address names, read at
+// registryURL. inTree is false when its key record names no identity issuer:
+// nobody has signed for it.
+func registeredIDChain(ctx context.Context, resolver awid.TXTResolver, client *awid.RegistryClient, registryURL string, address *awid.RegistryAddress) (checked checkedIDChain, inTree bool, err error) {
+	who := address.Domain + "/" + address.Name
+	key, err := client.ResolveKeyAtOnce(ctx, registryURL, address.DIDAW)
+	if err != nil {
+		return checkedIDChain{}, false, fmt.Errorf("locate the issuer of %s: %w", who, err)
+	}
+	if key.DIDAW != address.DIDAW || key.CurrentDIDKey != address.CurrentDIDKey {
+		return checkedIDChain{}, false, refuse("agent_identity_conflict", "The address and current key of %s disagree.", who)
+	}
+	enrollment := key.IDTreeEnrollmentOf(address.DIDAW, address.CurrentDIDKey, time.Now())
+	if enrollment.Domain == nil {
+		return checkedIDChain{}, false, nil
+	}
+	issuer := *enrollment.Domain
+	authority, err := awid.DiscoverAuthoritativeRegistry(ctx, resolver, issuer)
+	if err != nil {
+		return checkedIDChain{}, false, fmt.Errorf("find the identity issuer of %s: %w", who, err)
+	}
+	// As registrysel.DomainRegistry reads it: an issuer with no _awid record
+	// has no controller to bind its namespace to and is refused, and a
+	// record that names no registry leaves the one the address was read from.
+	if authority.ControllerDID == "" {
+		return checkedIDChain{}, false, refuse("agent_identity_unverified", "Could not verify the current identity of %s: its identity issuer %s has no _awid record.", who, issuer)
+	}
+	if authority.RegistryURL == "" {
+		authority.RegistryURL = registryURL
+	}
+	issuerClient, err := registrysel.Client(resolver, authority.RegistryURL)
+	if err != nil {
+		return checkedIDChain{}, false, err
+	}
+	subject := awid.IDChainSubject{ID: address.DIDAW, DIDKey: address.CurrentDIDKey}
+	evidence := idexchange.StatusFor(issuerClient, issuer, authority).IDChainEvidence(ctx, nil, subject, issuer)
+	return checkedIDChain{subject: subject, issuer: issuer, evidence: evidence, verdict: awid.CheckIDChain(nil, subject, evidence, issuer)}, true, nil
+}
+
+// agentUnsigned refuses a declared permanent agent that is in no identity
+// tree: nobody has signed for it.
+func agentUnsigned(agent orgPermanentAgent, id string) error {
+	const said = "The address registry supplied no identity issuer candidate for %s."
+	if agent.Owner == nil {
+		return refuse("agent_identity_unverified", said, agent.Address)
+	}
+	return refuse("agent_identity_unverified", said+" Its owner has not signed for it yet. The owner starts with %s.",
+		agent.Address, ownerInvite(*agent.Owner, id, agent.Name))
+}
+
+// ownerInvite is the command a person starts with to sign for the registered
+// agent id, filled in for the person in use here when they are owner, or when
+// no owner is named.
+func ownerInvite(owner, id, name string) string {
+	human, domain, which := owner, "OWNER-DOMAIN", ", where OWNER-DOMAIN is the domain of the owner's ID"
+	selected, err := personlocal.Selected()
+	switch {
+	case err == nil && (owner == "" || selected.ID == owner):
+		human, domain, which = selected.ID, selected.Domain, ""
+	case owner == "":
+		human, which = "OWNER-ID", ", where OWNER-ID and OWNER-DOMAIN are the did:aw and the domain of the person who answers for it"
+	}
+	return fmt.Sprintf("aweb id child invite --human %s --human-domain %s --kind agent --subject-id %s --recipient %s%s", human, domain, id, name, which)
 }
 
 type ownerIdentityStatusError struct {
@@ -158,7 +247,7 @@ func permanentOwnerChainRefusal(verdict awid.IDChainVerdict, evidence *awid.IDCh
 }
 
 func (p *orgPlan) recheckPermanentAgent(ctx context.Context, resolver awid.TXTResolver, domain string, check orgPermanentCheck) error {
-	current, err := p.resolvePermanentAgent(ctx, resolver, domain, check.declaration)
+	current, err := p.resolvePermanentAgent(ctx, resolver, domain, check.teamID, check.declaration)
 	if err != nil {
 		return err
 	}
@@ -168,44 +257,15 @@ func (p *orgPlan) recheckPermanentAgent(ctx context.Context, resolver awid.TXTRe
 	return nil
 }
 
-func (p *orgPlan) checkPermanentAgents(ctx context.Context, resolver awid.TXTResolver, domain string, evidence orgMembershipEvidence) error {
+// checkPermanentAgents reads again, inside apply's exclusion, the identity
+// facts the record is about to state: each declared address still names the
+// agent, and that agent still answers to its declared owner. Membership is not
+// among them.
+func (p *orgPlan) checkPermanentAgents(ctx context.Context, resolver awid.TXTResolver, domain string) error {
 	for _, check := range p.permanent {
 		if err := p.recheckPermanentAgent(ctx, resolver, domain, check); err != nil {
 			return err
 		}
-		if err := p.checkPermanentMembership(ctx, check.teamID, check.identity.agent, evidence, true); err != nil {
-			return err
-		}
-		if check.identity.owner.ID != "" {
-			if err := p.checkPermanentMembership(ctx, check.teamID, check.identity.owner, evidence, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func (p *orgPlan) checkPermanentMembership(ctx context.Context, teamID string, subject awid.IDChainSubject, evidence orgMembershipEvidence, agent bool) error {
-	handback, ok := evidence[orgMembershipKey{teamID, subject.ID}]
-	if !ok {
-		return refuse("membership_unverified", "No authorized handback supplied the signed team certificate for %s in %s. Nothing was applied.", subject.ID, teamID)
-	}
-	var err error
-	if agent {
-		_, err = p.client.CheckAgentMembershipHandback(ctx, handback, awid.ExpectedAgentMembership{
-			RegistryURL: p.registryURL, TeamID: teamID, CertificateID: handback.CertificateID, AgentDIDAW: subject.ID, AgentDIDKey: subject.DIDKey,
-		})
-	} else {
-		_, err = p.client.CheckMembershipHandback(ctx, handback, awid.ExpectedMembership{
-			RegistryURL: p.registryURL, TeamID: teamID, PersonDIDAW: subject.ID, PersonDIDKey: subject.DIDKey,
-		})
-	}
-	var invalid *awid.MembershipHandbackError
-	if errors.As(err, &invalid) {
-		return refuse("membership_conflict", "The signed team certificate does not match the current global identity of %s in %s.", subject.ID, teamID)
-	}
-	if err != nil {
-		return withErrorClassification("membership_unverified", fmt.Errorf("verify current membership for %s in %s: %w", subject.ID, teamID, err))
 	}
 	return nil
 }

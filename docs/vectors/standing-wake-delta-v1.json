@@ -632,7 +632,7 @@
   },
   "delivered_event": {
     "vector": "test-vectors/message-presentation-v1.json",
-    "sha256": "ef61e4e0576e42da3712cb5c2f8cf970a9d7ce12a72afccfcb65f98660348d42",
+    "sha256": "f578caa9a90b825c541a71daa65e51e2e8c54e144ce288e53aedcfdeb7ffc0ac",
     "rules": "docs/receiving-events.md, Autonomous message presentation; each adapter's decision kept exactly",
     "standing_difference": "the notice's read command names the bound executable"
   }

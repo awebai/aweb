@@ -9,6 +9,8 @@ import type { PinStoreWriter } from "./identity/pinstore.js";
 import type { DecryptedMessageProof } from "./identity/encrypted.js";
 
 const execFileAsync = promisify(execFile);
+// More than the client itself waits for a service that has just started.
+const LOCAL_AW_TIMEOUT_MS = 60_000;
 
 export interface DecryptedMailContent extends DecryptedMessageProof {
   message_id: string;
@@ -63,7 +65,7 @@ export function createLocalAWDecryptProvider(options: LocalAWDecryptOptions): Lo
   const awCommand = options.awCommand || process.env.AW_BIN || "aw";
   const identityArgs = options.identityHome?.trim() ? ["--identity-home", options.identityHome.trim()] : [];
   const teamArgs = options.teamID?.trim() ? ["--team", options.teamID.trim()] : [];
-  const execOptions = { cwd: options.workdir, timeout: 15_000, maxBuffer: 1024 * 1024 };
+  const execOptions = { cwd: options.workdir, timeout: LOCAL_AW_TIMEOUT_MS, maxBuffer: 1024 * 1024 };
   return {
     async mailMessage(messageID: string): Promise<DecryptedMailContent | null> {
       const id = messageID.trim();
@@ -108,7 +110,7 @@ export function createLocalAWStandingSource(options: LocalAWDecryptOptions): Mem
     const { stdout } = await execFileAsync(
       awCommand,
       [...identityArgs, ...teamArgs, "channel", "standing", ...(renew ? ["--renew"] : [])],
-      { cwd: options.workdir, timeout: 30_000, maxBuffer: 1024 * 1024 },
+      { cwd: options.workdir, timeout: LOCAL_AW_TIMEOUT_MS, maxBuffer: 1024 * 1024 },
     );
     const { statements } = parseJSONOutput<{ statements?: { expires_at?: string }[] }>(stdout);
     const expiry = Math.min(...(statements ?? []).map((statement) => Date.parse(statement.expires_at ?? "")));
@@ -174,13 +176,15 @@ function parseJSONOutput<T>(stdout: string): T {
   return JSON.parse(trimmed.slice(start)) as T;
 }
 
-// Keep the proof fields emitted by released aw 1.36.26/1.36.27. Deliberately
-// exclude CLI trust status, signed_payload, and unsigned trust announcements.
+// Keep the proof fields emitted by released aw 1.36.26/1.36.27, and the row's
+// status, which says whether it was opened (wasOpened). Deliberately exclude
+// signed_payload and unsigned trust announcements.
 function decryptionProof(message: InboxMessage | ChatMessage): DecryptedMessageProof {
   return {
     message_id: message.message_id, conversation_id: message.conversation_id,
     from_did: message.from_did, from_stable_id: message.from_stable_id,
     from_address: message.from_address, to_did: message.to_did,
     to_stable_id: message.to_stable_id, encrypted_envelope: message.encrypted_envelope,
+    verification_status: message.verification_status,
   };
 }

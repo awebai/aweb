@@ -21,16 +21,19 @@ type inboundModeOutput struct {
 }
 
 // newInboundModeCmd is aw's `inbound-mode` (cli/go/cmd/aw/inbound_mode.go:21-59)
-// on the selected home's team client: it shows, or sets, the delivery policy
-// of the selected identity itself, never another's. The service keeps the
-// policy per global identity and refuses to configure a local one
-// (docs/identity-messaging-contract.md:90-123); a set the service does not
-// retain is refused.
+// on the selected team client: it shows, or sets, the delivery policy of the
+// selected identity itself, never another's: the selected home's, or a
+// person's, signed through their own custody as their mail is
+// (newPersonMessaging). The service keeps the policy per global identity and
+// refuses to configure a local one (docs/identity-messaging-contract.md:90-123);
+// a set the service does not retain is refused.
 func newInboundModeCmd() *cobra.Command {
-	return &cobra.Command{
+	var human, humanDomain string
+	cmd := &cobra.Command{
 		Use:   "inbound-mode [open|team-and-contacts|contacts-only]",
-		Short: "Show or set who may write to an agent",
-		Long: "Show or set the current agent's inbound delivery mode.\n\n" +
+		Short: "Show or set who may write to an agent or to you",
+		Long: "Show or set the inbound delivery mode of the current agent, or of the person\n" +
+			"signed in here (or named with --human and --human-domain).\n\n" +
 			"open accepts valid routed senders. team-and-contacts accepts verified teammates\n" +
 			"and exact active contacts. contacts-only accepts only exact active identity\n" +
 			"contacts, including for senders on the same team.",
@@ -48,6 +51,7 @@ func newInboundModeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			defer c.Close()
 			var resp *awid.AgentInboundModeResponse
 			if mode == "" {
 				resp, err = c.Client.Client.GetMyInboundMode(ctx)
@@ -63,6 +67,8 @@ func newInboundModeCmd() *cobra.Command {
 			return printOutput(cmd, newInboundModeOutput(resp), formatInboundMode)
 		},
 	}
+	addPersonFlags(cmd, &human, &humanDomain, "Show or set")
+	return cmd
 }
 
 // normalizeInboundModeCLIValue is aw's (cli/go/cmd/aw/inbound_mode.go:61-74).

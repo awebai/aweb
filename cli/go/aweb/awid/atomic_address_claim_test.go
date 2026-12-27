@@ -96,7 +96,7 @@ func TestAtomicAddressClaimCanonicalFixture(t *testing.T) {
 func TestAtomicAddressClaimConflictCodesMatchSharedVector(t *testing.T) {
 	t.Parallel()
 
-	data := readDocsVector(t, "atomic-address-claim-conflict-codes-v1.json")
+	data := readDocsVector(t, "atomic-address-claim-conflict-codes-v2.json")
 	var vector atomicAddressClaimConflictCodeVector
 	if err := json.Unmarshal(data, &vector); err != nil {
 		t.Fatal(err)

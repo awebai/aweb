@@ -2,6 +2,7 @@
 
 from uuid import UUID
 
+from request_signing import signed_request_headers
 from messaging_actor_support import admit_privacy_actor
 
 import pytest
@@ -87,13 +88,14 @@ async def test_mcp_sender_scope_from_authenticated_projection(
     from aweb.mcp.tools.federation import mcp_messaging_auth
     from aweb.mcp.tools.mail import _sender_address as mail_address
     from aweb.mcp.tools.chat import _sender_address as chat_address
-    from test_messages_http import _signed_identity_headers
 
     env = privacy_app
     actor = await admit_privacy_actor(
         env, "alice", address=address, local=scope == "local"
     )
-    headers = _signed_identity_headers(actor.sk, actor.did, "", b"")
+    headers = signed_request_headers(
+        actor.sk, actor.did, audience=env.app.state.public_origin, path="/mcp"
+    )
     request = Request(
         {
             "type": "http",

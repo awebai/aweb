@@ -35,12 +35,14 @@ from aweb.recipient_changes import (
     read_change_heads,
     read_recipient_changes,
 )
-from aweb.team_auth_deps import get_team_identity
+from aweb.team_auth_deps import team_identity_with_grant_scope
 
 router = APIRouter()
 _HEARTBEAT_SECONDS = 15
 _RETRY = {"Retry-After": "5"}
 _REFUSED = "A current standing team person is required"
+# The person's own certificate, or a grant of theirs that reads mail.
+_person_or_mail_grant = team_identity_with_grant_scope("mail.read")
 
 
 class _MailChangeDeadlineReached(Exception):
@@ -86,7 +88,7 @@ async def mail_changes(
     deadline: str = Query(..., min_length=1),
     after: str = Query("", max_length=8192),
     db=Depends(get_db),
-    identity: TeamIdentity = Depends(get_team_identity),
+    identity: TeamIdentity = Depends(_person_or_mail_grant),
 ):
     kind = getattr(request.state, "identity_kind", None)
     standing = getattr(request.state, "member_standing", None)
@@ -94,17 +96,24 @@ async def mail_changes(
     # statement after the cutover, the per-request check before it
     # (docs/team-auth-envelope-v2.md). The mode is recorded for the stream.
     by_standing = require_member_standing()
-    if (
-        (by_standing and standing is None)
-        or identity.grant is not None
-        or not has_verified_team_certificate(identity)
-        or not identity.did_aw
-        or not identity.certificate_id
-        or kind is None
-        or not kind.is_human
-        or kind.did_aw != identity.did_aw
-        or kind.did_key != identity.did_key
-    ):
+    person = (
+        bool(identity.did_aw)
+        and kind is not None
+        and kind.is_human
+        and kind.did_aw == identity.did_aw
+        and kind.did_key == identity.did_key
+    )
+    # A person's grant with mail.read already reads every mail a hint points
+    # at, and the stream ends with the grant (docs/identity.md, "A grant held
+    # by a service"). Otherwise the person's own certificate opens it.
+    by_grant = identity.grant is not None
+    by_certificate = (
+        not by_grant
+        and has_verified_team_certificate(identity)
+        and bool(identity.certificate_id)
+        and not (by_standing and standing is None)
+    )
+    if not person or not (by_grant or by_certificate):
         raise HTTPException(403, _REFUSED)
     try:
         ends_at = datetime.fromisoformat(deadline)
@@ -120,12 +129,21 @@ async def mail_changes(
     hub = getattr(native_application_state(request.app.state), "agent_wake_hub", None)
     if hub is None:
         raise HTTPException(503, "Mail change listener unavailable", headers=_RETRY)
-    if by_standing:
+    if by_standing and not by_grant:
         _, admitted = standing
         if admitted.certificate.team_did_key != identity.verified_team_did_key:
             raise HTTPException(403, _REFUSED)
     expires = elapsed() + duration
-    stream = _changes(request, db, hub, identity, actor_id, by_standing, expires, after)
+    stream = _changes(
+        request,
+        db,
+        hub,
+        identity,
+        actor_id,
+        None if by_grant else by_standing,
+        expires,
+        after,
+    )
     return _MailChangeResponse(stream, expires)
 
 
@@ -148,9 +166,10 @@ async def _local_reason(request, db, identity, by_standing):
     against the applied feed (docs/mail-and-chat.md, "Passive participant mail
     changes"). Neither makes a registry read of its own for a hint.
     """
-    # A cutover change in either direction ends the stream: it does not go on
-    # under the other mode's evidence.
-    if require_member_standing() is not by_standing:
+    # A cutover change in either direction ends a certificate's stream: it does
+    # not go on under the other mode's evidence. A grant's stream has neither
+    # mode's evidence (by_standing is None) and ends with the grant alone.
+    if by_standing is not None and require_member_standing() is not by_standing:
         return "team_membership_not_current"
     try:
         return await grant_terminal_reason(request, db, identity)
@@ -198,7 +217,7 @@ async def _changes(
     hub,
     identity: TeamIdentity,
     actor_id: UUID,
-    by_standing: bool,
+    by_standing: bool | None,
     ends_at: float,
     after: str,
 ):

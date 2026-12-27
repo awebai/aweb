@@ -3,8 +3,8 @@ package main
 // `aweb id human register FILE` is aw's `aw id human register`
 // (cli/go/cmd/aw/id_human_register.go at 4ec836e5ea): a person prepared on
 // this machine registers, with their own key, the certificate their
-// organisation's key holder issued them with its operator's issue-person
-// (key-holder/README.md, the first person). The file is checked to name this
+// organisation's key holder prepared for them with its operator's bootstrap,
+// where adding a person requires approval (key-holder/README.md). The file is checked to name this
 // person and key, and its issuer is authenticated against the domain's
 // registry, before the person is asked to sign anything. It differs from aw
 // where the clean client does:

@@ -1,1 +1,0 @@
-- When `aweb machine add` adds the machine but its wake service does not start, it now says both in one message (the machine is yours, why the service did not start, and to run the command again), instead of a success line followed by a refusal (aweb-adyx.11.19).

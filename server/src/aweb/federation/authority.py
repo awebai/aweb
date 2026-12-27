@@ -154,9 +154,12 @@ class FederationAuthorityCore:
         async def fetch_authority_evidence(
             snapshot, *, cache_use: EvidenceCacheUse = EvidenceCacheUse.NORMAL
         ):
+            # An address with no delivery origin is shared evidence as any other;
+            # each lookup decides whether it needs the route.
             kwargs = {
                 "authority_generation": authority_generation,
                 "checkpoint": snapshot,
+                "require_delivery": False,
             }
             if cache_use is EvidenceCacheUse.BYPASS:
                 kwargs["bypass_cache"] = True

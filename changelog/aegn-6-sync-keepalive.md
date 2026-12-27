@@ -1,1 +1,0 @@
-- aweb mail sync: `--keepalive` prints `{"type":"keepalive"}` when the server is heard and no line was printed for 25 seconds, as `events stream --keepalive` does (aweb-aegn.6; from the fork's 2ff492b4a1).

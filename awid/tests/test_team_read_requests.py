@@ -9,7 +9,6 @@ import httpx
 import pytest
 from awid.controller_request import (
     COVERING_CONTROLLER_AUTH_EVENT,
-    LEGACY_CONTROLLER_AUTH_EVENT,
     MAX_TRACKED_AW_VERSIONS,
     PATH_SIGNED_READ_EVENT,
     client_family,
@@ -319,9 +318,10 @@ async def test_accepted_auth_is_logged_by_form_operation_and_client(
     caplog.set_level(logging.INFO, logger="awid.controller_request")
     agent = {"User-Agent": "aw/9.8.7 (plan9/arm)"}
     team_key = keypair()[1]
-    legacy = await env.client.post(
+    content = b'{"name":"logged","team_did_key":"' + team_key.encode() + b'"}'
+    created = await env.client.post(
         "/v1/namespaces/local/teams",
-        content=b'{"name":"logged","team_did_key":"' + team_key.encode() + b'"}',
+        content=content,
         headers={
             **headers(
                 *env.controller,
@@ -333,13 +333,13 @@ async def test_accepted_auth_is_logged_by_form_operation_and_client(
                 },
                 "POST",
                 "/v1/namespaces/local/teams",
-                covering=False,
+                content,
             ),
             "Content-Type": "application/json",
             **agent,
         },
     )
-    assert legacy.status_code == 200, legacy.text
+    assert created.status_code == 200, created.text
     path = TEAM + "/members/member"
     claims = {"domain": "local", "name": "base", "operation": "read_team"}
     covering = await env.client.get(
@@ -357,7 +357,7 @@ async def test_accepted_auth_is_logged_by_form_operation_and_client(
     assert signed.status_code == 200, signed.text
     lines = [r.getMessage() for r in caplog.records]
     assert (
-        f"event={LEGACY_CONTROLLER_AUTH_EVENT} metric={LEGACY_CONTROLLER_AUTH_EVENT} value=1 operation=create_team client=aw/9.8.7 form=legacy"
+        f"event={COVERING_CONTROLLER_AUTH_EVENT} metric={COVERING_CONTROLLER_AUTH_EVENT} value=1 operation=create_team client=aw/9.8.7 form=covering"
         in lines
     )
     assert (
@@ -369,41 +369,6 @@ async def test_accepted_auth_is_logged_by_form_operation_and_client(
         in lines
     )
     assert not any("plan9" in line for line in lines)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("form", ["covering", "path"])
-async def test_signed_records_read_only_by_the_team_key_in_both_forms(
-    controller_app, form
-):
-    """Every refusal on this route is the same 404, including a proof that does
-    not verify."""
-    env = controller_app
-    members = await _private_team(env)
-    path = TEAM + "/signed-records?limit=5"
-    claims = {"domain": "local", "name": "base", "operation": "read_team"}
-    response = await env.client.get(path, headers=_signed(form, env.team, path, claims))
-    assert response.status_code == 200, response.text
-    for reader in ("member", "gone"):
-        response = await env.client.get(
-            path, headers=_signed(form, members[reader][0], path, claims)
-        )
-        assert response.status_code == 404, (reader, response.text)
-    if form == "covering":
-        changed = await env.client.get(
-            TEAM + "/signed-records?limit=6",
-            headers=_signed(form, env.team, path, claims),
-        )
-        assert changed.status_code == 404, changed.text
-        elsewhere = _signed(
-            form,
-            env.team,
-            path,
-            claims,
-            overrides={"aud": "https://registry.example.com"},
-        )
-        response = await env.client.get(path, headers=elsewhere)
-        assert response.status_code == 404, response.text
 
 
 @pytest.mark.asyncio

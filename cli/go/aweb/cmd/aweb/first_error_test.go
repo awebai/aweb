@@ -73,7 +73,7 @@ func TestAnEmptyHomeSaysHowToSignIn(t *testing.T) {
 				continue // who answers for the signed-in person
 			}
 			got := run(args...)
-			if !strings.Contains(got, "if you have no organization yet, make one with: aweb org create <name>") || !strings.Contains(got, "aweb machine add") ||
+			if !strings.Contains(got, "see your organizations with: aweb status; make one, or give one you already have a directory, with: aweb org create <name>") || !strings.Contains(got, "aweb machine add") ||
 				strings.Contains(got, "standing") || strings.Contains(got, notSignedIn) {
 				t.Fatalf("%v: %q", args, got)
 			}
@@ -372,10 +372,10 @@ func TestPrintedCommandsAreChecked(t *testing.T) {
 // a retired word. A file may only go down: a new message keeps the standard
 // from its first line, and a head that fixes messages lowers its number.
 var journeyMessageCeilings = map[string]int{
-	"../../internal/founderauth/organization.go":     23,
-	"../../internal/founderauth/person.go":           11,
+	"../../internal/founderauth/organization.go":     20,
+	"../../internal/founderauth/person.go":           3,
 	"../../internal/founderauth/selected.go":         4,
-	"../../internal/founderauth/session.go":          22,
+	"../../internal/founderauth/session.go":          20,
 	"../../internal/founderauth/subject.go":          4,
 	"../../internal/founderauth/team_invitation.go":  1,
 	"../../internal/foundercli/auth.go":              5,
@@ -389,11 +389,10 @@ var journeyMessageCeilings = map[string]int{
 	"../../internal/wakeservice/wakeservice.go":      1,
 	"home.go":                 1,
 	"hosted_invite.go":        1,
-	"hosted_join.go":          1,
 	"hosted_join_context.go":  3,
 	"mail.go":                 1,
 	"mail_send.go":            1,
-	"mail_sync.go":            2,
+	"mail_sync.go":            1,
 	"mail_team_recipient.go":  1,
 	"org.go":                  2,
 	"person_custody.go":       4,
@@ -559,7 +558,7 @@ func TestJourneySuccessesSayWhatIsNext(t *testing.T) {
 				"To reply, write your answer in a file and run this, with the file's name in place of FILE:\n\n  aweb mail reply --team main:acme.aweb.ai --identity-home '/tmp/a home' m-1 --body-file FILE\n"},
 		"J29, an invitation": {formatHostedInvite(hostedInviteOutput{Address: "bob@example.com", TeamID: "main:acme.aweb.ai", AliasHint: "bob",
 			ExpiresAt: "2026-12-28T14:00:00Z", Invitation: "aw_inv_v1_example", Service: "https://dashboard.aweb.ai"}),
-			"Invited bob@example.com to main:acme.aweb.ai, until " + until + ".\nTheir name in the team: bob\n" +
+			"Invited bob@example.com to main:acme.aweb.ai, until " + until + ".\nTheir name will be bob, unless they choose another when they accept.\n" +
 				"Send them this, privately; the invitation works only for bob@example.com:\n\n" +
 				"  1. Install aweb.\n  2. Run: aweb auth login bob@example.com\n  3. Run: aweb auth select bob@example.com\n  4. Run: aweb team join\n     and paste this invitation when it asks:\n\naw_inv_v1_example\n"},
 	} {

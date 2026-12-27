@@ -179,6 +179,10 @@ func foldThreadStateLine(conversationID string, rows []awid.InboxMessage, person
 		if !ok || (word != "waiting" && word != "idle") || rowLineKey(row) != "state" {
 			continue
 		}
+		if line, source := typedThreadLine(row); source == lineTyped && line.On == "" {
+			// The field says what the state waits on, and not the body.
+			on = nil
+		}
 		if row.VerificationStatus == awid.VerificationStale {
 			// The parties that the mail claims: its structure, checked as for
 			// a verified line, with no trust in its signature.
@@ -550,6 +554,9 @@ func newMailStateCmd() *cobra.Command {
 			}, teamMemberStableID(c)); err != nil {
 				return err
 			}
+			// This command writes after its reads: whether the service takes gzip is
+			// asked beside them, not after them.
+			c.WarmRequestCompression(ctx)
 			req := &awid.SendMessageRequest{Body: line.body, Priority: awid.PriorityNormal, ConversationID: id}
 			encrypt, inherited, err := continueMailConversation(ctx, cmd, c, req, awid.E2EEInherit)
 			if err != nil {

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 
+from request_signing import team_auth
 import pytest
 from starlette.requests import Request
 from aweb.member_team_key import read_member_projection
@@ -27,7 +28,6 @@ from test_messages_http import (
     _encode_certificate,
     _make_certificate,
     _make_keypair,
-    _signed_team_headers,
 )
 from test_team_key_pinning import (
     _substitute_registry_team_key,
@@ -71,16 +71,20 @@ async def _connect(env, member, certificate):
             "agent_type": "agent",
         }
     ).encode()
-    headers = _signed_team_headers(sk, did, TEAM, certificate, body)
-    headers["Content-Type"] = "application/json"
-    response = await env.client.post("/v1/connect", content=body, headers=headers)
+    auth = team_auth(sk, did, TEAM, certificate)
+    response = await env.client.post(
+        "/v1/connect",
+        content=body,
+        auth=auth,
+        headers={"Content-Type": "application/json"},
+    )
     return response
 
 
 async def _roster(env, member, certificate):
     sk, did, _ = member
     return await env.client.get(
-        "/v1/agents", headers=_signed_team_headers(sk, did, TEAM, certificate)
+        "/v1/agents", auth=team_auth(sk, did, TEAM, certificate)
     )
 
 
@@ -124,9 +128,13 @@ async def _mint_grant(env, member, certificate):
     body = json.dumps(
         {"grant_did_key": session_did, "scopes": ["mail.read"], "ttl_seconds": 600}
     ).encode()
-    headers = _signed_team_headers(sk, did, TEAM, certificate, body)
-    headers["Content-Type"] = "application/json"
-    minted = await env.client.post("/v1/identity-grants", content=body, headers=headers)
+    auth = team_auth(sk, did, TEAM, certificate)
+    minted = await env.client.post(
+        "/v1/identity-grants",
+        content=body,
+        auth=auth,
+        headers={"Content-Type": "application/json"},
+    )
     assert minted.status_code == 200, minted.text
     return session_sk, session_did, minted.json()["grant_id"]
 
@@ -303,7 +311,7 @@ async def test_a_grant_status_reports_the_superseded_issuer(pinning):
 
     shown = await env.client.get(
         f"/v1/identity-grants/{grant_id}/status",
-        headers=_signed_team_headers(member[0], member[1], TEAM, current),
+        auth=team_auth(member[0], member[1], TEAM, current),
     )
 
     assert shown.status_code == 200, shown.text

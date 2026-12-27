@@ -480,27 +480,26 @@ returns partial evidence:
 
 1. **Team-auth v2** verifies the confirm request and yields the member's
    certificate.
-2. **Caller context.** The request carries an `aweb.principal-attestation`
-   with `channel: dashboard`, verified per
-   [principal-attestation.md](principal-attestation.md) §4. No attestation,
-   or any other channel, fails. A member's own agent signs as the same
-   custodial member, so this is what tells a person at the surface from that
-   agent.
-3. **One person.** `read_member_person` returns a valid record with
-   `single_person: true` for the certificate
-   ([member-person.md](member-person.md)). Absence, `false`, a stale record or
-   an invalid one fails. A registry failure is `authority_unavailable`.
-4. **Stable subject.** The certificate carries `member_did_aw`. A member
+2. **A person.** The ID status read and chain verification give a verified
+   human kind for the certificate's `member_did_aw` and its current `did:key`
+   (`awid.identity_observation.observe_identity_kind`, through the
+   [cached status client](awid-sot.md#cached-status-client)). A human ID
+   means one natural person, and its issuer vouches for that
+   ([id-certificates.md](id-certificates.md), "What the tree proves"). A
+   person and their agents have separate IDs, so this is what tells a person
+   at the surface from an agent. Unknown, unregistered or invalid fails.
+   Evidence that cannot be obtained is `authority_unavailable`.
+3. **Stable subject.** The certificate carries `member_did_aw`. A member
    without one cannot give a `member_session` approval, because a `did:key`
    rotation would orphan pending approvals.
-5. **The task answer.** The receipt is current, `answered_by` derives the same
+4. **The task answer.** The receipt is current, `answered_by` derives the same
    principal and certificate, and the approval's challenge binding
    (`aweb.approval-challenge/1`, which commits to the purpose,
    `task_answer_ref` and the candidate's `subject` and `subject_type`) is the one the surface committed to when it requested
    the decision.
 
 Evidence: `subject` is the member's `did_aw`, `subject_type` is `member`, and
-`evidence_ref` references the stored request and attestation. The approver
+`evidence_ref` references the stored request. The approver
 directory returns the same pair for member approvers, so the candidate the
 primitive froze at mint and the `decided_by` it records match exactly.
 
@@ -573,7 +572,6 @@ Besides the refusals of the task service the naapp calls, these apply:
 
 | Status | Code | When |
 | --- | --- | --- |
-| 401 | `attestation_required`, `attestation_invalid` | The `member_session` caller-context check fails. |
 | 403 | `action_denied` | The action's policy refuses this member, or a requester tries to approve. |
 | 409 | `approval_changed` | The proposal digest or revision on the card is no longer current. |
 | 409 | `preparation_required` | An `intent` submit has no preparation for its key and identity (§3.1). |

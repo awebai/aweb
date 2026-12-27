@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -46,12 +47,7 @@ func main() {
 }
 
 func run() int {
-	if len(os.Args) == 2 && os.Args[1] == foregroundOwnerChild {
-		if err := nativeForegroundOwner(os.Stdin); err != nil {
-			return 1
-		}
-		return 0
-	}
+	awid.SetDefaultUserAgent(userAgent("aweb"))
 	return runCLI(os.Args[1:], os.Stdout, os.Stderr)
 }
 
@@ -76,12 +72,8 @@ func runCLIContext(ctx context.Context, args []string, out, errOut io.Writer) in
 	root.SetArgs(args)
 	// newRootCommand sets the root's output to its tracked stdout.
 	stdout := root.OutOrStdout().(*trackedWriter)
-	if attached, err := attachedPermanentForeground(args, stdout); attached {
-		if err != nil {
-			return reportCommandError(root, stdout, err, true)
-		}
-		return 0
-	}
+	// The commands dispatched before cobra runs read the same context.
+	root.SetContext(ctx)
 	if code, dispatched, err := dispatchFrameworkCommand(root, args); dispatched {
 		if err == nil {
 			return code
@@ -131,7 +123,8 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 			}
 			if ms, err := strconv.ParseUint(os.Getenv(stepLimitEnvVar), 10, 31); err == nil {
 				limit := time.Duration(ms) * time.Millisecond
-				cmd.SetContext(awid.WithRegistryReadWait(cmd.Context(), time.Now().Add(limit-stepReserve)))
+				until := time.Now().Add(limit - stepReserve)
+				cmd.SetContext(context.WithValue(awid.WithRegistryReadWait(cmd.Context(), until), stepDeadlineKey{}, until))
 			}
 		},
 	}
@@ -181,6 +174,8 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(newContactsCmd())
 	root.AddCommand(newEventsCommand())
 	root.AddCommand(newPluginCommand())
+	root.AddCommand(newHooksCommand())
+	root.AddCommand(newAppCommand())
 	for verb := range frameworkVerbs {
 		root.AddCommand(newFrameworkCommand(verb))
 	}
@@ -215,14 +210,24 @@ func reportCommandError(root *cobra.Command, stdout *trackedWriter, err error, j
 	return 2
 }
 
+func displayVersion() string {
+	if version == "" {
+		return "dev"
+	}
+	return version
+}
+
+// userAgent is what this process's requests are sent as, so that a service
+// can tell which versions are in use: name is "aweb", or what a process that
+// goes on running is called by, "aweb-wake" or "aweb-channel".
+func userAgent(name string) string {
+	return fmt.Sprintf("%s/%s (%s/%s)", name, displayVersion(), runtime.GOOS, runtime.GOARCH)
+}
+
 // The human-readable report names the repository where a build's commit resolves.
 func versionReport() string {
 	var report strings.Builder
-	displayVersion := version
-	if displayVersion == "" {
-		displayVersion = "dev"
-	}
-	fmt.Fprintf(&report, "aweb %s\n", displayVersion)
+	fmt.Fprintf(&report, "aweb %s\n", displayVersion())
 	if commit != "" {
 		fmt.Fprintf(&report, "  commit: %s", commit)
 		if commitRepo != "" {

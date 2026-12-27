@@ -63,7 +63,7 @@
         },
         "registryUrl": {
           "$ref": "#/$defs/origin",
-          "default": "https://api.awid.ai",
+          "default": "https://api.awdid.org",
           "x-env": "AWID_REGISTRY_URL"
         },
         "registryRoute": {

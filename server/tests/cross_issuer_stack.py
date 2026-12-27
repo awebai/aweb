@@ -14,8 +14,6 @@ timing.
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -36,11 +34,12 @@ from awid.id_certificates import encode_id_chain_header
 from awid.member_standing import FeedFollower, RegistryFeedReader, verify_statement
 from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid.registry import RegistryClient
-from awid.signing import canonical_json_bytes, sign_message
+from awid.signing import sign_message
 from awid_service.db import AwidDatabaseInfra
 from awid_service.main import create_app as create_registry_app
 from awid_service.standing_feed import StandingSigner
 from awid_service.testing import Registry, ServiceTransport
+from request_signing import signed_request_headers
 from test_id_chain_request_auth import ROOT, _signed_fixture_certificate
 from test_messages_http import _encode_certificate, _make_certificate
 
@@ -283,28 +282,17 @@ class Stack:
     ) -> dict[str, str]:
         # The request's own time is real: the shared clock moves only what
         # the registries issue and what the feeds decide.
-        timestamp = datetime.now(timezone.utc).isoformat()
-        payload = {
-            "v": 2,
-            "aud": AWEB_ORIGIN,
-            "method": method,
-            "path": path,
-            "body_sha256": hashlib.sha256(body).hexdigest(),
-            "timestamp": timestamp,
-            "team_id": self.team_id,
-        }
-        if standing is not None:
-            payload["standing"] = standing
-        canonical = canonical_json_bytes(payload)
-        return {
-            "Authorization": f"DIDKey {member.did_key} {sign_message(member.seed, canonical)}",
-            "X-AWEB-Timestamp": timestamp,
-            "X-AWEB-Signed-Payload": base64.urlsafe_b64encode(canonical)
-            .rstrip(b"=")
-            .decode(),
-            "X-AWID-Team-Certificate": member.certificate,
-            "User-Agent": "aw/1.36.44 (test/test)",
-        }
+        return signed_request_headers(
+            member.seed,
+            member.did_key,
+            audience=AWEB_ORIGIN,
+            method=method,
+            path=path,
+            body=body,
+            team_id=self.team_id,
+            certificate=member.certificate,
+            **({} if standing is None else {"standing": standing}),
+        )
 
     async def connect(
         self, member: Member, *, standing: list | None = None, chain: bool = False

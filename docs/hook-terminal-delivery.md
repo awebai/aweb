@@ -491,6 +491,38 @@ It meets each condition as far as this was verified, with this reach:
   acceptance of each new code is tested in naapp
   (`test_a_run_closed_before_claim_is_accepted_with_its_refusal_code`).
 
+A sixth adds the optional payload field `answering_person` to
+`post-secret-use-hook` and `post-governance-hook` (aweb-aeka; Protocol's ruling `b41aeb42`):
+the person who answers for a member actor, or one of three words
+([hook events](hook-events.md#the-person-who-answers-for-a-member-actor)).
+It meets each condition with this reach:
+
+- Deployment, as verified again by seat secrets on 2026-12-23, after hosted 0.5.1 (`22163fe6`, `f09fb8ab`):
+  the hosted names for Secrets, its console and Logs do not resolve, so there
+  is no hosted Secrets or Logs. No Secrets or Logs release has been cut since
+  the tags `secrets-v0.1.0` and `logs-v0.1.0`. The servers seat runs no
+  Secrets, and the team bundle that vendors both is unreleased, with producer
+  and receiver at one pin. Not checked: whether a lab host still runs that
+  old pair; there both sides are at the same pin. A consumer that does not
+  know the field refuses an event that carries it (`unknown_field`), so the
+  rule of the fifth holds here too: Logs is upgraded with or before Secrets.
+  If a v1 consumer is found that a newer Secrets can reach, stop, and the
+  field goes to the next catalog version with Juan's decision.
+- No previously accepted payload is refused: the field is optional, and the
+  two hooks' field sets and the type list only gain one entry each. No rule,
+  enum, envelope, signature format or existing case changes.
+- The catalog reader needs no change: the new type is a string with a
+  pattern, as the others are. naapp's strict reader
+  (`aweb_naapp.hooks.catalog`) loads this file and gives every case its
+  expected result.
+- naapp's byte-identical copies (the packaged naapp-lib catalog and naapp's
+  `docs/vectors` copy) follow at one naapp commit, at its next pin move to an
+  awid-service release that contains this commit; owner aweb-aeka. Until
+  then no build can emit the field: the only producer is Secrets, in naapp,
+  which reads the same packaged catalog as Logs, and Logs refuses the field.
+  Secrets is not built or released with the field before both copies are at
+  that one commit.
+
 This delta updates the public catalog and its byte-identical packaged copy,
 adds positive and single-fault payload cases for the new act and exact core
 range lists, and preserves

@@ -17,9 +17,7 @@ from fastapi.routing import APIRoute
 from aweb.deps import get_db
 
 PrincipalType = Literal["u", "k", "c", "m", "p"]
-AuthMode = Literal[
-    "team_auth_v1", "team_auth_v2", "session", "api_key", "identity_grant", "internal"
-]
+AuthMode = Literal["team_auth_v2", "session", "api_key", "identity_grant", "internal"]
 AuditOutcome = Literal["success", "denied"]
 _ACTIONS = {
     "install_app_route": "apps.install",
@@ -46,7 +44,6 @@ class AuditActor:
         if self.principal_type not in ("u", "k", "c", "m", "p"):
             raise ValueError("invalid audit principal type")
         if self.auth_mode not in (
-            "team_auth_v1",
             "team_auth_v2",
             "session",
             "api_key",

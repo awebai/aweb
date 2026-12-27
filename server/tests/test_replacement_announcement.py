@@ -35,7 +35,7 @@ from messaging_actor_support import (
     admit_messaging_actor,
     admit_privacy_actor,
     archive_messaging_actor,
-    messaging_actor_headers,
+    messaging_actor_auth,
 )
 from test_addressless_sender_cli import _registry_http
 from test_cli_human_reply import _pem
@@ -141,7 +141,7 @@ async def _send(binary, root, child, body):
 async def _read(env, receiver, message_id):
     """The message as the receiver's service returns it."""
     shown = await env.client.get(
-        f"/v1/messages/{message_id}", headers=messaging_actor_headers(receiver)
+        f"/v1/messages/{message_id}", auth=messaging_actor_auth(receiver)
     )
     assert shown.status_code == 200, shown.text
     return shown.json()
@@ -152,7 +152,8 @@ async def _publish(env, actor, announcement):
     return await env.client.post(
         "/v1/contacts/replacement-announcements",
         content=body,
-        headers=messaging_actor_headers(actor, body=body),
+        auth=messaging_actor_auth(actor),
+        headers={"Content-Type": "application/json"},
     )
 
 
@@ -182,7 +183,7 @@ async def _chat_history(env, receiver, session_id):
     """The session's messages as the receiver's service returns them."""
     shown = await env.client.get(
         f"/v1/chat/sessions/{session_id}/messages",
-        headers=messaging_actor_headers(receiver),
+        auth=messaging_actor_auth(receiver),
     )
     assert shown.status_code == 200, shown.text
     return shown.json()["messages"]
@@ -196,7 +197,7 @@ async def _chat_streamed(env, receiver, session_id, count):
         "GET",
         f"/v1/chat/sessions/{session_id}/stream",
         params={"deadline": deadline, "after_seq": 0},
-        headers=messaging_actor_headers(receiver),
+        auth=messaging_actor_auth(receiver),
     ) as response:
         assert response.status_code == 200
         async for line in response.aiter_lines():

@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
@@ -165,6 +166,56 @@ func Install(r Request) (Status, string, error) {
 		return "", "", err
 	}
 	return status, certPath, nil
+}
+
+// KeepStanding records evidence, the registry's statement that certificate is
+// in good standing, with the person's membership of teamID, so that the
+// person's next command within the statement's life presents it without
+// asking the registry again (as a home keeps its own:
+// standinghome.StoreMemberStanding). It writes only when the membership
+// still records this exact certificate from this registry, and only a
+// statement that verifies for it now. It makes no request.
+//
+// It never waits for the person's lock: a command may ask for standing while
+// it holds that lock itself. When the lock is taken it keeps nothing and
+// says so (awconfig.ErrLockUnavailable); the statement is still the
+// command's, and the next command fetches its own.
+//
+// The statement is no secret: it travels with every signed request, and the
+// service checks it each time.
+func KeepStanding(dir, teamID, registryURL string, certificate *awid.TeamCertificate, evidence *awid.CachedMemberStanding) error {
+	if strings.TrimSpace(dir) == "" || certificate == nil || evidence == nil {
+		return fmt.Errorf("a person's standing needs the record, the certificate and the statement")
+	}
+	fingerprint, err := awid.TeamCertificateFingerprint(certificate)
+	if err != nil {
+		return err
+	}
+	if _, err := awid.VerifyMemberStanding([]byte(evidence.Statement), registryURL, evidence.RegistryKey, fingerprint, certificate.MemberDIDKey, time.Now()); err != nil {
+		return err
+	}
+	lock, err := awconfig.TryLockExclusive(awconfig.IdentityInvitationsDir(dir) + ".lock")
+	if err != nil {
+		return fmt.Errorf("lock the person's records: %w", err)
+	}
+	defer lock.Close()
+	state, err := awconfig.LoadTeamStateFromIdentityHome(dir)
+	if err != nil {
+		return err
+	}
+	membership := state.Membership(teamID)
+	if membership == nil || strings.TrimSpace(membership.RegistryURL) != strings.TrimSpace(registryURL) {
+		return fmt.Errorf("the person's membership of %s changed while acquiring standing", teamID)
+	}
+	installed, err := Certificate(dir, membership)
+	if err != nil {
+		return err
+	}
+	if same, err := SameCertificate(installed, certificate); err != nil || !same {
+		return fmt.Errorf("the person's certificate for %s changed while acquiring standing", teamID)
+	}
+	membership.Standing = evidence
+	return awconfig.SaveTeamStateToIdentityHome(dir, state)
 }
 
 // Certificate is the certificate membership records in the person's record

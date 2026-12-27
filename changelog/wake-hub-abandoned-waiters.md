@@ -1,1 +1,0 @@
-- The server's agent wake hub no longer keeps a confirmation wait for every caller that left before Redis confirmed its subscription. During a Redis fault, each abandoned channel used to keep its entry for the life of the process if nothing subscribed to it again. Now the caller takes its wait with it, and an empty channel entry is dropped.

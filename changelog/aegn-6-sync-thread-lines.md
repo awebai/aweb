@@ -1,1 +1,0 @@
-- aweb mail sync: `thread` lines carry each of the person's threads' rows (status, participants, first message, last activity, unread count), with a title only when the process holds the first mail verified; a thread's line precedes its mails (aweb-aegn.6; from the fork's 2ff492b4a1).

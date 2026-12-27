@@ -12,6 +12,7 @@ import hashlib
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
+from request_signing import signed_request_headers
 import pytest
 import pytest_asyncio
 from aweb.app_credentials import APP_GRANT_READ, HOOK_RESOLVE, PURPOSES
@@ -519,24 +520,14 @@ async def test_a_member_envelope_is_refused_like_any_other_credential(team):
         member_did,
         team_id=TEAM,
     )
-    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    signed = canonical_json_bytes(
-        {
-            "v": 2,
-            "aud": "http://test",
-            "method": "GET",
-            "path": path,
-            "team_id": TEAM,
-            "timestamp": timestamp,
-            "body_sha256": hashlib.sha256(b"").hexdigest(),
-        }
+    headers = signed_request_headers(
+        bytes(member_key),
+        member_did,
+        audience="http://test",
+        path=path,
+        team_id=TEAM,
+        certificate=_encode_certificate(certificate),
     )
-    headers = {
-        "Authorization": f"DIDKey {member_did} {sign_message(bytes(member_key), signed)}",
-        "X-AWEB-Timestamp": timestamp,
-        "X-AWEB-Signed-Payload": base64.urlsafe_b64encode(signed).decode().rstrip("="),
-        "X-AWID-Team-Certificate": _encode_certificate(certificate),
-    }
     for route in (
         path,
         _resolution("productions"),

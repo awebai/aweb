@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from fastapi import HTTPException
 
-import awid_service.routes.did as did_routes
+from awid_service import did_log
 import awid_service.routes.dns_addresses as dns_addresses_routes
 from awid.atomic_claim import (
     AtomicAddressClaimFields,
@@ -18,7 +18,7 @@ from awid.did import did_from_public_key, generate_keypair, stable_id_from_did_k
 from awid.log import identity_state_hash, log_entry_payload
 from awid.signing import sign_message
 
-from conftest import build_signed_headers
+from conftest import controller_auth
 
 
 _TS = "2026-06-06T09:30:00Z"
@@ -31,13 +31,13 @@ def _allow_static_atomic_claim_timestamp(monkeypatch):
     monkeypatch.setattr(
         dns_addresses_routes, "enforce_timestamp_skew", lambda _timestamp: None
     )
-    monkeypatch.setattr(did_routes, "enforce_timestamp_skew", lambda _timestamp: None)
+    monkeypatch.setattr(did_log, "enforce_timestamp_skew", lambda _timestamp: None)
 
 
 def test_atomic_claim_conflict_codes_match_shared_vector():
     vector = json.loads(
         (
-            _ROOT / "docs" / "vectors" / "atomic-address-claim-conflict-codes-v1.json"
+            _ROOT / "docs" / "vectors" / "atomic-address-claim-conflict-codes-v2.json"
         ).read_text(
             encoding="utf-8",
         )
@@ -48,10 +48,8 @@ def test_atomic_claim_conflict_codes_match_shared_vector():
 async def _register_namespace(
     client, signing_key, controller_did, domain="example.com"
 ):
-    headers = build_signed_headers(
-        signing_key, controller_did, domain=domain, operation="register"
-    )
-    resp = await client.post("/v1/namespaces", json={"domain": domain}, headers=headers)
+    auth = controller_auth(signing_key, domain=domain, operation="register")
+    resp = await client.post("/v1/namespaces", json={"domain": domain}, auth=auth)
     assert resp.status_code == 200, resp.text
     return resp.json()
 
@@ -343,7 +341,7 @@ async def test_atomic_claim_rotation_log_head_requires_previous_key_signature(
     proof = {
         "did_aw": did_aw,
         **{key: value for key, value in log_head.items() if key != "entry_hash"},
-        "signature": "invalid",
+        "signature": "A" * 86,
     }
     body = _claim_body(
         identity_signing_key=identity_signing_key,
@@ -595,6 +593,42 @@ async def test_atomic_claim_apply_is_idempotent_for_same_payload(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_atomic_claim_of_a_held_address_with_another_custody_is_refused(
+    client, awid_db_infra, controller_identity, dry_run
+):
+    controller_signing_key, controller_did = controller_identity
+    await _register_namespace(client, controller_signing_key, controller_did)
+    identity_signing_key, identity_public_key = generate_keypair()
+    identity_did_key = did_from_public_key(identity_public_key)
+    keys = {
+        "identity_signing_key": identity_signing_key,
+        "identity_did_key": identity_did_key,
+        "controller_signing_key": controller_signing_key,
+    }
+    path = "/v1/namespaces/example.com/addresses/claims"
+    first = await client.post(path, json=_claim_body(**keys))
+    assert first.status_code == 200, first.text
+
+    other = await client.post(
+        path,
+        json=_claim_body(
+            **keys,
+            dry_run=dry_run,
+            identity_custody="hosted_custodial",
+            namespace_custody="hosted_custodial",
+        ),
+    )
+
+    assert other.status_code == 409, other.text
+    assert other.json()["detail"]["code"] == "address_custody_differs"
+    stored = await awid_db_infra.get_manager("aweb").fetch_value(
+        "SELECT identity_custody FROM {{tables.public_addresses}} WHERE name = 'alice'"
+    )
+    assert stored == "self"
+
+
+@pytest.mark.asyncio
 async def test_atomic_claim_missing_did_log_proof_fails_before_writes(
     client,
     awid_db_infra,
@@ -819,3 +853,31 @@ async def test_atomic_claim_feature_flag_disabled(
 
     assert resp.status_code == 404, resp.text
     assert resp.json()["detail"]["code"] == "primitive_disabled"
+
+
+@pytest.mark.asyncio
+async def test_atomic_claim_refuses_a_genesis_entry_outside_the_log_grammar(
+    client, controller_identity
+):
+    controller_signing_key, controller_did = controller_identity
+    await _register_namespace(client, controller_signing_key, controller_did)
+    identity_signing_key, identity_public_key = generate_keypair()
+    identity_did_key = did_from_public_key(identity_public_key)
+    did_aw = stable_id_from_did_key(identity_did_key)
+    body = _claim_body(
+        identity_signing_key=identity_signing_key,
+        identity_did_key=identity_did_key,
+        controller_signing_key=controller_signing_key,
+        did_log_proof=_register_did_log_proof(
+            identity_signing_key,
+            did_aw,
+            identity_did_key,
+            timestamp=_TS.replace("Z", ".123456Z"),
+        ),
+    )
+
+    resp = await client.post("/v1/namespaces/example.com/addresses/claims", json=body)
+
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"]["code"] == "did_log_proof_invalid"
+    assert (await client.get(f"/v1/did/{did_aw}/key")).status_code == 404

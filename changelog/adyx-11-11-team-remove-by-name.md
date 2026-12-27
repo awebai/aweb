@@ -1,1 +1,0 @@
-- Teams: `aweb team remove NAME` takes a person out of a team by their name in it, or their address, with no certificate ID, and their agents with them; the `aweb team invite` help's example names the issuer domain `aweb who` prints (aweb-adyx.11.11).

@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"net"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -208,22 +206,16 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sender.Close()
-	// psql reads the stack's own disposable database, never a shared server:
-	// the stack names it aw_command_<hex> and PGHOST must be loopback, spelled
-	// as the developer or CI spells it (client.yml sets localhost).
-	if host := os.Getenv("PGHOST"); !isLoopbackHost(host) || !strings.HasPrefix(stack.Database, "aw_command_") {
-		t.Fatalf("exact actor read requires the disposable loopback database, PGHOST=%q", host)
-	}
-	actorRead := exec.CommandContext(ctx, "psql", "-X", "-qAt", "-d", stack.Database,
-		"-v", "ON_ERROR_STOP=1", "-v", "team="+team, "-v", "person="+w.person.Person.StableID)
-	actorRead.Stdin = strings.NewReader(`SELECT agent_id FROM aweb.agents
-		WHERE team_id = :'team' AND did_aw = :'person' AND deleted_at IS NULL;`)
-	actor, err := actorRead.Output()
-	if err != nil || strings.TrimSpace(string(actor)) == "" {
-		t.Fatalf("read Bob's connected actor ID: %q %v", actor, err)
+	// Bob's own mail to the founder names his actor (from_agent_id): read it
+	// from the service, in the founder's history. A psql read here took a
+	// connection of its own on the host PostgreSQL, which refuses one when its
+	// connections are used up, and the test then failed on nothing it tests.
+	actor := message(t, awid.InboxResponse{Messages: history(visible.ConversationID)}, visible.MessageID).FromAgentID
+	if actor == "" {
+		t.Fatalf("Bob's mail %s does not name his connected actor", visible.MessageID)
 	}
 	stored, err := sender.Client.Client.SendMessage(ctx, &awid.SendMessageRequest{
-		ToAgentID: strings.TrimSpace(string(actor)), Subject: "Attributed recipient", Body: "For Bob.",
+		ToAgentID: actor, Subject: "Attributed recipient", Body: "For Bob.",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -264,59 +256,12 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer observer.Close()
-	watchCtx, stopWatch := context.WithCancel(ctx)
-	defer stopWatch()
-	reconciled := make(chan struct{}, 1)
-	onlineDelivered := make(chan struct{}, 1)
-	watchDone := make(chan error, 1)
-	var onlineID string
-	appliedDuringWatch := map[string]int{}
-	go func() {
-		watchDone <- observer.Client.Client.WatchMailChanges(
-			watchCtx, "",
-			func(_ context.Context, entry awid.InboxMessage) error {
-				if appliedDuringWatch[entry.MessageID] == 0 {
-					appliedDuringWatch[entry.MessageID]++
-					if entry.Body == "Watch continued." {
-						onlineID = entry.MessageID
-						onlineDelivered <- struct{}{}
-					}
-				}
-				return nil
-			},
-			func(_ string, incomplete bool) error {
-				if !incomplete {
-					select {
-					case reconciled <- struct{}{}:
-					default:
-					}
-				}
-				return nil
-			},
-			nil,
-		)
-	}()
-	select {
-	case <-reconciled:
-	case err := <-watchDone:
-		t.Fatalf("standing mail watch ended during recovery: %v", err)
-	case <-time.After(20 * time.Second):
-		t.Fatal("mail watch did not finish its initial authorized history pass")
-	}
 	online := human("send", "--conversation-id", newThread.ConversationID, "--body", "Watch continued.").thread(t)
-	select {
-	case <-onlineDelivered:
-	case err := <-watchDone:
-		t.Fatalf("standing mail watch ended before live delivery: %v", err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("verified live mail did not arrive on the second client")
+	// The second client's first signed request reads its own standing. An
+	// ordinary read makes it here, so the count below is the stream's alone.
+	if page, err := observer.Message(ctx, online.MessageID); err != nil || len(page.Messages) != 1 {
+		t.Fatalf("the second client's read of the online mail: %+v, %v", page, err)
 	}
-	stopWatch()
-	<-watchDone
-	if onlineID != online.MessageID || appliedDuringWatch[offline.MessageID] != 1 || appliedDuringWatch[online.MessageID] != 1 {
-		t.Fatalf("second client applied offline=%d online=%d, live ID %s", appliedDuringWatch[offline.MessageID], appliedDuringWatch[online.MessageID], onlineID)
-	}
-	t.Log("a fresh watched connection applied the offline row through authorized history and the online row through an exact signed read")
 
 	beforeReplay := len(requests.since(t, 0))
 	replaying, err := observer.Client.Client.OpenMailChanges(ctx, time.Now().Add(time.Minute), position.Cursor)

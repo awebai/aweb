@@ -157,6 +157,21 @@ func executeUnaddressedCreate(ctx context.Context, home standinghome.Home, c una
 	}); err != nil {
 		return nil, err
 	}
+	if !local {
+		// The identity's own encryption key, as every new self-custodial
+		// identity has (docs/identity.md), made and published by the steps
+		// of `aweb id encryption-key setup`. A publication that fails is
+		// reported, not fatal, as in the addressed create: the key is kept,
+		// and setup, or a machine's act loop, publishes it.
+		assertion, err := prepareRegistryEncryptionKey(ctx, home, key, didKey, identity.StableID, c.Registry, c.RegistryURL)
+		if assertion == nil {
+			return nil, err
+		}
+		result["encryption_key_id"] = assertion.EncryptionKeyID
+		if err != nil {
+			result["registry_error"] = fmt.Sprintf("encryption key publish pending: %v", err)
+		}
+	}
 	return result, nil
 }
 
@@ -405,6 +420,7 @@ func runUnaddressedCreate(cmd *cobra.Command, local bool, registry string) error
 	if err != nil {
 		return err
 	}
+	sayHoldsKey(cmd.ErrOrStderr(), home.Root)
 	return printOutput(cmd, result, func(any) string {
 		if local {
 			return fmt.Sprintf("Local identity %s with key %s, registered nowhere, in %s\n", result["status"], result["did_key"], home.Root)

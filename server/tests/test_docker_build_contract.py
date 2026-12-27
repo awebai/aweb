@@ -119,7 +119,8 @@ def test_customer_compose_runs_aweb_against_the_public_registry_with_member_keys
     assert "AWID_SERVICE_TOKEN" not in environment
     assert environment["AWID_MEMBER_KEYS_FILE"] == "/run/secrets/aweb/member-keys.json"
     assert (
-        environment["AWID_REGISTRY_URL"] == "${AWID_REGISTRY_URL:-https://api.awid.ai}"
+        environment["AWID_REGISTRY_URL"]
+        == "${AWID_REGISTRY_URL:-https://api.awdid.org}"
     )
 
 
