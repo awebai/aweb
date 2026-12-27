@@ -1,1 +1,1 @@
-- `aweb stop` and `aweb start` say that a start begins a new conversation, and that `aweb start NAME --continue` goes on in the last one.
+- `aweb stop` and `aweb start` say that a start begins a new conversation, and `aweb stop` says that `aweb start NAME --continue` goes on in the last one, where the agent has one that can go on.

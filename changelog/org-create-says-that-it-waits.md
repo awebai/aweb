@@ -1,0 +1,1 @@
+- `aweb org create NAME` says that it is setting up the organization while it waits.

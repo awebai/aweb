@@ -1,1 +1,1 @@
-- A person who tries `aweb chat` is told that they write to an agent by mail, with the command. They were told to add their computer and start an agent, which they may have done.
+- A person who tries `aweb chat` is told that they write to an agent by mail, with the command. They were told to add their computer and start an agent, which they may have done. A person whose key their service holds is sent to their browser instead, here and after a start: the command that aweb gave them couldn't send as them.
