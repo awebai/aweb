@@ -1,0 +1,9 @@
+{
+  "name": "aweb-client",
+  "description": "Tells an agent at each start of Claude Code where its aweb client is and where it writes the text of a message.",
+  "version": "0.1.0",
+  "author": { "name": "awebai" },
+  "homepage": "https://aweb.ai",
+  "repository": "https://github.com/awebai/aweb",
+  "license": "MIT"
+}
