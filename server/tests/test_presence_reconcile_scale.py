@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import time
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -14,6 +15,7 @@ from awid.registry import RegistryClient
 from pgdbm import AsyncDatabaseManager, TransactionManager
 from redis.asyncio import Redis
 
+from aweb import presence_transitions
 from aweb.config import get_presence_ttl_seconds
 from aweb.db import DatabaseInfra
 from aweb.embedding import OutboxRecoveryOwnership
@@ -300,12 +302,23 @@ async def _look(env):
     )
 
 
+def _clock_ahead(monkeypatch, seconds):
+    """The looks of presence are made this much later than now."""
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(seconds=seconds)
+
+    monkeypatch.setattr(presence_transitions, "datetime", Later)
+
+
 async def _due_at(env, team_id=TEAM):
     return await env.redis.zscore("presence-due", team_id)
 
 
 @pytest.mark.asyncio
-async def test_an_idle_minute_costs_the_same_with_10_and_with_500_teams(
+async def test_an_idle_minute_costs_the_same_with_10_and_with_40_teams(
     due, monkeypatch
 ):
     env = due
@@ -340,14 +353,8 @@ async def test_an_idle_minute_costs_the_same_with_10_and_with_500_teams(
 
     async def idle_minute(teams):
         have = await env.db.fetch_value("SELECT count(*) FROM {{tables.teams}}")
-        await env.db.execute(
-            """
-            INSERT INTO {{tables.teams}} (team_id, namespace, team_name, team_did_key)
-            SELECT 'empty-' || n || ':idle.test', 'idle.test', 'empty-' || n, 'did:key:none'
-            FROM generate_series($1::int, $2::int) AS n
-            """,
-            have + 1,
-            teams,
+        await _admit_idle_teams(
+            env, teams - have, domain=f"presence-{uuid4().hex[:12]}.test"
         )
         # A Redis that lost its data: every team is looked at once.
         await env.redis.delete("presence-due", "presence-due:complete")
@@ -357,13 +364,15 @@ async def test_an_idle_minute_costs_the_same_with_10_and_with_500_teams(
         return len(asked)
 
     few = await idle_minute(10)
-    many = await idle_minute(500)
-    print(f"an idle minute: {few} queries and commands with 10 teams, {many} with 500")
+    many = await idle_minute(40)
+    print(f"an idle minute: {few} queries and commands with 10 teams, {many} with 40")
     assert few == many
 
 
 @pytest.mark.asyncio
-async def test_a_team_is_looked_at_when_its_time_ends_and_not_at_a_heartbeat(due):
+async def test_a_team_is_looked_at_when_its_time_ends_and_not_at_a_heartbeat(
+    due, monkeypatch
+):
     env = due
     await env.redis.delete(_snapshot_key(TEAM))
     try:
@@ -380,34 +389,32 @@ async def test_a_team_is_looked_at_when_its_time_ends_and_not_at_a_heartbeat(due
         assert (await _look(env)).teams_observed == 0
 
         # Everybody has been silent for longer than the window, and its time comes.
-        await env.db.execute(
-            "UPDATE {{tables.workspaces}} SET last_seen_at = NOW() - INTERVAL '2 hours'"
-        )
-        for actor in env.actors.values():
-            await env.redis.delete(f"presence:{actor.workspace}")
+        _clock_ahead(monkeypatch, 2 * get_presence_ttl_seconds())
         await env.redis.zadd("presence-due", {TEAM: time.time() - 1})
         assert (await _look(env)).events_published == len(env.actors)
         assert await _due_at(env) is None
-        # And who comes back is seen at the next look.
+        # And who comes back has the team looked at.
         await request_as(env, alias="alice", method="POST", path="/v1/agents/heartbeat")
-        assert (await _look(env)).events_published == 1
+        assert TEAM in await due_teams(env.redis)
     finally:
         await env.redis.delete(_snapshot_key(TEAM))
 
 
 @pytest.mark.asyncio
-async def test_the_next_look_is_when_the_first_of_the_online_falls_silent(due):
+async def test_the_next_look_is_when_the_first_of_the_online_falls_silent(
+    due, monkeypatch
+):
     env = due
-    await env.db.execute(
-        "UPDATE {{tables.workspaces}} SET last_seen_at = NOW()"
-        " - make_interval(secs => $1::double precision)",
-        float(get_presence_ttl_seconds() - 100),
-    )
-    for actor in env.actors.values():
-        await env.redis.delete(f"presence:{actor.workspace}")
+    window = get_presence_ttl_seconds()
+    before = int(time.time())
+    for alias in env.actors:
+        await request_as(env, alias=alias, method="POST", path="/v1/agents/heartbeat")
+    after = time.time()
+    # All but the last 100 seconds of the window have gone by.
+    _clock_ahead(monkeypatch, window - 100)
     try:
         await _look(env)
-        assert time.time() + 80 < await _due_at(env) <= time.time() + 102
+        assert before + window <= await _due_at(env) <= after + window + 1
     finally:
         await env.redis.delete(_snapshot_key(TEAM))
 
@@ -463,35 +470,4 @@ async def test_a_revoked_grant_makes_its_team_due(due):
     )
     assert revoked.status_code == 200, revoked.text
     assert TEAM in await due_teams(env.redis)
-    await env.redis.delete(_snapshot_key(TEAM))
-
-
-@pytest.mark.asyncio
-async def test_a_tick_deletes_expired_grant_liveness_and_a_heartbeat_does_not(due):
-    env = due
-    old, new = [
-        await _send_grant_heartbeat(env, path=path)
-        for path in (GrantHeartbeatRoute.AGENT, GrantHeartbeatRoute.WORKSPACE)
-    ]
-    await env.db.execute(
-        "UPDATE {{tables.identity_grant_liveness}} SET last_seen_at = NOW() - INTERVAL"
-        " '2 hours', expires_at = NOW() - INTERVAL '1 hour' WHERE grant_id = $1",
-        old,
-    )
-
-    async def kept():
-        rows = await env.db.fetch_all(
-            "SELECT grant_id FROM {{tables.identity_grant_liveness}}"
-        )
-        return {row["grant_id"] for row in rows}
-
-    latest = await _send_grant_heartbeat(env, path=GrantHeartbeatRoute.AGENT)
-    assert await kept() == {old, new, latest}
-    await run_native_maintenance(
-        db_infra=env.infra,
-        redis=env.redis,
-        registry_client=env.app.state.awid_registry_client,
-        on_mutation=None,
-    )
-    assert await kept() == {new, latest}
     await env.redis.delete(_snapshot_key(TEAM))

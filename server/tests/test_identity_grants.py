@@ -2347,6 +2347,8 @@ async def test_grant_agents_real_handlers_scope_and_liveness(
     assert stale_agents[str(alice_id)]["online"] is False
     assert stale_exists_after_read is True
     assert cleanup_heartbeat.status_code == 200, cleanup_heartbeat.text
+    # A heartbeat leaves the rows of others; the maintenance tick deletes them.
+    assert stale_grant in {row["grant_id"] for row in liveness_rows}
     await delete_expired_grant_liveness(aweb_cloud_db.aweb_db)
     assert not await aweb_cloud_db.aweb_db.fetch_value(
         "SELECT EXISTS (SELECT 1 FROM {{tables.identity_grant_liveness}} WHERE grant_id = $1::UUID)",
