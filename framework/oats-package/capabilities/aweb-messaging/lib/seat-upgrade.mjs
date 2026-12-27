@@ -4,8 +4,9 @@
 // the running build's client there, and an undo the client of the record before the move. Both
 // phases check that client and the seat: the receipt is this home's, the client is there with the
 // bytes its digest pins and runs, and it reads the seat's identity home (a read that writes
-// nothing). The apply then sets the launch's AWEB_STANDING_CLIENT to that client, and nothing else:
-// the seat receipt (OATS_META, its binding included) is answered as it is, and the seat's identity
+// nothing). The apply then sets the launch's AWEB_STANDING_CLIENT to that client, and with it the
+// kernel and the Node that say for this agent that it cannot hear its mail (lib/delivery.mjs), when
+// the launch has them; a home whose start recorded none gets none. Nothing else: the seat receipt (OATS_META, its binding included) is answered as it is, and the seat's identity
 // files, its threads and its wake registration (which names no client) are not touched. A check
 // that fails refuses: the plan names the reason, and the agent keeps the client it has.
 //
@@ -67,6 +68,15 @@ export function checkMove(env, run = runNative) {
   return { ok: true, client, seatHome, meta };
 }
 
+/** The running build's kernel and Node, for a launch of this home that names them already: the kernel takes no other
+ *  name from an upgrade. An undo names none: the kernel puts back what the record before the move has. */
+function kernelOf(env) {
+  if (!env.OATS_CLI_BIN || !env.OATS_NODE_BIN) return {};
+  const { launch } = JSON.parse(readFileSync(join(env.OATS_INSTANCE_HOME, "instance.json"), "utf8"));
+  const recorded = launch?.hooks?.contributions?.find((c) => c.capability === "aweb.messaging")?.env ?? [];
+  return Object.fromEntries(Object.entries({ AWEB_STANDING_KERNEL: env.OATS_CLI_BIN, AWEB_STANDING_NODE: env.OATS_NODE_BIN }).filter(([name]) => recorded.includes(name)));
+}
+
 /** The upgrade hook's answer for its phase (OATS_UPGRADE_PHASE), and the exit status it ends with:
  *  plan answers `{adopt}`; apply answers `{meta, env}`, or exits 1 with the reason as its warning,
  *  which the kernel reads as the hook's refusal. */
@@ -85,5 +95,5 @@ export function upgradeSeat(env, run = runNative) {
     return { status: 0, answer: checked.ok ? { adopt: true, ...undo } : { adopt: false, reason: checked.reason, remedy: REMEDY } };
   }
   if (!checked.ok) return { status: 1, answer: { warning: checked.reason } };
-  return { status: 0, answer: { meta: checked.meta, env: { AWEB_STANDING_CLIENT: checked.client.path }, ...undo } };
+  return { status: 0, answer: { meta: checked.meta, env: { AWEB_STANDING_CLIENT: checked.client.path, ...(direction === "undo" ? {} : kernelOf(env)) }, ...undo } };
 }
