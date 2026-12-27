@@ -53,8 +53,13 @@ def _run_of(number, automation="nightly", ago=0, **subject):
     }
 
 
-async def _say(  # noqa: F811
-    world, *entries, automations=None, runs=None, reported=None, whole=False
+async def _say(
+    world,  # noqa: F811
+    *entries,
+    automations=None,
+    runs=None,
+    reported=None,
+    whole=False,
 ):
     def change(report):
         if automations is not None:
