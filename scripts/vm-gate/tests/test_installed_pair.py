@@ -3,7 +3,6 @@
 Admission reads real files and real Git; the guest script runs in real bash with stub make, uv and docker;
 the private channel's absence proof reads the real filesystem."""
 
-import getpass
 import hashlib
 import json
 import os
@@ -331,6 +330,15 @@ class PairSourceBundle(CloudFixture, unittest.TestCase):
             )
 
 
+# The guest knows who runs its gate. A test runner's user may have no name.
+GUEST_USERS = """import os, pwd, types
+known = pwd.getpwuid
+pwd.getpwuid = lambda uid: (
+    types.SimpleNamespace(pw_name="gateuser") if uid == os.getuid() else known(uid)
+)
+"""
+
+
 @unittest.skipUnless(shutil.which("sha256sum"), "needs sha256sum")
 class PairGuestScript(CloudFixture, unittest.TestCase):
     """The guest checks the uploaded pair and the private directory before Cloud's gate starts."""
@@ -360,6 +368,9 @@ class PairGuestScript(CloudFixture, unittest.TestCase):
         ):
             (self.stubs / name).write_text(text)
             (self.stubs / name).chmod(0o755)
+        self.users = self.root / "users"
+        self.users.mkdir()
+        (self.users / "sitecustomize.py").write_text(GUEST_USERS)
         self.pair_dir = self.remote / "release-files/pair"
         commit, tree = framework_commit(self.repo)
         self.receipt_sha256 = write_pair(
@@ -387,7 +398,7 @@ class PairGuestScript(CloudFixture, unittest.TestCase):
         git(self.source_git, "symbolic-ref", "HEAD", "refs/heads/pair-source")
         self.commit = commit
 
-    def run_script(self):
+    def run_script(self, private_owner="gateuser"):
         script = release.guest_script(
             cloud_sha=self.cloud_sha,
             bundle_sha256=self.bundle,
@@ -401,14 +412,14 @@ class PairGuestScript(CloudFixture, unittest.TestCase):
             cloud_target="gate",
             pair=self.admitted,
             private=str(self.private),
-            private_owner=getpass.getuser(),
+            private_owner=private_owner,
         )
         environment = {
             "PATH": f"{self.stubs}:{os.environ['PATH']}",
             "HOME": str(self.home),
             "STUB_RECORD": str(self.record),
             "GIT_CONFIG_GLOBAL": "/dev/null",
-            "PYTHONPATH": str(Path(release.__file__).resolve().parents[1]),
+            "PYTHONPATH": f"{self.users}:{Path(release.__file__).resolve().parents[1]}",
         }
         return script, subprocess.run(
             ["bash", "-c", script], env=environment, capture_output=True, text=True
@@ -473,32 +484,7 @@ class PairGuestScript(CloudFixture, unittest.TestCase):
         self.assertFalse(self.gate_ran())
 
     def test_a_private_directory_of_another_owner_stops_before_the_gate(self):
-        script = release.guest_script(
-            cloud_sha=self.cloud_sha,
-            bundle_sha256=self.bundle,
-            archive_sha256=None,
-            image=None,
-            member=None,
-            lock_source_sha=None,
-            remote=str(self.remote),
-            logs=str(self.logs),
-            home=str(self.home),
-            cloud_target="gate",
-            pair=self.admitted,
-            private=str(self.private),
-            private_owner="nobody-else",
-        )
-        result = subprocess.run(
-            ["bash", "-c", script],
-            env={
-                "PATH": f"{self.stubs}:{os.environ['PATH']}",
-                "HOME": str(self.home),
-                "STUB_RECORD": str(self.record),
-                "GIT_CONFIG_GLOBAL": "/dev/null",
-            },
-            capture_output=True,
-            text=True,
-        )
+        _, result = self.run_script(private_owner="nobody-else")
         self.assertEqual(result.returncode, 70, result.stderr)
         self.assertFalse(self.gate_ran())
 
