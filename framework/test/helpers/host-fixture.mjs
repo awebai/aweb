@@ -59,8 +59,9 @@ export function fixtureBase(prefix = "oats-") {
   return realpathSync(mkdtempSync(join(fixtureParent(), prefix)));
 }
 
-/** The directory a start puts last on PATH: the kernel's Node's (core.mjs startPath). */
-export const KERNEL_NODE_DIR = dirname(stableNode().node);
+/** The directory a start puts last on PATH: the kernel's Node's (core.mjs startPath). Asked when it is compared, since
+ *  the answer follows this process's PATH, which isolateSessionEnvironment changes. */
+export const kernelNodeDir = () => dirname(stableNode().node);
 /** NAME_MAX and PATH_MAX of the platform's usual filesystems, from a table, not a native call. */
 export const FS_LIMITS = process.platform === "darwin" ? { name: 255, path: 1024 } : { name: 255, path: 4096 };
 /** Room every name and path leaves for what git and the kernel append (`.lock`, a temporary suffix). */
