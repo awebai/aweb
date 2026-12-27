@@ -53,6 +53,7 @@ func newEventsCommand() *cobra.Command {
 	stream.Flags().Bool("keepalive", false, "With --json, print {\"type\":\"keepalive\"} when the server is heard and no line was printed for "+eventsKeepaliveEvery.String())
 	addPersonFlags(stream, &human, &humanDomain, "Listen")
 	events.AddCommand(stream)
+	addSubscriptionCommands(events)
 	return events
 }
 

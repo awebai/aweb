@@ -1,1 +1,0 @@
-- **`aweb id create --founder-home` signs for the agent it creates.** Run by a person at their terminal, it asks once, and the new agent answers to that person. Without a terminal it creates the agent and prints the command that signs for it.

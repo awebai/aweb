@@ -106,6 +106,16 @@ async def _acquire_from(pool: Any) -> Any:
     try:
         return await pool.acquire(timeout=ACQUIRE_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
+        # Every connection busy: size is max and none is idle. Fewer than max:
+        # the database did not answer while a connection was being opened.
+        logger.warning(
+            "database_unavailable: the pool gave no connection in %g s "
+            "(size %d, idle %d, max %d)",
+            ACQUIRE_TIMEOUT_SECONDS,
+            pool.get_size(),
+            pool.get_idle_size(),
+            pool.get_max_size(),
+        )
         raise DatabaseUnavailable() from None
 
 

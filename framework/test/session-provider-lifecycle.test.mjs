@@ -297,6 +297,9 @@ async function killedDuring(fx, args, name, verb) {
   await done;
   // No wait for the provider's command, which outlives the kernel that ran it: the next verb ends it.
 }
+// A launch that has to be under way when its kernel is killed, however slow the host is: the next verb
+// ends it, so no test waits for it. With 1.5 seconds a loaded host let it answer first, and it made its session.
+const HANGS = 120_000;
 const SPAWN = (name) => ["spawn", "dev", "--name", name, "--backend", "fake", "--launch-config", "claude", "--json"];
 const homeOf = (fx, name) => join(fx.root, "dev", "instances", name);
 
@@ -315,7 +318,7 @@ test("a spawn killed while its provider's readiness is asked ran no hook and sen
 
 test("a spawn killed while the provider launches leaves a sent home: unknown to reads, and the next stop settles it with the instant of the launch", async (t) => {
   const fx = providerDeployment(t);
-  fx.control({ k: { launch: { sleepMs: 1500 } } });
+  fx.control({ k: { launch: { sleepMs: HANGS } } });
   await killedDuring(fx, SPAWN("k"), "k", "launch");
   fx.control({});
   fx.clearCalls();
@@ -332,7 +335,7 @@ for (const verb of ["start", "restart"]) {
     const fx = providerDeployment(t);
     const { home } = await fx.launch("k");
     if (verb === "start") await fx.inEnv(() => stopInstanceSession(home, {}));
-    fx.control({ k: { launch: { sleepMs: 1500 } } });
+    fx.control({ k: { launch: { sleepMs: HANGS } } });
     fx.clearCalls();
     await killedDuring(fx, ["session", verb, "--home", home, "--json"], "k", "launch");
     fx.control({});

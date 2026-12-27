@@ -22,7 +22,7 @@ import { pathToFileURL } from "node:url";
 import { ensureOatsTmuxSession, inputInstanceSession, inspectInstanceSession, parseTmuxShellEnvironment, restartInstanceSession, retireInstance, shellWord, startInstanceSession } from "../lib/core.mjs";
 import { prepareSessionViewer } from "../lib/session-viewer.mjs";
 import { readEvents } from "../lib/instance-events.mjs";
-import { KERNEL_NODE_DIR, isolateSessionEnvironment, oatsSocket, systemExecutable, waitUntil } from "./helpers/host-fixture.mjs";
+import { kernelNodeDir, isolateSessionEnvironment, oatsSocket, systemExecutable, waitUntil } from "./helpers/host-fixture.mjs";
 import { git, v2Deployment } from "./helpers/v2-deployment.mjs";
 
 const CLI = resolve(new URL("../bin/oats.mjs", import.meta.url).pathname);
@@ -380,10 +380,20 @@ test("one deployment, one home on another server and one on the OATS server: sta
   ensureSession(OTHER);
   ensureSession(OATS);
   const homes = { "on-default": OTHER, "on-oats": OATS };
+  // Says that it waits for a message, and that it took one, as Claude Code does.
+  const taker = join(base, "taker.mjs");
+  writeFileSync(taker, `#!${process.execPath}
+import { writeClaudeStatus } from ${JSON.stringify(new URL("./helpers/claude-status.mjs", import.meta.url).href)};
+let since = 0;
+const atInputLine = () => writeClaudeStatus(${JSON.stringify(join(process.env.HOME, ".claude"))}, process.pid, { since: ++since });
+process.stdin.on("data", atInputLine);
+atInputLine();
+`);
+  chmodSync(taker, 0o755);
   const made = {};
   for (const [name, socket] of Object.entries(homes)) {
     made[name] = await makeHome(name, { on: socket });
-    tmuxOn(socket, "new-window", "-d", "-t", `=${SESSION}:`, "-n", name, "-c", made[name].home, "cat"); // inert: no harness, no delivery
+    tmuxOn(socket, "new-window", "-d", "-t", `=${SESSION}:`, "-n", name, "-c", made[name].home, taker); // inert: no model
   }
   const rows = () => {
     const r = fx.cli(["status", "--json"]);
@@ -394,6 +404,7 @@ test("one deployment, one home on another server and one on the OATS server: sta
   for (const name of Object.keys(homes)) assert.equal(inspectInstanceSession(made[name].home).present, true, `${name} inspect`);
 
   // Input reaches the pane on the home's own server, and only that one.
+  await waitUntil(() => existsSync(join(process.env.HOME, ".claude", "sessions")) && readdirSync(join(process.env.HOME, ".claude", "sessions")).length === 2, "both harnesses wait for a message");
   const screen = (name) => tmuxOn(homes[name], "capture-pane", "-p", "-t", `=${SESSION}:=${name}`);
   assert.equal(inputInstanceSession(made["on-default"].home, "to-the-default-server").submitted, true);
   assert.equal(inputInstanceSession(made["on-oats"].home, "to-the-oats-server").submitted, true);
@@ -740,7 +751,7 @@ test("the environment OATS creates a tmux session and a window with: an instance
   assert.equal(pane.OATS_INSTANCE_HOME, child.home, "its identity is its own, from its launch command");
   assert.equal(pane.PATH.split(":").includes(shimOf(unlaunched.home)), false, "the creator's kernel shim is not on its PATH");
   // Changed in 0.42.0 (awebai/oats#616): the creator's PATH no longer reaches the pane.
-  assert.equal(pane.PATH, `${shimOf(child.home)}:${server.PATH}:${KERNEL_NODE_DIR}`, "its own shim, the server's PATH, the kernel's Node");
+  assert.equal(pane.PATH, `${shimOf(child.home)}:${server.PATH}:${kernelNodeDir()}`, "its own shim, the server's PATH, the kernel's Node");
   assert.equal(pane.PATH.split(":").includes(CALLER_ONLY), false, "a directory only the creator has is not on it");
   // An instance that has to create another SESSION on the running server passes its recorded
   // server's environment for it too, and one that cannot read it is refused there as well.
@@ -757,7 +768,7 @@ test("the environment OATS creates a tmux session and a window with: an instance
   r = fx.cli(["session", "start", "--home", three.home, "--json"], { env: { PATH: `/fixture/starter/bin:${spawnPath}` } });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   await ready(three.home);
-  assert.equal(paneEnv(three.home).PATH, `${shimOf(three.home)}:${server.PATH}:${KERNEL_NODE_DIR}`, "the pane's PATH is the server's, not the starting process's");
+  assert.equal(paneEnv(three.home).PATH, `${shimOf(three.home)}:${server.PATH}:${kernelNodeDir()}`, "the pane's PATH is the server's, not the starting process's");
   assert.equal(paneEnv(three.home).FIXTURE_OPERATOR, "kept");
 
   // The locale names. tmux's client does not start without a UTF-8 locale, so a new-window client

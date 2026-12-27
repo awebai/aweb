@@ -1518,6 +1518,8 @@ def test_route_grant_scope_declarations_are_known_and_reviewable():
         ("GET", "/v1/agents", GRANT_SCOPE_ANY),
         ("GET", "/v1/agents/by-alias/{alias}", GRANT_SCOPE_ANY),
         ("GET", "/v1/agents/by-did/{did}", GRANT_SCOPE_ANY),
+        ("GET", "/v1/automations", GRANT_SCOPE_ANY),
+        ("GET", "/v1/automations/runs", GRANT_SCOPE_ANY),
         (
             "GET",
             "/v1/chat/messages/{message_id}/attachments/{attachment_id}",
@@ -1597,6 +1599,7 @@ def test_direct_team_identity_calls_are_reviewed_root_only_sites():
         ("server/src/aweb/routes/apps.py", "_caller"),
         ("server/src/aweb/routes/connect.py", "get_team_info"),
         ("server/src/aweb/routes/events.py", "_subscription_read_identity"),
+        ("server/src/aweb/routes/events.py", "delete_app_event_subscription_route"),
         ("server/src/aweb/routes/events.py", "upsert_app_event_subscription_route"),
         ("server/src/aweb/routes/hook_bindings.py", "_owner_act_route"),
     ]

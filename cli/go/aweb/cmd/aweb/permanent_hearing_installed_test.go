@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -72,6 +73,11 @@ func TestInstalledPairAgentsHearTheirMessages(t *testing.T) {
 	writeFileMode(t, filepath.Join(p.w.directory, "aweb-local.yaml"), "organization: github.com/acme/org\nmachine: main/build-1\n", 0o644)
 
 	h := newHearing(t, p)
+	// The person has their mail in the team, to be asked there.
+	selection, _ := selectedFounder(t, p.w)
+	if _, err := executePersonConnect(p.ctx, noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{}), p.w.stack.ServerURL, h.team, p.w.stack.TXTResolver()); err != nil {
+		t.Fatalf("connect the person: %v", err)
+	}
 	place, made, hears := h.place, h.made, h.hears
 	// killed ends the program of name as a crash does.
 	killed := func(name string) {
@@ -112,6 +118,7 @@ func TestInstalledPairAgentsHearTheirMessages(t *testing.T) {
 			p.installed(p.w.directory, "start", name, "--json")
 			hears(name, harness, "after a stop and a start")
 		}
+		asks(t, p, h, permanent, harness)
 	}
 
 	// Kept on, killed, and brought back by the timer's own step.
@@ -141,6 +148,58 @@ func TestInstalledPairAgentsHearTheirMessages(t *testing.T) {
 		hears(name, harness, "brought back after it was killed")
 	}
 	p.receipt["programs"] = map[string]string{"node": node, "are": "stand-ins"}
+}
+
+// asks has the running permanent agent name ask its person to choose. The
+// person reads the question with their own client and chooses, the choice
+// arrives by itself in the agent's program on harness, and the agent settles
+// the thread: its custody signs the question and the end.
+func asks(t *testing.T, p installedPerson, h hearing, name, harness string) {
+	t.Helper()
+	agent := func(out any, args ...string) {
+		t.Helper()
+		raw := p.installed(h.place(name), append(append([]string{"--identity-home", h.grant(name).GrantHome, "--team", h.team, "mail"}, args...), "--json")...)
+		if err := json.Unmarshal(raw, out); err != nil {
+			t.Fatalf("the agent's mail %v: %v %s", args, err, raw)
+		}
+	}
+	selection, _ := selectedFounder(t, p.w)
+	person := func(out any, args ...string) {
+		t.Helper()
+		raw := p.installed(p.w.directory, append(append([]string{"mail"}, args...), "--human", selection.ID, "--human-domain", selection.Domain, "--team", h.team, "--json")...)
+		if err := json.Unmarshal(raw, out); err != nil {
+			t.Fatalf("the person's mail %v: %v %s", args, err, raw)
+		}
+	}
+
+	var asked, chosen, settled sendAnswer
+	chooses := "oats-chosen-on-" + harness
+	agent(&asked, "ask", "--subject", "Grain", "--body", "Which one?", "--choice", "Barley", "--choice", chooses)
+	var inbox awid.InboxResponse
+	person(&inbox, "inbox", "--show-all")
+	if got := message(t, inbox, asked.MessageID); got.VerificationStatus != awid.Verified || !strings.Contains(got.Body, "2. "+chooses) {
+		t.Fatalf("the person received from %s: %+v", name, got)
+	}
+	person(&chosen, "answer", asked.MessageID, "2")
+	for until := time.Now().Add(time.Minute); ; time.Sleep(200 * time.Millisecond) {
+		heard, _ := os.ReadFile(filepath.Join(p.markers, "heard-"+harness))
+		if strings.Contains(string(heard), "2. "+chooses) {
+			break
+		}
+		if time.Now().After(until) {
+			t.Errorf("%s on %s: its person's choice did not arrive in a minute", name, harness)
+			return
+		}
+	}
+	agent(&settled, "resolve", asked.ConversationID)
+	var read struct {
+		Thread threadState `json:"thread"`
+	}
+	person(&read, "show", "--conversation-id", asked.ConversationID)
+	if !read.Thread.Resolved || len(read.Thread.Questions) != 1 || read.Thread.Questions[0].State != questionAnswered {
+		t.Errorf("the person reads the thread of %s as %+v", name, read.Thread)
+	}
+	p.receipt["asked on "+harness] = map[string]string{"question": asked.MessageID, "choice": chosen.MessageID, "arrived": "by itself"}
 }
 
 // heldRun is what the record of a permanent agent's home names of its run.

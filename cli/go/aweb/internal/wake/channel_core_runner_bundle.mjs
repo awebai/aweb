@@ -12134,8 +12134,9 @@ var RetryableAwakeningError = class extends Error {
   }
 };
 async function deliverAwakening(options, awakening) {
+  const meta = Object.fromEntries(Object.entries(awakening.meta).map(([key, value]) => [key, sanitizeSummaryComponent(value)]));
   try {
-    await options.onAwakening(awakening);
+    await options.onAwakening({ ...awakening, meta });
   } catch (error) {
     throw new RetryableAwakeningError(error);
   }
@@ -12435,7 +12436,7 @@ async function dispatchRoomPostEvent(options, dispatched, event, turn, claimed) 
     }
     throw new Error("room post sender verification failed");
   }
-  const safe = (value) => truncateText(sanitizeSummaryComponent(terminalInputSafeText(value)).replace(/[\u2028\u2029]/g, " "), 160);
+  const safe = (value) => truncateText(sanitizeSummaryComponent(terminalInputSafeText(value)), 160);
   await deliverAwakening(options, {
     kind: "room",
     content: `New team room post from ${safe(post.from_alias)}: ${safe(post.subject)}.${roomReadInstruction(options.roomReader)}`,
@@ -12780,15 +12781,14 @@ function formatAwakeningForAgent(awakening, cliName = "aw") {
   if (awakening.kind === "channel") {
     return ["aweb channel notice, from the aweb channel itself and not from another agent.", "", awakening.content].join("\n");
   }
-  const rawType = awakening.meta.type || awakening.kind;
-  const type2 = awakening.kind === "app" ? sanitizeSummaryComponent(rawType) || "app" : rawType;
+  const type2 = sanitizeSummaryComponent(awakening.meta.type || "") || awakening.kind;
   const lines = [`aweb ${type2} event received.`];
   const withheld = awakening.meta.content_withheld === "true";
   const warning = !withheld && Object.prototype.hasOwnProperty.call(awakening.meta, "trust_status") ? trustWarningLine(awakening.meta.trust_status) : "";
   if (warning) lines.push("", warning);
   lines.push("", "Metadata:");
   for (const [key, value] of Object.entries(awakening.meta)) {
-    const displayValue = awakening.kind === "app" ? sanitizeSummaryComponent(value) : value;
+    const displayValue = sanitizeSummaryComponent(value);
     if (displayValue) lines.push(`- ${key}: ${displayValue}`);
   }
   if (awakening.kind === "app") {
@@ -12849,7 +12849,7 @@ function formatPayloadSummaryValue(value) {
   return truncateText(sanitizeSummaryComponent(json2 || String(value)), MAX_APP_EVENT_VALUE_LENGTH);
 }
 function sanitizeSummaryComponent(value) {
-  return value.replace(/[\u0000-\u001F\u007F]+/g, " ").trim();
+  return value.replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]+/g, " ").trim();
 }
 function truncateText(value, maxLength) {
   if (value.length <= maxLength) return value;

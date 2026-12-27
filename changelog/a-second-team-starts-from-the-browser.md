@@ -1,1 +1,0 @@
-- An agent of a second team, started from the browser, starts again on a computer whose `aweb-org.yaml` is as `aweb org create` wrote it: aweb adds the team to the file and keeps what it says of `report-agents`. A file that you have changed stays yours.

@@ -57,7 +57,6 @@ enableCliCompileCache();
 // each hot read must not load. Each line names its module and imports it by one string literal.
 const HOT_READ = hotRead(process.argv.slice(2));
 const kernelImport = (name, load) => (HOT_READ ? hotImport(HOT_READ, name) : load());
-const { doctorCaptureWarnings } = await kernelImport("doctor-capture", () => import("../lib/doctor-capture.mjs"));
 const { assertNoPartialUpgrade } = await kernelImport("upgrade-state", () => import("../lib/upgrade-state.mjs"));
 const { runtimeNameWarning, noteRuntimeName } = await kernelImport("deprecation", () => import("../lib/deprecation.mjs"));
 const { errorCause, herdrSettingRemoved, isAnswerCode, kernelCode, OWN_NAME_FAILURES, reportDefect, spawnRefusalDetails } = await kernelImport("errors", () => import("../lib/errors.mjs"));
@@ -98,7 +97,7 @@ const { tickTriggers } = await kernelImport("triggers", () => import("../lib/tri
 const A = await kernelImport("automations", () => import("../lib/automations.mjs"));
 const { parseEnvelopeText, SCHEDULE_SLOT_UNREADABLE, SCHEDULE_SLOT_ORPHANED, unresolvedScheduleAttempts, scheduleScopeOf, madeByAutomation, listSchedules, describe: describeSchedule, testSchedule, addSchedule, updateSchedule, updateScheduleDescription, setEnabled: setScheduleEnabled, removeSchedule, runNow: runScheduleNow, reconcile: reconcileSchedule, tickHost, tickWorkspace, scopeAutomations, scheduleKind, registerWorkspace, unregisterWorkspace, readRegistry, schedulerStatus, saveWakeForHome, removeWakeForHome, wakeFromFlags, withHostLock, scheduleError, SCHEDULE_API } = await kernelImport("schedule", () => import("../lib/schedule.mjs"));
 const { hostUnitFiles, hostUnitStatus, installHostUnit, uninstallHostUnit } = await kernelImport("schedule-host", () => import("../lib/schedule-host.mjs"));
-const { kernelNode, stableNode } = await kernelImport("stable-node", () => import("../lib/stable-node.mjs"));
+const { kernelNode } = await kernelImport("stable-node", () => import("../lib/stable-node.mjs"));
 const { receiveAttachment, uploadAttachment, readStreamBounded, MAX_ATTACHMENT_BYTES } = await kernelImport("attachments", () => import("../lib/attachments.mjs"));
 const { observeInstanceGit, diffInstanceFile, NO_FILE_MONITOR } = await kernelImport("instance-git", () => import("../lib/instance-git.mjs"));
 const { planStop, applyStop, planRetire, retireDefaultsLine, stopClosingLine, descendantsOf, resolveInstance: resolveInstanceForCli, setInstanceColor, setInstanceBackground, setInstancePin, setInstanceRelatedWork, STOP_WARNINGS } = await kernelImport("instance-lifecycle", () => import("../lib/instance-lifecycle.mjs"));
@@ -121,7 +120,7 @@ const { callSession, parseMaxAge, readBudget } = await kernelImport("read-call",
 const { cachedWorkspace, legacyLayoutProblems, statusAnswer, statusView } = await kernelImport("roster-read", () => import("../lib/roster-read.mjs"));
 const { firstAgentStep, offeredSouls, spawnCommand } = await kernelImport("first-agent", () => import("../lib/first-agent.mjs"));
 const { memberLabel, memberRows, packageRows, workspaceName, workspaceStatusAnswer, workspaceStatusView } = await kernelImport("workspace-read", () => import("../lib/workspace-read.mjs"));
-const { expandInlineValues, flagValue } = await kernelImport("argv", () => import("../lib/argv.mjs"));
+const { expandInlineValues, flagValue, harnessOfFlags } = await kernelImport("argv", () => import("../lib/argv.mjs"));
 const { launchChoicesOfFlags } = await kernelImport("launch-choices", () => import("../lib/launch-choices.mjs"));
 const { APPROVAL_REMOVED, NATIVE_RECORD_REFUSED, HOST_RUN_USAGE, RESUME_LOCAL_ONLY, RETIRE_USAGE, SOUL_LAUNCH_USAGE, SPAWN_USAGE, SYNC_USAGE, TEAMS_USAGE, WORKTREE_USAGE, BOARD_USAGE, commandArgvProblem, commandFlags, permanentWordsProblem, sameWorkDeprecation, spawnTaskAsFlag } = await kernelImport("command-flags", () => import("../lib/command-flags.mjs"));
 
@@ -129,9 +128,9 @@ const rawArgs = process.argv.slice(2);
 const { argv: args, problem: argvProblem, inline: inlineValues } = expandInlineValues(rawArgs);
 let cmd = args[0];
 const HELP_WORDS = new Set(["help", "--help", "-h"]);
-const KERNEL_COMMANDS = new Set(["harness", "automations", "trigger", "capture", "capabilities", "deployments", "doctor", "inspect", "instance", "operation", "package", "readiness", "souls", "soul", "teams", "settings", "launch-config", "experimental", "host", "onboard", "pane", "reader", "recall", "retire", "root", "schedule", "server", "session", "setup", "spawn", "start", "status", "stop", "sync", "tui", "update", "version", "workspace", "worktree"]);
-/** Commands whose argv another parser reads (packages/record, packages/experimental and packages/tui parse process.argv). */
-const OWN_ARGV_COMMANDS = new Set(["capture", "recall", "setup", "experimental", "tui"]);
+const KERNEL_COMMANDS = new Set(["harness", "automations", "trigger", "capture", "capabilities", "deployments", "doctor", "inspect", "instance", "operation", "package", "readiness", "souls", "soul", "teams", "settings", "launch-config", "host", "onboard", "pane", "reader", "recall", "retire", "root", "schedule", "server", "session", "spawn", "start", "status", "stop", "sync", "tui", "update", "version", "workspace", "worktree"]);
+/** Commands whose argv another parser reads (packages/record and packages/tui parse process.argv). */
+const OWN_ARGV_COMMANDS = new Set(["capture", "recall", "tui"]);
 /** What aweb says of each command it hands its framework: what a person needs of it. */
 const AWEB_USAGE = {
   spawn: [
@@ -233,11 +232,10 @@ const die = (msg, exit = 1) => { console.error(`${clientCommand()}: ${msg}`); pr
  *  a 0.26-era Desktop pass it) — read either, with the deprecation warning. Both, disagreeing,
  *  are refused. `get` reads one flag (the command's own reader where it has one). */
 function harnessFlag(get = flag) {
-  const harness = get("harness"), runtime = get("runtime");
-  if (runtime === undefined) return harness;
-  if (harness !== undefined && harness !== runtime) cmdFail("E_BAD_ARGS", `--harness ${harness} and --runtime ${runtime} disagree; --runtime is the pre-0.27 name of --harness — give one`);
-  noteRuntimeName("the --runtime flag (use --harness)");
-  return runtime;
+  const { harness, old, problem } = harnessOfFlags(get);
+  if (problem) cmdFail("E_BAD_ARGS", problem);
+  if (old) noteRuntimeName("the --runtime flag (use --harness)");
+  return harness;
 }
 const cmdFail = (code, msg, details) => (JSON_MODE ? jsonFail(code, msg, details) : die(msg));
 /** Resolve the --dir flag with central validation: a value-taking flag given
@@ -1038,7 +1036,7 @@ async function doctorWorkspaceJson(ctx, soulName, ws) {
     machineLaunchConfigs: doctorMachineLaunchConfigs(),
     composedInstructions: composition?.text, instructionBlocks: composition?.blocks,
     ...(problems.length ? { problems } : {}),
-    warnings: [...hookEvents.warnings, ...(soulName ? [] : doctorCaptureWarnings())],
+    warnings: hookEvents.warnings,
   };
 }
 /** Kernel/bridge version skew (published in lockstep from one tag), in every pi folder a launch
@@ -1093,7 +1091,6 @@ async function doctor(dir) {
   for (const p of await doctorResumeLock()) console.log(`\n! ${p.code}: ${terminalText(p.message)}\n  ${terminalText(p.remedy)}`);
   const hookEvents = composition ? { warnings: composition.warnings, information: [] } : await doctorHookWarnings(ws);
   for (const w of hookEvents.warnings) console.log(`\nwarning  ${w.code}  ${w.message}`);
-  if (!soulName) for (const w of doctorCaptureWarnings()) console.log(`\nwarning  ${w.code}  ${terminalText(w.message)}`);
   for (const line of [await doctorGitInformation(), ...localTeams.information, ...schedules.information, ...operator.information, ...launchPreferences.information, ...disabledSouls.information, ...hookEvents.information, ...processScanInformation()]) console.log(`\nINFO: ${line}`);
   for (const block of doctorRetained(ws)) console.log(`\n${block.map((line) => `INFO: ${line}`).join("\n")}`);
   if (soulName) {
@@ -2250,9 +2247,10 @@ async function takeAutomationSnapshot(ctx, discovery, lock, { write = true } = {
   const found = await A.discoverAutomations(discovery, { remote: kinds.remote, memberName: memberLabel, kinds: [kinds.trigger, kinds.schedule], previous: A.readSnapshot(ctx.deploymentDir) });
   // An organisation's directory adds the automations its applied aweb-org.yaml declares (lib/org-automations.mjs).
   if (ctx.local?.organisation) {
-    const { discoverOrgAutomations } = await import("../lib/org-automations.mjs");
+    const { automationSoul, discoverOrgAutomations } = await import("../lib/org-automations.mjs");
     const taken = Object.fromEntries(Object.entries(found.byKind).map(([kind, list]) => [kind, new Set(list.map((a) => a.id))]));
     const org = await discoverOrgAutomations(ctx.deploymentDir, { kinds: [kinds.trigger, kinds.schedule], taken });
+    for (const a of Object.values(org.byKind).flat()) a.soulDescription = A.soulDescriptionOf(discovery, memberLabel, automationSoul(a.definition));
     for (const [kind, list] of Object.entries(org.byKind)) found.byKind[kind] = [...found.byKind[kind], ...list].sort((x, y) => x.id.localeCompare(y.id));
     found.problems.push(...org.problems);
   }
@@ -4865,47 +4863,12 @@ function versionCmd() {
   console.log(`${OATS_PACKAGE_NAME} ${OATS_VERSION} (desktop API v1)`);
 }
 
-// ---------- the record (core) and experimental tools over it ----------
-// The turn record is the core: capture, recall, setup are kernel-level
-// subcommands, dispatched to packages/record (shipped inside this package —
-// see "files" in package.json). The record bins parse process.argv.slice(2)
-// themselves, so the consumed subcommand words are spliced out first.
-// Everything that selects or synthesizes over the record (dress, spawn,
-// segments, mind) is EXPERIMENTAL and ships only in the oats repo checkout,
-// under packages/experimental — absent from the published tarball on
-// purpose, so its presence is exactly its status.
-const EXPERIMENTAL_CMDS = new Set(["dress", "spawn", "segments", "mind"]);
+// ---------- the record ----------
+// capture and recall are packages/record's own programs (shipped inside this package: "files" in
+// package.json). They parse process.argv.slice(2) themselves, so the command's word is spliced out first.
 async function recordCmd(sub) {
   process.argv.splice(2, 1);
-  if (sub === "setup") {
-    // setup writes a node into the user's Claude settings and into the capture service's unit,
-    // and nothing rewrites them but setup run again: it is handed the rule's answer for the node
-    // running this kernel (docs/capabilities.md, "The node a hook writes down"). The script is
-    // imported into this process, so the variable is set here, over whatever the caller's
-    // environment held; packages/record imports nothing of the kernel.
-    const { node, warning } = stableNode({ consequence: "the capture hooks and the capture service stop when it goes away", remedy: "run `oats setup` again" });
-    if (warning) console.error(`${clientCommand()}: warning: ${warning}`);
-    process.env.OATS_NODE_BIN = node;
-  }
   await import(new URL(`../packages/record/bin/${sub}.mjs`, import.meta.url));
-}
-async function experimentalCmd() {
-  const sub = args[1];
-  if (!sub || !EXPERIMENTAL_CMDS.has(sub)) {
-    console.error(
-      "usage: oats experimental <dress|spawn|segments|mind> [options]\n" +
-        "EXPERIMENTAL tools over the turn record — unproven by design; see packages/experimental/README.md",
-    );
-    process.exit(sub === undefined ? 0 : 2);
-  }
-  const url = new URL(`../packages/experimental/bin/${sub}.mjs`, import.meta.url);
-  if (!existsSync(url)) {
-    die(
-      `experimental tools ship only in the oats repo checkout, not in the published package — clone github.com/awebai/oats and run \`oats experimental ${sub}\` from it`,
-    );
-  }
-  process.argv.splice(2, 2);
-  await import(url);
 }
 
 // ---------- servers: registry and remote routing (docs/execution-targets.md) ----------
@@ -5519,8 +5482,7 @@ else if (cmd === "spawn") { try { await spawnCmd(); } catch (e) { spawnFail(e); 
 // of typed failures below: a crash is read as "not confirmed", which is the truth, where an error
 // answer without `reached` would read as "nothing was done".
 else if (cmd === "retire") { try { retireCmd(); } catch (e) { if (retireReturned || TYPED_CLI_FAILURES.has(e?.code)) throw e; lifecycleFail(e, "E_LIFECYCLE_FAILED", e.details); } }
-else if (cmd === "capture" || cmd === "recall" || cmd === "setup") await recordCmd(cmd);
-else if (cmd === "experimental") await experimentalCmd();
+else if (cmd === "capture" || cmd === "recall") await recordCmd(cmd);
 // `!HELP_WORDS.has(cmd)`: usage NEVER depends on deployment state. `help` is a
 // word, so without this it reaches the capability dispatch, which resolves the
 // config chain and reads every lock in it — and a scope whose lock the kernel
@@ -6026,29 +5988,18 @@ Usage:
   oats root                                  print this package's install root
                                             (adapters resolve the kernel from it)
 
-The turn record (core — every conversation captured, searchable, replicated):
-  oats capture [--watch|--status]            land Claude Code/pi/codex sessions and aw
+The turn record (conversations captured when you or a capability asks, and searchable):
+  oats capture [--status]                    land Claude Code/pi/codex sessions and aw
       [--owner <name>] [--root <dir>]       client logs in the record: one bounded
                                             supervised reconciliation pass; partial
                                             passes exit 0 with work pending
-  oats capture --hook                        launch a detached pass; exit 0 means
-                                            capture launched, not completed
-  oats capture --health [--json]             offline installation, run and issue
-                                            diagnosis; captures nothing
+  oats capture --home <instance home>        the sessions that ran in one home, as JSON
+  oats capture --health [--json]             what is set aside or failed; captures nothing
   oats capture --file <path> --format cc|pi|codex --home <instance home> [--json]
                                             one session file (an archived session),
                                             captured as --home capture would
   oats recall [--kind k] [--thread t]        search the whole record — mail, chat,
       [--from f] [--show id] <query>        sessions — with exact turn provenance
-  oats setup [--owner <name>] [--root <dir>] [--replace-service]
-      [--no-service] [--no-hooks] [--dry-run]
-                                            install hooks + periodic capture
-                                            (launchd/systemd), then run the first pass
-
-  oats experimental <dress|spawn|segments|mind>   EXPERIMENTAL tools over the record —
-                                            selection and agent synthesis; unproven by
-                                            design, repo checkout only; see
-                                            packages/experimental/README.md
 
   oats <namespace> <command> [args…]         run an operational command only when its
                                             capability is active (e.g. oats okf harvest)

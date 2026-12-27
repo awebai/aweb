@@ -11,6 +11,7 @@ from aweb.messaging.refusals import (
     PersonSignatureRequired,
     RecipientAddressNotFound,
     RecipientLeftTeam,
+    RecipientNotCurrentMember,
     RecipientRegistryUnavailable,
     SelfSendRefused,
 )
@@ -76,6 +77,7 @@ async def service_error_handler(request: Request, exc: Exception) -> JSONRespons
             PersonSignatureRequired,
             RecipientAddressNotFound,
             RecipientLeftTeam,
+            RecipientNotCurrentMember,
             RecipientRegistryUnavailable,
             SelfSendRefused,
         ),

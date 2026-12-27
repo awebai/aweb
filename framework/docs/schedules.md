@@ -952,7 +952,7 @@ native pair the unit runs the pair's launcher (`node <release>/framework/aweb-fr
 schedule tick --host --json`), not `bin/oats.mjs`. An update of aweb runs `aweb
 wake service install`, which has such a unit run the new release, with the
 launcher's private `tick-renew`: its `PATH` stays, and its node too while that
-can run the new release. A unit that `oats schedule host install` wrote is left
+can run the new release, and a timer that is off stays off. A unit that `oats schedule host install` wrote is left
 as it is.
 
 A directory whose `aweb-local.yaml` is gone, or has no `machine:`, leaves the
@@ -1388,15 +1388,10 @@ more than that:
   Claude Code 2.1.308), and `pro-trial-expired` opens the same way at startup,
   with no failed turn behind it. A setting that disables Claude's hooks isn't
   seen either.
-- **`oats session input` holds for a permission prompt only.** It is refused
-  `E_SESSION_PROMPT_OPEN`, nothing typed, while a tmux home has a live
-  `permission` claim
-  ([Input](desktop-cli-api.md#input)). Run by a script or an agent at a
-  session showing any other dialog, its Enter answers it.
-- **The aweb host wake broker delivers on its own path,** joined teams included. A
-  hold covers the kernel's wake delivery only, not mail: the broker's
-  `oats session input` is typed over any claim but a `permission` one, which
-  refuses it like every input.
+- **Every input holds for a prompt on the screen, claim or no claim.** A
+  scheduled wake, `oats session input` and the aweb host wake broker, joined
+  teams included, type only when the harness says that it waits for a message
+  ([Input](desktop-cli-api.md#input)).
 
 ## Wake at spawn
 

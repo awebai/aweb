@@ -59,8 +59,9 @@ export function fixtureBase(prefix = "oats-") {
   return realpathSync(mkdtempSync(join(fixtureParent(), prefix)));
 }
 
-/** The directory a start puts last on PATH: the kernel's Node's (core.mjs startPath). */
-export const KERNEL_NODE_DIR = dirname(stableNode().node);
+/** The directory a start puts last on PATH: the kernel's Node's (core.mjs startPath). Asked at each
+ *  use: the answer depends on this process's PATH, which a fixture replaces after this module loads. */
+export const kernelNodeDir = () => dirname(stableNode().node);
 /** NAME_MAX and PATH_MAX of the platform's usual filesystems, from a table, not a native call. */
 export const FS_LIMITS = process.platform === "darwin" ? { name: 255, path: 1024 } : { name: 255, path: 4096 };
 /** Room every name and path leaves for what git and the kernel append (`.lock`, a temporary suffix). */
@@ -228,8 +229,9 @@ const LSOF = (() => {
  *  caller's direct children. A
  *  grandchild whose parent has exited is reparented, and is found. A test's own forgotten direct
  *  child is that test's own bug: it is not found here. A process still exiting gets `settleMs` to
- *  go; nothing is killed. The failure names each pid and command. */
-export function assertNoFixtureProcesses(base, { settleMs = 2000 } = {}) {
+ *  go: a pane's shell and what it runs end some time after their tmux server, on a loaded host seconds
+ *  after it. Only a check that fails takes that long; nothing is killed. The failure names each pid and command. */
+export function assertNoFixtureProcesses(base, { settleMs = 15_000 } = {}) {
   // Loaded here, not imported: the kernel reads some defaults from the environment when it loads,
   // and a helper must not load it earlier, under another environment, than a suite would.
   const { processesInHome, processScanAvailability } = createRequire(import.meta.url)("../../lib/core.mjs");

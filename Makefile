@@ -128,7 +128,7 @@ STATIC_CHECKS := \
 	test-commit-hook check-aw-commit-repo-stamp check-cli-go-tidy test-python-locks \
 	check-generated-copies test-generated-copies _candidate-channel-version \
 	test-cli-reference test-mcp-tools-reference test-federation-error-reference \
-	test-federation-harness test-hermes-platform-source check-a2a-copy-guardrails \
+	check-federation-harness test-hermes-platform-source check-a2a-copy-guardrails \
 	test-wake-channel-core-bundle test-aweb-channel-stdio-bundle \
 	test-aweb-wake-runner-bundle test-go-vulnerability-audit test-egress-controls \
 	test-tmux-guard test-npm-exact-publish test-pypi-exact-publish \
@@ -269,10 +269,14 @@ test-federation-authority-mutations:
 
 # The direct-core historical harness inventories all 51 contract rows without
 # claiming ingress coverage and kills topology/provenance weakening mutations.
-test-federation-harness:
-	cd server && uv sync --frozen
+# Its tests need PostgreSQL, so check-static takes the inventory alone.
+.PHONY: check-federation-harness
+check-federation-harness:
 	python3 scripts/check_federation_harness.py
 	python3 scripts/check_federation_harness.py --self-test
+
+test-federation-harness: check-federation-harness
+	cd server && uv sync --frozen
 	cd server && PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync pytest -q tests/test_federation_preactivation_harness.py
 
 # The public CLI inventory comes from live Cobra help. Root completion is an
@@ -444,8 +448,9 @@ test-hermes-platform-source:
 # pinned revision under the user's cache. Hermes supports Python 3.14 only and
 # resolves through its own uv overrides, so it is not a dependency of any aweb
 # project, nor part of make test or the gate image; releasing the plugin
-# requires this target. A build that stopped part-way is refused, never
-# deleted here. The live tests skip unless their environment is set. The
+# requires this target. Each run asks uv whether the environment is whole: a
+# Python that was upgraded away is replaced, and nothing is done otherwise. A
+# first build that stopped part-way is refused, never deleted here. The live tests skip unless their environment is set. The
 # tests run with HERMES_HOME unset and HOME at a new empty directory, which
 # must still be empty afterwards: the suite never acts on a real Hermes home.
 # $(call HERMES_PLATFORM_RUN,<package directory>,<test modules>)
@@ -458,10 +463,10 @@ set -e; dir="$(HERMES_CACHE)"; \
 		git init -q "$$dir"; \
 		git -C "$$dir" fetch -q --depth 1 https://github.com/NousResearch/hermes-agent.git $(HERMES_SOURCE_SHA); \
 		git -C "$$dir" checkout -q --detach FETCH_HEAD; \
-		(cd "$$dir" && uv sync --frozen --python 3.14); \
-		touch "$$dir/.aweb-hermes-ready"; \
 	fi; \
 	test "$$(git -C "$$dir" rev-parse HEAD)" = "$(HERMES_SOURCE_SHA)"; \
+	(cd "$$dir" && uv sync --frozen --python 3.14); \
+	touch "$$dir/.aweb-hermes-ready"; \
 	home="$$(mktemp -d "$${TMPDIR:-/tmp}/aweb-hermes-test-home.XXXXXX")"; \
 	status=0; \
 	cd packages/$(1); \
