@@ -501,4 +501,22 @@ func TestAPersonsOwnKeyIsNeverOneThatAServiceHas(t *testing.T) {
 	if err := third.preparePersonKey(ctx); !errors.As(err, &refused) || refused.code != "person_key_unknown" {
 		t.Fatalf("a shared key published with custody self: %v, want person_key_unknown", err)
 	}
+
+	// With such a key at the registry the person connects all the same, is told
+	// what is missing, and their mail goes and comes.
+	var shown bytes.Buffer
+	out, err := executePersonConnect(ctx, w.atTerminal(&prompts, &shown), w.op.base, "", w.op.stack.TXTResolver())
+	if err != nil || out.Status != "connected" || !strings.Contains(shown.String(), "can't be sent encrypted mail yet") || !strings.Contains(shown.String(), "another program published it") {
+		t.Fatalf("connect with a foreign key at the registry: %+v, %v; shown %q", out, err, shown.String())
+	}
+	w.asPerson(t, &prompts)
+	t.Chdir(canonicalDir(t))
+	sent, _ := w.personRun(t, &prompts, "mail", "send", "--to", "seat", "--subject", "Plain", "--body", "Hello").answer(t, "conversation_id", "delivered_at", "message_id", "recipient_did", "status")["message_id"].(string)
+	if mail := message(t, w.agentRun(t, "mail", "inbox").inbox(t), sent); mail.Body != "Hello" {
+		t.Fatalf("the person's plaintext mail reached the agent as %+v", mail)
+	}
+	reply, _ := w.agentRun(t, "mail", "reply", sent, "--body", "Hello back").answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
+	if mail := message(t, w.personRun(t, &prompts, "mail", "inbox").inbox(t), reply); mail.Body != "Hello back" {
+		t.Fatalf("the agent's answer reached the person as %+v", mail)
+	}
 }

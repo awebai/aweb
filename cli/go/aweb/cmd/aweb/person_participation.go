@@ -587,12 +587,13 @@ func connectPerson(ctx context.Context, p *personSelection, serviceURL, teamID s
 	}
 	// A person has an encryption key from the moment a team can reach them
 	// (docs/e2e-messaging-contract.md, "Mail with a person"): their current
-	// key is published here, the first one when none is. Connecting again
-	// publishes it again.
+	// key is published here, the first one when none is. Without it they are
+	// connected all the same: their mail is plaintext unless somebody asks, and
+	// the next encrypted send prepares the key again.
 	keys := messaging{Client: &aweb.Client{Client: client}, Service: standinghome.Service{IdentityRegistry: membership.identityRegistry}, person: session}
 	keys.readWithPersonKeys(record.StableID, record.DIDKey)
 	if err := keys.preparePersonKey(ctx); err != nil {
-		return connectOutput{}, fmt.Errorf("%s is connected to %s, and their encryption key was not published; connect again: %w", record.StableID, membership.teamID, err)
+		fmt.Fprintf(personOutput(p), "You are connected to %s, but you can't be sent encrypted mail yet.\nDetail: %v\n", membership.teamID, err)
 	}
 	return connectOutput{
 		Status:        "connected",
