@@ -228,6 +228,27 @@ def add_member(flags, team, member):
     )
 
 
+def remove_member(flags, team, certificate_id):
+    """aweb id team remove-member run in the home flags select, for a
+    certificate of team crew. The controller's home is no member and holds no
+    identity, so it records no registry for the team: it names the stack's, as
+    add_member does."""
+    return aweb(
+        *flags,
+        "id",
+        "team",
+        "remove-member",
+        "--team",
+        "crew",
+        "--namespace",
+        team["domain"],
+        "--cert-id",
+        certificate_id,
+        "--registry",
+        REGISTRY,
+    )
+
+
 def fetch_cert(member, team, certificate_id, *more):
     """aweb id team fetch-cert run in member's home for a certificate of team
     crew."""
@@ -895,12 +916,45 @@ def id_team_add_member():
     )
 
 
-def reissue(member):
-    """member's key named again under a second alias: the registry keeps one
-    active certificate per alias in a team (idx_team_certificates_alias_active),
-    and a second certificate for the same key is another certificate of the
-    team for that home."""
-    return dict(member, alias=f"{member['alias']}-again")
+def reissued(team, member, certificate_id):
+    """member's certificate_id ended and another issued in its place, by the
+    team's owner. The registry keeps one standing certificate for each member:
+    it refuses a second one and says which one stands, and the client has no
+    way to name that one as replaced. So the owner removes the member and adds
+    them again. -> the new certificate's ID and the refusal."""
+    refused = refusal(
+        add_member(team["owner"], team, member), "add-member of a standing member"
+    )
+    if (
+        refused["code"],
+        refused.get("http_status"),
+        refused.get("reason"),
+        refused.get("detail"),
+    ) != (
+        "http_error",
+        409,
+        "member_has_certificate",
+        f"This member already stands in the team as {member['alias']}, with"
+        f" certificate {certificate_id}. To issue again, name that certificate"
+        " in replaces",
+    ):
+        raise AssertionError(f"add-member of a standing member answered {refused}")
+    rows = [
+        (row["certificate_id"], row["revoked"])
+        for row in registered(team, member["did"])[1]
+    ]
+    if rows != [(certificate_id, False)]:
+        raise AssertionError(f"a refused add-member left {rows} at the registry")
+    removed = answer(
+        remove_member(team["owner"], team, certificate_id),
+        "aweb id team remove-member",
+    )
+    if (removed["status"], removed["certificate_id"]) != ("revoked", certificate_id):
+        raise AssertionError(f"remove-member answered {removed}")
+    added = answer(
+        add_member(team["owner"], team, member), "aweb id team add-member again"
+    )
+    return added["certificate_id"], refused
 
 
 def id_team_fetch_cert():
@@ -948,10 +1002,7 @@ def id_team_fetch_cert():
     if again["status"] != "already_installed" or home_bytes(ada["home"]) != unchanged:
         raise AssertionError(f"a rerun answered {again} or changed the home")
 
-    second = answer(
-        add_member(team["owner"], team, reissue(ada)),
-        "aweb id team add-member again",
-    )["certificate_id"]
+    second, standing = reissued(team, ada, first)
     conflict = refusal(
         fetch_cert(ada, team, second), "fetch-cert of a reissued certificate"
     )
@@ -970,7 +1021,9 @@ def id_team_fetch_cert():
     held_as_registered(ada, team, registered(team, ada["did"])[1], second)
     return dict(
         certificate_ids=[first, second],
-        refused=dict(another_member=crossed, reissued=conflict["code"]),
+        refused=dict(
+            another_member=crossed, standing=standing, reissued=conflict["code"]
+        ),
     )
 
 
@@ -1038,10 +1091,7 @@ def id_team_install_cert():
     if again["status"] != "already_installed" or home_bytes(ada["home"]) != unchanged:
         raise AssertionError(f"a rerun answered {again} or changed the home")
 
-    second = answer(
-        add_member(team["owner"], team, reissue(ada)),
-        "aweb id team add-member again",
-    )["certificate_id"]
+    second, standing = reissued(team, ada, first)
     conflict = refusal(
         install(ada, issued_file(second)), "install-cert of a reissued certificate"
     )
@@ -1054,7 +1104,11 @@ def id_team_install_cert():
         )
     return dict(
         certificate_id=first,
-        refused=dict(another_member=mismatch["code"], reissued=conflict["code"]),
+        refused=dict(
+            another_member=mismatch["code"],
+            standing=standing,
+            reissued=conflict["code"],
+        ),
     )
 
 
@@ -1692,23 +1746,8 @@ def id_team_remove_member():
     if (before["status"], before["certificate_id"]) != ("already_installed", target):
         raise AssertionError(f"install-cert before removal answered {before}")
 
-    # The controller's home is no member and holds no identity, so it records
-    # no registry for the team: it names the stack's, as add_member does.
-    def remove(flags, certificate_id=target):
-        return aweb(
-            *flags,
-            "id",
-            "team",
-            "remove-member",
-            "--team",
-            "crew",
-            "--namespace",
-            domain,
-            "--cert-id",
-            certificate_id,
-            "--registry",
-            REGISTRY,
-        )
+    def remove(flags):
+        return remove_member(flags, team, target)
 
     other = team_owned("remove-other")
     other_home = other["owner"][2]
