@@ -111,7 +111,8 @@ func TestOneYesAddsAnAgentThatTheFileDoesNotName(t *testing.T) {
 
 	// A computer that isn't added, and then one without the service: told
 	// before the question, and nothing is made.
-	maker.computer = func(ctx context.Context) error { return computerForPermanentAgents(ctx, resolver) }
+	words := strings.Fields("aweb-agent --team main --permanent librarian")
+	maker.computer = func(ctx context.Context) error { return computerForPermanentAgents(ctx, resolver, words) }
 	untouched := func(what string) {
 		t.Helper()
 		if read() != created || inGit() || len(questions) != 0 {

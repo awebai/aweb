@@ -1,9 +1,7 @@
 import "../../../scripts/test-file-tmpdir.mjs";
 // pi and Codex capture: fixtures mirror the real on-disk record shapes
 // (verified against ~/.pi/agent/sessions and ~/.codex/sessions), captured
-// end-to-end into streams and indexed. The dress-over-formats assertions
-// live in packages/experimental/test/dress-formats.test.mjs, on the
-// experimental side of the line, sharing ./format-fixtures.mjs.
+// end-to-end into streams and indexed.
 
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";

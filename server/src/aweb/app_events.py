@@ -23,7 +23,7 @@ from aweb.app_registry import (
     normalize_delivery_intent,
     validate_team_id,
 )
-from aweb.service_errors import ForbiddenError, ValidationError
+from aweb.service_errors import ForbiddenError, NotFoundError, ValidationError
 
 APP_EVENT_LOOKBACK_SECONDS = 300
 
@@ -246,6 +246,30 @@ async def upsert_app_event_subscription(
         )
     # A new subscription can surface events already inside the lookback.
     record_agent_wake(agent_wake_key(str(row["agent_id"])), "app")
+    return _subscription_from_row(row)
+
+
+async def delete_app_event_subscription(
+    db, *, team_id: str, agent_id: str, event_type: str, resource_ref: str | None
+) -> AppEventSubscription:
+    """The agent's own subscription to the type, for that resource or for every
+    one, taken back. The app need not be installed any more."""
+    app_id, local_type = normalize_app_event_type(event_type)
+    row = await db.fetch_one(
+        """
+        DELETE FROM {{tables.app_event_subscriptions}}
+        WHERE team_id = $1 AND agent_id = $2::UUID AND event_type = $3
+          AND COALESCE(resource_ref, '') = $4
+        RETURNING subscription_id, team_id, agent_id, event_type, resource_ref,
+                  delivery_intent, created_at, updated_at
+        """,
+        validate_team_id(team_id),
+        agent_id,
+        f"{app_id}/{local_type}",
+        (resource_ref or "").strip(),
+    )
+    if row is None:
+        raise NotFoundError("subscription_not_found")
     return _subscription_from_row(row)
 
 
