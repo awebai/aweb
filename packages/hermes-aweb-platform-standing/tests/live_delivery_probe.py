@@ -83,6 +83,14 @@ from gateway.config import Platform
 from gateway.platform_registry import platform_registry
 
 
+class Refused(RuntimeError):
+    """A command that failed. With --json the client's refusal is on stdout."""
+
+    def __init__(self, argv, out, err):
+        super().__init__(f"{argv[:3]}: {err}{out}")
+        self.out = out
+
+
 async def command(argv, *, cwd=None, env=None):
     proc = await asyncio.create_subprocess_exec(
         *argv,
@@ -93,8 +101,7 @@ async def command(argv, *, cwd=None, env=None):
     )
     out, err = await asyncio.wait_for(proc.communicate(), 12)
     if proc.returncode:
-        # With --json the client's refusal is on stdout.
-        raise RuntimeError(f"{argv[:3]}: {err.decode()}{out.decode()}")
+        raise Refused(argv, out.decode(), err.decode())
     return out.decode()
 
 
@@ -197,26 +204,42 @@ OUTAGE_SEEN = WORLD_FILE.with_name("hermes-outage-seen")
 async def queue_for_outage():
     """Two mails that the server accepts while the registry is available and no
     gateway runs: one of the sender Hermes lists, one of a member it doesn't.
-    The run owner then takes the registry away before the outage case."""
+    The receiver's own read, which the outage case sees refused, succeeds here;
+    the run owner then takes the registry away."""
     queued = {}
     for name, sender in (("listed", SENDER), ("unlisted", WORLD["addressless"])):
         sent = await mail(f"waiting through the outage: {name}", sender=sender)
         stored = await mail_row(sent["message_id"])
         assert stored is not None and stored["read_at"] is None, stored
-        queued[name] = sent["message_id"]
+        queued[name] = {k: sent[k] for k in ("message_id", "conversation_id")}
+    await receiver_reads()
     OUTAGE_FILE.write_text(json.dumps(queued))
     print(json.dumps({"case": CASE, "queued": queued}))
 
 
+async def receiver_reads():
+    return await client(RECEIVER, "mail", "inbox", "--count-only")
+
+
+# What the server answers with 503 when it can't check who asks: the key's
+# binding (service_errors.IdentityBindingCode), or the ID's current status,
+# too old or not to be had (docs/id-certificates.md). Which one is met first
+# depends on what the server read last.
+UNCHECKABLE = {"identity_binding_unavailable", "status_expired", "evidence_unavailable"}
+
+
 async def refused_without_the_registry():
-    """The receiver's own read, refused by the server for want of the
-    registry's evidence. The server uses what it read before for up to 60
-    seconds (docs/id-certificates.md), so it isn't refused at once."""
+    """The refusal of the receiver's own read once the server can't check it,
+    or None while it goes on with what it read before, for up to 60 seconds.
+    Any other failure is raised as it is."""
     try:
-        await client(RECEIVER, "mail", "inbox", "--count-only")
-    except Exception as refusal:
-        return "evidence_unavailable" in str(refusal)
-    return False
+        await receiver_reads()
+    except Refused as refused:
+        error = json.loads(refused.out)["error"]
+        if error.get("http_status") == 503 and error.get("detail") in UNCHECKABLE:
+            return error
+        raise
+    return None
 
 
 async def observe_connect(original, adapter, measurements, *, is_reconnect=False):
@@ -265,7 +288,7 @@ async def main():
         await queue_for_outage()
         return
     if CASE == "outage":
-        await until(
+        refusal = await until(
             refused_without_the_registry,
             "the server went on without the registry",
             90,
@@ -1144,7 +1167,8 @@ async def main():
             queued = json.loads(OUTAGE_FILE.read_text())
 
             async def unread(name):
-                return (await mail_row(queued[name]))["read_at"] is None
+                stored = await mail_row(queued[name]["message_id"])
+                return stored["read_at"] is None
 
             # Without the registry: said to be retrying, and nothing taken.
             assert adapter.send_path_degraded, "healthy without the registry"
@@ -1171,21 +1195,25 @@ async def main():
                 return not await unread("listed")
 
             await until(handled, "the mail that waited was not read", 30)
-            assert_content([queued["listed"]])
-            presented = await until(
-                lambda: [
-                    entry
-                    for entry in lines
-                    if entry.get("message_id") == queued["unlisted"]
-                ],
-                "the other mail that waited was not presented",
+            assert_content([queued["listed"]["message_id"]])
+            mid = queued["unlisted"]["message_id"]
+            conversation = queued["unlisted"]["conversation_id"]
+            await until(
+                lambda: "mail:" + mid in adapter._ignored,
+                "the unlisted sender's mail that waited was not refused",
                 30,
             )
-            assert not any(t["message_id"] == queued["unlisted"] for t in turns), turns
+            decisions = [
+                a for a in authorizations if a["chat_id"] == "mail:" + conversation
+            ]
+            assert decisions and not any(a["authorized"] for a in decisions), decisions
+            assert not any(t["message_id"] == mid for t in turns), turns
+            assert not any(r["input"] == mid for r in replies), replies
             assert await unread("unlisted"), queued
             report(
                 queued=queued,
-                presented=presented,
+                refusal=refusal,
+                decisions=decisions,
                 states=["retrying", "connected"],
                 stream_states=[entry for entry in lines if "stream_state" in entry],
             )
