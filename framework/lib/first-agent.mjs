@@ -21,7 +21,10 @@ export function spawnCommand({ soul, team }) { return `aweb spawn ${shellWord(so
 /** How a person messages `agent`, started in `team`: the command, or, where the service at `writesAt` holds their key
  *  and nothing on this computer sends as them, the browser. */
 export function firstMessageStep({ agent, team, writesAt }) {
-  if (writesAt) return `To message it, sign in at ${writesAt} in your browser. The service there holds your key, so aweb can't send mail as you from this computer.`;
+  if (writesAt) {
+    const [name, domain] = typeof team === "string" ? team.split(":") : [];
+    return `To write to ${agent}${name && domain ? ` in ${name} at ${domain}` : ""}, open this page in your browser and sign in if asked.\n\n    ${writesAt}\n\nOpen Messages and choose New thread. In “To”, choose ${agent}.`;
+  }
   return `To message it from here, run:\n\n  aweb mail send ${typeof team === "string" && team ? `--team ${teamWord(team)} ` : ""}--to ${shellWord(agent)} --subject Hello --body "What can you do?"`;
 }
 const teamWord = (team) => (/^[A-Za-z0-9._:@-]+$/.test(team) ? team : shellWord(team));

@@ -24,7 +24,7 @@ func newChatCommand() *cobra.Command {
 	for _, command := range chatCmd.Commands() {
 		run, toRecipient := command.RunE, strings.Contains(command.Use, "<recipient>")
 		command.RunE = func(cmd *cobra.Command, args []string) error {
-			recipient := "NAME"
+			recipient := ""
 			if toRecipient {
 				recipient = args[0]
 			}
@@ -51,7 +51,10 @@ func personWritesByMail(cmd *cobra.Command, recipient string) error {
 		return nil
 	}
 	if founderauth.KeyIsHeld(person) {
-		return fmt.Errorf("Only agents chat with each other. You write to an agent by mail: sign in at %s in your browser. The service there holds your key, so aweb can't send mail as you from this computer.", person.Origin)
+		return errors.New(writesInTheBrowser(person.Origin, recipient, selectedTeam(cmd)))
+	}
+	if recipient == "" {
+		recipient = "NAME"
 	}
 	team := ""
 	if named := selectedTeam(cmd); named != "" {
@@ -59,6 +62,20 @@ func personWritesByMail(cmd *cobra.Command, recipient string) error {
 	}
 	return fmt.Errorf("Only agents chat with each other. You write to an agent by mail:\n\n"+
 		"  aweb mail send%s --to %s --subject \"...\" --body \"...\"\n\nThe answer comes by mail too: aweb mail inbox%s", team, shellQuoteIfNeeded(recipient), team)
+}
+
+// writesInTheBrowser is the same for a person whose key their service holds:
+// nothing here sends as them, and their mail is at origin. recipient is whom
+// they tried to write to, or empty.
+func writesInTheBrowser(origin, recipient, team string) string {
+	if recipient == "" {
+		return "Only agents chat with each other. To read your messages, open this page in your browser and sign in if asked.\n\n    " + origin + "\n\nOpen Messages."
+	}
+	where := ""
+	if domain, name, err := awid.ParseTeamID(team); err == nil {
+		where = fmt.Sprintf(" in %s at %s", name, domain)
+	}
+	return fmt.Sprintf("Only agents chat with each other. No message was sent.\nTo write to %s%s, open this page in your browser and sign in if asked.\n\n    %s\n\nOpen Messages and choose New thread. In “To”, choose %s.", recipient, where, origin, recipient)
 }
 
 // newChatPendingCmd is aw's `chat pending` (cli/go/cmd/aw/chat.go:401-421):

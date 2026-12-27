@@ -1114,8 +1114,7 @@ test("a pi that is older than aweb supports is refused by name before anything i
 test("the first message: a command, or the browser for a person whose key their service holds", () => {
   assert.match(firstMessageStep({ agent: "helper-1", team: "product:acme.example" }), /\n\n {2}aweb mail send --team product:acme\.example --to helper-1 --subject Hello /);
   const held = firstMessageStep({ agent: "helper-1", team: "product:acme.example", writesAt: "https://app.example" });
-  assert.match(held, /^To message it, sign in at https:\/\/app\.example in your browser\./);
-  assert.doesNotMatch(held, /mail send/);
+  assert.equal(held, "To write to helper-1 in product at acme.example, open this page in your browser and sign in if asked.\n\n    https://app.example\n\nOpen Messages and choose New thread. In “To”, choose helper-1.");
 });
 
 test("spawn and status say nothing that means something only to OATS", async (t) => {

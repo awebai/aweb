@@ -438,11 +438,24 @@ func TestAPersonWhoseKeyTheServiceHoldsReadsTheirMailAndSendsNone(t *testing.T) 
 		{"mail", "reply", first, "--body", "B"},
 		{"mail", "resolve", thread},
 		{"mail", "reopen", thread},
-		{"chat", "send-and-wait", "--start-conversation", "founder", "hello"},
 	} {
 		out := run(append(send, append(asBob, "--team", teamID)...)...)
 		if said := string(out.stdout) + string(out.stderr); out.exit == 0 || !strings.Contains(said, "in the browser, at "+h.origin) {
 			t.Errorf("%v: exit %d, %s", send, out.exit, said)
+		}
+	}
+	// Who tries to chat is sent to where they write and read, with whom they named.
+	domain, team, err := awid.ParseTeamID(teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for want, chat := range map[string][]string{
+		"No message was sent.\nTo write to founder in " + team + " at " + domain + ", open this page": {"chat", "send-and-wait", "--start-conversation", "--team", teamID, "founder", "hello"},
+		"To read your messages, open this page":                                                       {"chat", "pending"},
+	} {
+		out := run(chat...)
+		if said := string(out.stdout) + string(out.stderr); out.exit == 0 || !strings.Contains(said, want) || !strings.Contains(said, "\n\n    "+h.origin+"\n\nOpen Messages") || strings.Contains(said, "aweb mail send") {
+			t.Errorf("%v: exit %d, %s", chat, out.exit, said)
 		}
 	}
 	shown := decoded("the thread, for a program", append([]string{"mail", "show", "--conversation-id", thread, "--json"}, asBob...)...)
