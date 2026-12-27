@@ -1097,10 +1097,6 @@ def dispatch_cases(resident, as_resident, seat_home):
             "--help",
         )
         assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
-        subcommands = set(
-            re.findall(r"^  ([a-z][a-z-]*)[ \t]", result.stdout, re.MULTILINE)
-        )
-        assert {"inbox", "reply", "send", "threads"} <= subcommands, result.stdout
         # Wait for the collector to reach a request made after mail exited.
         marker = f"/ready?mail_shadow={secrets.token_hex(8)}"
         with urllib.request.urlopen(SERVER + marker, timeout=10) as response:
@@ -1119,23 +1115,25 @@ def dispatch_cases(resident, as_resident, seat_home):
         assert after == before, (
             f"Built-in mail queried its team app installation {after - before} times"
         )
+        subcommands = set(
+            re.findall(r"^  ([a-z][a-z-]*)[ \t]", result.stdout, re.MULTILINE)
+        )
+        assert {"inbox", "reply", "send", "threads"} <= subcommands, result.stdout
     finally:
         (shadow / "manifest.json").unlink(missing_ok=True)
         shadow.rmdir()
     print("PASS a root command wins over an installed app of its name", flush=True)
 
-    # A grant seat dispatches nothing: it is refused as every resident command
-    # refuses a seat, while the seat's custody service does not exist.
+    # This seat has no custody service. A signed app call requires custody.
     refused = refusal(
         aweb("--json", "--identity-home", str(seat_home), TASKS_APP_ID, "list"),
         "app dispatch from a grant seat",
     )
-    assert refused["code"] == "error", refused
-    assert (
-        "this is a grant seat; run from the resident's own standing home"
-        in refused["message"]
+    assert (refused["code"], refused["message"]) == (
+        "error",
+        "custody_unavailable",
     ), refused
-    print("PASS a grant seat is refused an app dispatch", flush=True)
+    print("PASS a grant seat without custody is refused a signed app call", flush=True)
 
 
 BARRIER = Path("/barrier")
