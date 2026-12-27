@@ -455,7 +455,7 @@ def _expected_refusal(case, target):
         label = f": {_reference(target, case.selector)}" if op is Operation.CHAT else ""
         return (
             404,
-            None,
+            "recipient_identity_not_found",
             (
                 f"Recipient name does not identify a current member of the team{label}. "
                 "Check the name; if the agent exists, ask it to reconnect with a current team certificate."
