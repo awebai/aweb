@@ -75,6 +75,27 @@ function startableHome(fx, purpose, runs = "exec sleep 600") {
   writeFileSync(metaPath, JSON.stringify({ ...meta, command, launched: false }));
   return { home, instance };
 }
+/** What `runs` for a Claude that is told things: it says that it waits at its input line, as Claude Code does (the
+ *  kernel types nothing into one that does not), keeps each line in `<home>/told`, and says so again after it. */
+function toldClaude(fx) {
+  const program = join(fx.base, "told-claude.mjs");
+  writeFileSync(program, `import { appendFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { writeClaudeStatus } from ${JSON.stringify(new URL("./helpers/claude-status.mjs", import.meta.url).href)};
+const home = process.env.OATS_INSTANCE_HOME;
+let since = 0;
+const waits = () => writeClaudeStatus(join(homedir(), ".claude"), process.pid, { since: ++since });
+process.stdin.on("data", (data) => { appendFileSync(join(home, "told"), data); if (String(data).includes("\\n")) waits(); });
+waits();
+writeFileSync(join(home, "waits"), String(process.pid));
+`);
+  return `exec ${shq(process.execPath)} ${shq(program)}`;
+}
+/** Whether the program that `home`'s start runs now is a toldClaude that has said it waits. */
+function atItsInputLine(home) {
+  try { return readFileSync(join(home, "waits"), "utf8") === readFileSync(join(home, "harness-ready"), "utf8").trim(); } catch { return false; }
+}
 /** Whether the pid the harness wrote is now the sleep it execs. Waiting on the pane alone is not
  *  enough: a step of the session's start before the harness (a transient non-shell) reads as running,
  *  and the harness's own shell before its exec reads as a shell, idle, to a stop that comes then. */
@@ -327,7 +348,7 @@ test("an organisation's automation makes, starts and tells its permanent agent, 
   const made = [];
   const io = { makePermanentHome: (agent) => {
     assert.deepEqual(agent, permanentAgent);
-    const run = startableHome(fx, "keeper", 'exec cat >> "$OATS_INSTANCE_HOME/told"');
+    const run = startableHome(fx, "keeper", toldClaude(fx));
     permanent(run.home);
     creatingServer(() => startInstanceSession(run.home));
     made.push(run);
@@ -337,8 +358,8 @@ test("an organisation's automation makes, starts and tells its permanent agent, 
   const act = async (iso) => { const [c] = await at(iso); return [c?.action, c?.pending]; };
   const told = (home) => (existsSync(join(home, "told")) ? readFileSync(join(home, "told"), "utf8").split("Count the oats.").length - 1 : 0);
 
-  // Its program reads what it is told: it is up once it has said its pid and the kernel sees it.
-  const up = (home) => existsSync(join(home, "harness-ready")) && fx.inEnv(() => { try { return inspectInstanceSession(home).state === "unknown"; } catch { return false; } });
+  // Its program reads what it is told: it is up once it says that it waits and the kernel sees it.
+  const up = (home) => atItsInputLine(home) && fx.inEnv(() => { try { return inspectInstanceSession(home).state === "unknown"; } catch { return false; } });
 
   assert.deepEqual(await act("2026-09-07T03:00:00Z"), ["started", true]);
   const [{ home }] = made;
@@ -430,7 +451,7 @@ test("an always-on agent is started again when it falls over, and stays stopped 
   const ctx = { triggers: [], schedules: [{ ...organisationsNightly.schedules[0], definition }] };
   const made = [];
   const io = { makePermanentHome: () => {
-    const run = startableHome(fx, "watcher", 'exec cat >> "$OATS_INSTANCE_HOME/told"');
+    const run = startableHome(fx, "watcher", toldClaude(fx));
     permanent(run.home);
     creatingServer(() => startInstanceSession(run.home));
     made.push(run);
@@ -444,7 +465,7 @@ test("an always-on agent is started again when it falls over, and stays stopped 
     return c;
   };
   const told = (home) => (existsSync(join(home, "told")) ? readFileSync(join(home, "told"), "utf8").split("Count the oats.").length - 1 : 0);
-  const up = (home) => existsSync(join(home, "harness-ready")) && fx.inEnv(() => { try { return inspectInstanceSession(home).state === "unknown"; } catch { return false; } });
+  const up = (home) => atItsInputLine(home) && fx.inEnv(() => { try { return inspectInstanceSession(home).state === "unknown"; } catch { return false; } });
   assert.equal((await after(0)).action, "started");
   const [{ home }] = made;
   await waitUntil(() => up(home), "its command runs");
