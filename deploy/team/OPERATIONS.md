@@ -261,16 +261,19 @@ team's deployment (above).
 ### Before upgrading Secrets to the custody restore ledger
 
 That Secrets release does not start without its ledger database and
-`secrets.maxBackupAgeSeconds`. Before changing `secrets.image`, with every
-writer stopped and after `backup`:
+`secrets.maxBackupAgeSeconds`, and this bundle refuses a `deployment.yaml`
+without that setting, also for `stop` and `backup`. So:
 
-1. Choose the maximum backup age, your backup policy in seconds, and set
-   `secrets.maxBackupAgeSeconds` in `deployment.yaml`.
-2. Write the ledger role's password to `postgres/roles/secretsledger` and the
+1. With the bundle and the `deployment.yaml` you have, stop every writer and
+   run `backup`.
+2. Move to the new bundle. Choose the maximum backup age, your backup policy in
+   seconds, and set `secrets.maxBackupAgeSeconds` in `deployment.yaml`. Leave
+   `secrets.image` as it is for now.
+3. Write the ledger role's password to `postgres/roles/secretsledger` and the
    whole DSN, `postgresql://secretsledger:<password>@postgres:5432/secretsledger`,
    to `secrets/custody-ledger-database-url`, in `compose.secretsDir`, with the
    owners and modes of the files beside them (`descriptors/secrets.md`).
-3. The bundled PostgreSQL creates a role and a database only at its first
+4. The bundled PostgreSQL creates a role and a database only at its first
    start, so create this one on a running deployment yourself, with
    PostgreSQL started alone. The password goes from the file to the server
    inside psql, as at first start:
@@ -287,8 +290,21 @@ writer stopped and after `backup`:
    SQL
    ```
 
+   If this was interrupted, or before you go on, ask what is there:
+
+   ```sh
+   <the deployment's docker compose command> exec -T postgres \
+     psql -U postgres -AtX -c "SELECT 'role' FROM pg_roles WHERE rolname = 'secretsledger'
+       UNION ALL SELECT 'database of ' || pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'secretsledger'"
+   ```
+
+   It has to print `role` and `database of secretsledger`. If it prints only
+   `role`, run the block above again without its `CREATE ROLE` line. If it
+   prints both and the block did not come to its end, run it with neither
+   `CREATE` line: the `REVOKE` can be run twice.
+
    With your own server, create the role and database there.
-4. Change `secrets.image` and start. The first start migrates the empty
+5. Change `secrets.image` and start. The first start migrates the empty
    ledger on the live `secrets` database, not a restored one.
 
 ## Rotating a credential
