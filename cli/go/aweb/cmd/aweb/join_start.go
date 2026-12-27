@@ -211,18 +211,20 @@ func machineStartDirectory(teamID string) (directory string, own bool, err error
 
 // untouchedDefinition is whether held is what aweb writes for the teams that it
 // lists, in its order: the file of a team join or of this machine, or that of
-// org create, which has report-agents. It gives the same file with one team
+// org create, which has the lines on reports. It gives the same file with one team
 // more, or nil when the file is a person's.
 func untouchedDefinition(held []byte, name, domain string) (with func(team string) []byte) {
 	teams := machineDefinitionTeams(held)
 	if teams == nil {
 		return nil
 	}
-	plain := func(teams ...string) []byte { return orgcreate.TeamsDefinition(name, domain, teams...) }
-	reporting := func(teams ...string) []byte { return orgcreate.WithReports(plain(teams...)) }
-	for _, write := range []func(...string) []byte{plain, reporting} {
-		if bytes.Equal(held, write(teams...)) {
-			return func(team string) []byte { return write(append(teams, team)...) }
+	write := func(teams ...string) [][]byte {
+		return orgcreate.Generations(orgcreate.WithReports(orgcreate.TeamsDefinition(name, domain, teams...)))
+	}
+	for generation, file := range write(teams...) {
+		if bytes.Equal(held, file) {
+			// What the file says of reports stays as it is.
+			return func(team string) []byte { return write(append(teams, team)...)[generation] }
 		}
 	}
 	return nil

@@ -32,8 +32,8 @@ func TestTheAppliedFileDecidesWhetherAgentsAreReported(t *testing.T) {
 		t.Helper()
 		clock = clock.Add(reportsAsked)
 		for name, r := range map[string]*agentReports{"a rule that ran before": kept, "a new one": rule()} {
-			if got := r.allows(t.Context(), o.domain, []string{o.directory}); got != want {
-				t.Fatalf("%s: %s says %v, want %v; it said %q", what, name, got, want, logged)
+			if got := r.allows(t.Context(), o.domain, []string{o.directory}); got.agents != want || got.automations {
+				t.Fatalf("%s: %s says %+v, want %v of the agents alone; it said %q", what, name, got, want, logged)
 			}
 		}
 	}
@@ -57,7 +57,7 @@ func TestTheAppliedFileDecidesWhetherAgentsAreReported(t *testing.T) {
 
 	// What org create wrote says yes, and counts once it is applied.
 	written, err := os.ReadFile(orgDefinitionFile)
-	if err != nil || !bytes.Contains(written, []byte("  report-agents: true\n")) {
+	if err != nil || !bytes.Contains(written, []byte("  report-agents: true\n")) || !bytes.Contains(written, []byte("\n  # report-automations: true\n")) || bytes.Contains(written, []byte("\n  report-automations")) {
 		t.Fatalf("a new organization's file: %v\n%s", err, written)
 	}
 	chosen = false
@@ -104,32 +104,57 @@ func TestTheAppliedFileDecidesWhetherAgentsAreReported(t *testing.T) {
 	apply("yes")
 	expect("a file that says yes", true)
 
+	// The automations have a line of their own, which counts only beside a yes to the agents.
+	o.define(t, teams+"rules:\n  report-agents: true\n  report-automations: true\n")
+	git("commit", "-qam", "automations")
+	planned, err = o.plan(t)
+	says("plan of a yes to the automations", planned, err, "the watched repositories by their full names")
+	says("plan of a yes to the automations", planned, err, "an aweb before 0.1.12 can't read a file with this line; it holds once")
+	apply("automations")
+	clock = clock.Add(reportsAsked)
+	if got := kept.allows(t.Context(), o.domain, []string{o.directory}); got != (reportsAllowed{agents: true, automations: true}) {
+		t.Fatalf("a yes to both: %+v; it said %q", got, logged)
+	}
+	o.define(t, teams+"rules:\n  report-agents: false\n  report-automations: true\n")
+	git("commit", "-qam", "quiet")
+	planned, err = o.plan(t)
+	says("plan of a no to the agents alone", planned, err, idleAutomationReports)
+	says("plan of a no to the agents alone", planned, err, stopsAutomationReportsChange)
+	apply("quiet")
+	expect("a no to the agents stops both", false)
+	o.define(t, teams+"rules:\n  report-agents: true\n")
+	git("commit", "-qam", "the agents alone")
+	planned, err = o.plan(t)
+	says("plan of a yes to the agents", planned, err, startsReportsChange)
+	apply("the agents alone")
+	expect("the line of 0.1.11 covers the agents alone", true)
+
 	// A machine without the organisation's directory cannot read the file.
-	if r := rule(); r.allows(t.Context(), o.domain, nil) {
+	if got := rule().allows(t.Context(), o.domain, nil); got != (reportsAllowed{unknown: true}) {
 		t.Error("a file that is not here counts as yes")
 	}
 	// An answer holds for an hour, no longer.
 	kept.resolver = failingTXTResolver{}
 	clock = clock.Add(reportsAsked)
-	if !kept.allows(t.Context(), o.domain, []string{o.directory}) {
+	if !kept.allows(t.Context(), o.domain, []string{o.directory}).agents {
 		t.Error("the last answer is dropped at once when the registry is away")
 	}
 	clock = clock.Add(reportsHold)
-	if kept.allows(t.Context(), o.domain, []string{o.directory}) {
+	if got := kept.allows(t.Context(), o.domain, []string{o.directory}); got != (reportsAllowed{unknown: true}) {
 		t.Error("the last answer holds for more than an hour")
 	}
 
 	// A newer file that this machine cannot read ends the answer at once.
 	kept.resolver = o.stack.TXTResolver()
 	clock = clock.Add(reportsAsked)
-	if !kept.allows(t.Context(), o.domain, nil) {
+	if !kept.allows(t.Context(), o.domain, nil).agents {
 		t.Fatalf("the file that was read says yes, and the record names it still; it said %q", logged)
 	}
 	o.define(t, teams)
 	git("commit", "-qam", "silence again")
 	apply("silence again")
 	clock = clock.Add(reportsAsked)
-	if kept.allows(t.Context(), o.domain, nil) {
+	if got := kept.allows(t.Context(), o.domain, nil); got != (reportsAllowed{unknown: true}) {
 		t.Error("an older file's yes holds although a newer one was applied")
 	}
 	// What only a person can change is asked for once an hour.
@@ -137,16 +162,16 @@ func TestTheAppliedFileDecidesWhetherAgentsAreReported(t *testing.T) {
 	git("commit", "-qam", "yes again")
 	apply("yes again")
 	clock = clock.Add(reportsAskedSeldom - time.Minute)
-	if kept.allows(t.Context(), o.domain, []string{o.directory}) {
+	if kept.allows(t.Context(), o.domain, []string{o.directory}).agents {
 		t.Error("a file that could not be read is asked for again within the hour")
 	}
 	clock = clock.Add(time.Minute)
-	if !kept.allows(t.Context(), o.domain, []string{o.directory}) {
+	if !kept.allows(t.Context(), o.domain, []string{o.directory}).agents {
 		t.Errorf("a file that can be read now is not, after an hour; it said %q", logged)
 	}
 	// Nobody signed that a domain has no organisation: that is not known.
 	chosen = true
-	if rule().allows(t.Context(), "nobody."+o.domain, nil) {
+	if rule().allows(t.Context(), "nobody."+o.domain, nil).agents {
 		t.Error("a domain of no organisation counts as one that never applied a file")
 	}
 }

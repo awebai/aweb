@@ -42,6 +42,12 @@ const (
 	reportsNoFile
 )
 
+// reportsAllowed is what an organisation wants told of the agents in its teams.
+// Each line of its file covers what that line named when it was given, and
+// automations only beside the agents. unknown is that it cannot be told now:
+// nothing is sent then, and nothing is said to be off or gone.
+type reportsAllowed struct{ agents, automations, unknown bool }
+
 type agentReports struct {
 	resolver  awid.TXTResolver
 	framework frameworkbundle.Framework
@@ -53,7 +59,9 @@ type agentReports struct {
 }
 
 type organisationAnswer struct {
-	says        organisationReports
+	says organisationReports
+	// automations is report-automations of a file that says reportsYes.
+	automations bool
 	commit      string
 	asked, read time.Time
 	failure     string
@@ -62,9 +70,8 @@ type organisationAnswer struct {
 	seldom bool
 }
 
-// allows is whether the agents of domain's teams are reported. What is not
-// known is no.
-func (r *agentReports) allows(ctx context.Context, domain string, directories []string) bool {
+// allows is what is reported of domain's teams. What is not known is no.
+func (r *agentReports) allows(ctx context.Context, domain string, directories []string) reportsAllowed {
 	if r.of == nil {
 		r.of = map[string]*organisationAnswer{}
 	}
@@ -81,17 +88,17 @@ func (r *agentReports) allows(ctx context.Context, domain string, directories []
 	}
 	if now := r.now(); answer.asked.IsZero() || now.Sub(answer.asked) >= every {
 		answer.asked = now
-		says, commit, err := r.read(ctx, domain, directories, *answer)
+		read, err := r.read(ctx, domain, directories, *answer)
 		failure := ""
 		var unread *fileNotRead
 		if errors.As(err, &unread) {
 			// What it said before is out of date, and that is known.
-			answer.says, answer.commit = reportsNotKnown, ""
+			answer.says, answer.automations, answer.commit = reportsNotKnown, false, ""
 		}
 		if err != nil {
 			failure = err.Error()
 		} else {
-			answer.says, answer.commit, answer.read = says, commit, now
+			answer.says, answer.automations, answer.commit, answer.read = read.says, read.automations, read.commit, now
 		}
 		if failure != "" && failure != answer.failure && ctx.Err() == nil {
 			r.logf("agents' states: whether %s wants its agents reported is not known: %s", domain, failure)
@@ -99,42 +106,44 @@ func (r *agentReports) allows(ctx context.Context, domain string, directories []
 		answer.failure, answer.seldom = failure, unread != nil || refusalCode(err) == "organization_not_found"
 	}
 	if answer.says == reportsNotKnown || r.now().Sub(answer.read) > reportsHold {
-		return false
+		return reportsAllowed{unknown: true}
 	}
 	if answer.says == reportsNoFile {
+		// A machine's own yes is to its agents alone.
 		yes, err := r.chosen()
-		return err == nil && yes
+		return reportsAllowed{agents: err == nil && yes}
 	}
-	return answer.says == reportsYes
+	return reportsAllowed{agents: answer.says == reportsYes, automations: answer.says == reportsYes && answer.automations}
 }
 
 // fileNotRead is that the organisation's record was read, and names a file that
 // this machine cannot read.
 type fileNotRead struct{ error }
 
-func (r *agentReports) read(ctx context.Context, domain string, directories []string, last organisationAnswer) (organisationReports, string, error) {
+func (r *agentReports) read(ctx context.Context, domain string, directories []string, last organisationAnswer) (organisationAnswer, error) {
 	ctx, cancel := context.WithTimeout(ctx, reportsReadLimit)
 	defer cancel()
 	record, err := readOrgRecord(ctx, r.resolver, domain)
 	if err != nil {
 		// Also when there is no organisation: nobody signed that there is none.
-		return reportsNotKnown, "", err
+		return organisationAnswer{}, err
 	}
 	commit, _ := record.current["definition_commit"].(string)
 	if commit == "" {
 		if recordOfAFile(record.current) {
-			return reportsNotKnown, "", &fileNotRead{errors.New("its file was applied without being committed; commit it, push it and apply it again")}
+			return organisationAnswer{}, &fileNotRead{errors.New("its file was applied without being committed; commit it, push it and apply it again")}
 		}
-		return reportsNoFile, "", nil
+		return organisationAnswer{says: reportsNoFile}, nil
 	}
 	if commit == last.commit {
-		return last.says, commit, nil
+		return last, nil
 	}
 	err = errors.New("no directory of it is on this machine")
 	for _, directory := range directories {
 		var answer struct {
 			Definition *struct {
-				ReportAgents bool `json:"reportAgents"`
+				ReportAgents      bool `json:"reportAgents"`
+				ReportAutomations bool `json:"reportAutomations"`
 			} `json:"definition"`
 			Problem struct {
 				Message string `json:"message"`
@@ -149,12 +158,12 @@ func (r *agentReports) read(ctx context.Context, domain string, directories []st
 		case answer.Definition == nil:
 			err = errors.New(answer.Problem.Message)
 		case answer.Definition.ReportAgents:
-			return reportsYes, commit, nil
+			return organisationAnswer{says: reportsYes, automations: answer.Definition.ReportAutomations, commit: commit}, nil
 		default:
-			return reportsNo, commit, nil
+			return organisationAnswer{says: reportsNo, commit: commit}, nil
 		}
 	}
-	return reportsNotKnown, "", &fileNotRead{err}
+	return organisationAnswer{}, &fileNotRead{err}
 }
 
 // recordOfAFile is whether a record that names no commit holds what only an

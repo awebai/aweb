@@ -279,7 +279,7 @@ func beforeEntry(ctx context.Context, definition *orgDefinition, team string, ag
 	if committed, err := exec.CommandContext(ctx, "git", "cat-file", "blob", "HEAD:./"+orgDefinitionFile).Output(); err == nil {
 		sources = append(sources, committed)
 	} else {
-		sources = append(sources, createdFor(definition, true), createdFor(definition, false))
+		sources = append(orgcreate.Generations(createdFor(definition, true)), orgcreate.Generations(createdFor(definition, false))...)
 	}
 	for _, source := range sources {
 		with, _, err := definitionWithAgent(ctx, source, team, agent)
