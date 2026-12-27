@@ -1,0 +1,1 @@
+- Reading one mail of a long thread, or showing a draft in it, costs the service as little as in a short one. It looked through the thread's mail each time, to say whether any of it is encrypted.

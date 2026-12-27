@@ -3,6 +3,15 @@
 import asyncpg.connection
 import pytest
 
+from aweb.messaging.kinds import MessagePriority
+from aweb.messaging.mail_storage import (
+    EncryptedMailContent,
+    MailAttestation,
+    MailRecipient,
+    MailSender,
+    MailStorageInput,
+    store_mail,
+)
 from test_dashboard_privacy import TEAM, _request, _seed_mail, privacy_app  # noqa: F401
 
 __all__ = ["privacy_app"]
@@ -31,28 +40,33 @@ async def test_an_inbox_page_reads_sender_membership_rows_with_its_messages(
 
 
 async def _encrypted_mail(env, conversation_id):
-    from uuid import uuid4
-
-    message_id = uuid4()
-    await env.db.execute(
-        """INSERT INTO {{tables.messages}}
-        (message_id, team_id, conversation_id, from_did, to_did, from_alias, to_alias,
-         from_agent_id, to_agent_id, subject, body, content_mode, message_version,
-         encrypted_envelope, encrypted_ciphertext, encrypted_key_wraps,
-         encrypted_ciphertext_hash, encrypted_ciphertext_size, encrypted_key_wraps_hash,
-         encrypted_inner_header_hash, encrypted_suite, encrypted_signing_key_id, signed_envelope_hash)
-        VALUES ($1, $2, $3, $4, $5, 'alice', 'bob', $6, $7, '', '', 'encrypted_v2', 2,
-                '{"ciphertext":"opaque"}', 'opaque', '[]', 'sha256:test', 6,
-                'sha256:test', 'sha256:test', 'test', 'test', 'sha256:test')""",
-        message_id,
-        TEAM,
-        conversation_id,
-        env.actors["alice"].did,
-        env.actors["bob"].did,
-        env.actors["alice"].id,
-        env.actors["bob"].id,
+    alice, bob = env.actors["alice"], env.actors["bob"]
+    stored = await store_mail(
+        env.infra,
+        message=MailStorageInput(
+            local_team_id=TEAM,
+            sender=MailSender(did=alice.did, alias="alice", agent_id=str(alice.id)),
+            recipient=MailRecipient(did=bob.did, alias="bob", agent_id=str(bob.id)),
+            content=EncryptedMailContent(
+                envelope={"ciphertext": "opaque"},
+                metadata={
+                    "encrypted_ciphertext": "opaque",
+                    "encrypted_key_wraps": [],
+                    "encrypted_ciphertext_hash": "sha256:test",
+                    "encrypted_ciphertext_size": 6,
+                    "encrypted_key_wraps_hash": "sha256:test",
+                    "encrypted_inner_header_hash": "sha256:test",
+                    "encrypted_suite": "test",
+                    "encrypted_signing_key_id": "test",
+                    "signed_envelope_hash": "sha256:test",
+                },
+            ),
+            attestation=MailAttestation(),
+            priority=MessagePriority.NORMAL,
+            conversation_id=conversation_id,
+        ),
     )
-    return message_id
+    return stored.message_id
 
 
 async def _attach(env, message_id, conversation_id, ordinal, kind="mail"):
