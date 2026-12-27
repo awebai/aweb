@@ -164,8 +164,8 @@ function bytesOf(dir) {
 }
 
 // Codex: a harness that loads no channel of aweb's, so its seat has a wake registration to keep and to end.
-async function spawnSeat(fx) {
-  const { home } = await fx.spawn("dev", { name: "seat", harness: "codex", noLaunch: true });
+async function spawnSeat(fx, harness = "codex") {
+  const { home } = await fx.spawn("dev", { name: "seat", harness, noLaunch: true });
   const real = realpathSync(home);
   return { home: real, seat: join(real, ".aweb-standing-seat"), artifacts: join(real, ".aweb-seat-binding-v1") };
 }
@@ -235,6 +235,33 @@ test("a refresh moves an older build's agent to the running build's client: its 
   // (lib/seat-retire.mjs).
   assert.ok(retireCalls.some((c) => c.argv.includes("workspace") && c.argv.includes("delete") && c.argv.includes("--retire-member")));
   assert.equal(existsSync(home), false, "the retire finished");
+});
+
+// Claude's list of the commands that run without a question names the client by its path (lib/unasked.mjs), and each
+// start tells Claude the client of now: with the list of the client before, every mail command would wait for a person.
+test("after a move the next start of Claude allows the commands of the new client, and only one that moved is answered anew", async (t) => {
+  const { fx, h, nextBuild } = fixture(t);
+  const { home } = await spawnSeat(fx, "claude");
+  const start = async (pass) => {
+    const meta = json(join(home, "instance.json"));
+    return fx.inEnv(() => prepareLaunchHooks({ frozen: meta.launch, harness: "claude", resolvedCfg: null, home, meta, contextDir: meta.repo, pass }));
+  };
+  const recorded = () => json(join(home, "instance.json")).launch.hooks;
+  const before = recorded().launch.claude, moved = before.replaceAll(h.old.path, h.next.path);
+  assert.ok(before.includes(`'Bash(${h.old.path} mail reply *)'`), before);
+  assert.deepEqual((await start("real")).refreshed, [], "nothing moved: the hook answers that all stays");
+
+  nextBuild();
+  const runningClient = { client_path: h.next.path, client_sha256: h.next.sha256 };
+  const options = { remoteOptions: fx.remoteOptions, members: true, runningClient };
+  const plan = await fx.inEnv(() => planUpgrade(fx.dep, fx.root, "seat", options));
+  await fx.inEnv(() => applyUpgrade(fx.dep, fx.root, "seat", { ...options, planRevision: plan.planRevision, idempotencyKey: "move-claude" }));
+
+  const [planned, real] = [await start("preview"), await start("real")];
+  assert.deepEqual([real.launch, real.env, real.contributions], [planned.launch, planned.env, planned.contributions], "a preview says what the start does");
+  assert.equal(real.env.AWEB_STANDING_CLIENT, h.next.path);
+  assert.equal(real.launch.claude, moved, "the same options, each with the new client");
+  assert.deepEqual(real.env, recorded().env, "the client, the identity home and the delivery stay as the move left them");
 });
 
 test("a move that cannot be made safely keeps aweb.messaging and the old client, names why, and the rest applies", async (t) => {

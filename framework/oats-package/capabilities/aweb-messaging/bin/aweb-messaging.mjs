@@ -59,9 +59,9 @@ if (event === "spawn") {
 } else if (event === "launch") {
   let receipt;
   try { receipt = JSON.parse(process.env.OATS_META || "{}"); } catch { receipt = null; }
-  if (!hasPermanentReceipt(receipt) && process.env.OATS_LAUNCH_UNCHANGED === "1") console.log(JSON.stringify({ unchanged: true, warning: withCodexRules(recordedLaunch(process.env)) }));
+  const { ok, code, message, moved, ...answer } = hasPermanentReceipt(receipt) ? relaunchPermanentRun(process.env, receipt) : recordedLaunch(process.env);
+  if (!hasPermanentReceipt(receipt) && !moved && process.env.OATS_LAUNCH_UNCHANGED === "1") console.log(JSON.stringify({ unchanged: true, warning: withCodexRules(answer) }));
   else {
-    const { ok, code, message, ...answer } = hasPermanentReceipt(receipt) ? relaunchPermanentRun(process.env, receipt) : recordedLaunch(process.env);
     if (!ok) {
       const reason = `aweb.messaging: ${code}: ${message}`;
       process.stderr.write(`${reason}\n`);

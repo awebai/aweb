@@ -1356,7 +1356,8 @@ and says that it handles the undo (`undo: true`).
 When every check passes, the plan adopts the move, and the apply answers the
 seat receipt as it is and `env: {AWEB_STANDING_CLIENT: <client_path>}`
 ([The upgrade event](capabilities.md#the-upgrade-event)). The next start
-launches the agent with that client. A launch that names the kernel and the
+launches the agent with that client, and in Claude Code with the list of the
+commands that run without a question made again for it. A launch that names the kernel and the
 Node with which the agent's channel says that it cannot hear its mail
 (`AWEB_STANDING_KERNEL`, `AWEB_STANDING_NODE`) gets the running build's with
 it; on an undo the kernel puts the earlier ones back. When a check fails, the plan refuses with
