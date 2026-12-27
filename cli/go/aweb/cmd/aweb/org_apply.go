@@ -101,8 +101,7 @@ func applyOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver,
 			if commit == nil {
 				return refuse("definition_not_committed", "Commit aweb-org.yaml, then run aweb org apply again. Nothing was applied.")
 			}
-			// They say yes on the page, to what is shown here first.
-			request.confirm = func(string) (bool, error) { return true, nil }
+			request.confirm = shownForThePage(os.Stderr)
 		}
 		if err := confirmPlan(ctx, out, resolver, definition, plan, commit, request, asJSON); err != nil {
 			return err
@@ -142,6 +141,19 @@ func applyOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver,
 		return err
 	}
 	return sayToPush(ctx, out, commit)
+}
+
+// shownForThePage takes the place of the terminal's question where the person
+// says yes on a page: what the question would have shown, since the output goes
+// elsewhere, is written to out, beside the page's address. The page names the
+// commit alone, and so no removal.
+func shownForThePage(out io.Writer) awid.ConfirmPrompt {
+	return func(question string) (bool, error) {
+		if end := strings.LastIndex(question, "\n"); end >= 0 {
+			fmt.Fprintln(out, question[:end])
+		}
+		return true, nil
+	}
 }
 
 // yesInBrowser is whether the person who applies says yes in their browser,

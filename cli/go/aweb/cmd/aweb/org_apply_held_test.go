@@ -130,6 +130,11 @@ func TestAHeldPersonAppliesTheFileByAYesInTheBrowser(t *testing.T) {
 		}
 	}
 	applies.refuses = ""
+	// Where the output goes elsewhere, what is taken out is shown all the same.
+	var shown bytes.Buffer
+	if yes, err := confirmChanges(&orgPlan{record: map[string]any{"domain": o.domain}, changes: []string{"remove team crew"}, removes: []string{"remove team crew"}}, shownForThePage(&shown), true); !yes || err != nil || shown.String() != "remove team crew\n" {
+		t.Fatalf("a removal in JSON: %t, %v, shown %q", yes, err, shown.String())
+	}
 
 	out, err := apply(state("waiting"), state("applying"), state("applied"))
 	if err != nil || len(applies.asked) != 1 || applies.reads != 3 {
