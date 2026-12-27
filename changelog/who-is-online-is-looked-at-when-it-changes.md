@@ -1,0 +1,1 @@
+- A server looks at who is online in a team when something changes there: an agent comes, goes, or falls silent for `AWEB_PRESENCE_TTL_SECONDS`. It read every team twice every 15 seconds, also those with nobody online. A certificate revoked at its registry, which the server is not told, shows within five minutes for a team with somebody online.
