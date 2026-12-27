@@ -8,6 +8,8 @@ from typing import Dict, List, Optional, cast
 
 from redis.asyncio import Redis
 
+from .presence_due import note_presence
+
 DEFAULT_PRESENCE_TTL_SECONDS = 1800  # 30 minutes
 _PRESENCE_PROJECTION_FIELDS = frozenset(
     {
@@ -228,6 +230,7 @@ async def _store_presence_fields(
     values = [
         value.decode("utf-8") if isinstance(value, bytes) else value for value in reply
     ]
+    await note_presence(redis, team_id=fields["team_id"], alias=fields["alias"])
     return dict(zip(values[::2], values[1::2], strict=True))
 
 
