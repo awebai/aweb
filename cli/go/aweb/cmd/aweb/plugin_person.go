@@ -34,8 +34,12 @@ type teamInstallOutput struct {
 	// had it before.
 	name    string
 	updated bool
-	// connections is how what it does with the team's other apps stands.
+	// Connections is how what it does with the team's other apps stands, and
+	// Refused why the team's service would not turn that on.
+	Connections string `json:"connections,omitempty"`
+	Refused     string `json:"connections_refused,omitempty"`
 	connections appConnections
+	recording   *recording
 }
 
 // installingPerson is actingPerson, and in an agent's session with no agent
@@ -118,6 +122,11 @@ type offeredApp struct {
 	Digest    string `json:"digest"`
 	AgentsCan string `json:"agents_can"`
 	AppSees   string `json:"app_sees"`
+	// RecordsIn is the offered app that records each use of this one, which
+	// nobody can use while that doesn't record, and Recording what is recorded
+	// there and who can read it.
+	RecordsIn string `json:"records_in"`
+	Recording string `json:"recording"`
 }
 
 // offeredLongest is the service's longest sentence and offeredNameLongest its
@@ -135,10 +144,9 @@ func saysShortly(text string, longest int) bool {
 // offeredWait is how long the question waits for the service's words.
 const offeredWait = 5 * time.Second
 
-// offeredWords are the service's words for exactly app as it was fetched, nil
-// when it has none: a service need not offer any app (docs/app-installation-api.md),
-// and then the app's own words are shown.
-func offeredWords(ctx context.Context, client *aweb.Client, app *installableApp) *offeredApp {
+// offeredApps are the apps that the team's service offers by name: none when it
+// doesn't say, for a service need not offer any (docs/app-installation-api.md).
+func offeredApps(ctx context.Context, client *aweb.Client) []offeredApp {
 	ctx, cancel := context.WithTimeout(ctx, offeredWait)
 	defer cancel()
 	var answer struct {
@@ -147,7 +155,13 @@ func offeredWords(ctx context.Context, client *aweb.Client, app *installableApp)
 	if err := client.Get(ctx, "/v1/apps/offered", &answer); err != nil {
 		return nil
 	}
-	for _, offered := range answer.Apps {
+	return answer.Apps
+}
+
+// offeredWords are the service's words for exactly app as it was fetched, nil
+// when it has none: then the app's own words are shown.
+func offeredWords(offers []offeredApp, app *installableApp) *offeredApp {
+	for _, offered := range offers {
 		if offered.AppID == app.name && offered.Origin == app.origin && offered.Digest == app.variant.Digest && saysShortly(offered.AgentsCan, offeredLongest) && saysShortly(offered.AppSees, offeredLongest) {
 			return &offered
 		}
@@ -175,35 +189,58 @@ func installForTeam(cmd *cobra.Command, person *personSelection, source string, 
 	if err != nil {
 		return err
 	}
-	m, err := personMessaging(cmd.Context(), person, selectedTeam(cmd), "install an app for a team")
+	ctx := cmd.Context()
+	s, err := openTeamSession(ctx, person, selectedTeam(cmd))
 	if err != nil {
 		return err
 	}
-	defer m.Close()
-	team := m.Service.Team
-	current, expected, err := readTeamInstallation(cmd.Context(), m.Client, team, app.name)
+	defer s.close()
+	team := s.m.Service.Team
+	current, expected, err := readTeamInstallation(ctx, s.m.Client, team, app.name)
 	if err != nil {
 		return err
 	}
-	offered := offeredWords(cmd.Context(), m.Client, app)
+	offers := offeredApps(ctx, s.m.Client)
+	offered := offeredWords(offers, app)
+	name := shownName(app, offered)
 	installed, already := current, selectedScopes == nil && app.isInstalled(current)
-	if !already {
-		if err := keepsConnections(cmd.Context(), m.Client, team, shownName(app, offered), app, current); err != nil {
-			return err
-		}
-		if err := confirmInstall(person, team, app, offered, current, selectedScopes); err != nil {
-			return err
-		}
-		if installed, err = confirmTeamInstallation(cmd.Context(), m.Client, team, app, app.resolved.InstallScopes, expected); err != nil {
-			return err
-		}
-	}
 	out := teamInstallOutput{
-		TeamID: team, AppID: app.name, Origin: app.origin, InstallationID: installed.InstallationID, Generation: installed.Generation,
-		GrantedScopes: append([]string{}, installed.GrantedScopes...), AlreadyInstalled: already,
-		name: shownName(app, offered), updated: current.State == "active",
-		connections: readConnections(cmd.Context(), m.Client, team, app.name, installed),
+		TeamID: team, AppID: app.name, Origin: app.origin, AlreadyInstalled: already, name: name, updated: current.State == "active",
 	}
+	turn, err := planConnections(ctx, s, person, app, name, current, already, offers)
+	if err != nil {
+		return err
+	}
+	if turn != nil {
+		out.recording = turn.recording
+	}
+	if already && turn != nil {
+		if err := turn.confirmAgain(person, team, name, app.origin); err != nil {
+			return err
+		}
+	}
+	if !already {
+		if err := confirmInstall(person, team, app, offered, current, selectedScopes, turn); err != nil {
+			return err
+		}
+		if err := s.open(ctx); err != nil {
+			return err
+		}
+		if installed, err = confirmTeamInstallation(ctx, s.m.Client, team, app, app.resolved.InstallScopes, expected); err != nil {
+			return err
+		}
+	}
+	if turn != nil && turn.key != nil {
+		out.Refused = turn.on(ctx, s, team, app, installed)
+	}
+	out.InstallationID, out.Generation = installed.InstallationID, installed.Generation
+	out.GrantedScopes = append([]string{}, installed.GrantedScopes...)
+	// The app is installed: what can't be read now is no error of that.
+	out.connections = connectionsUnread
+	if err := s.open(ctx); err == nil {
+		out.connections = readConnections(ctx, s.m.Client, team, app.name, installed)
+	}
+	out.Connections = out.connections.word()
 	return printOutput(cmd, out, formatTeamInstall)
 }
 
@@ -225,7 +262,7 @@ func appWords(text string) string {
 // says of itself is a stranger's text, so it is told as that and cleaned. Where
 // the team's service describes this version itself, its words stand in place of
 // the app's; what the app asks for is shown all the same.
-func confirmInstall(person *personSelection, team string, app *installableApp, offered *offeredApp, current grantapps.Installation, selectedScopes []string) error {
+func confirmInstall(person *personSelection, team string, app *installableApp, offered *offeredApp, current grantapps.Installation, selectedScopes []string, turn *connectionsTurn) error {
 	asks := app.resolved.InstallScopes
 	if _, err := installationScopes(asks, nil, false, selectedScopes); err != nil {
 		return err
@@ -240,7 +277,10 @@ func confirmInstall(person *personSelection, team string, app *installableApp, o
 		terminal = humanAtTerminal
 	}
 	alone := terminal() != nil
-	if alone && selectedScopes != nil {
+	// What an app does with others is never switched on without a person who
+	// was asked.
+	switches := turn != nil && turn.key != nil
+	if alone && selectedScopes != nil && !switches {
 		return nil
 	}
 	name, updates := shownName(app, offered), current.State == "active"
@@ -267,6 +307,12 @@ func confirmInstall(person *personSelection, team string, app *installableApp, o
 	}
 	if len(added) > 0 {
 		fmt.Fprintf(&shown, "New permissions in this update: %s\n", strings.Join(added, ", "))
+	}
+	if turn != nil {
+		shown.WriteString(turn.says(team, name, updates))
+	}
+	if alone && switches {
+		return refuse("confirmation_required", "%sNothing has changed: this needs your yes at a terminal.", shown.String())
 	}
 	if alone {
 		return refuse("confirmation_required", "%sNothing has changed: this needs your yes at a terminal. To say yes in a script to all that it asks for, add --grant-scope %s", shown.String(), shellCommand(strings.Join(asks, ",")))
@@ -358,6 +404,9 @@ func formatTeamInstall(v any) string {
 	granted := "No team permissions were granted."
 	if len(out.GrantedScopes) > 0 {
 		granted = "Permissions granted: " + strings.Join(out.GrantedScopes, ", ")
+	}
+	if out.connections == connectionsStarting || (out.connections == connectionsOff && (out.recording != nil || out.Refused != "")) {
+		return out.connectionsReceipt(team, granted)
 	}
 	facts := "\n\nAddress: " + out.Origin + "\n" + granted + "\n"
 	if out.connections == connectionsOff || out.connections == connectionsUnread {
