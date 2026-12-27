@@ -31,7 +31,7 @@ const OBSERVES = { "read-call": ["read-call"], "local-inputs": ["local-inputs"],
 const READS = {
   version: { ...DISPATCH, core: ["version"], version: ["version"], "kernel-features": ["kernel-features"], schedule: ["automation-api"], automations: ["automation-api"], "session-viewer": ["session-viewer"] },
   "session inspect": { ...DISPATCH, ...AWEB, ...LISTS, "real-path": ["real-path"], "refused-text": ["refused-text"], core: ["session-inspect"] },
-  status: { ...DISPATCH, ...AWEB, ...LISTS, ...OBSERVES, "roster-read": ["roster-read"], "first-agent": ["first-agent"], "workspace-read": ["workspace-read"], core: ["instance-listing", "agents-root"], "instance-listing": ["instance-listing"], "pair-hook": ["pair-hook"], "status-words": ["status-words"] },
+  status: { ...DISPATCH, ...AWEB, ...LISTS, ...OBSERVES, "roster-read": ["roster-read"], "first-agent": ["first-agent"], "workspace-read": ["workspace-read"], core: ["instance-listing", "agents-root"], "instance-listing": ["instance-listing"], "pair-hook": ["pair-hook"], "refused-text": ["refused-text"], "status-words": ["status-words"] },
   "status --server": { ...DISPATCH, ...AWEB, "status-words": ["status-words"], servers: ["servers"] },
   "workspace status": { ...DISPATCH, ...LISTS, ...OBSERVES, "workspace-read": ["workspace-read"] },
   "instance events": { ...DISPATCH, ...LISTS, core: ["agents-root"], "instance-events": ["instance-events"], "instance-lifecycle": ["instance-address"] },
