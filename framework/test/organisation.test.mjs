@@ -1358,8 +1358,9 @@ test("retire with an agent's identity directory ends that agent and no other, an
   };
   const desk = bound(1, "desk"), other = bound(2, "other");
   const { result: { home: ordinary } } = spawnHelper(w);
-  const status = spawnSync(process.execPath, [LAUNCHER, "status"], { cwd: w.dir, env: w.fx.env, encoding: "utf8" }).stdout;
-  assert.match(status, /• helper-1 .*\n {10}permanent agent acme\.example\/desk\n {6}• helper-2 .*\n {10}permanent agent acme\.example\/other\n {6}• helper-3 .*\n$/);
+  const status = spawnSync(process.execPath, [LAUNCHER, "status"], { cwd: w.dir, env: w.fx.env, encoding: "utf8" });
+  assert.equal(status.status, 0, status.stderr);
+  assert.match(status.stdout, /• helper-1 .*\n {10}permanent agent acme\.example\/desk\n {6}• helper-2 .*\n {10}permanent agent acme\.example\/other\n {6}• helper-3 .*\n$/);
 
   const as = (name, did, ...rest) => w.aweb(["retire", name, ...rest], { env: { AWEB_RETIRE_AGENT: did } });
   const before = [desk, other, ordinary].map((home) => readFileSync(join(home, "instance.json"), "utf8"));
