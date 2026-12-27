@@ -1425,8 +1425,15 @@ snapshots. Omitted heartbeat metadata is preserved; narrow
 heartbeats renew only the current metadata's Redis indices. Dashboard streams
 are read-only: the shared native/HOST maintenance operation reconciles presence
 without viewers, atomically recording a transition and publishing its canonical
-team event once. Unknown authority or a failed publication retains the previous
-projection and makes maintenance report failure. Malformed pub/sub frames are
+team event once. It looks only at the teams that are due, which a Redis sorted
+set holds: a team is due when an agent that was not online is active, when a
+workspace is removed or a grant revoked, when the first of its online agents'
+windows ends, and while anybody is online at least every five minutes, for what
+the server is not told, as a revocation at a registry, or a grant that ends by
+its own time. A team with nobody
+online costs nothing. A Redis without the set has every team looked at once.
+Unknown authority or a failed publication retains the previous projection,
+leaves the team due and makes maintenance report failure. Malformed pub/sub frames are
 ignored by the reader and cannot create a presence transition.
 First connect and MCP heartbeats record `last_seen_at`; grant heartbeats
 keep their separate liveness records and do not overwrite shared metadata.
