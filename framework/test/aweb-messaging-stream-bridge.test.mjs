@@ -54,6 +54,9 @@ test("the bridge's command line is Claude's: a launch has `--` and a prompt, and
   const launch = readBridgeArgs(["--dangerously-skip-permissions", "--model", "opus", "--plugin-dir", "/p", "--dangerously-load-development-channels", "plugin:x@inline", "--", "Read TASK.md"]);
   assert.deepEqual(launch, { launch: true, args: ["--dangerously-skip-permissions", "--model", "opus", "--append-system-prompt", BRIDGE_RULES], dropped: ["--plugin-dir", "--dangerously-load-development-channels"], prompt: "Read TASK.md" });
   // A launch configuration's own addition to the instructions is kept, and the rules follow it.
+  // The plugin that names the client is no channel, and Claude gets it with the commands it need not ask for.
+  const own = ["--plugin-dir", "/opt/modules/aweb.messaging/plugin-client", "--allowedTools", "Bash(/c/aweb mail reply *)"];
+  assert.deepEqual(readBridgeArgs([...own, "--plugin-dir", "/p", "--", "go"]).args.slice(0, 4), own);
   assert.deepEqual(readBridgeArgs(["--append-system-prompt", "Be brief.", "--", "go"]).args, ["--append-system-prompt", `Be brief.\n\n${BRIDGE_RULES}`]);
 });
 
@@ -835,7 +838,7 @@ const chosenOf = (c) => c.args[c.args.indexOf("--message-id") + 1];
 // home gives the start's own prompt, and then each notice.
 const cutDir = (r) => join(r.home, ".aweb-stream", "cut");
 const unsentDir = (r) => join(r.home, ".aweb-stream", "unsent");
-const CLIENT_CMD = `"$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME"`;
+const CLIENT_CMD = `"$AWEB_STANDING_CLIENT"`;
 // (A write that is not whole yet has the name `.tmp`: a test that waits for a record can see one.)
 const records = (r) => (existsSync(cutDir(r)) ? readdirSync(cutDir(r)).filter((name) => !name.endsWith(".tmp")).map((name) => JSON.parse(readFileSync(join(cutDir(r), name), "utf8"))) : []);
 // A notice's matter is done when the agent sent the reply in its turn by command, or wrote `[no reply]`:

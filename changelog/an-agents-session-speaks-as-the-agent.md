@@ -1,0 +1,1 @@
+- **In an agent's session, its mail and chat commands act as that agent only,** and send only files from its own folders. A line that names another identity, or a file elsewhere, is refused with the way out. A person's own terminal is unchanged.
