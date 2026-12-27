@@ -1,7 +1,6 @@
 package main
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -38,32 +37,6 @@ func TestAnAutomationIsShownInPlainWords(t *testing.T) {
 	} {
 		if got := shownChanges(fileChanges(c.before, c.after), "did:aw:me"); got != c.want {
 			t.Errorf("shown:\n%swant:\n%s", got, c.want)
-		}
-	}
-}
-
-// What this line adds to the file is compared as the rest is: whoever signs the
-// apply reads each change of it.
-func TestAPlanSaysTheReadersTheWarmCoordinatorsAndTheRuleOfThreads(t *testing.T) {
-	without := &orgDefinition{Teams: []orgTeam{{Name: "main", Souls: []string{"planner", "helper"}}}}
-	with := &orgDefinition{ThreadsCloseByThemselves: true, SessionReader: []string{"sessions-of", "acme"}, TaskReader: []string{"tasks-of"},
-		Teams: []orgTeam{{Name: "main", Souls: []string{"planner", "helper"}, WarmCoordinators: []string{"planner"}}}}
-	warm := func(souls ...string) *orgDefinition {
-		return &orgDefinition{Teams: []orgTeam{{Name: "main", Souls: []string{"planner", "helper"}, WarmCoordinators: souls}}}
-	}
-	for _, c := range []struct {
-		name          string
-		applied, next *orgDefinition
-		want          []string
-	}{
-		{"they come", without, with, []string{threadsCloseChange, "read the organization's sessions with sessions-of acme", "read the organization's Tasks with tasks-of", "keep a warm coordinator of soul planner in team main"}},
-		{"they stay", with, with, []string{}},
-		{"another one is the first", warm("planner", "helper"), warm("helper", "planner"), []string{"let the warm coordinator of soul helper answer for every other soul of team main"}},
-		{"the first one goes", warm("planner", "helper"), warm("helper"), []string{"keep no warm coordinator of soul planner in team main", "let the warm coordinator of soul helper answer for every other soul of team main"}},
-		{"they go", with, without, []string{threadsStayChange, "stop reading the organization's sessions with sessions-of acme", "stop reading the organization's Tasks with tasks-of", "keep no warm coordinator of soul planner in team main"}},
-	} {
-		if got := fileChanges(c.applied, c.next); !slices.Equal(got, c.want) {
-			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
 }

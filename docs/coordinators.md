@@ -260,10 +260,9 @@ teams:
 - The first soul also answers for every soul that the list does not name.
   Another order changes that, and nothing else: each soul of the list keeps its
   lines and its warm agent.
-- The key is read from the file on the machine. `aweb org plan` says what a
-  committed file changes of it beside the applied one; where it cannot compare
-  the two, it names each soul under `Not compared`. `aweb org apply` sends it
-  nowhere: neither the organization's record nor the service holds it.
+- The key is read from the file on the machine. `aweb org plan` names each soul
+  under `Not compared`, and `aweb org apply` sends it nowhere: neither the
+  organization's record nor the service holds it.
 - `aweb org check --json` has the souls of a team in `warmCoordinators`, and the
   first of them in `warmCoordinator` (`null` for none).
 - **An aweb that does not know the key refuses the whole file, and so does one
