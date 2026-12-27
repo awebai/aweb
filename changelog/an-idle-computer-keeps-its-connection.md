@@ -1,0 +1,1 @@
+- **A computer that holds a team's key asks its service over one connection.** It made a new one every three seconds. It also asks for each of its teams by itself, so a service that is slow for one team keeps no other waiting.
