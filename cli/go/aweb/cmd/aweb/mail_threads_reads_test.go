@@ -60,10 +60,9 @@ func TestThePlainListOfThreadsIsOneRequest(t *testing.T) {
 	}
 	plain := thread("Step one.")
 	typed := thread("Step one.", "thinking: Let me look.")
-	restore := asOlderClient()
-	defer restore()
-	untyped := thread("Step one.", "thinking: Let me look.")
-	restore()
+	// Too long for the field, so it goes as an older client sends each line.
+	long := "thinking: " + strings.Repeat("one step more, ", 12)
+	untyped := thread("Step one.", long)
 
 	before := len(readStandingReceipts(t, receipts))
 	var list awid.ConversationsResponse
@@ -90,7 +89,7 @@ func TestThePlainListOfThreadsIsOneRequest(t *testing.T) {
 	for _, item := range list.Conversations {
 		got[item.ConversationID] = row{item.UnreadCount, item.LastMessagePreview}
 	}
-	for id, want := range map[string]row{plain: {2, "Step one."}, typed: {2, "Step one."}, untyped: {3, "thinking: Let me look."}} {
+	for id, want := range map[string]row{plain: {2, "Step one."}, typed: {2, "Step one."}, untyped: {3, long[:100]}} {
 		if got[id] != want {
 			t.Errorf("thread %s is listed as %+v; want %+v", id, got[id], want)
 		}
