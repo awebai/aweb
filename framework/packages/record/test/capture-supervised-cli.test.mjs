@@ -1,6 +1,5 @@
 import "../../../scripts/test-file-tmpdir.mjs";
 // Actual frontdoor fixtures. Every child receives only fixture roots/environment;
-// no setup, hook installation or service manager is invoked.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -14,7 +13,6 @@ import { DerivedState } from "../lib/derived-state.mjs";
 import { readCaptureStatus } from "../lib/capture-status.mjs";
 import { acquireCaptureLock, captureLockPath } from "../lib/capture-lock.mjs";
 import { captureSessions } from "../lib/capture-cc.mjs";
-import { captureWatchQueue } from "../lib/capture-watch.mjs";
 
 const bin = new URL("../bin/capture.mjs", import.meta.url).pathname;
 const native = n => JSON.stringify({ timestamp: "2026-01-01T00:00:00Z", text: `native ${n}` }) + "\n";
@@ -344,78 +342,15 @@ test("CLI moves a non-regular capture status aside, names it and writes a new st
   assert.equal(fs.existsSync(captureLockPath(f.root)), false);
 });
 
-test("an earlier release's hook command, run against this release, is one quiet foreground pass", t => {
-  // The persisted hook before setup converts it: `<node> capture.mjs --owner X
-  // --quiet`, no --hook, which the harness ran asynchronously with 120 s. It is
-  // an ordinary supervised pass under the root lock (up to its 300 s deadline),
-  // attributed manual, printing nothing; health asks for setup meanwhile.
-  const f = fixture(t), result = f.cli(["--owner", "fixture", "--quiet"]); passed(result);
-  assert.equal(result.stdout, ""); assert.equal(result.stderr, "");
-  const run = readCaptureStatus(f.root).lastRun;
-  assert.equal(run.trigger, "manual"); assert.ok(["complete", "partial"].includes(run.outcome), run.outcome);
-  assert.ok(f.store.readStream("fixture~aw").length >= 1, "it captured");
-  assert.equal(fs.existsSync(captureLockPath(f.root)), false);
-});
-
-function timers() {
-  let id = 0; const pending = new Map();
-  return { setTimer(fn) { pending.set(++id, fn); return id; }, clearTimer(key) { pending.delete(key); },
-    fire() { const callbacks = [...pending.values()]; pending.clear(); for (const fn of callbacks) fn(); },
-    size() { return pending.size; } };
-}
-const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
-test("watch coalesces notifications and serializes passes; stop keeps the admitted pass but discards pending work", async () => {
-  const clock = timers(), first = deferred(), second = deferred(), started = deferred(); let calls = 0, active = 0, peak = 0;
-  const queue = captureWatchQueue(async () => {
-    calls++; active++; peak = Math.max(peak, active);
-    if (calls === 1) await first.promise;
-    else { started.resolve(); await second.promise; }
-    active--;
-  }, clock);
-  queue.schedule(); queue.schedule(); assert.equal(clock.size(), 1); clock.fire(); assert.equal(calls, 1);
-  for (let i = 0; i < 5; i++) { queue.schedule(); clock.fire(); }
-  assert.equal(calls, 1); first.resolve(); await started.promise; assert.equal(calls, 2); assert.equal(peak, 1);
-  queue.schedule(); clock.fire(); queue.schedule(); queue.close(); clock.fire(); queue.schedule();
-  assert.equal(active, 1); second.resolve(); await queue.settled();
-  assert.equal(active, 0); assert.equal(calls, 2); assert.equal(clock.size(), 0);
-});
-test("watch error and broken diagnostic callback do not strand later work or cause rejected timer promises", async () => {
-  const clock = timers(); let calls = 0, errors = 0;
-  const queue = captureWatchQueue(async () => { if (++calls === 1) throw new Error("failure"); },
-    { ...clock, onError() { errors++; throw new Error("diagnostic unavailable"); } });
-  queue.schedule(); clock.fire(); await queue.settled();
-  queue.schedule(); clock.fire(); await queue.settled(); queue.close();
-  assert.equal(calls, 2); assert.equal(errors, 1);
-});
-
-test("foreground CLI watch uses explicit watch trigger and stops after periodic fallback when watcher installation fails", async t => {
-  const f = fixture(t), preload = join(f.base, "watch-hints.mjs");
-  // Parent-only fixture seams: one periodic tick, failed watcher installation,
-  // and shortened debounce. The fixed worker strips inherited preload flags.
-  fs.writeFileSync(preload, `import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module';
-    fs.watch=()=>{throw new Error('fixture watcher unavailable')}; syncBuiltinESMExports();
-    const interval=globalThis.setInterval, timer=globalThis.setTimeout;
-    globalThis.setInterval=(fn,ms,...args)=>{if(ms!==900000)return interval(fn,ms,...args);
-      let fired=false; return interval(()=>{if(!fired){fired=true;fn(...args)}},50)};
-    globalThis.setTimeout=(fn,ms,...args)=>timer(fn,ms===2000?5:ms,...args);`);
-  const child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, bin, "--watch", "--no-index"],
-    { cwd: f.base, env: f.env, stdio: ["ignore", "pipe", "pipe"] });
-  let stdout = "", stderr = "", signalled = false;
-  child.stdout.on("data", bytes => {
-    stdout += bytes;
-    if (!signalled && (stdout.match(/capture: .*new turns/g) ?? []).length >= 2) { signalled = true; child.kill("SIGTERM"); }
-  });
-  child.stderr.on("data", bytes => { stderr += bytes; });
-  const timeout = setTimeout(() => child.kill("SIGKILL"), 20000);
-  const ended = once(child, "close");
-  t.after(() => { clearTimeout(timeout); if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); });
-  const [code, signal] = await ended; clearTimeout(timeout);
-  assert.equal(signal, null, stdout + stderr); assert.equal(code, 0, stdout + stderr);
-  assert.equal((stdout.match(/capture: .*new turns/g) ?? []).length, 2);
-  assert.match(stderr, /fixture watcher unavailable/);
-  const status = readCaptureStatus(f.root);
-  assert.equal(status.lastRun.trigger, "watch"); assert.equal(status.lastRun.counts.turnsAppended, 0);
-  assert.equal(f.store.readStream("fixture~cc.session").length, 1); assert.equal(f.store.readStream("fixture~aw").length, 1);
-  assert.equal(fs.existsSync(captureLockPath(f.root)), false);
-  assert.equal(fs.existsSync(join(f.root, "index/turns.db")), false);
+test("the options of the removed capture service are refused, and nothing is captured", t => {
+  const f = fixture(t);
+  for (const option of ["--watch", "--hook", "--install-hint"]) {
+    const result = f.cli([option, "--owner", "fixture"]);
+    assert.equal(result.status, 2, option); assert.match(result.stderr, new RegExp(`unknown flag ${option}`));
+  }
+  for (const args of [["--owner", "--hook"], ["--owner", "--watch"], ["--owner", "--quiet"], ["--root", "--hook"], ["--owner"]]) {
+    const result = f.cli(args);
+    assert.equal(result.status, 2, args.join(" ")); assert.match(result.stderr, new RegExp(`${args[0]} needs a value`));
+  }
+  assert.equal(readCaptureStatus(f.root), null); assert.equal(f.store.listStreams().length, 0);
 });

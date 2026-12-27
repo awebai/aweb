@@ -233,21 +233,7 @@ test("capture CLI: an unreadable ignore file stops the pass with one line and ex
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("capture --install-hint recommends append-only hook passes", () => {
-  const r = spawnSync(process.execPath, [CAPTURE, "--install-hint"], { encoding: "utf8" });
-  assert.equal(r.status, 0);
-  assert.match(r.stdout, /capture-hook\.mjs --sessions-only --no-index --quiet"/);
-  const hint = JSON.parse(r.stdout.slice(r.stdout.indexOf("{\n"), r.stdout.lastIndexOf("\n}") + 2));
-  for (const event of ["Stop", "SessionEnd"]) {
-    const hook = hint.hooks[event][0].hooks[0];
-    assert.equal(hook.async, false); assert.equal(hook.timeout, 10);
-    assert.match(hook.command, /\/capture-hook\.mjs --sessions-only --no-index --quiet$/);
-  }
-  assert.match(r.stdout, /capture launched, not capture completed/);
-  assert.match(r.stdout, /One pass runs per record root at a time/);
-});
-
-test("an append-only hook pass (--no-index) is indexed by the next plain pass even though that pass appends nothing", () => {
+test("an append-only pass (--no-index) is indexed by the next plain pass even though that pass appends nothing", () => {
   const base = mkdtempSync(join(tmpdir(), "capture-append-only-"));
   try {
     const root = join(base, "record"), home = join(base, "home");
@@ -367,11 +353,11 @@ test("capture lock: a fresh owner record carries bounded command and caller attr
     assert.throws(() => acquireCaptureLock(root, { command: "rm -rf", caller: { entry: "oats", trigger: "manual" } }), /invalid capture lock attribution/);
     assert.throws(() => acquireCaptureLock(root, { command: "home", caller: { entry: "oats", trigger: "manual", argv: "x" } }), /invalid capture lock attribution/);
     assert.equal(existsSync(captureLockPath(root)), false, "invalid attribution takes no lock");
-    const lock = acquireCaptureLock(root, { command: "pass", caller: { entry: "turn-record", trigger: "service" } });
+    const lock = acquireCaptureLock(root, { command: "pass", caller: { entry: "turn-record", trigger: "manual" } });
     const path = join(captureLockPath(root), "owner.json"), read = () => JSON.parse(readFileSync(path, "utf8"));
     const fresh = read();
     assert.deepEqual(Object.keys(fresh).sort(), ["bootId", "caller", "command", "host", "nonce", "pid", "ppid", "processStart", "startedAt"]);
-    assert.equal(fresh.command, "pass"); assert.deepEqual(fresh.caller, { entry: "turn-record", trigger: "service" });
+    assert.equal(fresh.command, "pass"); assert.deepEqual(fresh.caller, { entry: "turn-record", trigger: "manual" });
     assert.equal(fresh.ppid, process.ppid);
     const dead = spawnSync(process.execPath, ["-e", "0"]).pid;
     lock.registerWorker({ pid: dead, nonce: "w", startedAt: new Date().toISOString() });
@@ -410,7 +396,7 @@ test("capture lock: the caller entry is a fixed label only for known entry files
   try {
     const record = resolve(new URL("../bin", import.meta.url).pathname);
     assert.equal(captureCommandEntry(resolve(record, "../../../bin/oats.mjs")), "oats");
-    for (const name of ["turn-record.mjs", "capture.mjs", "setup.mjs"]) assert.equal(captureCommandEntry(join(record, name)), "turn-record", name);
+    for (const name of ["turn-record.mjs", "capture.mjs"]) assert.equal(captureCommandEntry(join(record, name)), "turn-record", name);
     // An npm bin is a symlink named after the command; its target decides.
     symlinkSync(join(record, "turn-record.mjs"), join(dir, "turn-record"));
     assert.equal(captureCommandEntry(join(dir, "turn-record")), "turn-record");
