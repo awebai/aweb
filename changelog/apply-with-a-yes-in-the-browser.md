@@ -1,1 +1,1 @@
-- `aweb org apply` works for an administrator whose key aweb holds: it shows the changes and gives a link, and one yes in the browser puts exactly that file into effect, at the commit that the page and the terminal show.
+- `aweb org apply` works for an administrator whose key aweb holds: it shows the changes and gives a link, and one yes in the browser puts exactly that file into effect, at the commit that the page and the terminal show. It needs a hosted service later than 0.5.4.
