@@ -21,7 +21,6 @@ from aweb.agent_wake import (
     agent_wake_key,
     agent_wake_scope,
     did_wake_key,
-    machine_wake_key,
     read_wake_marks,
     record_agent_wake,
     wake_kinds_for_key,
@@ -81,7 +80,6 @@ def test_wake_keys_name_the_predicate_the_snapshot_filters_on():
     assert agent_wake_key("4c0a") == "agent:4c0a"
     assert wake_kinds_for_key(did_wake_key("did:aw:abc")) == ("mail", "chat")
     assert wake_kinds_for_key(agent_wake_key("4c0a")) == ("control", "app")
-    assert wake_kinds_for_key(machine_wake_key("did:aw:abc")) == ("act",)
 
 
 @pytest.mark.asyncio

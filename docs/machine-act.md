@@ -449,8 +449,7 @@ it calls again at once: to give an answer it has just made, and after a
 batch confirmed in part (below).
 
 While no act waits, a service may hold a call open and answer it when one is
-written, or empty after a while (`aweb.held_call` is aweb's own way). The
-machine's limit for one call is 75 seconds. aweb 0.1.11 and older give up on a
+written, or empty after a while. The machine's limit for one call is 75 seconds. aweb 0.1.11 and older give up on a
 call whose answer has not begun after 30 seconds, so a service that those call
 holds none longer than 25. A call that carries answers is answered at once.
 After any answer that is not 2xx, and after a call that gave none, as one a

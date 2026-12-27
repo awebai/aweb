@@ -6,9 +6,7 @@ the only source of truth. Each key is the predicate the stream's snapshot
 query filters on:
 
 - ``did:{did}``: mail and chat addressed to an identity DID;
-- ``agent:{agent_id}``: control signals and app events for one agent;
-- ``machine:{did_aw}``: acts for one computer from its owner. It wakes that
-  computer's held call (``aweb.held_call``), not a stream.
+- ``agent:{agent_id}``: control signals and app events for one agent.
 
 Writers record wakes with ``record_agent_wake`` inside an ``agent_wake_scope``
 opened by the owner of the outermost transaction. The scope hands them to the
@@ -52,11 +50,10 @@ HUB_READ_TIMEOUT_SECONDS = 0.05
 HUB_PING_INTERVAL_SECONDS = 15.0
 HUB_RECONNECT_MAX_SECONDS = 5.0
 
-WAKE_KINDS = frozenset({"mail", "chat", "control", "app", "act"})
+WAKE_KINDS = frozenset({"mail", "chat", "control", "app"})
 _KINDS_BY_KEY_TYPE = {
     "did": ("mail", "chat"),
     "agent": ("control", "app"),
-    "machine": ("act",),
 }
 
 
@@ -68,11 +65,6 @@ def did_wake_key(did: str) -> str:
 def agent_wake_key(agent_id: str) -> str:
     """Name the local actor wake stream for the given agent ID."""
     return f"agent:{agent_id}"
-
-
-def machine_wake_key(did_aw: str) -> str:
-    """Name what waits for one computer."""
-    return f"machine:{did_aw}"
 
 
 def wake_kinds_for_key(key: str) -> tuple[str, ...]:
