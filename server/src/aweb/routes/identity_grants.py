@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from awid.dns_auth import validate_did_key
 from aweb.grant_expiry import add_years, expiry_label, never_expires
-from aweb.deps import get_db
+from aweb.deps import get_db, get_redis
 from aweb.identity_grant_auth import (
     GRANT_AUTH_SCHEME,
     GRANT_SCOPES,
@@ -28,6 +28,7 @@ from aweb.identity_grant_auth import (
 )
 from aweb.identity_grant_status import effective_grant_status, grant_status
 from aweb.member_team_key import current_member_sql, member_key_columns_sql
+from aweb.presence_due import note_presence
 from aweb.team_auth_deps import TeamIdentity, get_live_team_identity, get_team_identity
 
 router = APIRouter(prefix="/v1/identity-grants", tags=["identity-grants"])
@@ -332,6 +333,7 @@ async def identity_grant_status(
 async def revoke_identity_grant(
     grant_id: str,
     db=Depends(get_db),
+    redis=Depends(get_redis),
     revoker: GrantRevoker = Depends(grant_revoker),
 ) -> dict[str, str]:
     grant_id = _grant_id(grant_id)
@@ -378,4 +380,5 @@ async def revoke_identity_grant(
                 }
             ),
         )
+    await note_presence(redis, team_id=revoker.team_id)
     return {"grant_id": grant_id, "status": "revoked", "revoked_at": now.isoformat()}
