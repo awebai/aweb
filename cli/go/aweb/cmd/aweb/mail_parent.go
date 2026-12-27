@@ -421,6 +421,8 @@ func foldParentLines(ctx context.Context, c messaging, id string, rows []awid.In
 	self := c.identity().id()
 	pair := nativeThreadPair(indexed, id, self)
 	checked := map[threadIdentity]parentProof{}
+	// The peers for whom the conversation was asked, each one time.
+	asked := map[string]bool{}
 	for _, row := range rows {
 		value, isLine := rowParentLine(row)
 		if !isLine || row.ConversationID != id || row.MessageID == "" || state.parentLines[row.MessageID].sender != "" {
@@ -435,9 +437,10 @@ func foldParentLines(ctx context.Context, c messaging, id string, rows []awid.In
 			if sender == self {
 				peer = recipient
 			}
-			if peer == "" || peer == self {
+			if peer == "" || peer == self || asked[peer] {
 				continue
 			}
+			asked[peer] = true
 			pair = nativeThreadPair(findConversationWithPeer(ctx, c, id, peer), id, self)
 		}
 		other := ""

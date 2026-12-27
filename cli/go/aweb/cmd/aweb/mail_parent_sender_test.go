@@ -25,6 +25,7 @@ func TestAnotherAgentsParentLineSetsNothing(t *testing.T) {
 	// plainMailOf signs its mail for the conversation "thread".
 	indexed := awid.ConversationItem{
 		ConversationType: "mail", ConversationID: "thread",
+		ParticipantDIDs: []string{person.stableID, agent.stableID},
 		ParticipantDetails: []awid.ConversationParticipant{
 			{ParticipantRef: &awid.ParticipantRef{Kind: "native", DID: person.stableID}},
 			{ParticipantRef: &awid.ParticipantRef{Kind: "native", DID: agent.stableID}},
@@ -47,9 +48,9 @@ func TestAnotherAgentsParentLineSetsNothing(t *testing.T) {
 		mu.Lock()
 		requests = append(requests, r.URL.Path+"?"+r.URL.RawQuery)
 		mu.Unlock()
-		if r.URL.Path == "/v1/conversations" && r.URL.Query().Get("participant_did") == third.stableID {
+		if r.URL.Path == "/v1/conversations/thread" {
 			// The service's index: the thread is the person's and the agent's.
-			_ = json.NewEncoder(w).Encode(awid.ConversationsResponse{Conversations: []awid.ConversationItem{indexed}})
+			_ = json.NewEncoder(w).Encode(indexed)
 			return
 		}
 		http.NotFound(w, r)
@@ -77,8 +78,8 @@ func TestAnotherAgentsParentLineSetsNothing(t *testing.T) {
 		// The index of the read gives the pair: nothing is asked.
 		{"the person, with the index", reader(person, true), &indexed, 0},
 		{"the thread's agent, with the index", reader(agent, false), &indexed, 0},
-		// With no index, the client finds the pair by the line's sender: one
-		// list of the third agent's conversations, and nothing more.
+		// With no index, the client asks one time for the conversation, for
+		// both lines of the third agent, and nothing more.
 		{"the person, with no index", reader(person, true), nil, 1},
 		{"the thread's agent, with no index", reader(agent, false), nil, 1},
 	} {

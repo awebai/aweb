@@ -20,6 +20,7 @@ import (
 func indexRow(conversation string, a, b threadIdentity) awid.ConversationItem {
 	return awid.ConversationItem{
 		ConversationType: "mail", ConversationID: conversation,
+		ParticipantDIDs: []string{a.id(), b.id()},
 		ParticipantDetails: []awid.ConversationParticipant{
 			{ParticipantRef: &awid.ParticipantRef{Kind: "native", DID: a.id()}},
 			{ParticipantRef: &awid.ParticipantRef{Kind: "native", DID: b.id()}},
@@ -69,6 +70,18 @@ func lineService(t *testing.T, reader threadIdentity, rows []awid.InboxMessage, 
 			}
 			_ = json.NewEncoder(w).Encode(awid.ConversationsResponse{Conversations: out})
 		default:
+			// One conversation by its ID, 404 when the reader has none.
+			if id, one := strings.CutPrefix(r.URL.Path, "/v1/conversations/"); one {
+				reads.add(&reads.index)
+				for _, item := range index {
+					if item.ConversationID == id {
+						_ = json.NewEncoder(w).Encode(item)
+						return
+					}
+				}
+				http.NotFound(w, r)
+				return
+			}
 			t.Errorf("an unexpected request: %s %s", r.Method, r.URL)
 			http.NotFound(w, r)
 		}
