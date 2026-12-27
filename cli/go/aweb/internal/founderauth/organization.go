@@ -710,11 +710,16 @@ func beingSetUp(slug string) string {
 }
 
 func (p *Profile) WaitOrganisation(ctx context.Context, slug, directory, memberName string, proveHuman bool) (orgcreate.Result, error) {
+	said := false
 	for interval := firstPoll; ; {
 		result, err := p.CreateOrganisation(ctx, slug, directory, memberName, proveHuman)
 		if !isCode(err, "organisation_pending") {
 			return result, err
 		}
+		if !said && p.options.SettingUp != nil {
+			p.options.SettingUp(result.Domain)
+		}
+		said = true
 		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():

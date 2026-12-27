@@ -679,6 +679,8 @@ async function beside(t, { under = false } = {}) {
       assert.notEqual(out, "", `${args.join(" ")}: ${r.stderr}`);
       return JSON.parse(args[0] === "status" ? out : out.split("\n").pop());
     },
+    /** What `aweb org check` asks. */
+    orgSouls() { return JSON.parse(execFileSync(process.execPath, [LAUNCHER, "org-souls"], { cwd: dir, env: org.env, encoding: "utf8" })); },
     untouched() { assert.equal(readFileSync(join(theirs, "instance.json"), "utf8"), before); },
   };
 }
@@ -697,6 +699,52 @@ test("an agent the organisation does not offer says which it does, and how to st
   const odd = w.aweb(["spawn", "nope", "--team", "product", "--no-launch", "--harness", "claude"]).error;
   assert.equal(odd?.code, "E_SOUL_UNKNOWN", JSON.stringify(odd));
   assert.equal(odd.message, 'No agent called "nope" can be started in this organization. The ones you can start are: helper. To start one, run:\n\n  aweb spawn helper --team product');
+  w.untouched();
+});
+// The walk of a new person with a real model, 27 December 2026 (aweb-aeld.161): the agent's files were one folder
+// off, and the refusal listed the agent among those that can be started. Words: aweb b1e48708.
+test("a listed agent whose files are not in place: the start says where they belong, and the check finds it", async (t) => {
+  const w = await beside(t);
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "listed-"))); t.after(() => rmSync(base, { recursive: true, force: true }));
+  const repo = join(base, "souls"), near = join(repo, "proofreader"), right = join(repo, "souls", "proofreader");
+  const git = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { stdio: "pipe" });
+  const soulIn = (dir) => { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "soul.yaml"), "schemaVersion: 2\nname: proofreader\ndescription: Reads proofs.\nwork: directory\nmessaging: none\n"); writeFileSync(join(dir, "AGENTS.md"), "# Proofreader\n"); };
+  const list = (ref) => writeFileSync(join(w.dir, "aweb-org.yaml"), `organization: acme.example\nrepositories: [${ref}]\nteams:\n  admin: {}\n  product:\n    souls:\n      - proofreader\n`);
+  const COMMAND = "aweb spawn proofreader --team product --no-launch --harness claude";
+  const start = () => { const { error } = w.aweb(COMMAND.split(" ").slice(1)); assert.equal(error?.code, "E_SOUL_UNKNOWN", JSON.stringify(error)); return error.message; };
+  const check = () => (w.orgSouls().missing ?? []).map((m) => [m.pointer, m.line, m.message]);
+  const AT = ["/teams/product/souls/0", 7], AGAIN = `If the check passes, try again:\n\n    ${COMMAND}`;
+  const START = "aweb couldn't start proofreader. It's listed under product in aweb-org.yaml";
+  mkdirSync(repo); git("init", "-q", "-b", "main"); soulIn(near); git("add", "-A"); git("commit", "-qm", "one folder off"); list(repo);
+
+  assert.deepEqual(check(), [[...AT, `proofreader is listed under product. Expected ${right}/soul.yaml but found it at ${near}/soul.yaml.`]]);
+  assert.equal(start(), `${START}, but this file is missing:\n\n    ${right}/soul.yaml\n\nMove the whole proofreader folder\n  from ${near}\n    to ${right}\n\nCommit the move in ${repo}. Then, in your organization's folder, run:\n\n    aweb org check\n\n${AGAIN}`);
+
+  // Nothing is moved over a folder that is there, and a file that is somebody else's is no candidate.
+  mkdirSync(right, { recursive: true });
+  const missing = `${START}, but this file is missing:\n\n    ${right}/soul.yaml\n\nAsk your aweb agent to create proofreader in ${right} and commit it. Then run aweb org check in your organization's folder.\n\n${AGAIN}`;
+  assert.equal(start(), missing);
+  assert.deepEqual(check(), [[...AT, `proofreader is listed under product. Missing ${right}/soul.yaml.`]]);
+
+  soulIn(right);
+  assert.equal(start(), `${START}. The files for proofreader are in ${right}, but they haven't been committed. Commit them in ${repo}, then run aweb org check in your organization's folder.\n\n${AGAIN}`);
+  assert.deepEqual(check(), [[...AT, `proofreader is listed under product. Its files are in ${right}, but they haven't been committed.`]]);
+
+  // The same in a repository that is read as one online is: its address, and the path in it.
+  const bare = join(base, "online.git"); execFileSync("git", ["clone", "-q", "--bare", repo, bare], { stdio: "pipe" });
+  list(`file://${bare}`);
+  assert.deepEqual(check(), [], "not read yet: not said to be missing");
+  const online = start();
+  assert.match(online, /but this file is missing in \S*online\.git\S*:\n\n {4}souls\/proofreader\/soul\.yaml\n\nMove the whole proofreader folder\n {2}from proofreader\n {4}to souls\/proofreader\n/);
+  assert.match(check()[0]?.[2] ?? "", /Expected souls\/proofreader\/soul\.yaml in \S*online\.git\S* but found it at proofreader\/soul\.yaml\.$/);
+  // A repository that cannot be read shows nothing to be missing.
+  list(join(base, "nowhere"));
+  assert.deepEqual(check(), []);
+  assert.match(start(), /^aweb couldn't start proofreader\. It's listed under product in aweb-org\.yaml, but aweb couldn't read \S+nowhere, where it may be\./);
+
+  git("add", "-A"); git("commit", "-qm", "in place"); list(repo);
+  assert.deepEqual(check(), []);
+  assert.equal(w.aweb(COMMAND.split(" ").slice(1)).error, undefined);
   w.untouched();
 });
 const VERBS = [["status"], ["stop", "theirs"], ["start", "theirs"], ["retire", "theirs", "--force"], ["retire", "theirs", "--plan"]];

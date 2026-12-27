@@ -141,6 +141,11 @@ func TestAFirstOrganisationSaysWhatLosingTheKeyMeansOnce(t *testing.T) {
 			if exit != 0 || !strings.HasPrefix(errOut, said) || strings.Count(errOut, notice.Loss) != strings.Count(said, notice.Loss) {
 				t.Fatalf("exit %d\n%s\n%s", exit, out, errOut)
 			}
+			// While the service sets it up, it says so once, and a machine isn't told.
+			waits := map[bool]int{false: 1}[c.json]
+			if strings.Count(errOut, "Setting up alice.") != waits || strings.Count(errOut, ". This can take a minute.\n") != waits || strings.Contains(out, "Setting up") {
+				t.Fatalf("what it says while it waits:\n%s\n%s", out, errOut)
+			}
 			var answer struct {
 				Status    string `json:"status"`
 				KeyNotice string `json:"key_notice"`
@@ -148,7 +153,7 @@ func TestAFirstOrganisationSaysWhatLosingTheKeyMeansOnce(t *testing.T) {
 			if c.json && (json.Unmarshal([]byte(out), &answer) != nil || answer.Status != "created" || answer.KeyNotice != notice.Loss) {
 				t.Fatalf("the answer for a machine: %s", out)
 			}
-			if exit, out, errOut := runTyping(t, ctx, "", args...); exit != 0 || strings.Contains(out+errOut, "If you lose it") {
+			if exit, out, errOut := runTyping(t, ctx, "", args...); exit != 0 || strings.Contains(out+errOut, "If you lose it") || strings.Contains(out+errOut, "Setting up") {
 				t.Fatalf("the same command again: exit %d\n%s\n%s", exit, out, errOut)
 			}
 		})

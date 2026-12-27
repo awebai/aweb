@@ -3241,6 +3241,14 @@ async function spawnCmd() {
         const { readOrganisation } = await import("../lib/organisation.mjs");
         let offered;
         try { offered = offeredSouls(readOrganisation(readFileSync(found.path), found.path).teams); } catch (read) { bail(read.code, read.message, read.details); }
+        // One that a team lists: what is wrong is where its files are, or what is in them, and never the name.
+        const listed = offered.filter((o) => (o.soul === name || o.soul.split("/").pop() === name.split("/").pop()) && (teamFlag === undefined || o.team === String(teamFlag)));
+        if (listed.length) {
+          const { missingSoulRefusal, missingSouls, spawnAgain } = await import("../lib/missing-souls.mjs");
+          const at = discovery ? (await missingSouls(discovery, { remoteOptions: remoteOptionsFromEnv() })).find((m) => listed.some((o) => o.team === m.team && o.soul.split("/").pop() === m.soul)) : undefined;
+          bail(e.code, at ? missingSoulRefusal(at, flag("owner-act") === undefined ? spawnAgain(args) : spawnCommand(listed[0]))
+            : `aweb couldn't start ${name}. It's listed under ${listed[0].team} in ${ORG_FILE}, but aweb can't use its files: ${e.message}`, e.details);
+        }
         const names = [...new Set(offered.map((o) => o.soul))];
         bail(e.code, offered.length
           ? `No agent called "${name}" can be started in this organization. The ones you can start are: ${names.join(", ")}. To start one, run:\n\n  ${spawnCommand(offered[0])}`

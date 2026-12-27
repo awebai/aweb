@@ -95,7 +95,13 @@ func newOrgCheckCommand() *cobra.Command {
 				return err
 			}
 			unchecked := definition.unchecked()
-			threads, defaults := definition.readSouls(cmd.Context())
+			threads, defaults, missing := definition.readSouls(cmd.Context())
+			if len(missing) > 0 {
+				if err := writeOrgProblems(out, missing, asJSON); err != nil {
+					return err
+				}
+				return &retainedResult{exit: 2, message: orgDefinitionFile + " lists a soul that is not there"}
+			}
 			warnings, soulsUnchecked := threads.said()
 			if defaults != nil {
 				defaultWarnings, defaultsUnchecked := defaults.said(definition.Organization)
@@ -172,19 +178,20 @@ type orgReadError struct {
 }
 
 // readSouls reads, from this host's cache only, whether each team of d has a
-// soul that may hold top-level threads, and which defaults wait for a
-// repository. It never fails the check: what it could not read, it says it did
+// soul that may hold top-level threads, which defaults wait for a repository,
+// and which listed souls are not where a start looks for them: that alone
+// fails the check. Reading never fails the check: what it could not read, it says it did
 // not check.
-func (d *orgDefinition) readSouls(ctx context.Context) (orgTopLevelThreads, *orgDefaults) {
+func (d *orgDefinition) readSouls(ctx context.Context) (orgTopLevelThreads, *orgDefaults, []orgProblem) {
 	lists := len(d.DefaultCapabilities) > 0 && len(d.Repositories) == 0
 	for _, team := range d.Teams {
 		lists = lists || (team.Name != "admin" && len(team.Souls) > 0)
 	}
 	if !lists {
-		return orgTopLevelThreads{Teams: []orgTeamThreads{}}, nil
+		return orgTopLevelThreads{Teams: []orgTeamThreads{}}, nil, nil
 	}
-	unread := func(format string, args ...any) (orgTopLevelThreads, *orgDefaults) {
-		return orgTopLevelThreads{Error: &orgReadError{Code: "souls_reader_failed", Message: fmt.Sprintf(format, args...)}}, nil
+	unread := func(format string, args ...any) (orgTopLevelThreads, *orgDefaults, []orgProblem) {
+		return orgTopLevelThreads{Error: &orgReadError{Code: "souls_reader_failed", Message: fmt.Sprintf(format, args...)}}, nil, nil
 	}
 	var stdout, stderr bytes.Buffer
 	reader := exec.CommandContext(ctx, d.node, d.launcher, "org-souls")
@@ -196,6 +203,7 @@ func (d *orgDefinition) readSouls(ctx context.Context) (orgTopLevelThreads, *org
 	var answer struct {
 		orgTopLevelThreads
 		Defaults *orgDefaults `json:"defaults"`
+		Missing  []orgProblem `json:"missing"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &answer); err != nil || (answer.Teams == nil) == (answer.Error == nil) {
 		return unread("the framework's answer about the souls is malformed")
@@ -205,7 +213,7 @@ func (d *orgDefinition) readSouls(ctx context.Context) (orgTopLevelThreads, *org
 			return unread("the framework's answer about the souls is malformed")
 		}
 	}
-	return answer.orgTopLevelThreads, answer.Defaults
+	return answer.orgTopLevelThreads, answer.Defaults, answer.Missing
 }
 
 // said is what the check says of t: a warning for each team none of whose

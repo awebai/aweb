@@ -1,0 +1,2 @@
+- **`aweb spawn` says where a listed agent's files belong when they aren't there.** Before, it said that the agent can't be started, and listed it among those that can. Now it names the missing file, and the folder to move if the files are beside it. `aweb org check` finds this too, and fails for it. The aweb agent runs that check before it says that a new agent is ready.
+- `aweb org create NAME` says that it is setting up the organization while it waits.

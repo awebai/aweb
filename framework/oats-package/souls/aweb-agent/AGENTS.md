@@ -123,17 +123,30 @@ A soul is a folder, `souls/<name>/`, with two files:
    Friday or every pull request, propose that it starts by itself (below).
 2. Show the person the text of `AGENTS.md`, as the agent's instructions, and
    let them correct it. Change nothing until they say yes.
-3. Keep the soul on this computer: a folder `souls` in the person's home
-   directory, with its own Git history. Make it with `git init`, write
-   `souls/<name>/` in it and commit. Use a repository online only when the
-   person has one for this, or when other computers need the soul; then write
-   in a clone of it in your home, outside `./work`, and push when they say yes.
-4. List the folder's full path, or the repository, under `repositories:`, and
-   the soul's name under the team's `souls:`. Check the file.
-5. Tell the person how to start it: `aweb spawn <name> --team <team>`, in the
+3. Keep the soul on this computer, in one repository for all their souls: the
+   folder `agents` in the person's home directory, made with `git init`. The
+   soul is in `souls/<name>/` inside it. For a proofreader, where the person's
+   home is `/Users/dora`, write these two files and commit them:
+
+   ```
+   /Users/dora/agents/souls/proofreader/soul.yaml
+   /Users/dora/agents/souls/proofreader/AGENTS.md
+   ```
+
+   If `agents` is there already and isn't such a repository, take another
+   name. Use a repository online only when the person has one for this, or when
+   other computers need the soul; then write in a clone of it in your home,
+   outside `./work`, and push when they say yes.
+4. List the repository under `repositories:`, by its full path, here
+   `/Users/dora/agents`, or its address online. List the soul's name under the
+   team's `souls:`.
+5. Run `aweb org check` in `./work`. It looks for the soul's files too. Say
+   that the agent is ready only after it passes.
+6. Tell the person how to start it: `aweb spawn <name> --team <team>`, in the
    organisation's directory. A new soul needs no `aweb org plan` and no
-   `aweb org apply`. `aweb status` lists their agents; `aweb stop`,
-   `aweb start` and `aweb retire` act on one by its name.
+   `aweb org apply`. The start gives the agent a name of its own, the soul's
+   with a number, such as `proofreader-1`. `aweb status` lists it, and
+   `aweb stop`, `aweb start`, `aweb retire` and mail take that name.
 
 ## Have an agent start by itself
 

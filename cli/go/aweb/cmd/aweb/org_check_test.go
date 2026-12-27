@@ -268,6 +268,32 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 	}
 }
 
+// A listed soul that is not where a start looks for it fails the check, at its
+// line (aweb-aeld.161); test/organisation.test.mjs has each case.
+func TestOrgCheckFailsForAListedSoulThatIsNotThere(t *testing.T) {
+	c := newOrgClient(t)
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := canonicalDir(t)
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "--allow-empty", "-m", "empty"}} {
+		if out, err := exec.Command(gitPath, append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	c.write(t, "aweb-org.yaml", "organization: acme.com\nrepositories: [\""+repo+"\"]\nteams:\n  admin: {}\n  main:\n    souls: [helper]\n")
+	env := []string{"PATH=" + c.path + string(os.PathListSeparator) + filepath.Dir(gitPath), "HOME=" + t.TempDir(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+	code, out, errOut := c.runIn(t, env, "org", "check")
+	want := "aweb-org.yaml:6  helper is listed under main. Missing " + repo + "/souls/helper/soul.yaml.\n1 problem. Nothing was changed.\n"
+	if code != 2 || errOut != "" || out != want {
+		t.Fatalf("exit %d, %q, %q", code, out, errOut)
+	}
+	if code, out, _ = c.runIn(t, env, "org", "check", "--json"); code != 2 || !strings.Contains(out, `"status":"invalid"`) || !strings.Contains(out, `"pointer":"/teams/main/souls/0"`) {
+		t.Fatalf("--json: exit %d, %q", code, out)
+	}
+}
+
 // An organization without a repository: the check says which of its defaults an
 // agent starts without, or that it has not read them, in words and as JSON, and
 // also when no team lists a soul yet.

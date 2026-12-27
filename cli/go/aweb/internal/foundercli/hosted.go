@@ -59,6 +59,11 @@ func RunHostedCreate(cmd *cobra.Command, slug string, resolver awid.TXTResolver,
 		keyNotice = notice.Loss
 		return notice.Say(ctx, cmd, AskAtTerminal(cmd))
 	}
+	if !asJSON {
+		o.SettingUp = func(domain string) {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Setting up %s. This can take a minute.\n", domain)
+		}
+	}
 	p, err := founderauth.OpenExisting(o)
 	if err != nil {
 		return write(err)
