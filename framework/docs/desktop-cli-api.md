@@ -4267,6 +4267,13 @@ its absence.
   that, with the producer `claude`: the reason `permission` at a permission
   prompt, `question` at a question, `null` at a menu or a dialog. A remote roster row
   carries what the remote kernel reports; an older kernel omits the field.
+  The claim of `aweb.messaging` is never this one: it is `cannotHearMail`.
+- <a id="row-cannot-hear-mail"></a>**`cannotHearMail`**: `{since, message}`
+  while an aweb agent cannot hear its mail, from the claim of
+  `aweb.messaging` ([Waiting on you](#waiting-on-you)) and by the rules of
+  `waitingOnYou`; `message` is one line of text with the reason. It is a note
+  of the machine and asks nothing. Absent otherwise, and on the row of a remote
+  kernel that does not report it.
   From OATS 0.60.0 `running` is the harness's liveness, so a fallback shell
   or a retained dead pane already reads `running: false` and carries no
   claim; the claim still needs the home's session receipt to name a target.
@@ -5650,7 +5657,8 @@ oats instance events <instance> [--limit <n>] [--since <iso>] [--home <abs>] [--
   newest positive claim that has a message, so a claim with no text never
   hides one with text; when its `reason` is `null`, the newest text-less
   claim's reason fills it. With no message anywhere it is the newest
-  positive claim, or `null` (unknown, not "not waiting"). See
+  positive claim, or `null` (unknown, not "not waiting"). It leaves out the
+  claim of `aweb.messaging`, which `waitingClaims[]` has. See
   [Waiting on you](#waiting-on-you) for the producers and the rules.
 - Errors: `E_SESSION_UNKNOWN`, `E_AMBIGUOUS_INSTANCE`, `E_HOME_MISMATCH`,
   `E_BAD_ARGS`, `E_EVENTS_FAILED`.
@@ -5752,7 +5760,9 @@ oats instance attention [--message=<text>] [--clear] --json
     [capabilities.md](capabilities.md), "oats.core: needs input".
   - `aweb.messaging`: an aweb agent that cannot hear its mail (`attention`, with
     the reason): `aweb channel stdio` in the agent, or the wake service for it,
-    while its event stream is away for 20 seconds or refused.
+    while its event stream is away for 20 seconds or refused. It asks nothing,
+    so `waitingOnYou` leaves it out and it hides no question of the agent: a
+    status row has it as [`cannotHearMail`](#row-cannot-hear-mail).
   - `oats.pi`: the `@awebai/oats-pi` bridge (`question` while a dialog an
     extension opened is open, its title as the message; `attention` on a turn
     a provider error ended, once pi has stopped retrying, cleared by the next
@@ -5772,6 +5782,8 @@ oats instance attention [--message=<text>] [--clear] --json
   the same year, or `YYYY-MM-DD HH:MM` in another year. Elapsed time is floored
   to `under a minute`, `N min`, `N h` or `N d`. A future start omits elapsed
   time; an unparseable start retains the line without any time.
+  `cannotHearMail` is on the status rows only. Its line comes after that one:
+  `! It cannot hear its mail: <reason> (since <start>, <elapsed>)`.
 - **Cost.** To compute the field, `oats status` reads the home log of each
   running row (the workspace log only when the home log is absent), with
   the same bounded read as the events read: at most the last 4 MiB, so a

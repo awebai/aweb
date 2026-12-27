@@ -24,7 +24,7 @@ import { basename, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parseStrictJson } from "./canonical-json.mjs";
 import { noteRuntimeName } from "./deprecation.mjs";
-import { readWaitingClaim, validWaitingMessage } from "./instance-events.mjs";
+import { cannotHearShape, readWaitingClaim, validWaitingMessage } from "./instance-events.mjs";
 import { readRetireState } from "./retire-state.mjs";
 import { SESSION_END } from "./session-resume-contract.mjs";
 import { paletteColor } from "./instance-color.mjs";
@@ -1148,6 +1148,9 @@ const rowFacts = (i = {}) => Object.fromEntries(REMOTE_ROW_FACTS.map((k) => [k, 
  *  omits it, and absent ("not reported") must stay distinct from null ("no claim"). The
  *  value passes the kernel's own read rule again; anything it refuses is null. */
 const rowWaiting = (i) => (Object.hasOwn(i, "waitingOnYou") ? { waitingOnYou: readWaitingClaim(i.waitingOnYou) } : {});
+/** `cannotHearMail` as `retire` is: relayed ONLY when the host's row has the key and this kernel's own read
+ *  takes its value. Absent is the only reading of an agent that hears its mail, or of a host that says nothing. */
+const rowCannotHear = (i) => { const cannotHearMail = cannotHearShape(i.cannotHearMail); return cannotHearMail ? { cannotHearMail } : {}; };
 /** `background` (feature instance-background) only as `true`, relayed ONLY when the host's row says exactly
  *  that: absent is the only reading of "not background", so any other value is dropped, never false. */
 const rowBackground = (i) => (i.background === true ? { background: true } : {});
@@ -1322,7 +1325,7 @@ export async function rosterGroups({ server, workspaceKeys, io = {} } = {}) {
             harness: i.harness || i.runtime || null, backend: i.tmux ? "tmux" : null, ...(relayedProviderRow(i) ?? {}),
             ...(i.sessionTarget ? { sessionTarget: i.sessionTarget } : {}), ...(i.tmux ? { tmux: i.tmux } : {}),
             running: typeof i.running === "boolean" ? i.running : null, ...(i.runtimeError ? { runtimeError: i.runtimeError } : {}),
-            ...rowFacts(i), ...rowWaiting(i), ...rowRetire(i), ...rowModuleCopy(i), ...rowOutsideOats(i, g.probe.features), ...rowBackground(i), ...rowPinned(i), ...rowBoard(i), ...rowRelatedWork(i, g.probe.features), ...rowSessionEnd(i), ...rowActivity(i, g.probe.features), ...rowAutomation(i, g.probe.features),
+            ...rowFacts(i), ...rowWaiting(i), ...rowCannotHear(i), ...rowRetire(i), ...rowModuleCopy(i), ...rowOutsideOats(i, g.probe.features), ...rowBackground(i), ...rowPinned(i), ...rowBoard(i), ...rowRelatedWork(i, g.probe.features), ...rowSessionEnd(i), ...rowActivity(i, g.probe.features), ...rowAutomation(i, g.probe.features),
             // Every row the host reports is addressed by its home, saved
             // route or not; savedRoute says only that it was spawned from here.
             retirePending: !!i.retirePending, rollbackIncomplete: !!i.rollbackIncomplete, savedRoute: !!snap, addressable: true, missingRemotely: false,

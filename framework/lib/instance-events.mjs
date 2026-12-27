@@ -370,16 +370,27 @@ function claimsOf(rows, incarnation, { complete }) {
   }
   return claims;
 }
+/** Who claims that an agent cannot hear its mail (packages/channel-core hearing.ts, the wake service). It
+ *  is a note of the machine and asks nothing, so waitingOnYou never shows it, where it would hide what
+ *  the agent asks: it is `cannotHearMail`. */
+const HEARING_PRODUCER = "aweb.messaging";
 /** The claim waitingOnYou shows: the newest positive claim that carries a message, so a claim
  *  with no text never hides one a person can read (#1502); the newest text-less claim only adds
  *  the reason it lacks. With no message anywhere, the newest positive claim. */
 function positiveOf(claims) {
-  const positive = [...claims.values()].filter((c) => c.waiting).sort((x, y) => x.since.localeCompare(y.since));
+  const positive = [...claims.values()].filter((c) => c.waiting && c.producer !== HEARING_PRODUCER).sort((x, y) => x.since.localeCompare(y.since));
   const said = positive.filter((c) => c.message !== null).at(-1) ?? null;
   const unsaid = positive.filter((c) => c.message === null).at(-1) ?? null;
   if (said === null) return unsaid;
   return said.reason === null && unsaid !== null ? { ...said, reason: unsaid.reason } : said;
 }
+/** That an agent cannot hear its mail, as its row says it: `{since, message}`, from the claim in `c` (one
+ *  readWaitingClaim takes), or null. */
+export function cannotHearShape(c) {
+  const claim = readWaitingClaim({ ...c, producer: HEARING_PRODUCER });
+  return claim && claim.message !== null ? { since: claim.since, message: claim.message } : null;
+}
+const cannotHearOf = (claims) => { const c = claims.get(HEARING_PRODUCER); return c?.waiting ? cannotHearShape(c) : null; };
 const waitingShape = (c) => (c ? { since: c.since, producer: c.producer, reason: c.reason, message: c.message } : null);
 
 /** Events for one instance ADDRESS, newest last, from both logs, with a bounded
@@ -427,22 +438,23 @@ export function liveWaiting(home, { meta } = {}) {
 }
 
 /** The instance's current session as one read of its log shows it (liveWaiting's read):
- *  `{ incarnation, session, sessionKnown, waitingOnYou }`. `session` is the id of the incarnation's
+ *  `{ incarnation, session, sessionKnown, waitingOnYou, cannotHearMail }`. `session` is the id of the incarnation's
  *  latest kernel session boundary (`launched`, `restarted`, `stopped`; `<kind>@<at>`), null when the
  *  read holds none. `sessionKnown` says whether the read proves it: false when the log was read as a
  *  tail (its last MAX_BYTES) that holds no boundary of this incarnation, where an earlier one may
  *  have been cut off. A board question counts only in the session it was asked in
  *  (lib/instance-board.mjs). An unknown incarnation is `{ incarnation: null, session: null,
- *  sessionKnown: false, waitingOnYou: null }`. */
+ *  sessionKnown: false, waitingOnYou: null, cannotHearMail: null }`. */
 export function liveSession(home, { meta } = {}) {
   const a = addressOf(home, meta);
-  if (a.incarnation === null) return { incarnation: null, session: null, sessionKnown: false, waitingOnYou: null };
+  if (a.incarnation === null) return { incarnation: null, session: null, sessionKnown: false, waitingOnYou: null, cannotHearMail: null };
   let log = readLog(a.homeLog, "home");
   if (log.source.status === "absent") log = readLog(a.workspaceLog, "workspace");
   const rows = admit(a.home, [log]).rows;
   const boundary = rows.filter((r) => r.incarnation === a.incarnation).findLast(sessionBoundary);
   const sessionKnown = !!boundary || wholeRead(log);
-  return { incarnation: a.incarnation, session: sessionIdOf(boundary), sessionKnown, waitingOnYou: waitingShape(positiveOf(claimsOf(rows, a.incarnation, { complete: wholeRead(log) }))) };
+  const claims = claimsOf(rows, a.incarnation, { complete: wholeRead(log) });
+  return { incarnation: a.incarnation, session: sessionIdOf(boundary), sessionKnown, waitingOnYou: waitingShape(positiveOf(claims)), cannotHearMail: cannotHearOf(claims) };
 }
 
 /** What holds a scheduled wake at this home: null (no hold), `{claimReason, producer}` (a claim), or

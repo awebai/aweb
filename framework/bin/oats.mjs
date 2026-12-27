@@ -104,7 +104,7 @@ const { observeInstanceGit, diffInstanceFile, NO_FILE_MONITOR } = await kernelIm
 const { planStop, applyStop, planRetire, retireDefaultsLine, stopClosingLine, descendantsOf, resolveInstance: resolveInstanceForCli, setInstanceColor, setInstanceBackground, setInstancePin, setInstanceRelatedWork, STOP_WARNINGS } = await kernelImport("instance-lifecycle", () => import("../lib/instance-lifecycle.mjs"));
 const { extraWorktreeLines, formatBytes, warningLines, workRecoveryLines } = await kernelImport("retire-output", () => import("../lib/retire-output.mjs"));
 const { QUIET_RESTART, rulesLine } = await kernelImport("renewal-record", () => import("../lib/renewal-record.mjs"));
-const { livenessWord, wayBackLine, statusWord, waitingLine } = await kernelImport("status-words", () => import("../lib/status-words.mjs"));
+const { hearingLine, livenessWord, wayBackLine, statusWord, waitingLine } = await kernelImport("status-words", () => import("../lib/status-words.mjs"));
 const { retainedRecoveryLines, retainedWorktreeLines, retainedWorktrees } = await kernelImport("retained-after-retire", () => import("../lib/retained-after-retire.mjs"));
 const { retireIncompleteProblems } = await kernelImport("retire-incomplete", () => import("../lib/retire-incomplete.mjs"));
 const await_import_lifecycle = () => ({ resolveInstance: resolveInstanceForCli });
@@ -3071,6 +3071,7 @@ function printStatus({ root, agents: data, ws, problems }, verbose) {
       // Feature waiting-on-you: non-null only on a running row; the reader has
       // already validated the message (one line, no control characters).
       { const waiting = waitingLine(i); if (waiting) console.log(`          ${waiting}`); }
+      { const deaf = hearingLine(i); if (deaf) console.log(`          ${deaf}`); }
       // Feature live-rules: whether the agent that runs has the newest rules (lib/renewal-record.mjs).
       if (i.rules && (isFrameworkPair() || verbose || !["current", "unchecked"].includes(i.rules.state))) console.log(`          rules: ${terminalText(rulesLine(i.rules))}`);
       const key = i.home ?? `${a.name}/${i.instance}`;
