@@ -1,5 +1,5 @@
 import { clientCommand, isFrameworkPair } from "./framework-pair.mjs";
-import { expandInlineValues } from "./argv.mjs";
+import { expandInlineValues, flagValue, harnessOfFlags } from "./argv.mjs";
 import { LAUNCH_HARNESSES } from "./kernel-features.mjs";
 /** A usage line as the command that was run takes it: under aweb's launcher without the flags aweb
  *  refuses before it hands a command over, --server and --run-source (cli/go/aweb/cmd/aweb/spawn.go,
@@ -285,9 +285,9 @@ export function permanentWordsProblem(argv) {
 export function acceptsPermanentSpawn(args) {
   const typed = ["spawn", ...args];
   if (args.some((a) => a === "--help" || a === "-h") || commandArgvProblem(typed)) return false;
-  const { argv, problem } = expandInlineValues(typed), harness = argv[argv.indexOf("--harness") + 1];
-  if (problem || walkArgv(commandFlags(argv), argv).given === undefined || spawnTaskAsFlag(argv).problem || permanentWordsProblem(argv)) return false;
-  return !argv.includes("--server") && (!argv.includes("--harness") || LAUNCH_HARNESSES.includes(harness));
+  const { argv, problem, inline } = expandInlineValues(typed), named = harnessOfFlags((name) => flagValue(argv, inline, name));
+  if (problem || named.problem || walkArgv(commandFlags(argv), argv).given === undefined || spawnTaskAsFlag(argv).problem || permanentWordsProblem(argv)) return false;
+  return !argv.includes("--server") && (named.harness === undefined || LAUNCH_HARNESSES.includes(named.harness));
 }
 
 /** `oats spawn <soul> "<task>"` (aweb product spec §9): the task given after the soul is --task's, so the
