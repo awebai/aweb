@@ -13,6 +13,9 @@ func TestAnOlderClientAcceptsTheNamesOfAHome(t *testing.T) {
 	// This client keeps it beside the home. It is in entries only for a home
 	// where an unreleased build left it, and goes with MoveBeside.
 	delete(names, ActServiceFile)
+	// An older client must refuse a program's seat: it does not know what the
+	// seat may not do (program.go).
+	delete(names, ProgramFile)
 	olderclient.CheckNames(t, "standing home", names)
 	olderclient.CheckNames(t, "grant seat's home", seatEntries)
 	olderclient.CheckKeys(t, GrantRegistryFile, grantRegistry{})

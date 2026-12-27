@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -78,6 +79,11 @@ func runCLIContext(ctx context.Context, args []string, out, errOut io.Writer) in
 	root.SetArgs(args)
 	// newRootCommand sets the root's output to its tracked stdout.
 	stdout := root.OutOrStdout().(*trackedWriter)
+	// Before anything gets the arguments: a program's seat only sends mail to
+	// its person.
+	if err := checkProgramSeat(args); err != nil {
+		return reportCommandError(root, stdout, err, slices.Contains(args, "--json") || slices.Contains(args, "--json=true"))
+	}
 	if attached, err := attachedPermanentForeground(args, stdout); attached {
 		if err != nil {
 			return reportCommandError(root, stdout, err, true)

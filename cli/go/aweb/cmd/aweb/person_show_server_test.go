@@ -180,7 +180,9 @@ func fixtureFrameworkPair(t *testing.T) string {
 	}
 	pair := canonicalDir(t)
 	framework := filepath.Join(pair, "framework")
-	for _, dir := range []string{"lib", "bin"} {
+	// lib/programs.mjs loads the messaging capability's own modules.
+	messaging := filepath.Join("oats-package", "capabilities", "aweb-messaging")
+	for _, dir := range []string{"lib", "bin", filepath.Join(messaging, "lib"), filepath.Join(messaging, "bin")} {
 		if err := os.CopyFS(filepath.Join(framework, dir), os.DirFS("../../../../../framework/"+dir)); err != nil {
 			t.Fatal(err)
 		}

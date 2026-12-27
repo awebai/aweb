@@ -99,16 +99,23 @@ function memberIn(team, ownerAct) {
   return { person: json.person, kept, sha256 };
 }
 
-/** The name of each member `team` has or has had, read as `person`, whom nothing here asks to be at a terminal.
- *  A member's who left is kept by the team's service, and its mail with it, so it is nobody else's. */
+/** Each member `team` has or has had, read as `person`, whom nothing here asks to be at a terminal: `{ members }`,
+ *  or `{ why, code }`. */
+export function membersOf(team, person) {
+  const { json, why, code } = ask(nativeClient(), ["id", "team", "members", "--team-id", team, "--include-revoked", "--human", person.did_aw, "--human-domain", person.domain, "--json"]);
+  return why ? { why, code } : { members: json.members };
+}
+
+/** The name of each member `team` has or has had. A member's who left is kept by the team's service, and its mail
+ *  with it, so it is nobody else's. */
 export function namesIn(team, person) {
-  const { json, why } = ask(nativeClient(), ["id", "team", "members", "--team-id", team, "--include-revoked", "--human", person.did_aw, "--human-domain", person.domain, "--json"]);
+  const { members, why } = membersOf(team, person);
   if (why) throw fail("E_TEAM_MEMBERSHIP", `the names taken in ${team} could not be read: ${why}`);
-  return json.members.map((m) => m.alias);
+  return members.map((m) => m.alias);
 }
 
 /** The client's code for a person who holds no membership of the team. */
-const NO_MEMBERSHIP = "team_membership_missing";
+export const NO_MEMBERSHIP = "team_membership_missing";
 /** What a start that names no team joins, of the teams that offer its soul: the one the person is a member of.
  *  `asked` is `[{ label, member }]`, each memberIn's answer; an answer that does not say whether they are one
  *  chooses nothing. */

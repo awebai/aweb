@@ -14,8 +14,9 @@
  * that lists a soul. `topLevelThreads` is true when a soul the team offers holds the key, false when every
  * place a soul of the team may come from was read and none holds it, and null when not known: then `unread`
  * names each place not read ("<repository key> (<reason>)" or "package <id> (<reason>)"). A team whose
- * file names a warm coordinator (`warm-coordinator:`) also has `warmCoordinator: { soul, topLevelThreads,
- * unread? }`, the same three answers for that one soul. When the directory cannot be discovered at all:
+ * file names warm coordinators (`warm-coordinator:`) also has `warmCoordinators: [{ soul, topLevelThreads,
+ * unread? }]`, the same three answers for each of those souls, in the file's order, and `warmCoordinator`, the
+ * first of them. When the directory cannot be discovered at all:
  * { teams: null, error: { code, message } }.
  */
 import { readFileSync } from "node:fs";
@@ -34,7 +35,7 @@ export async function orgSouls(dir) {
     const { local } = loadLocal(dir);
     if (typeof local.organisation !== "string") return unknown("E_ORG_INVALID", `${dir} holds no aweb-org.yaml`);
     const path = join(local.organisation, ORG_FILE);
-    warm = new Map(readOrganisation(readFileSync(path), path).teams.map((team) => [team.name, team.warmCoordinator]));
+    warm = new Map(readOrganisation(readFileSync(path), path).teams.map((team) => [team.name, team.warmCoordinators]));
     discovery = await discoverOrStandalone(local, { lock: deploymentLock(local.organisation), remoteOptions: { session, cacheDir: remoteCacheDirOf(process.env) } });
   } catch (e) {
     if (typeof e?.code === "string" && e.code.startsWith("E_")) return unknown(e.code, e.message);
@@ -47,13 +48,14 @@ const unknown = (code, message) => ({ teams: null, error: { code, message } });
 
 /** Each team's answer, from the workspace's `souls:` (lib/organisation.mjs organisationWorkspace: each key
  *  `<repository name | package id>/<soul>`, with the teams that offer it) and what the discovery read
- *  (lib/team-souls.mjs teamSouls). `warm`: each team's warm coordinator's soul, as the file names it, or null. */
+ *  (lib/team-souls.mjs teamSouls). `warm`: the souls of each team's warm coordinators, as the file names them. */
 function teamsOf(discovery, warm) {
   const answer = teamSouls(discovery);
   return Object.keys(discovery.workspace.teams || {}).filter((team) => answer.has(team)).map((team) => {
     const { holders, unread, offers } = answer.get(team);
-    const row = { team, ...known(holders.size > 0, unread) }, soul = warm.get(team);
-    return soul ? { ...row, warmCoordinator: { soul, ...soulOf(offers, soul) } } : row;
+    const row = { team, ...known(holders.size > 0, unread) };
+    const warmCoordinators = (warm.get(team) ?? []).map((soul) => ({ soul, ...soulOf(offers, soul) }));
+    return warmCoordinators.length ? { ...row, warmCoordinator: warmCoordinators[0], warmCoordinators } : row;
   });
 }
 

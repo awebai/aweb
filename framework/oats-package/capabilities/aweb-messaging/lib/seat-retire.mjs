@@ -60,8 +60,21 @@ function failed(run, receipt, argv, timeoutMs = NATIVE_TIMEOUT_MS) {
   return { said: error?.message, why: `aweb ${argv.slice(argv[0] === "--identity-home" ? 2 : 0).slice(0, 3).join(" ")}: ${error?.message ?? `exited ${answer.status}`}` };
 }
 
-/** `now()` reads a monotonic clock in milliseconds, and `sleep(ms)` waits. */
-export function retireSeat(env, run = runNative, { now = () => performance.now(), sleep = sleepFor } = {}) {
+/** What the connect of a program's seat answers when its same intent runs again: the first run's answer never
+ *  came, and the service has one workspace for a member, so a second run makes no second one. */
+function connectedAgain(receipt, home, run) {
+  const { binding, steps: { connect } } = receipt;
+  if (!pinnedArtifact(home, "connect", "intent", connect.intent)) return null;
+  const { status, json } = run([receipt.client, "--identity-home", join(home, SEAT_HOME), "team", "connect", "--team", binding.team.id,
+    "--service", binding.team.api_base, "--expected-binding-file", connect.intent.path, "--json"], { timeoutMs: NATIVE_TIMEOUT_MS });
+  const ours = json?.binding_id === binding.binding_id && json.attempt_key === connect.attempt_key && json.intent_sha256 === connect.intent.sha256;
+  return status === 0 && ours ? json : null;
+}
+
+/** `now()` reads a monotonic clock in milliseconds, and `sleep(ms)` waits. `program`: the seat is a program's
+ *  (lib/programs.mjs of the framework). Nobody but this undoes it, so what a start left unsettled, and the
+ *  seat's own client can settle, it settles first: a hosted accept, by the seat's record, and a connect. */
+export function retireSeat(env, run = runNative, { now = () => performance.now(), sleep = sleepFor, program = false } = {}) {
   const home = realpathSync(env.OATS_INSTANCE_HOME);
   let receipt;
   try { receipt = JSON.parse(env.OATS_META || "{}"); } catch { receipt = null; }
@@ -78,14 +91,14 @@ export function retireSeat(env, run = runNative, { now = () => performance.now()
   if (!empty && receipt.binding.seat_home !== seatHome) {
     return incomplete("binding_seat_home_mismatch", `the seat receipt names the seat home ${JSON.stringify(receipt.binding.seat_home ?? null)}, and this capability's seat home is ${seatHome}; the home is kept for its owner`);
   }
-  if (!empty && STEPS.some((s) => receipt.steps[s].state !== "unstarted")) return undo({ ...receipt, client: retiringClient(env, receipt) }, home, env, run, now, sleep);
+  if (!empty && STEPS.some((s) => receipt.steps[s].state !== "unstarted")) return undo({ ...receipt, client: retiringClient(env, receipt) }, home, env, run, now, sleep, program);
   if (existsSync(seatHome)) {
     return incomplete("seat_home_unaccounted", `${seatHome} exists, and no step of the receipt made it; the home is kept for its owner`);
   }
   return NOTHING;
 }
 
-function undo(receipt, home, env, run, now, sleep) {
+function undo(receipt, home, env, run, now, sleep, program) {
   const { steps, binding } = receipt;
   if ((steps.connect.state !== "unstarted" && steps.admit.state !== "done") ||
       (steps.wake.state !== "unstarted" && steps.connect.state !== "done")) {
@@ -137,8 +150,8 @@ function undo(receipt, home, env, run, now, sleep) {
     // registry settles it: an earlier retire removed the member, and nothing is left to remove.
     else if (admitted.refusal && answer.json.status === "not_current" && answer.json.registration === "revoked") return { meta: { retired: true } };
     else return unsettled(admitted.refusal?.message ?? `the admission answered ${admitted.why ?? "with no certificate"}`);
-  } else if (steps.admit.state === "intended" && binding.team.admission === "hosted" && s.owner_act_file !== undefined) {
-    // A seat a machine started on its owner's act, whose accept at the team's service did not end.
+  } else if (steps.admit.state === "intended" && binding.team.admission === "hosted" && (s.owner_act_file !== undefined || program)) {
+    // A seat a machine started on its owner's act, or a program's, whose accept at the team's service did not end.
     // The seat's own record of that accept says whether it became a member: the client reads it and
     // sends nothing (`aweb id team accept-invitation --outcome`, the same intent). Not admitted, there
     // is no member to remove, and the home goes, so the owner's next start of the name is a new one.
@@ -186,7 +199,7 @@ function undo(receipt, home, env, run, now, sleep) {
   if (!hosted && steps.connect.state !== "unstarted") {
     // An intended connect may have created a workspace. Never revoke the
     // certificate while the seat might still need it to clean that workspace.
-    const connected = steps.connect.state === "done" && pinnedArtifact(home, "connect", "result", steps.connect.result);
+    const connected = steps.connect.state === "done" ? pinnedArtifact(home, "connect", "result", steps.connect.result) : program && connectedAgain(receipt, home, run);
     if (connected?.status !== "connected" || connected.team_id !== team.id ||
         connected.aweb_url !== team.api_base || typeof connected.workspace_id !== "string" || !connected.workspace_id) {
       return incomplete("seat_workspace_unsettled", "the exact workspace is unconfirmed; reconcile this seat's original connect before revoking; the home is kept");

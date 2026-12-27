@@ -203,6 +203,14 @@ so a new topic is a new thread. `aw mail threads` lists your threads with their
 title, participants, last activity, unread count and conversation ID. The server
 pages mail threads by their maintained last-message time and thread ID.
 
+`aweb mail threads --started` lists only the threads whose first mail is the
+caller's own, with a checked signature, the oldest first: every page, or an
+error and no list. `--json` answers
+`{"threads":[{"conversation_id","subject","started_at"}]}`, where `subject` is
+the first mail's. It is for an agent's or a program's identity, not a person's,
+and marks nothing read. A program that is no agent finds with it the one thread
+that it writes into ([A seat for a program that is no agent](program-seats.md)).
+
 Mail and chat reads, including lists and live events, require authenticated
 participant authority. Public team visibility never publishes mail, content or
 per-message participant metadata. Team membership, including access through a

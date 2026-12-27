@@ -236,6 +236,11 @@ func checkOrgPlan(t *testing.T, o foundedOrg) {
 	if out, err := o.plan(t); err != nil || out != want {
 		t.Fatalf("a change, beside what the record does not hold: %q, %v", out, err)
 	}
+	o.define(t, "  admin: { souls: [reviewer, planner], warm-coordinator: [reviewer, planner] }\n  main: {}\n")
+	want = "aweb-org.yaml changes nothing in the registry. There is nothing to apply.\nNot compared: souls, the warm coordinators of team admin (reviewer, planner). The registry's record does not hold them.\n"
+	if out, err := o.plan(t); err != nil || out != want {
+		t.Fatalf("two warm coordinators: %q, %v", out, err)
+	}
 	o.define(t, "  admin: { souls: [reviewer], repositories: [github.com/acme/souls] }\n  main: {}\n")
 	want = "aweb-org.yaml changes nothing in the registry. There is nothing to apply.\nNot compared: souls, repositories. The registry's record does not hold them.\n"
 	if out, err := o.plan(t); err != nil || out != want {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,15 +22,15 @@ import (
 
 // The coordinators' channel on this machine (docs/coordinators.md, version
 // 1): lines in a file of the organisation's folder, which only `aweb
-// coordinators` writes and reads.
+// coordinators` writes and reads. The file has the lines of every soul; a
+// channel is those of one (coordinators_channel.go).
 
 const (
 	coordinatorsDir        = ".aweb-coordinators"
 	coordinatorLinesFile   = "lines.jsonl"
 	coordinatorLinesLock   = "lines.lock"
-	coordinatorWarmFile    = "warm.json"
-	coordinatorWarmLock    = "warm.lock"
-	coordinatorCursorFile  = ".aweb-coordinators-cursor.json"
+	coordinatorWarmName    = "warm"
+	coordinatorCursorName  = ".aweb-coordinators-cursor"
 	coordinatorsVersion    = 1
 	coordinatorLineMax     = 200
 	kindTook, kindDone     = "took", "done"
@@ -226,6 +227,46 @@ func makeCoordinatorsDir(dir string) error {
 	return atomicfile.SyncDir(filepath.Dir(dir))
 }
 
+// warmPlace is where the warm records of a soul are: <name>.json in the folder
+// dir, with its lock <name>.lock.
+type warmPlace struct{ dir, name string }
+
+func (p warmPlace) file() string { return filepath.Join(p.dir, p.name+".json") }
+func (p warmPlace) lock() string { return filepath.Join(p.dir, p.name+".lock") }
+
+// warmPlaceOf is where the warm record of ch's soul in team is. `warm.json` is
+// the first soul's, as it was the only one's, and each other soul has a file
+// and a lock of its own, so that no start of one waits for a start of another.
+// A record stays where it is when the file's list gets another order: a place
+// that names the soul already is the soul's, and none takes a place that names
+// another soul of the list.
+func warmPlaceOf(dir, team string, ch channel) (warmPlace, error) {
+	first := warmPlace{dir, coordinatorWarmName}
+	if ch.soul == "" {
+		return first, nil
+	}
+	name := lastName(ch.soul)
+	if !agentNameForm.MatchString(name) {
+		return warmPlace{}, fmt.Errorf("the soul %q has no name that an agent can have", ch.soul)
+	}
+	own := warmPlace{dir, coordinatorWarmName + "-" + name}
+	named := map[warmPlace]string{}
+	for _, place := range []warmPlace{first, own} {
+		records, err := readWarmRecords(place)
+		if err != nil {
+			return warmPlace{}, err
+		}
+		if named[place] = records.soulOf(team); named[place] == name {
+			return place, nil
+		}
+	}
+	taken := slices.ContainsFunc(ch.souls, func(soul string) bool { return lastName(soul) == named[first] })
+	if ch.soul == ch.souls[0] && !taken {
+		return first, nil
+	}
+	return own, nil
+}
+
 // warmRecord names the agent that `warm --ensure` started for a team.
 type warmRecord struct {
 	Agent string `json:"agent"`
@@ -240,15 +281,14 @@ type warmRecords struct {
 	Teams map[string]warmRecord `json:"teams"`
 }
 
-func readWarmRecords(dir string) (warmRecords, error) {
+func readWarmRecords(place warmPlace) (warmRecords, error) {
 	records := warmRecords{V: coordinatorsVersion, Teams: map[string]warmRecord{}}
-	path := filepath.Join(dir, coordinatorWarmFile)
-	found, err := readVersionedJSON(path, &records)
+	found, err := readVersionedJSON(place.file(), &records)
 	if err != nil {
 		return warmRecords{}, err
 	}
 	if found && records.V != coordinatorsVersion {
-		return warmRecords{}, fmt.Errorf("%s is of version %d, which this aweb does not read", path, records.V)
+		return warmRecords{}, fmt.Errorf("%s is of version %d, which this aweb does not read", place.file(), records.V)
 	}
 	if records.Teams == nil {
 		records.Teams = map[string]warmRecord{}
@@ -256,29 +296,43 @@ func readWarmRecords(dir string) (warmRecords, error) {
 	return records, nil
 }
 
-func (r warmRecords) write(dir string) error {
-	return writePrivateJSON(filepath.Join(dir, coordinatorWarmFile), r)
-}
+// soulOf is the last name of the soul that the record of team names, "" for
+// no record.
+func (r warmRecords) soulOf(team string) string { return lastName(r.Teams[team].Soul) }
 
-// coordinatorCursor is how far an agent read, in the agent's own home.
+func (r warmRecords) write(place warmPlace) error { return writePrivateJSON(place.file(), r) }
+
+// coordinatorCursor is how far an agent read a channel, in the agent's own
+// home: in the file .aweb-coordinators-cursor.json for its own soul's channel,
+// and in one with the soul's name for another soul's (read --soul).
 type coordinatorCursor struct {
 	V      int    `json:"v"`
 	Cursor string `json:"cursor"`
 }
 
-// readCoordinatorCursor is the cursor of the agent at home; read is false for
-// one that never read.
-func readCoordinatorCursor(home string) (cursor string, read bool, err error) {
+// coordinatorCursorFile is the file of the cursor for the channel of soul, ""
+// for the agent's own.
+func coordinatorCursorFile(home, soul string) string {
+	name := coordinatorCursorName
+	if soul != "" {
+		name += "-" + lastName(soul)
+	}
+	return filepath.Join(home, name+".json")
+}
+
+// readCoordinatorCursor is the cursor in the file at path; read is false for
+// an agent that never read that channel.
+func readCoordinatorCursor(path string) (cursor string, read bool, err error) {
 	var stored coordinatorCursor
-	found, err := readVersionedJSON(filepath.Join(home, coordinatorCursorFile), &stored)
+	found, err := readVersionedJSON(path, &stored)
 	if err != nil || !found || stored.V != coordinatorsVersion {
 		return "", false, err
 	}
 	return stored.Cursor, true, nil
 }
 
-func writeCoordinatorCursor(home, cursor string) error {
-	return writePrivateJSON(filepath.Join(home, coordinatorCursorFile), coordinatorCursor{V: coordinatorsVersion, Cursor: cursor})
+func writeCoordinatorCursor(path, cursor string) error {
+	return writePrivateJSON(path, coordinatorCursor{V: coordinatorsVersion, Cursor: cursor})
 }
 
 // readVersionedJSON reads the JSON file at path into value, and says whether

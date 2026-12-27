@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,22 +36,24 @@ var coordinatorsNow = time.Now
 func newCoordinatorsCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "coordinators",
-		Short: "What each coordinator of the organization took, and the one that is kept warm",
+		Short: "What each coordinator of the organization took, and the ones that are kept warm",
 		Long: "The channel of the organization's coordinators: the agents that hold top-level threads with a person.\n" +
 			"Run each command from an agent's home, as that agent; only warm --dir is also for another program. Each takes --json.\n\n" +
 			"  aweb coordinators post \"<line>\" [--thread <conversation_id>] [--task <slug>] [--done]\n" +
 			"      say in one line what you took, or with --done what you no longer hold\n" +
-			"  aweb coordinators read [--all] [--limit n]\n" +
+			"  aweb coordinators read [--all] [--limit n] [--soul <soul>]\n" +
 			"      the lines that you did not read yet, or every line\n" +
-			"  aweb coordinators holds\n" +
+			"  aweb coordinators holds [--soul <soul>]\n" +
 			"      who holds what now\n" +
-			"  aweb coordinators warm [--ensure]\n" +
+			"  aweb coordinators warm [--ensure] [--soul <soul>]\n" +
 			"      the coordinator that runs and waits for the person's next new message; --ensure starts one when there is none\n" +
-			"  aweb coordinators warm --dir <organization's directory> --team <team>\n" +
+			"  aweb coordinators warm --dir <organization's directory> --team <team> [--soul <soul>]\n" +
 			"      the same read for a program that is no agent; it starts no agent. A program in the directory can run as you:\n" +
 			"      give one that you trust, as for aweb status, and never one from a request\n" +
 			"  aweb coordinators take \"<line>\" [--thread <conversation_id>] [--task <slug>]\n" +
-			"      post what you took, and start the next warm coordinator",
+			"      post what you took, and start the next warm coordinator of your soul\n\n" +
+			"When the team's warm-coordinator names several souls, each has its own channel and its own warm coordinator.\n" +
+			"A command acts for your own soul, or for the first of them when yours is not named; --soul names another one.",
 	}
 	command.AddCommand(newCoordinatorsPostCommand(), newCoordinatorsReadCommand(), newCoordinatorsHoldsCommand(),
 		newCoordinatorsWarmCommand(), newCoordinatorsTakeCommand())
@@ -68,6 +71,8 @@ type coordinator struct {
 	// channel's folder in it.
 	home, folder, dir string
 	store             coordinatorStore
+	// named is the soul that --soul gave, or nil.
+	named *string
 }
 
 func selectedCoordinator(cmd *cobra.Command) (*coordinator, error) {
@@ -237,8 +242,9 @@ func (l coordinatorLine) when() string {
 func newCoordinatorsReadCommand() *cobra.Command {
 	var all bool
 	var limit int
+	var soul soulFlag
 	command := &cobra.Command{
-		Use:   "read [--all] [--limit n]",
+		Use:   "read [--all] [--limit n] [--soul <soul>]",
 		Short: "The lines that you did not read yet, the oldest first; with --all every line",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -249,7 +255,12 @@ func newCoordinatorsReadCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			read, err := c.read(all, limit)
+			c.named = soul.named(cmd)
+			ch, err := c.channel(cmd.Context())
+			if err != nil {
+				return err
+			}
+			read, err := c.read(ch, all, limit)
 			if err != nil {
 				return err
 			}
@@ -261,11 +272,12 @@ func newCoordinatorsReadCommand() *cobra.Command {
 			if all {
 				return nil
 			}
-			return writeCoordinatorCursor(c.home, read.next)
+			return writeCoordinatorCursor(coordinatorCursorFile(c.home, ch.other), read.next)
 		},
 	}
 	command.Flags().BoolVar(&all, "all", false, "Every line, also what you read: the newest --limit of them")
 	command.Flags().IntVar(&limit, "limit", coordinatorReadDefault, "At most this many lines")
+	soul.add(command)
 	return command
 }
 
@@ -279,17 +291,19 @@ type coordinatorRead struct {
 	Unreadable int `json:"unreadable"`
 	next       string
 	all        bool
+	// other is the soul whose channel it is, when it is not the agent's own.
+	other string
 }
 
-// read is every line (all), or the lines of the other agents after this
-// agent's cursor: its own count as read. A first read, of an agent with no
-// cursor, shows the newest limit and is then at the end; a later one shows
-// the oldest limit and leaves the rest unread.
-func (c *coordinator) read(all bool, limit int) (coordinatorRead, error) {
+// read is every line of the channel ch (all), or its lines of the other
+// agents after this agent's cursor: its own count as read. A first read, of an
+// agent with no cursor, shows the newest limit and is then at the end; a later
+// one shows the oldest limit and leaves the rest unread.
+func (c *coordinator) read(ch channel, all bool, limit int) (coordinatorRead, error) {
 	cursor, later := "", false
 	if !all {
 		var err error
-		if cursor, later, err = readCoordinatorCursor(c.home); err != nil {
+		if cursor, later, err = readCoordinatorCursor(coordinatorCursorFile(c.home, ch.other)); err != nil {
 			return coordinatorRead{}, err
 		}
 	}
@@ -298,10 +312,10 @@ func (c *coordinator) read(all bool, limit int) (coordinatorRead, error) {
 		return coordinatorRead{}, fmt.Errorf("read the coordinators' channel: %w", err)
 	}
 	later = later && known
-	read := coordinatorRead{Lines: []coordinatorLine{}, Unreadable: page.Unreadable, next: page.End, all: all}
+	read := coordinatorRead{Lines: []coordinatorLine{}, Unreadable: page.Unreadable, next: page.End, all: all, other: ch.other}
 	var lines []storedLine
 	for _, line := range page.Lines {
-		if all || line.Agent != c.record.Instance {
+		if ch.has(line.coordinatorLine) && (all || line.Agent != c.record.Instance) {
 			lines = append(lines, line)
 		}
 	}
@@ -325,7 +339,11 @@ func (r coordinatorRead) write(out io.Writer, asJSON bool) error {
 	}
 	var text strings.Builder
 	if r.Older > 0 {
-		fmt.Fprintf(&text, "%s not shown: aweb coordinators read --all --limit %d shows them.\n", howMany(r.Older, "older line"), r.Older+len(r.Lines))
+		soul := ""
+		if r.other != "" {
+			soul = " --soul " + r.other
+		}
+		fmt.Fprintf(&text, "%s not shown: aweb coordinators read --all --limit %d%s shows them.\n", howMany(r.Older, "older line"), r.Older+len(r.Lines), soul)
 	}
 	for _, line := range r.Lines {
 		fmt.Fprintf(&text, "%s  %s  %s\n", line.when(), line.Agent, line.text())
@@ -351,8 +369,9 @@ func unreadableSaid(n int) string {
 }
 
 func newCoordinatorsHoldsCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:   "holds",
+	var soul soulFlag
+	command := &cobra.Command{
+		Use:   "holds [--soul <soul>]",
 		Short: "Who holds what now, from the channel alone",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -360,20 +379,28 @@ func newCoordinatorsHoldsCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			c.named = soul.named(cmd)
+			ch, err := c.channel(cmd.Context())
+			if err != nil {
+				return err
+			}
 			page, _, err := c.store.After("")
 			if err != nil {
 				return fmt.Errorf("read the coordinators' channel: %w", err)
 			}
+			lines := slices.DeleteFunc(page.Lines, func(line storedLine) bool { return !ch.has(line.coordinatorLine) })
 			rows, err := agentsNow(cmd.Context(), c.folder)
 			if err != nil {
 				return &refusal{code: codeAgentsCheckUnavailable, exit: exitParentCheckUnavailable,
 					message: "which agents still exist could not be read now (" + err.Error() + "); run the command again"}
 			}
-			holds := holdsOf(page.Lines, rows)
+			holds := holdsOf(lines, rows)
 			holds.Unreadable = page.Unreadable
 			return holds.write(cmd.OutOrStdout(), jsonOutput(cmd))
 		},
 	}
+	soul.add(command)
+	return command
 }
 
 // coordinatorHolds is who holds what: the agents that exist, in the order of

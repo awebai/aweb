@@ -103,6 +103,8 @@ authority.
 - [Teams](teams.md) — team membership, roster, and coordination concepts.
 - [The coordinators' channel](coordinators.md) — what each coordinator of an
   organization took, and the one that is kept warm: commands, setting and store.
+- [A seat for a program that is no agent](program-seats.md) — let a script on a
+  timer send mail to the person of a team, and nothing else.
 - [The Task reader](task-reader.md) — the contract for the command that tells aweb
   how an item of an organization's Task system is now.
 - [Identity and teams guide](identity-guide.md) — practical identity, namespace,

@@ -74,9 +74,9 @@ function clocked() {
   return { now: () => at, sleep: (ms) => { slept.push(ms); at += ms; }, slept, pass: (ms) => { at += ms; } };
 }
 
-function retire(h, receipt, { env = { OATS_SETTINGS: settings }, answer = nativeSuccess, clock = clocked() } = {}) {
+function retire(h, receipt, { env = { OATS_SETTINGS: settings }, answer = nativeSuccess, clock = clocked(), program } = {}) {
   const ran = [];
-  const result = retireSeat({ OATS_INSTANCE_HOME: h, OATS_META: JSON.stringify(receipt), ...env }, (argv) => { ran.push(argv); return answer(argv); }, clock);
+  const result = retireSeat({ OATS_INSTANCE_HOME: h, OATS_META: JSON.stringify(receipt), ...env }, (argv) => { ran.push(argv); return answer(argv); }, { ...clock, program });
   return { ...result, ran, slept: clock.slept };
 }
 const deregister = (h) => ["/pair/aweb", "wake", "deregister", "--home", h];
@@ -126,6 +126,30 @@ test("a started but unconfirmed connect keeps the home without revoking the cert
   const changed = retire(h, done);
   assert.deepEqual(changed.ran, []);
   assert.equal(changed.meta.reason, "seat_workspace_unsettled");
+});
+
+test("a program's connect that was not confirmed runs again with its own intent, and the workspace it names is retired", (t) => {
+  const h = home(t);
+  const certified = startedSeat(h, "certificate");
+  const intent = artifactRefs(h).intent("connect"), bytes = JSON.stringify({ call: { operation: "connect" } });
+  writeFileSync(intent, bytes);
+  const pinned = createHash("sha256").update(bytes).digest("hex");
+  const receipt = withStep(certified, "connect", { state: "intended", attempt_key: "c", intent: { path: intent, sha256: pinned } });
+  const connect = ["/pair/aweb", "--identity-home", join(h, SEAT_HOME), "team", "connect", "--team", TEAM, "--service", BASE, "--expected-binding-file", intent, "--json"];
+  const says = (fields) => (argv) => argv.includes("connect") ? { status: 0, json: { status: "connected", team_id: TEAM, aweb_url: BASE, workspace_id: WORKSPACE,
+    binding_id: receipt.binding.binding_id, attempt_key: "c", intent_sha256: pinned, ...fields } } : nativeSuccess(argv);
+  const settled = retire(h, receipt, { program: true, answer: says({}) });
+  assert.deepEqual([settled.ran, settled.meta], [[connect, exactRetire(h, "--founder-home", "/founder")], { retired: true }]);
+  // An answer that is not this attempt's, another team's or a refusal revokes nothing.
+  for (const other of [{ attempt_key: "another" }, { intent_sha256: "1".repeat(64) }, { binding_id: "another" }, { team_id: "other:acme.example" }, { workspace_id: "" }]) {
+    const kept = retire(h, receipt, { program: true, answer: says(other) });
+    assert.deepEqual([kept.ran, kept.meta.reason], [[connect], "seat_workspace_unsettled"], JSON.stringify(other));
+  }
+  // An intent that is not the bytes that the receipt pins runs nothing, and an agent's connect is never run again.
+  assert.deepEqual(retire(h, receipt, { answer: says({}) }).ran, []);
+  writeFileSync(intent, "{}");
+  const changed = retire(h, receipt, { program: true, answer: says({}) });
+  assert.deepEqual([changed.ran, changed.meta.reason], [[], "seat_workspace_unsettled"]);
 });
 
 test("a workspace release must confirm the exact workspace, certificate and member", (t) => {
@@ -402,6 +426,9 @@ test("a hosted seat a machine started on its owner's act: its own record says wh
   // A hosted seat no act started is asked nothing, as before.
   const ordinary = retire(h, asked, { env: { OATS_SETTINGS: "{}" } });
   assert.deepEqual([ordinary.ran, ordinary.meta], [[], { retired: false, reason: "seat_admission_unsettled" }]);
+  // A program's seat, which nobody else undoes, is settled as one that an act started.
+  const program = retire(h, asked, { env: { OATS_SETTINGS: "{}" }, program: true, answer: says({ status: "admitted", admission }) });
+  assert.deepEqual([program.ran, program.meta], [[outcome, leave], { retired: true }]);
   // An intent that is not the bytes the receipt pins runs nothing.
   writeFileSync(intent, "{}");
   const changed = retire(h, asked, { env });

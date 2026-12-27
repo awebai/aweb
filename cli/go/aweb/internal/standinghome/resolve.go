@@ -91,6 +91,8 @@ var entries = map[string]bool{
 	"app-approvals.json": true,
 	"plugins":            true,
 	"grants":             true,
+	// The mark of a program's seat (program.go).
+	ProgramFile: true,
 }
 
 // seatEntries are the files a grant seat holds: its grant, the session key

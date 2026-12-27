@@ -234,6 +234,9 @@ export const COMMAND_FLAGS = Object.freeze([
   { command: "launch-config remove", operands: ["name"], values: ["--dir", "--server"], switches: ["--json"], refused: launchConfigWrite("remove"),
     usage: "usage: oats launch-config remove <name> [--dir <scope> | --server <id>] [--json]" },
   { command: "automations refresh", operands: [], values: ["--dir"], switches: ["--json"], usage: `usage: ${clientCommand()} automations refresh [--dir <deployment>] [--json]` },
+  { command: "program add", operands: ["name"], values: ["--team", "--dir"], switches: ["--json"], usage: `usage: ${clientCommand()} program add <name> [--team <team>] [--dir <organisation>] [--json]` },
+  { command: "program list", operands: [], values: ["--dir"], switches: ["--json"], usage: `usage: ${clientCommand()} program list [--dir <organisation>] [--json]` },
+  { command: "program remove", operands: ["name"], values: ["--dir"], switches: ["--json"], usage: `usage: ${clientCommand()} program remove <name> [--dir <organisation>] [--json]` },
   // `oats update <package>` left with the installed tier (packages are pinned in the workspace file:
   // `oats package add`); only the kernel self-update remains, and a package word is answered with that.
   { command: "update", operands: [], values: ["--dir"], switches: ["--check", "--yes", "--json"], refused: { "--to": UPDATE_TAKES_NO_PACKAGE },

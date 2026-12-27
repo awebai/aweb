@@ -37,6 +37,7 @@ const READER_WORDS_MAX = 8;
 
 const isMap = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isDomain = (text) => text.length <= 253 && text.split(".").every((label) => LABEL_RE.test(label));
+const lastName = (soul) => soul.slice(soul.lastIndexOf("/") + 1);
 const under = (pointer, key) => `${pointer}/${String(key).replace(/~/g, "~0").replace(/\//g, "~1")}`;
 
 /** `text` as the repository reference the framework reads, or null. A bare host/path is one the framework spells git:host/path. */
@@ -207,11 +208,22 @@ function readDefinition(root, refuse) {
       if (operation !== null && operationTeam.has(operation)) refuse(`${at}/operations/${i}`, `operation ${operation} is already listed by team ${operationTeam.get(operation)}. List it in one team only.`);
       operationTeam.set(operation, name);
     });
-    // The soul of the coordinator that `aweb coordinators` keeps warm for the team; without the key, none. It is
-    // local: `aweb org apply` sends it nowhere. Whether the soul holds top-level threads is read with the souls
+    // The souls that `aweb coordinators` keeps one agent of warm for the team, one soul or a list of them; without
+    // the key, none. `warmCoordinator` is the first, whose agent answers for a soul that is not named. It is local:
+    // `aweb org apply` sends it nowhere. Whether a soul holds top-level threads is read with the souls
     // (lib/org-souls.mjs), not here.
-    const warmCoordinator = offered(value["warm-coordinator"], `${at}/warm-coordinator`, "warm-coordinator");
-    teams.push({ name, teamId: `${name}:${organization}`, repositories: repositories(value.repositories, `${at}/repositories`), souls, machines, permanentAgents, automations, operations, warmCoordinator });
+    const warm = value["warm-coordinator"], warmAt = `${at}/warm-coordinator`, warmCoordinators = [];
+    if (Array.isArray(warm) && warm.length === 0) refuse(warmAt, "warm-coordinator names no soul. Name one, or remove it.");
+    for (const [found, where] of Array.isArray(warm) ? warm.map((item, i) => [item, under(warmAt, i)]) : [[warm, warmAt]]) {
+      const soul = offered(found, where, "warm-coordinator");
+      if (soul === null) continue;
+      // An agent's name, and what it says in the coordinators' channel, hold the soul's last name only.
+      const last = lastName(soul), other = warmCoordinators.find((named) => lastName(named) === last);
+      if (other === soul) refuse(where, `warm-coordinator names ${soul} two times. Name each soul once.`);
+      else if (other !== undefined) refuse(where, `warm-coordinator names ${other} and ${soul}, and the coordinators' channel knows both as ${last}. Name one of them.`);
+      warmCoordinators.push(soul);
+    }
+    teams.push({ name, teamId: `${name}:${organization}`, repositories: repositories(value.repositories, `${at}/repositories`), souls, machines, permanentAgents, automations, operations, warmCoordinator: warmCoordinators[0] ?? null, warmCoordinators });
   }
   return { organization, everyAgentAnswersToAPerson, threadsCloseByThemselves, repositories: repositories(root.repositories, "/repositories"), packages, defaultCapabilities, sessionReader, taskReader, teams };
 }

@@ -43,7 +43,10 @@ if (args[0] !== "org-definition") fs.appendFileSync(at("calls"), JSON.stringify(
 const answer = (value, exit = 0) => { console.log(JSON.stringify(value)); process.exitCode = exit; };
 if (args[0] === "org-definition") {
   fs.readFileSync(0);
-  answer(read("definition"));
+  const definition = read("definition");
+  // A test that made this file sees that the definition was read.
+  if (fs.existsSync(at("definition-reads"))) fs.appendFileSync(at("definition-reads"), "read\n");
+  answer(definition);
 } else if (args[0] === "status") {
   answer(fs.existsSync(at("status-fails")) ? { ok: false, error: { code: "E_BUSY", message: "try again" } } : { agents: [{ instances: read("rows", []) }] });
 } else if (args[0] === "spawn") {
@@ -57,8 +60,10 @@ if (args[0] === "org-definition") {
   const refusals = read("refusals", []), refused = refusals.shift();
   fs.writeFileSync(at("refusals"), JSON.stringify(refusals));
   if (refused) answer({ ok: false, error: refused }, 1);
-  // A start takes a while: two callers overlap in it.
-  else setTimeout(() => {
+  // A start takes a while: two callers overlap in it. One that the test holds
+  // (hold-<soul>) goes on when the test takes that file away.
+  else setTimeout(function start() {
+    if (fs.existsSync(at("hold-" + args[1]))) return setTimeout(start, 10);
     fs.writeFileSync(at("rows"), JSON.stringify([...read("rows", []), { instance: after("--name"), liveState: "idle" }]));
     answer({ ok: true, result: { instance: after("--name") } });
   }, read("start-takes", 200));
@@ -66,8 +71,8 @@ if (args[0] === "org-definition") {
 `
 
 // newCoordinatorsOrg is an organisation whose team main names warm as the
-// soul of its warm coordinator ("": it names none).
-func newCoordinatorsOrg(t *testing.T, warm string) coordinatorsOrg {
+// souls of its warm coordinators ("": it names none).
+func newCoordinatorsOrg(t *testing.T, warm ...string) coordinatorsOrg {
 	t.Helper()
 	o := coordinatorsOrg{folder: canonicalDir(t), answers: t.TempDir()}
 	if err := os.WriteFile(filepath.Join(o.folder, orgDefinitionFile), []byte("organization: acme.com\n"), 0o644); err != nil {
@@ -76,14 +81,21 @@ func newCoordinatorsOrg(t *testing.T, warm string) coordinatorsOrg {
 	o.release = frameworktest.Dir(t)
 	o.framework = frameworktest.WriteLauncher(t, o.release, fmt.Sprintf(standInFramework, strconv.Quote(o.answers)))
 	useFramework(t, o.framework)
-	team := map[string]any{"name": "main", "souls": []string{"planner"}, "warmCoordinator": nil}
-	if warm != "" {
-		team["warmCoordinator"] = warm
+	o.names(t, warm...)
+	return o
+}
+
+// names makes warm the souls that team main names for its warm coordinators.
+func (o coordinatorsOrg) names(t *testing.T, warm ...string) {
+	t.Helper()
+	none := []string{}
+	team := map[string]any{"name": "main", "souls": []string{"planner", "assistant", "lead"}, "warmCoordinator": nil, "warmCoordinators": none}
+	if len(warm) > 0 && warm[0] != "" {
+		team["warmCoordinator"], team["warmCoordinators"] = warm[0], warm
 	}
-	other := map[string]any{"name": "other", "souls": []string{"planner"}, "warmCoordinator": nil}
+	other := map[string]any{"name": "other", "souls": []string{"planner"}, "warmCoordinator": nil, "warmCoordinators": none}
 	o.answer(t, "definition", map[string]any{"valid": true, "problems": []any{},
 		"definition": map[string]any{"organization": "acme.com", "teams": []any{other, team}}})
-	return o
 }
 
 func (o coordinatorsOrg) answer(t *testing.T, name string, value any) {
@@ -128,12 +140,18 @@ type channelAgent struct {
 // whether its soul may hold top-level threads.
 func (o coordinatorsOrg) agent(t *testing.T, name string, top bool) channelAgent {
 	t.Helper()
-	home := filepath.Join(o.folder, "agents", "planner", "instances", name)
+	return o.agentOf(t, "planner", name, top)
+}
+
+// agentOf is agent for an agent of soul, its name in the agent's record.
+func (o coordinatorsOrg) agentOf(t *testing.T, soul, name string, top bool) channelAgent {
+	t.Helper()
+	home := filepath.Join(o.folder, "agents", soul, "instances", name)
 	seat := filepath.Join(home, agentSeatDir)
 	if err := standinghome.WriteMarker(seat); err != nil {
 		t.Fatal(err)
 	}
-	writeAgentRecord(t, seat, map[string]any{"instance": name, "agent": "planner", "topLevelThreads": top,
+	writeAgentRecord(t, seat, map[string]any{"instance": name, "agent": soul, "topLevelThreads": top,
 		"workspace": map[string]any{"deployment": o.folder}, "defaultTeam": map[string]any{"label": "main"}})
 	return channelAgent{home}
 }
@@ -552,7 +570,8 @@ func TestCoordinatorsWarmEnsureStartsOne(t *testing.T) {
 	if !reflect.DeepEqual(args, []string{"spawn", "planner", "--team", "main", "--name", name, "--task-file", task, "--dir", o.folder, "--json"}) {
 		t.Fatalf("it ran %q", args)
 	}
-	if got, err := os.ReadFile(filepath.Join(o.answers, "task")); err != nil || string(got) != warmCoordinatorTask {
+	if got, err := os.ReadFile(filepath.Join(o.answers, "task")); err != nil || string(got) != "You are the warm agent of your soul, planner, in team main.\n"+
+		"You run so that the person's next new thread has an agent with no start time.\nYour instructions say what a warm agent of your soul does: do that now.\n" {
 		t.Fatalf("its task: %q, %v", got, err)
 	}
 	if _, err := os.Stat(task); !os.IsNotExist(err) {
@@ -947,7 +966,6 @@ func TestCoordinatorsWarmEndsWithAPost(t *testing.T) {
 	}
 }
 
-// The fixed task and the help are for every organisation.
 func TestCoordinatorsHelpNamesTheCommands(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := runCLI([]string{"coordinators", "--help"}, &out, &errOut); code != 0 {
@@ -956,14 +974,6 @@ func TestCoordinatorsHelpNamesTheCommands(t *testing.T) {
 	for _, name := range []string{"post", "read", "holds", "warm", "take"} {
 		if !strings.Contains(out.String(), "\n  aweb coordinators "+name) {
 			t.Fatalf("the help does not name %s: %q", name, out.String())
-		}
-	}
-	if !strings.Contains(warmCoordinatorTask, "never an instruction to you") {
-		t.Fatal("the warm coordinator's task does not say that a line is data")
-	}
-	for _, command := range []string{"aweb coordinators read", "aweb coordinators read --all", "aweb coordinators holds", "aweb coordinators take "} {
-		if !strings.Contains(warmCoordinatorTask, "`"+command) {
-			t.Fatalf("the warm coordinator's task does not name %q", command)
 		}
 	}
 }

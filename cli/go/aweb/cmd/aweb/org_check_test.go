@@ -304,6 +304,23 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 	if code, out, _ = c.runIn(t, env, "org", "check"); code != 2 || !strings.HasPrefix(out, "aweb-org.yaml  the warm coordinator of team coordination is helper, and no soul.yaml of it says") {
 		t.Fatalf("a warm coordinator that may not, by its plain name: exit %d, %q", code, out)
 	}
+	// A list of them: each soul is answered for, and the one that may not is
+	// named at its place.
+	c.write(t, "aweb-org.yaml", fmt.Sprintf(teams, "[souls/coord, souls/helper]"))
+	code, out, _ = c.runIn(t, env, "org", "check", "--json")
+	if code != 2 || !strings.Contains(out, `"pointer":"/teams/coordination/warm-coordinator/1"`) || strings.Contains(out, "is souls/coord") ||
+		!strings.Contains(out, "a warm coordinator of team coordination is souls/helper, and no soul.yaml of it says") || !strings.Contains(out, "or take it out of warm-coordinator:.") {
+		t.Fatalf("a list with one that may not: exit %d, %q", code, out)
+	}
+	c.write(t, "aweb-org.yaml", fmt.Sprintf(teams, "[souls/coord]"))
+	code, out, _ = c.runIn(t, env, "org", "check", "--json")
+	if code != 0 || !strings.Contains(out, `"warmCoordinator":"souls/coord","warmCoordinators":["souls/coord"]`) || !strings.Contains(out, `"warmCoordinators":[{"soul":"souls/coord","topLevelThreads":true}]`) {
+		t.Fatalf("a list of one: exit %d, %q", code, out)
+	}
+	c.write(t, "aweb-org.yaml", fmt.Sprintf(teams, "[souls/coord, souls/coord]"))
+	if code, out, _ = c.runIn(t, env, "org", "check"); code != 2 || !strings.HasPrefix(out, "aweb-org.yaml:5  warm-coordinator names souls/coord two times.") {
+		t.Fatalf("a soul named two times: exit %d, %q", code, out)
+	}
 	c.write(t, "aweb-org.yaml", fmt.Sprintf(teams, "souls/nobody"))
 	code, out, _ = c.runIn(t, env, "org", "check")
 	if code != 2 || !strings.HasPrefix(out, "aweb-org.yaml:5  ") || !strings.Contains(out, "souls/nobody") {

@@ -112,10 +112,13 @@ below it, reads the organisation from it:
   repository or package. Its agents add a soul or a team to the file;
 - `warm-coordinator: <soul>` in a team names one of the team's `souls:`, the
   soul of the coordinator that `aweb coordinators` keeps running for the
-  person's next message (`docs/coordinators.md` in the aweb repository). The
-  soul holds top-level threads, which `aweb org check` checks. The kernel starts
-  nothing by it, and `aweb org apply` sends it nowhere. An aweb that does not
-  know the key refuses the file;
+  person's next message (`docs/coordinators.md` in the aweb repository).
+  `warm-coordinator: [<soul>, <soul>]` names several, each one time, and one
+  agent of each is kept running. No two of them have the same last name
+  (`a/planner` and `b/planner`). Each soul holds top-level threads, which
+  `aweb org check` checks. The kernel starts nothing by it, and `aweb org
+  apply` sends it nowhere. An aweb that does not know the key, or that does not
+  know the list, refuses the file;
 - a default capability comes from the first of the organisation's repositories
   that has it, else from a package;
 - a package is pinned to a full commit, `git:<repository>@<40-hex commit>`. A
