@@ -301,31 +301,69 @@ async def test_only_the_registry_that_a_domain_names_can_say_no_such_address(pai
     assert mail["body"], mail
 
 
-@pytest.mark.asyncio
-async def test_a_registry_that_hangs_holds_no_page_and_no_teammate(pair, monkeypatch):
-    """Twenty domains, at two registries that take the call and never answer."""
-    calls = []
+@contextlib.asynccontextmanager
+async def _registries_that_hang(pair):
+    """Twenty domains, at two registries that take the call and never answer.
+    Gives the domains, and whether so many are open together within so many
+    seconds."""
+    changed, count = asyncio.Condition(), 0
 
     async def silent(reader, writer):
-        calls.append(writer)
-        await reader.read()
+        nonlocal count
+        async with changed:
+            count += 1
+            changed.notify_all()
+        try:
+            await reader.read()
+        finally:
+            count -= 1
+            writer.close()
+
+    async def open_together(number, seconds):
+        try:
+            async with asyncio.timeout(seconds), changed:
+                await changed.wait_for(lambda: count >= number)
+        except TimeoutError:
+            return False
+        return True
 
     servers = [await asyncio.start_server(silent, "127.0.0.1", 0) for _ in range(2)]
     domains = [f"slow{number}-{uuid4().hex[:8]}.test" for number in range(20)]
     for number, domain in enumerate(domains):
         port = servers[number % 2].sockets[0].getsockname()[1]
         _record(pair, pair.source, domain, registry=f"http://127.0.0.1:{port}")
-    monkeypatch.setattr(sender_reading, "_PAGE_SECONDS", 1.0)
     try:
-        async with asyncio.timeout(6):
-            strangers, below = await _page(pair, domains)
+        yield domains, open_together
     finally:
         for server in servers:
             server.close()
+
+
+@pytest.mark.asyncio
+async def test_a_registry_that_hangs_holds_no_page_and_no_teammate(pair, monkeypatch):
+    monkeypatch.setattr(sender_reading, "_PAGE_SECONDS", 1.0)
+    async with _registries_that_hang(pair) as (domains, _), asyncio.timeout(6):
+        strangers, below = await _page(pair, domains)
     assert {reading.status.value for reading in strangers} == {"verification_stale"}
     assert not any(reading.withheld for reading in strangers)
     assert below.status.value == "verified", below
-    assert len(calls) == 8, "that many outside domains are asked at once"
+
+
+@pytest.mark.asyncio
+async def test_eight_outside_domains_are_open_at_once(pair, monkeypatch):
+    # Not how fast: they start one after the other, each behind its charge to the
+    # reader's budget in the database. That is a weakness and no promise. A gate had
+    # 3 of the 8 in a second, which is what about 0.3 s for a charge gives.
+    monkeypatch.setattr(sender_reading, "_PAGE_SECONDS", 120.0)
+    async with _registries_that_hang(pair) as (domains, open_together):
+        page = asyncio.create_task(_page(pair, domains))
+        try:
+            assert await open_together(8, 60), "fewer than eight are open at once"
+            assert not await open_together(9, 1), "more than eight are open at once"
+        finally:
+            page.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await page
 
 
 @pytest.mark.asyncio
