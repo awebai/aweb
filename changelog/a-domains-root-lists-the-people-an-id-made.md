@@ -1,0 +1,1 @@
+- The owner of a domain can list the people whom one ID gave an ID to: `order:"people"` with `parent` on `POST /v1/id-certificates/list`. They stay valid when that ID is revoked, so whoever removes somebody sees them before and after (docs/id-certificates.md, "Listing a domain's IDs").

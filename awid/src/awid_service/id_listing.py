@@ -46,6 +46,21 @@ ORDERS = {
         LIMIT $4
         """,
     ),
+    # The people whose current certificate the ID in $5 issued: they outlast it.
+    "people": (
+        "registered_at",
+        "certificate_id",
+        f"""
+        SELECT {_COLUMNS}
+        FROM {{{{tables.id_certificates}}}} c
+        JOIN {{{{tables.id_identities}}}} i ON i.id = c.id
+        WHERE c.domain = $1 AND c.parent_id = $5 AND c.parent_kind = 'identity'
+          AND c.kind = 'human' AND c.superseded_at IS NULL
+          AND ($2::timestamptz IS NULL OR (c.registered_at, c.certificate_id) < ($2, $3::text))
+        ORDER BY c.registered_at DESC, c.certificate_id DESC
+        LIMIT $4
+        """,
+    ),
 }
 
 
@@ -64,10 +79,19 @@ def read_cursor(
 
 
 async def list_ids(
-    db, *, domain: str, order: str, size: int, at: datetime | None, key: str | None
+    db,
+    *,
+    domain: str,
+    order: str,
+    size: int,
+    at: datetime | None,
+    key: str | None,
+    parent: str | None = None,
 ) -> dict:
+    """One page of ``order``; ``parent`` is the ID that "people" asks about, and only it."""
     time_column, key_column, query = ORDERS[order]
-    rows = await db.fetch_all(query, domain, at, key, size + 1)
+    asked = () if parent is None else (parent,)
+    rows = await db.fetch_all(query, domain, at, key, size + 1, *asked)
     page = rows[:size]
     next_cursor = None
     if len(rows) > size:
