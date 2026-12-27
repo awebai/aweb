@@ -45,6 +45,7 @@ func TestSignInSendsTheComputersNameAndSaysSo(t *testing.T) {
 	}
 	line := "This computer will be called " + name + " in your account.\n"
 	const attempt = "AbCdefghijklmnop_QRSTUVWXYZ0123-4"
+	allows := []string{"This code lets the computer that asked add your agents to your teams."}
 	var origin string
 	var shown bytes.Buffer
 	starts := 0
@@ -64,9 +65,9 @@ func TestSignInSendsTheComputersNameAndSaysSo(t *testing.T) {
 				t.Errorf("before the name was sent the person read %q, want %q", shown.String(), line)
 			}
 			w.WriteHeader(202)
-			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai", "permissions": allows})
 		case "GET /api/v1/cli/sign-in/attempts/" + attempt:
-			json.NewEncoder(w).Encode(map[string]any{"state": "pending"})
+			json.NewEncoder(w).Encode(map[string]any{"state": "pending", "permissions": allows})
 		default:
 			t.Errorf("unexpected operation: %s %s", r.Method, r.URL)
 			w.WriteHeader(500)

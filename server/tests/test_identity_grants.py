@@ -32,6 +32,7 @@ from test_messages_http import (
     _encode_certificate,
 )
 from aweb.auth_context import GRANT_SCOPE_ANY, GRANT_SCOPES, GrantContext
+from aweb.grant_liveness import delete_expired_grant_liveness
 from aweb.grant_streams import (
     agent_event_allowed,
     grant_terminal_reason,
@@ -227,6 +228,7 @@ def _build_app(aweb_db) -> FastAPI:
     app.dependency_overrides[get_live_team_identity] = _live_identity
     app.dependency_overrides[grant_revoker] = _revoker
     app.state.db = _DbShim(aweb_db)
+    app.state.redis = None
     app.state.public_origin = "http://test"
     # Grant auth checks the issuing certificate against the registry's
     # revocations (aweb-abfn); default to none revoked.
@@ -1160,6 +1162,7 @@ def _build_real_messaging_app(aweb_db) -> FastAPI:
     app.dependency_overrides[get_live_team_identity] = _live_identity
     app.dependency_overrides[grant_revoker] = _revoker
     app.state.db = _DbShim(aweb_db)
+    app.state.redis = None
     app.state.public_origin = "http://test"
     app.state.redis = None
 
@@ -1599,6 +1602,7 @@ def test_direct_team_identity_calls_are_reviewed_root_only_sites():
         ("server/src/aweb/routes/apps.py", "_caller"),
         ("server/src/aweb/routes/connect.py", "get_team_info"),
         ("server/src/aweb/routes/events.py", "_subscription_read_identity"),
+        ("server/src/aweb/routes/events.py", "delete_app_event_subscription_route"),
         ("server/src/aweb/routes/events.py", "upsert_app_event_subscription_route"),
         ("server/src/aweb/routes/hook_bindings.py", "_owner_act_route"),
     ]
@@ -2209,7 +2213,8 @@ async def test_grant_agents_real_handlers_scope_and_liveness(
         await aweb_cloud_db.aweb_db.execute(
             """
             UPDATE {{tables.identity_grant_liveness}}
-            SET last_seen_at = NOW() - INTERVAL '31 minutes'
+            SET last_seen_at = NOW() - INTERVAL '31 minutes',
+                expires_at = expires_at - INTERVAL '31 minutes'
             WHERE grant_id = $1::UUID
             """,
             stale_grant,
@@ -2342,6 +2347,7 @@ async def test_grant_agents_real_handlers_scope_and_liveness(
     assert stale_agents[str(alice_id)]["online"] is False
     assert stale_exists_after_read is True
     assert cleanup_heartbeat.status_code == 200, cleanup_heartbeat.text
+    await delete_expired_grant_liveness(aweb_cloud_db.aweb_db)
     assert not await aweb_cloud_db.aweb_db.fetch_value(
         "SELECT EXISTS (SELECT 1 FROM {{tables.identity_grant_liveness}} WHERE grant_id = $1::UUID)",
         stale_grant,

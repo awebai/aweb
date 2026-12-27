@@ -12817,8 +12817,9 @@ var RetryableAwakeningError = class extends Error {
   }
 };
 async function deliverAwakening(options, awakening) {
+  const meta = Object.fromEntries(Object.entries(awakening.meta).map(([key, value]) => [key, sanitizeSummaryComponent(value)]));
   try {
-    await options.onAwakening(awakening);
+    await options.onAwakening({ ...awakening, meta });
   } catch (error) {
     throw new RetryableAwakeningError(error);
   }
@@ -13118,7 +13119,7 @@ async function dispatchRoomPostEvent(options, dispatched, event, turn, claimed) 
     }
     throw new Error("room post sender verification failed");
   }
-  const safe = (value) => truncateText(sanitizeSummaryComponent(terminalInputSafeText(value)).replace(/[\u2028\u2029]/g, " "), 160);
+  const safe = (value) => truncateText(sanitizeSummaryComponent(terminalInputSafeText(value)), 160);
   await deliverAwakening(options, {
     kind: "room",
     content: `New team room post from ${safe(post.from_alias)}: ${safe(post.subject)}.${roomReadInstruction(options.roomReader)}`,
@@ -13483,7 +13484,7 @@ function formatPayloadSummaryValue(value) {
   return truncateText(sanitizeSummaryComponent(json2 || String(value)), MAX_APP_EVENT_VALUE_LENGTH);
 }
 function sanitizeSummaryComponent(value) {
-  return value.replace(/[\u0000-\u001F\u007F]+/g, " ").trim();
+  return value.replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]+/g, " ").trim();
 }
 function truncateText(value, maxLength) {
   if (value.length <= maxLength) return value;
