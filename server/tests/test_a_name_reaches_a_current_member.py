@@ -9,11 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
-from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from nacl.signing import SigningKey
 
 from aweb.messaging.participants import messaging_participants_by_aliases
+from aweb.messaging.refusals import RecipientRegistryUnavailable
 from awid.did import did_key_from_signing_key
 from messaging_actor_support import (
     admit_messaging_actor,
@@ -313,11 +313,30 @@ async def test_a_standing_that_cannot_be_read_is_a_retry_not_a_delivery(team, ch
     )
     stored = await _stored(team)
     with _registry_cannot_say(team):
-        with pytest.raises(HTTPException) as refused:
+        with pytest.raises(RecipientRegistryUnavailable) as refused:
             await _find(team, ["dev-1"])
         assert refused.value.status_code == 503
         response = await _write(team, channel, **_by_name(channel, "dev-1"))
         assert response.status_code == 503, response.text
+        assert response.json()["reason"] == "recipient_registry_unavailable"
     assert await _stored(team) == stored
     again = await _write(team, channel, **_by_name(channel, "dev-1"))
     assert again.status_code == 200, again.text
+
+
+@pytest.mark.asyncio
+async def test_only_a_send_says_that_nothing_was_sent(team):
+    """The registry cannot say whether the caller is a member. A question about
+    an earlier message is not answered as if it were a send."""
+    asked = "/v1/messaging/ingress-results/n/k?input_hash=h"
+    with _registry_cannot_say(team):
+        sent = await _write(team, "mail", **_by_name("mail", "alice"))
+        unanswered = await team.env.client.get(
+            asked, auth=messaging_actor_auth(team.alice)
+        )
+    assert sent.status_code == 503, sent.text
+    assert sent.json()["reason"] == "recipient_registry_unavailable"
+    assert "Nothing was sent" in sent.json()["detail"]
+    assert unanswered.status_code == 503, unanswered.text
+    assert "reason" not in unanswered.json(), unanswered.text
+    assert "sent" not in unanswered.text, unanswered.text

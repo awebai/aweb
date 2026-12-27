@@ -15,7 +15,7 @@ from uuid import uuid4
 import pytest
 
 from awid.did import did_from_public_key, generate_keypair
-from conftest import build_signed_headers as _sign
+from conftest import controller_auth
 from test_namespaces import (
     _register_certificate,
     _register_namespace,
@@ -24,9 +24,8 @@ from test_namespaces import (
 
 
 async def _create_team_with_key(client, ns_key, ns_did, domain, name, team_did):
-    headers = _sign(
+    auth = controller_auth(
         ns_key,
-        ns_did,
         domain=domain,
         operation="create_team",
         team_did_key=team_did,
@@ -35,23 +34,23 @@ async def _create_team_with_key(client, ns_key, ns_did, domain, name, team_did):
     resp = await client.post(
         f"/v1/namespaces/{domain}/teams",
         json={"name": name, "team_did_key": team_did, "visibility": "public"},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
 
 
 async def _delete_team(client, ns_key, ns_did, domain, name):
-    headers = _sign(
-        ns_key, ns_did, domain=domain, operation="delete_team", team_name=name
+    auth = controller_auth(
+        ns_key, domain=domain, operation="delete_team", team_name=name
     )
-    resp = await client.delete(f"/v1/namespaces/{domain}/teams/{name}", headers=headers)
+    resp = await client.delete(f"/v1/namespaces/{domain}/teams/{name}", auth=auth)
     assert resp.status_code == 200, resp.text
 
 
 async def _delete_namespace(client, ns_key, ns_did, domain):
-    headers = _sign(ns_key, ns_did, domain=domain, operation="delete_namespace")
+    auth = controller_auth(ns_key, domain=domain, operation="delete_namespace")
     resp = await client.request(
-        "DELETE", f"/v1/namespaces/{domain}", headers=headers, json={}
+        "DELETE", f"/v1/namespaces/{domain}", auth=auth, json={}
     )
     assert resp.status_code == 200, resp.text
 

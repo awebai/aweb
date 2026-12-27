@@ -27,7 +27,7 @@ func TestARowThatCarriesBothFormsIsRefused(t *testing.T) {
 	const sealedText, plainText = "the sealed text", "the plaintext beside it"
 	var both sync.Map
 	var elsewhere atomic.Bool
-	w := newRewrittenWorld(t, ctx, "", func(answer any) bool {
+	w := newRewrittenWorld(t, ctx, func(answer any) bool {
 		page, _ := answer.(map[string]any)
 		listed, _ := page["messages"].([]any)
 		changed := false
@@ -133,7 +133,7 @@ func TestAPendingPreviewIsItsSessionsAndItsSenders(t *testing.T) {
 	type pendingRows map[string]map[string]any
 	var change atomic.Pointer[func(pendingRows)]
 	sessions := map[string]string{} // the sender's alias, by session ID
-	w := newRewrittenWorld(t, ctx, "", func(answer any) bool {
+	w := newRewrittenWorld(t, ctx, func(answer any) bool {
 		page, _ := answer.(map[string]any)
 		listed, _ := page["pending"].([]any)
 		changing := change.Load()
@@ -258,7 +258,7 @@ func TestAnEnvelopeSuppliesNoSenderFieldTheRowLeavesOut(t *testing.T) {
 	bin := buildAweb(t, ctx)
 	var alias atomic.Pointer[string]
 	var signed sync.Map // the envelope a session's row then carries
-	w := newRewrittenWorld(t, ctx, "", func(answer any) bool {
+	w := newRewrittenWorld(t, ctx, func(answer any) bool {
 		page, _ := answer.(map[string]any)
 		listed, _ := page["pending"].([]any)
 		named := alias.Load()
@@ -424,7 +424,7 @@ func TestARowThatCarriesBothFormsSettlesNoSend(t *testing.T) {
 	t.Setenv("HOME", canonicalDir(t))
 	id := newMessageID(t)
 	var both atomic.Bool
-	w := newRewrittenWorld(t, ctx, "", func(answer any) bool {
+	w := newRewrittenWorld(t, ctx, func(answer any) bool {
 		row, _ := answer.(map[string]any)
 		if !both.Load() || row["message_id"] != id || row["encrypted_envelope"] == nil {
 			return false

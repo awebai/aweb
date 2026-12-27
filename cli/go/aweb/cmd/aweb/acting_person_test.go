@@ -45,6 +45,10 @@ func TestActingPersonIsTheSignedInOneWhereNoHomeIs(t *testing.T) {
 			mkdir(t, standinghome.DefaultDirName)
 			writeMarker(t, standinghome.DefaultDirName)
 		}, ""},
+		"in an agent's directory": {func(t *testing.T, _ *cobra.Command) {
+			mkdir(t, standinghome.SeatDirName)
+			writeMarker(t, standinghome.SeatDirName)
+		}, ""},
 		"an aw home here":          {func(t *testing.T, _ *cobra.Command) { mkdir(t, ".aw") }, ""},
 		"an unrecognised one here": {func(t *testing.T, _ *cobra.Command) { mkdir(t, standinghome.DefaultDirName+"/other") }, ""},
 		"a home in the environment": {func(t *testing.T, _ *cobra.Command) {

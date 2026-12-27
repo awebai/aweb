@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -179,6 +180,77 @@ func TestIDStatementSourceAcquiresFromTheIdentityRegistry(t *testing.T) {
 	}
 	if reads := world.fullReads(t, identity.StableID) - setup; reads != 2 {
 		t.Fatalf("%d /full reads after a renewal; want two", reads)
+	}
+}
+
+// The registry that refuses a controller's request in the older form still
+// answers every read a member makes, which carries no signed payload: a private
+// team, its members and one of them, one certificate's standing and status, and
+// the member's ID statement.
+func TestARegistryThatRefusesTheOlderControllerFormStillAnswersReads(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newCrossIssuerWorld(t, ctx)
+	registry, origin, domain := world.identityRegistry, world.idRegistry, world.idDomain
+	key, teamKey := newKey(t), newKey(t)
+	identity, _ := world.registeredMember(t, ctx, key)
+	if _, err := standingregistry.CreateTeam(ctx, world.stack.TXTResolver(), origin, domain, "crew", "Crew", didOf(teamKey), world.idNamespaceKey); err != nil {
+		t.Fatalf("create the team: %v", err)
+	}
+	cert, err := awid.SignTeamCertificate(teamKey, awid.TeamCertificateFields{
+		Team: awid.BuildTeamID(domain, "crew"), MemberDIDKey: identity.DID, Alias: "seat", IdentityScope: awid.IdentityModeLocal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.RegisterCertificate(ctx, origin, domain, "crew", cert, teamKey); err != nil {
+		t.Fatalf("register the certificate: %v", err)
+	}
+
+	timestamp := time.Now().UTC().Format(time.RFC3339)
+	canonical := `{"domain":"` + domain + `","operation":"delete_team","team_name":"crew","timestamp":"` + timestamp + `"}`
+	request, err := http.NewRequestWithContext(ctx, http.MethodDelete, origin+"/v1/namespaces/"+domain+"/teams/crew", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "DIDKey "+didOf(world.idNamespaceKey)+" "+base64.RawStdEncoding.EncodeToString(ed25519.Sign(world.idNamespaceKey, []byte(canonical))))
+	request.Header.Set("X-AWEB-Timestamp", timestamp)
+	response, err := world.stack.RegistryHTTPClient(t).Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	refusal, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusUnauthorized || !strings.Contains(string(refusal), "covering_request_required") {
+		t.Fatalf("the older form: %d %s, want the refusal", response.StatusCode, refusal)
+	}
+
+	team, err := registry.GetTeam(ctx, origin, domain, "crew", key)
+	if err != nil || team.Visibility != "private" {
+		t.Fatalf("the private team: %+v, %v", team, err)
+	}
+	members, err := registry.ListCertificates(ctx, origin, domain, "crew", true, key)
+	if err != nil || len(members) != 1 || members[0].CertificateID != cert.CertificateID {
+		t.Fatalf("its members: %+v, %v", members, err)
+	}
+	member, err := registry.ResolveTeamMember(ctx, origin, domain, "crew", "seat", key)
+	if err != nil || member.MemberDIDKey != identity.DID {
+		t.Fatalf("one member: %+v, %v", member, err)
+	}
+	_, standing, err := registry.FetchTeamCertificateStanding(ctx, origin, domain, "crew", cert.CertificateID, key)
+	if err != nil || len(standing) == 0 {
+		t.Fatalf("one certificate's standing: %s, %v", standing, err)
+	}
+	status, err := registry.GetTeamCertificateStatus(ctx, origin, domain, "crew", cert.CertificateID)
+	if err != nil || status.Status != "active" {
+		t.Fatalf("one certificate's status: %+v, %v", status, err)
+	}
+	full, err := registry.GetDIDFull(ctx, origin, identity.StableID, key)
+	if err != nil || len(full.Standing) == 0 {
+		t.Fatalf("the ID statement: %+v, %v", full, err)
 	}
 }
 

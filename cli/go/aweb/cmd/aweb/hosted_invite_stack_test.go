@@ -48,6 +48,10 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 	var base string
 	var answers []func(http.ResponseWriter)
 	mints, team, replacing := 0, "builders", false
+	// said is what the running command has shown its person so far, and nothing
+	// of its answer.
+	var said func() string
+	organisation := w.domain
 	peer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if r.Method+" "+r.URL.Path != "POST /api/v1/organisations/member-invitations" {
@@ -63,6 +67,10 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 		json.Unmarshal(body, &asked)
 		if (asked["replace"] == true) != replacing {
 			t.Errorf("the mint asked %v", asked)
+		}
+		// She read that they are given an ID before she signed that they are.
+		if asked["issue_id"] != true || !strings.Contains(said(), "If they have no ID yet, "+organisation+" gives them one when they accept.\n") {
+			t.Errorf("the mint asked %v, and the inviter had read %q", asked, said())
 		}
 		if asked["team"] != team || asked["address"] != "bob@example.test" || asked["alias_hint"] != "bob" {
 			t.Errorf("the mint asked %v", asked)
@@ -107,6 +115,7 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 	noHomeSelected(t)
 	invite := func() (string, error) {
 		var out, errOut bytes.Buffer
+		said = errOut.String
 		root := newRootCommand(&out, &errOut)
 		root.SetArgs([]string{"team", "invite", "Bob@Example.test", "--hosted", "--service", base, "--team", teamID, "--name", "bob",
 			"--human", selection.ID, "--human-domain", selection.Domain, "--json"})
@@ -119,6 +128,7 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 	atTerminal(t, nil)
 	answers = append(answers, reply(200, claim(teamID)))
 	var plain, plainErr bytes.Buffer
+	said = plainErr.String
 	short := newRootCommand(&plain, &plainErr)
 	short.SetArgs([]string{"team", "invite", "bob@example.test", "--team", teamID, "--name", "bob"})
 	if err := short.Execute(); err != nil || !strings.Contains(plain.String(), token) {
@@ -128,6 +138,7 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 	team = "main"
 	answers = append(answers, reply(200, claim(awid.BuildTeamID(w.domain, "main"))))
 	plain.Reset()
+	plainErr.Reset()
 	short = newRootCommand(&plain, &plainErr)
 	short.SetArgs([]string{"team", "invite", "bob@example.test", "--name", "bob"})
 	if err := short.Execute(); err != nil || !strings.Contains(plain.String(), "to main:"+w.domain) {
@@ -154,6 +165,19 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 	}
 	if got.Status != "invited" || got.TeamID != teamID || got.Address != "bob@example.test" || got.AliasHint != "bob" || got.Invitation != token {
 		t.Fatalf("the hosted invite answered %+v", got)
+	}
+
+	// An inviter who admits people and gives out no ID is told whom it is for.
+	noIDs := claim(teamID)
+	noIDs["issues_ids"] = false
+	answers = append(answers, reply(200, noIDs))
+	plain.Reset()
+	plainErr.Reset()
+	said = plainErr.String
+	short = newRootCommand(&plain, &plainErr)
+	short.SetArgs([]string{"team", "invite", "bob@example.test", "--team", teamID, "--name", "bob"})
+	if err := short.Execute(); err != nil || !strings.Contains(plain.String(), "You can invite people who already use aweb. To invite someone new, ask an admin of "+w.domain+".\n") {
+		t.Fatalf("an inviter who gives no ID: %v\n%s%s", err, plain.String(), plainErr.String())
 	}
 
 	// An outstanding invitation is replaced, once and only when it is.
@@ -190,10 +214,13 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 	if _, err := invite(); !hostedRefusal(err, "needs_business") || err.Error() != "Pay for Business, then invite again.\n"+page {
 		t.Fatalf("a sentence without its page: %v", err)
 	}
-	// A service that cannot replace one refuses the request it does not know.
-	answers = append(answers, outstanding, reply(400, map[string]any{"code": "malformed"}))
-	if _, err := invite(); !hostedRefusal(err, "invitation_already_outstanding") {
-		t.Fatalf("a service that cannot replace it: %v", err)
+	// An older service refuses the request it does not know. She is told where
+	// it can be done, and nothing is sent again without what she agreed to.
+	answers = append(answers, reply(400, map[string]any{"code": "malformed"}))
+	before := mints
+	if _, err := invite(); !hostedRefusal(err, "service_older_than_client") || mints != before+1 ||
+		!strings.Contains(err.Error(), "no invitation was made") || !strings.Contains(err.Error(), "in your browser, on the page of "+w.domain+" at "+strings.TrimSuffix(base, "/api")) {
+		t.Fatalf("an older service: %d mints, %v", mints-before, err)
 	}
 	// Another admin's invitation is not this one's to replace.
 	answers = append(answers, outstanding, reply(409, map[string]any{"code": "invitation_already_outstanding"}))

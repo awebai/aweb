@@ -80,7 +80,7 @@ REFUSED = {
 class ProofRequestedRefused(unittest.TestCase):
     def run_case(self, creates, namespace=None):
         cases = load_cases()
-        work = Path(tempfile.mkdtemp())
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         scripted = ScriptedAweb(creates)
         cases.WORK, cases.aweb = work, scripted
         cases.publish_txt = lambda name, value: None
@@ -138,6 +138,24 @@ class ProofRequestedRefused(unittest.TestCase):
         with self.assertRaises(AssertionError):
             case()
         self.assertEqual(len(self.creates_run(scripted)), 1)
+
+
+class LanePerson(unittest.TestCase):
+    def test_a_failed_founding_is_tried_afresh_and_a_made_person_is_kept(self):
+        cases = load_cases()
+        cases.WORK = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cases.publish_txt = lambda name, value: None
+        created = {"status": "created", "founder_id": "did:aw:person"}
+        scripted = ScriptedAweb([(1, {}), (0, created)])
+        cases.aweb = scripted
+        with self.assertRaisesRegex(AssertionError, "aweb org create exited 1"):
+            cases.person()
+        person = cases.person()
+        self.assertEqual(person["id"], "did:aw:person")
+        self.assertIs(cases.person(), person)
+        prepares = [call for call in scripted.calls if call[1:3] == ["org", "prepare"]]
+        self.assertEqual(len(prepares), 2)
+        self.assertEqual(Path(person["env"]["HOME"]).stat().st_mode & 0o777, 0o700)
 
 
 if __name__ == "__main__":

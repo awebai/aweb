@@ -68,10 +68,10 @@ func TestTheKeyOfAnotherTeamsMemberIsRefusedForGood(t *testing.T) {
 		"a member of another team":     {&SenderMembership{TeamID: "ops:acme.com", State: "active", MemberDIDAW: stableID, MemberDIDKey: did}, true},
 		"a standing that is not known": {&SenderMembership{TeamID: "crew:acme.com", State: "unknown"}, false},
 	} {
-		refused := false
-		status, _ := client.NormalizeReceivedSender(context.Background(), Verified, ReceivedSender{Alias: "carol", DID: did, StableID: stableID, Membership: c.member, keyRefused: &refused})
-		if status != VerificationStale || refused != c.final {
-			t.Errorf("%s: %s, final %v; want %v", name, status, refused, c.final)
+		var marks senderMarks
+		status, _ := client.NormalizeReceivedSender(context.Background(), Verified, ReceivedSender{Alias: "carol", DID: did, StableID: stableID, Membership: c.member, marks: &marks})
+		if status != VerificationStale || marks.keyRefused != c.final {
+			t.Errorf("%s: %s, final %v; want %v", name, status, marks.keyRefused, c.final)
 		}
 	}
 }

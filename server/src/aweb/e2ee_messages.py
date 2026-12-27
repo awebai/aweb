@@ -976,9 +976,14 @@ def validate_e2ee_message_envelope(
     conversation_id: str,
     sender_did: str,
     sender_stable_id: str | None,
-    recipients: list[dict[str, str | None]],
+    recipients: list[dict[str, Any]],
     now: datetime | None = None,
 ) -> None:
+    """Check an envelope against the message, its sender and its recipients.
+
+    A recipient's ``address`` must be named. Without one, ``nameable`` lists
+    the addresses that may be, when the caller limits them.
+    """
     if not isinstance(envelope, dict):
         raise E2EEEnvelopeError("encrypted_envelope must be an object")
     kind = _non_empty(kind)
@@ -1084,6 +1089,15 @@ def validate_e2ee_message_envelope(
             and _non_empty(recipient.get("address")) != expected_address
         ):
             raise E2EEEnvelopeError("encrypted envelope recipient address mismatch")
+        named_address = _non_empty(recipient.get("address"))
+        nameable = expected.get("nameable")
+        if (
+            not expected_address
+            and nameable is not None
+            and named_address
+            and named_address not in nameable
+        ):
+            raise E2EEEnvelopeError("encrypted envelope recipient address mismatch")
         recipient_key_id = _non_empty(recipient.get("encryption_key_id"))
         recipient_wrap_id = _non_empty(recipient.get("wrap_id"))
         if not recipient_key_id or not recipient_wrap_id:
@@ -1168,6 +1182,12 @@ def validate_e2ee_message_envelope(
             expected_address
             and _non_empty(delivery_wrap.get("recipient_address")) != expected_address
         ):
+            raise E2EEEnvelopeError(
+                "encrypted envelope delivery wrap recipient address mismatch"
+            )
+        if expected.get("nameable") is not None and _non_empty(
+            delivery_wrap.get("recipient_address")
+        ) != _non_empty(recipient.get("address")):
             raise E2EEEnvelopeError(
                 "encrypted envelope delivery wrap recipient address mismatch"
             )
@@ -1381,6 +1401,7 @@ def validate_e2ee_mail_envelope(
     recipient_did: str,
     recipient_stable_id: str | None,
     recipient_address: str | None,
+    nameable_addresses: tuple[str, ...] | None = None,
     now: datetime | None = None,
 ) -> None:
     validate_e2ee_message_envelope(
@@ -1395,6 +1416,7 @@ def validate_e2ee_mail_envelope(
                 "did": recipient_did,
                 "stable_id": recipient_stable_id,
                 "address": recipient_address,
+                "nameable": nameable_addresses,
             }
         ],
         now=now,

@@ -23,7 +23,7 @@ func TestFormatChatPendingTeachesTheSessionsHistory(t *testing.T) {
 			UnreadCount:  1,
 		}}}
 		out := formatChatPending(result)
-		if !strings.Contains(out, `Run "aweb chat history --session-id 11111111-2222-4333-8444-555555555555"`) {
+		if !strings.Contains(out, `Run "aweb chat history --session-id 11111111-2222-4333-8444-555555555555"; answer with "aweb chat send --session-id 11111111-2222-4333-8444-555555555555"`) {
 			t.Fatalf("pending output for %v should teach the session's history:\n%s", participants, out)
 		}
 		if strings.Contains(out, "chat open") {

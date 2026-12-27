@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -533,10 +534,12 @@ func TestTeamJoinRefusesARegistryTheTeamsRecordContradicts(t *testing.T) {
 // requires; that is reported, not changed here.)
 func rotateTeamKeyAtRegistry(t *testing.T, stack realStack, registryURL, domain, name, expected, next string, controller ed25519.PrivateKey) {
 	t.Helper()
-	project, err := filepath.Abs("../../../../../awid")
-	if err != nil {
-		t.Fatal(err)
+	// By this file, since a test may have left the package's directory.
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
 	}
+	project := filepath.Join(filepath.Dir(file), "../../../../../awid")
 	const script = `
 import asyncio, sys
 from awid.registry import RegistryClient

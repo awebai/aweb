@@ -243,7 +243,7 @@ func verifyStreamMessage(ctx context.Context, client *awid.Client, sessionID str
 	ev.Body = m.Body
 	ev.Attachments, ev.AttachmentsAvailable = m.Attachments, m.AttachmentsAvailable
 	ev.Encrypted, ev.Signature, ev.SignedPayload = m.Encrypted, m.Signature, m.SignedPayload
-	ev.VerificationStatus, ev.IsContact = m.VerificationStatus, m.IsContact
+	ev.VerificationStatus, ev.IsContact, ev.Responsibility = m.VerificationStatus, m.IsContact, m.Responsibility
 	ev.SenderName = m.SenderName()
 	return nil
 }
@@ -909,6 +909,7 @@ func buildMessages(messages []awid.ChatMessage) []Event {
 			RotationAnnouncement:    m.RotationAnnouncement,
 			ReplacementAnnouncement: m.ReplacementAnnouncement,
 			VerificationStatus:      m.VerificationStatus,
+			Responsibility:          m.Responsibility,
 			IsContact:               m.IsContact,
 			DecryptError:            m.DecryptError,
 			SenderName:              m.SenderName(),

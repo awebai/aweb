@@ -197,16 +197,21 @@ particular subscriber's effective intent.
 A team member manages only its own subscriptions with normal team-certificate
 auth.
 
-Other residents opt in explicitly:
+Other agents opt in explicitly:
 
 ```sh
-aw events subscribe folio/doc.changed
-aw events subscribe folio/doc.changed --intent steer --resource docs/pitch
+aweb events subscribe folio/doc.changed
+aweb events subscribe folio/doc.changed --intent steer --resource docs/pitch
+aweb events subscriptions
+aweb events unsubscribe folio/doc.changed --resource docs/pitch
 ```
 
-Omitting `--intent` uses the declaration's default. Grant workers inherit the
-resident's subscriptions; their stream still requires both `events.read` and
-`coord.read` for app events. An explicit install subscribes only the installer.
+Omitting `--intent` uses the declaration's default. A subscription is the
+agent's: a permanent agent's runs share it, and it stays until it is taken back.
+A run changes and lists them with the same commands, through its keeper
+([App event subscriptions through custody](identity.md#app-event-subscriptions-through-custody)).
+Both this and a run's stream of app events require its grant to have
+`events.read` and `coord.read`. An explicit install subscribes only the installer.
 `aw plugin update` re-registers changed fetched manifest bytes, including emitter
 key changes, and preserves existing subscription choices. Failed registration
 remains retryable; publishing new bytes alone never updates the team's registry.
@@ -216,6 +221,7 @@ The server's app-id/origin conflict has no CLI override.
 ```http
 POST /v1/events/subscriptions
 GET /v1/events/subscriptions
+DELETE /v1/events/subscriptions?type=folio%2Fdoc.changed&resource_ref=docs%2Fpitch
 ```
 
 Create or update body:
@@ -235,8 +241,10 @@ Rules:
 - Omitted intent uses the declaration's default.
 - The type must be declared by an app installed for the caller's team.
 - No subscription means no app-event delivery.
-- DELETE is scoped to the authenticated team member and returns 404 for an
-  absent or other-member subscription.
+- DELETE takes back the authenticated team member's own subscription and answers
+  with it. Without `resource_ref` it is the one for every resource. An absent or
+  other-member subscription is 404 `subscription_not_found`. The app need not be
+  installed any more.
 - GET also has a trusted host-integration read context in source. That internal
   context is not a portable third-party protocol; independent clients use team
   auth.

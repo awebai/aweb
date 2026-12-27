@@ -16,6 +16,7 @@ import {
   createLocalAWStandingSource,
   createRegistryResolver,
   formatEventStreamState,
+  hearing,
   loadPinStore,
   loadSessionPinStore,
   mailEventLine,
@@ -57,6 +58,8 @@ function parseInit(raw: string | undefined): Init {
   return init as Init;
 }
 
+const ears = hearing(process.env);
+
 async function main(): Promise<void> {
   const init = parseInit(process.argv[2]);
   nameRequests(init.user_agent);
@@ -86,13 +89,13 @@ async function main(): Promise<void> {
   process.once("SIGTERM", () => abort.abort());
   process.stdin.once("end", () => abort.abort());
   process.stdin.resume();
+  abort.signal.addEventListener("abort", () => ears.stop(), { once: true });
   startPresenceHeartbeat(client, abort.signal, console.error);
 
   // Fail closed: a corrupt or unreadable trust store aborts startup, never a
   // silent start with an empty store.
   const pinStore = await loadSessionPinStore((message) => {
-    console.error(`[aweb-channel] fatal: trust pin store unreadable or corrupt: ${message}`);
-    process.exit(1);
+    void end(`trust pin store unreadable or corrupt: ${message}`);
   }, () => loadPinStore(init.pin_store_path));
   if (!pinStore) return;
   const trust = new SenderTrustManager(client, createRegistryResolver({ ...config, defaultRegistryURL: null }), config.teamID, config.did, config.stableID);
@@ -111,6 +114,7 @@ async function main(): Promise<void> {
     // an awakening: the refusal that starts an episode is presented on its
     // own, as the channel loop's awakening. stderr keeps the text.
     onStreamState: (state) => {
+      ears.state(state);
       process.stdout.write(`${JSON.stringify(streamStateLine(state))}\n`);
       if (state.state !== "connected") console.error(formatEventStreamState(state));
     },
@@ -146,7 +150,11 @@ async function main(): Promise<void> {
   });
 }
 
-main().catch((error) => {
-  console.error(`[aweb-channel] fatal: ${error instanceof Error ? error.message : String(error)}`);
+/** What the agent cannot listen for, on stderr and in its home. */
+async function end(reason: string): Promise<never> {
+  console.error(`[aweb-channel] fatal: ${reason}`);
+  await ears.ended(reason);
   process.exit(1);
-});
+}
+
+main().catch((error) => end(error instanceof Error ? error.message : String(error)));

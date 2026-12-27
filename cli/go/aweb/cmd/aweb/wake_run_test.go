@@ -231,13 +231,13 @@ func TestWakeRunPresentsAHeldChatWhoseRecoveryRunsThroughTheShell(t *testing.T) 
 	}
 	broker := startWakeRun(t, ctx, bin, instance, env, frameworkArgs...)
 
-	// The broker types the held notice for the chat alice cannot decrypt,
+	// The broker types its one line for the chat alice cannot decrypt,
 	// and presents the readable neighbour in full.
 	var notice string
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
 		data, _ := os.ReadFile(typed)
-		i := strings.Index(string(data), "[aweb] 1 message held (could not decrypt). Run: ")
+		i := strings.Index(string(data), "[aweb] Messages wait that were not shown: 1 refused (the sender is contradicted, or the text cannot be opened). To list them: ")
 		if i >= 0 && strings.Contains(string(data), "sealed to alice's second key") {
 			notice, _, _ = strings.Cut(string(data[i:]), "\x1e")
 			break
@@ -251,7 +251,7 @@ func TestWakeRunPresentsAHeldChatWhoseRecoveryRunsThroughTheShell(t *testing.T) 
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	_, recovery, _ := strings.Cut(notice, "Run: ")
+	_, recovery, _ := strings.Cut(notice, "To list them: ")
 	if want := shellQuoteForTest(bin) + " chat pending"; recovery != want {
 		t.Fatalf("the held notice teaches %q, want %q", recovery, want)
 	}

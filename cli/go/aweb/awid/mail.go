@@ -2,6 +2,7 @@ package awid
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -139,6 +140,9 @@ func (c *Client) AddressMailConversation(ctx context.Context, req *SendMessageRe
 	}
 	target, err := c.targetForMailConversation(ctx, strings.TrimSpace(req.ConversationID), req.EncryptE2EE)
 	if err != nil {
+		if RegistryUnavailable(err) {
+			return NotSent("Who takes part in this thread could not be checked now.", &UnansweredReadError{Err: err})
+		}
 		return err
 	}
 	req.addressTo(target)
@@ -229,7 +233,7 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 		signedToDID = strings.TrimSpace(payload.ConfirmedRecipient.DID)
 		signedToStableID = strings.TrimSpace(payload.ConfirmedRecipient.StableID)
 	}
-	if payload.ThreadAct != nil && (!payload.ThreadAct.Valid() || payload.EncryptE2EE || !c.canSignMessages()) {
+	if payload.ThreadAct != nil && (!payload.ThreadAct.Valid() || payload.EncryptE2EE || !c.canSignMessages() && c.threadActSigner() == nil) {
 		return nil, errors.New("aweb: a thread act is sent only in a plain mail this identity signs; nothing was sent")
 	}
 	signsLine := payload.ThreadAct == nil && !payload.EncryptE2EE && c.canSignMessages()
@@ -262,7 +266,7 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 		}
 		var out SendMessageResponse
 		if err := c.Post(ctx, "/v1/messages", &payload, &out); err != nil {
-			if req.SettleByMessageID {
+			if req.SettleByMessageID || errors.As(err, new(*SendOutcomeUnknownError)) {
 				ours := encryptedChosenMail(payload.Encrypted, req.Subject, req.Body, newThread)
 				return c.settleChosenMail(ctx, ours, serverCustodialRefusal(err, payload.Encrypted))
 			}
@@ -311,7 +315,7 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 
 	var out SendMessageResponse
 	if err := c.Post(ctx, "/v1/messages", &payload, &out); err != nil {
-		if req.SettleByMessageID {
+		if req.SettleByMessageID || errors.As(err, new(*SendOutcomeUnknownError)) {
 			ours, ok := plainChosenMail(sf.SignedPayload, newThread)
 			if !ok {
 				// A chosen ID with no payload that this client signed:
@@ -491,7 +495,7 @@ func (c *Client) MailReplyRecipient(ctx context.Context, source InboxMessage) (E
 	}
 	from := envelope.From
 	if strings.TrimSpace(from.Address) == "" {
-		recipient, err := senderKey(source.checked, envelope, time.Now())
+		recipient, err := replyKey(source.VerificationStatus, source.checked, envelope)
 		var unconfirmed *SenderNotConfirmedError
 		if errors.As(err, &unconfirmed) {
 			return E2EERecipientKey{}, err
@@ -501,7 +505,7 @@ func (c *Client) MailReplyRecipient(ctx context.Context, source InboxMessage) (E
 		}
 		return recipient, nil
 	}
-	identity, err := c.ResolveIdentity(ctx, strings.TrimSpace(from.Address))
+	identity, err := c.resolveSealedRecipient(ctx, "mail", strings.TrimSpace(from.Address))
 	if err != nil {
 		return E2EERecipientKey{}, err
 	}
@@ -566,7 +570,7 @@ func (c *Client) findE2EEMailRecipient(ctx context.Context, payload *SendMessage
 	if target == "" {
 		return E2EERecipientKey{}, errors.New("E2E mail requires an explicit recipient to resolve an encryption key")
 	}
-	identity, err := c.ResolveIdentity(ctx, target)
+	identity, err := c.resolveSealedRecipient(ctx, "mail", target)
 	if err != nil {
 		return E2EERecipientKey{}, err
 	}
@@ -894,7 +898,10 @@ func (c *Client) mailInboxAliasTarget(msg InboxMessage) string {
 }
 
 type InboxMessage struct {
-	IDChain                 ReceivedIDChain          `json:"id_chain,omitempty"`
+	IDChain ReceivedIDChain `json:"id_chain,omitempty"`
+	// Responsibility is this client's own finding (senderAnswers), and never the
+	// service's: whatever a row says of it is dropped.
+	Responsibility          *SenderAnswers           `json:"responsibility,omitempty"`
 	Attachments             []AttachmentDescriptor   `json:"attachments,omitempty"`
 	AttachmentsAvailable    bool                     `json:"attachments_available"`
 	SenderMembership        *SenderMembership        `json:"sender_membership,omitempty"`
@@ -935,7 +942,39 @@ type InboxMessage struct {
 	// checked is the status that this client's check of this read gave.
 	// VerificationStatus shows it, and is also a field of the wire.
 	checked VerificationStatus
+	// marks are of this read's check.
+	marks    senderMarks
+	waitsFor *DomainLookupError
+	leftOut  bool
 }
+
+// LeftOut says that this mail waits because there was no time to ask about its
+// sender: others whose registries do not answer had used it up.
+func (m InboxMessage) LeftOut() bool { return m.leftOut }
+
+// AwaitsEvidence reports whether reading the message again can settle who sent
+// it: evidence for the sender could not be read. A VerificationStale of which
+// this is false had every question answered, and nothing confirms the sender: it
+// stays until something about the sender changes. One of which a question was left
+// out (LeftOut) had not.
+func (m InboxMessage) AwaitsEvidence() bool {
+	return m.VerificationStatus == VerificationStale && (m.leftOut || !m.marks.nothingUnread)
+}
+
+// SenderUnsettled reports, of a message that AwaitsEvidence, that everything
+// could be read: it waits because of what this client saved of the sender's ID
+// before, states at more than one registry or a key that no history has proved.
+func (m InboxMessage) SenderUnsettled() bool { return m.AwaitsEvidence() && m.marks.unsettled }
+
+// RegistryForked reports whether the message is an IdentityMismatch because the
+// sender's registry told this reader two histories of them.
+func (m InboxMessage) RegistryForked() bool {
+	return m.VerificationStatus == IdentityMismatch && m.marks.forked
+}
+
+// WaitsFor is the failed lookup of a domain's registry that keeps this mail
+// from being verified now, or nil.
+func (m InboxMessage) WaitsFor() *DomainLookupError { return m.waitsFor }
 
 // SenderName names the sender by their name, and by their team too when it is
 // not the reader's. It is the service's word, not an address.
@@ -978,6 +1017,34 @@ type ConversationItem struct {
 	// holds, checked like StateEvidence (docs/mail-and-chat.md, "Thread
 	// lines"). Nil: read the thread for them.
 	ThreadLines *[]InboxMessage `json:"thread_lines,omitempty"`
+	// TeamID is the team that a mail thread was started in, as the service
+	// says it (docs/mail-and-chat.md, "A thread's team"): JSON null when the
+	// reader is no current member of it, and empty when the service does not
+	// say.
+	TeamID ThreadTeam `json:"team_id,omitempty"`
+}
+
+// ThreadTeam is a team ID or null, in JSON, or empty for a team not said.
+type ThreadTeam string
+
+// UnmarshalJSON takes a team ID or null, and nothing else.
+func (t *ThreadTeam) UnmarshalJSON(raw []byte) error {
+	var team *string
+	if err := json.Unmarshal(raw, &team); err != nil {
+		return err
+	}
+	*t = ThreadTeam(raw)
+	return nil
+}
+
+// MarshalJSON gives the value as the service gave it.
+func (t ThreadTeam) MarshalJSON() ([]byte, error) { return []byte(t), nil }
+
+// Named is the team ID, and empty for null and for a team not said.
+func (t ThreadTeam) Named() string {
+	var team string
+	_ = json.Unmarshal([]byte(t), &team)
+	return team
 }
 
 // ConversationParticipant is one participant of a conversation: its identity
@@ -1045,6 +1112,18 @@ func (c *Client) ListConversationsWithParams(ctx context.Context, params Convers
 	var out ConversationsResponse
 	if err := c.Get(ctx, path, &out); err != nil {
 		return nil, err
+	}
+	if params.StateEvidence {
+		var lists [][]InboxMessage
+		for _, item := range out.Conversations {
+			for _, mails := range []*[]InboxMessage{item.StateEvidence, item.ThreadLines} {
+				if mails != nil {
+					lists = append(lists, *mails)
+				}
+			}
+		}
+		ctx = c.withSenderReading(ctx, false)
+		c.askMailSenders(ctx, lists...)
 	}
 	for i := range out.Conversations {
 		out.Conversations[i].showAddresses()
@@ -1217,7 +1296,8 @@ func (c *Client) normalizeMailRows(ctx context.Context, out *InboxResponse, conv
 	if out == nil {
 		return out, nil
 	}
-	ctx = withAddressReads(WithSenderRosterRead(ctx))
+	ctx = c.withSenderReading(withAddressReads(WithSenderRosterRead(ctx)), false)
+	c.askMailSenders(ctx, out.Messages)
 	for i := range out.Messages {
 		m := &out.Messages[i]
 		r := receivedMailMessage(m)
@@ -1226,9 +1306,11 @@ func (c *Client) normalizeMailRows(ctx context.Context, out *InboxResponse, conv
 		if managed {
 			r.providerDecryptable = &m.Decryptable
 		}
-		if err := c.verifyReceived(ctx, &r); err != nil {
+		leftOut, err := senderReadingOf(ctx).judged(m.FromStableID, func() error { return c.verifyReceived(ctx, &r) })
+		if err != nil {
 			return nil, err
 		}
+		m.leftOut = leftOut && r.status == VerificationStale
 		if managed && r.form() != receivedPlaintext && !r.status.Trusted() {
 			r.subject, r.body = "", ""
 		}
@@ -1285,7 +1367,9 @@ func (r *receivedMessage) applyToMail(m *InboxMessage) {
 	m.ToAddress = r.toAddress
 	m.Attachments = r.attachments
 	m.AttachmentsAvailable = r.attachmentsAvailable
-	m.VerificationStatus, m.checked = r.status, r.checked
+	m.VerificationStatus, m.checked, m.marks = r.status, r.checked, r.marks
+	m.Responsibility = r.answers
+	m.waitsFor = r.waitsFor
 	m.IsContact = r.isContact
 	m.DecryptError = r.decryptError
 	m.Encrypted, m.Signature, m.SignedPayload = r.encrypted, r.signature, r.signedPayload

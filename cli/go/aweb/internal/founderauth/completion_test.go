@@ -27,7 +27,7 @@ import (
 )
 
 // This is a completion-boundary component fixture, not a Cloud or AWID
-// producer. Actual finish/Enroll/CreateOrganisation and strict cryptographic
+// producer. Actual Finish/registerFounder/CreateOrganisation and strict cryptographic
 // consumers read signed corpus/HTTP answers. No service-policy or installed
 // journey qualification is claimed by it.
 type completionPeer struct {
@@ -143,7 +143,7 @@ func newCompletionPeerAt(t *testing.T, hosted, loopbackPin bool) *completionPeer
 	if err := awid.SaveSigningKey(filepath.Join(p.Home(), "signing.key"), p.key); err != nil {
 		t.Fatal(err)
 	}
-	retainRequest(t, p)
+	retainRequest(t, p, "example.com")
 	request, err := p.checkRequest()
 	if err != nil {
 		t.Fatal(err)
@@ -156,7 +156,7 @@ func newCompletionPeerAt(t *testing.T, hosted, loopbackPin bool) *completionPeer
 		t.Fatal(err)
 	}
 	session := answer(peer.URL)
-	session.Person = &Person{ID: p.ID(), Key: p.Key()}
+	session.Person = &Person{ID: p.ID(), Key: p.Key(), Custody: CustodySelf, Domain: "example.com"}
 	if err := p.accept(session); err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +311,7 @@ func (f *completionPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 		}
 		answer = coordinates
 	case strings.HasPrefix(path, "/api/v1/cli/sessions/") && strings.HasSuffix(path, "/person/bind"):
-		answer = map[string]any{"person": Person{ID: f.p.ID(), Key: f.p.Key()}}
+		answer = map[string]any{"person": Person{ID: f.p.ID(), Key: f.p.Key(), Custody: CustodySelf, Domain: "example.com"}}
 	case strings.HasPrefix(path, "/api/v1/cli/sessions/"):
 		session := answerSession(f.p)
 		answer = session
@@ -332,6 +332,12 @@ func (f *completionPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 	case strings.HasPrefix(path, "/v1/namespaces/"+f.domain+"/addresses/"):
 		answer = map[string]any{"address_id": "30000000-0000-4000-8000-000000000001", "domain": f.domain, "name": strings.TrimPrefix(path, "/v1/namespaces/"+f.domain+"/addresses/"),
 			"did_aw": f.p.ID(), "current_did_key": f.p.Key(), "reachability": "public", "created_at": "2026-12-07T00:00:00Z"}
+	case path == "/v1/namespaces/"+f.domain+"/teams":
+		listed := []awid.RegistryTeam{{Domain: f.domain, Name: "admin", TeamDIDKey: f.certificate.TeamDIDKey, Visibility: "private"}}
+		if f.main {
+			listed = append(listed, awid.RegistryTeam{Domain: f.domain, Name: "main", TeamDIDKey: f.mainCertificate.TeamDIDKey, Visibility: "private"})
+		}
+		answer = map[string]any{"teams": listed, "has_more": false}
 	case path == "/v1/namespaces/"+f.domain:
 		answer = map[string]any{"domain": f.domain, "controller_did": f.act.SignerDIDKey, "organisation_record": f.record}
 	default:
@@ -345,8 +351,23 @@ func (f *completionPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 }
 func answerSession(p *Profile) sessionAnswer {
 	a := answer(p.state.Origin)
-	a.Person = &Person{ID: p.ID(), Key: p.Key()}
+	a.Person = &Person{ID: p.ID(), Key: p.Key(), Custody: CustodySelf, Domain: "example.com"}
 	return a
+}
+
+// signIn finishes the fixture's sign-in as a person whose first organisation
+// issued their ID: the retained response registers, read current at the
+// registry, and the sign-in ends as `aweb auth login` ends it.
+func (f *completionPeer) signIn(t *testing.T) IdentityResult {
+	t.Helper()
+	if err := f.p.registerFounder(t.Context(), f.p.state.Response); err != nil {
+		t.Fatalf("register the issued ID: %v", err)
+	}
+	result, err := f.p.Finish(t.Context())
+	if err != nil || result.Status != "registered" || result.ID != f.p.ID() || result.Domain != "example.com" {
+		t.Fatalf("the completed sign-in: %+v, %v", result, err)
+	}
+	return result
 }
 
 // A hosted completion asks the service once more after it installs, and
@@ -458,11 +479,7 @@ func TestCompletedFounderAndLoginKeepTheOtherSelectedPerson(t *testing.T) {
 			}
 			var advisory *personlocal.SelectionAdvisory
 			if login {
-				result, err := f.p.Enroll(t.Context())
-				if err != nil || result.Status != "registered" {
-					t.Fatalf("completed login: %+v %v", result, err)
-				}
-				advisory = result.Selection
+				advisory = f.signIn(t).Selection
 			} else {
 				result, err := orgcreate.Create(t.Context(), f.options)
 				if err != nil || result.Status != "created" {
@@ -490,9 +507,7 @@ func TestSelectedPersonSignsWithoutAskingTheRegistry(t *testing.T) {
 		t.Run(fmt.Sprintf("hosted_%v", hosted), func(t *testing.T) {
 			f := newCompletionPeerAt(t, false, true)
 			if hosted {
-				if result, err := f.p.Enroll(t.Context()); err != nil || result.Status != "registered" {
-					t.Fatalf("prepare hosted original: %+v %v", result, err)
-				}
+				f.signIn(t)
 			} else if result, err := orgcreate.Create(t.Context(), f.options); err != nil || result.Status != "created" {
 				t.Fatalf("prepare founder original: %+v %v", result, err)
 			}
@@ -557,9 +572,7 @@ func TestCommandsThatOnlySignShareTheSelectedPerson(t *testing.T) {
 			}
 			original := filepath.Join(f.options.Home, "founder.json")
 			if hosted {
-				if _, err := f.p.Enroll(t.Context()); err != nil {
-					t.Fatal(err)
-				}
+				f.signIn(t)
 				change = func() (func(), error) {
 					p, err := OpenExisting(options)
 					if err != nil {
@@ -715,6 +728,18 @@ func TestHostedOrganisationStartsWithAFirstTeam(t *testing.T) {
 	definition, err := os.ReadFile(filepath.Join(f.options.Directory, "aweb-org.yaml"))
 	if err != nil || !strings.Contains(string(definition), "main: {souls: [aweb-agent]}") {
 		t.Fatalf("definition: %q, %v", definition, err)
+	}
+	// The file as an aweb before 0.1.11 wrote it is this organization's too, and
+	// is kept: a create may be taken up after an update.
+	older := []byte("# acme\norganization: " + f.domain + "\nrepositories: []\npackages: {}\ndefaults:\n  capabilities: []\nrules:\n  every-agent-answers-to-a-person: true\nteams:\n  admin: {}\n  main: {souls: [aweb-agent]}\n")
+	if err := os.WriteFile(filepath.Join(f.options.Directory, "aweb-org.yaml"), older, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := create(""); err != nil || result.Status != "created" {
+		t.Fatalf("taken up with the file of an older aweb: %+v, %v", result, err)
+	}
+	if kept, _ := os.ReadFile(filepath.Join(f.options.Directory, "aweb-org.yaml")); string(kept) != string(older) {
+		t.Fatalf("the older file was changed: %q", kept)
 	}
 	// Another organization's file in the directory is kept, and the person is
 	// told where to go (the first-run analysis, J14).

@@ -100,6 +100,7 @@ REFUSAL = (
     "This machine has neither launchd nor systemd, so aweb cannot keep itself running in the background."
     " Run this in a terminal of your own and leave it open, with the full path of your Node.js in place of NODE:\r\n"
     "\r\n  aweb wake run --framework-node NODE\r\n"
+    "\r\nDetail: this machine's ID is did:aw:3kGyq2QdiU369rmAGRWVcjPxCqDz\r\n"
 )
 CONFIRM = (
     "Add this machine, so the agents on it act for you? aweb will also run in the background so mail"
@@ -110,7 +111,14 @@ NO_SERVICE = CONFIRM + REFUSAL
 
 class AddedWithoutService(unittest.TestCase):
     def test_the_machine_added_without_a_service_manager_is_accepted(self):
-        self.assertTrue(walk.added_without_service(failed(NO_SERVICE, exit=1)))
+        self.assertEqual(
+            walk.added_without_service(failed(NO_SERVICE, exit=1)),
+            "did:aw:3kGyq2QdiU369rmAGRWVcjPxCqDz",
+        )
+
+    def test_the_refusal_without_the_machine_s_id_is_not(self):
+        out = NO_SERVICE.split("\r\nDetail:")[0]
+        self.assertFalse(walk.added_without_service(failed(out, exit=1)))
 
     def test_an_already_added_machine_without_one_is_accepted(self):
         out = NO_SERVICE.replace("is added", "is already added")

@@ -1070,8 +1070,15 @@ def dispatch_cases(resident, as_resident, seat_home):
     read: a root command that wins over an app of its name, and a grant seat
     refused."""
 
-    # A root command is never dispatched to an app: with an app installed
-    # under the name mail, `aweb mail --help` is still the mail command.
+    # With an app manifest cached under the name mail, `aweb mail --help`
+    # still lists built-in subcommands without looking up a team app.
+    mail_lookup = "GET /v1/apps/mail/installation?"
+    logs = COMPOSE + ["logs", "--no-color", "aweb"]
+    access_log = run(logs, timeout=10)
+    assert f"GET /v1/apps/{TASKS_APP_ID}/installation?" in access_log, (
+        "The server access log did not record the earlier Tasks installation reads"
+    )
+    before = access_log.count(mail_lookup)
     plugins = Path(resident["home"]) / "plugins"
     shadow = plugins / "mail"
     shadow.mkdir(mode=0o700)
@@ -1081,27 +1088,52 @@ def dispatch_cases(resident, as_resident, seat_home):
         )
         os.chown(shadow, MEMBER_UID, MEMBER_UID)
         os.chown(shadow / "manifest.json", MEMBER_UID, MEMBER_UID)
-        result = aweb("--identity-home", resident["home"], "mail", "--help")
+        result = aweb(
+            "--identity-home",
+            resident["home"],
+            "--team",
+            resident["team_id"],
+            "mail",
+            "--help",
+        )
         assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
-        assert "Mail for the selected home's team" in result.stdout, result.stdout
-        assert "Available verbs:" not in result.stdout, result.stdout
+        # Wait for the collector to reach a request made after mail exited.
+        marker = f"/ready?mail_shadow={secrets.token_hex(8)}"
+        with urllib.request.urlopen(SERVER + marker, timeout=10) as response:
+            assert response.status == 200, response.status
+        deadline = time.monotonic() + 10
+        while (remaining := deadline - time.monotonic()) > 0:
+            access_log = run(logs, timeout=remaining)
+            if f"GET {marker} " in access_log:
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError(
+                "The post-mail readiness request did not reach the server access log"
+            )
+        after = access_log.count(mail_lookup)
+        assert after == before, (
+            f"Built-in mail queried its team app installation {after - before} times"
+        )
+        subcommands = set(
+            re.findall(r"^  ([a-z][a-z-]*)[ \t]", result.stdout, re.MULTILINE)
+        )
+        assert {"inbox", "reply", "send", "threads"} <= subcommands, result.stdout
     finally:
         (shadow / "manifest.json").unlink(missing_ok=True)
         shadow.rmdir()
     print("PASS a root command wins over an installed app of its name", flush=True)
 
-    # A grant seat dispatches nothing: it is refused as every resident command
-    # refuses a seat, while the seat's custody service does not exist.
+    # This seat has no custody service. A signed app call requires custody.
     refused = refusal(
         aweb("--json", "--identity-home", str(seat_home), TASKS_APP_ID, "list"),
         "app dispatch from a grant seat",
     )
-    assert refused["code"] == "error", refused
-    assert (
-        "this is a grant seat; run from the resident's own standing home"
-        in refused["message"]
+    assert (refused["code"], refused["message"]) == (
+        "error",
+        "custody_unavailable",
     ), refused
-    print("PASS a grant seat is refused an app dispatch", flush=True)
+    print("PASS a grant seat without custody is refused a signed app call", flush=True)
 
 
 BARRIER = Path("/barrier")

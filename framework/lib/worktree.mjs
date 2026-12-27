@@ -498,7 +498,7 @@ function hookContext(home, meta) {
   return {
     home, instance: meta.instance ?? basename(home), agentName: meta.agent, soulDir,
     soulId: stableSoulId({ home, soulDir, agentName: meta.agent }), contextDir: meta.repo ?? "", workspaceDir: workspaceOf(root), rootDir: root,
-    resolved: { workspace: { key: ws.key, name: ws.name, deployment: ws.deployment }, teams: t.teams, defaultTeam: t.defaultTeam, teamsSource: "recorded" },
+    resolved: { workspace: { key: ws.key, name: ws.name, deployment: ws.deployment, soulRepository: ws.soulRepository }, teams: t.teams, defaultTeam: t.defaultTeam, teamsSource: "recorded" },
     priorMeta: meta.capabilityMeta && typeof meta.capabilityMeta === "object" ? meta.capabilityMeta : {},
   };
 }

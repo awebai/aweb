@@ -23,6 +23,8 @@
     "AWEB_DELIVERY",
     "AWEB_STANDING_IDENTITY_HOME",
     "AWEB_STANDING_CLIENT",
+    "AWEB_STANDING_KERNEL",
+    "AWEB_STANDING_NODE",
     "AWEB_STANDING_PI_EXTENSION"
   ],
   "hooks": {
@@ -30,10 +32,12 @@
       "command": "bin/aweb-messaging.mjs spawn",
       "required": true
     },
+    "launch": "bin/aweb-messaging.mjs launch",
     "retire": "bin/aweb-messaging.mjs retire"
   },
+  "launchPreview": true,
   "spawnReceipt": true,
-  "retirement": { "disposable": { "home": [".aweb-standing-seat", ".aweb-permanent-grant"] } },
+  "retirement": { "disposable": { "home": [".aweb-standing-seat", ".aweb-permanent-grant", ".aweb-permanent-grant.apps", ".aweb-permanent-grant.id-chain.json"] } },
   "settings": {
     "permanent_run": {
       "hostOnly": true,

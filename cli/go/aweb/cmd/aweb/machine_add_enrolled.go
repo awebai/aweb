@@ -120,7 +120,12 @@ func enrolmentRefused(err error) error {
 // machine requests (3); the service's custody, or the person's own computer,
 // signs (4); the machine imports and registers the certificate (5) and reads
 // its chain back to the person the invitation named (6).
-func executeEnrolledMachineAdd(ctx context.Context, in io.Reader, resolver awid.TXTResolver, poll, life time.Duration) (machineAddOutput, error) {
+//
+// reports is the person's yes to this machine reporting its agents, which the
+// page that rents it asked for. It is kept once the service has signed and
+// before the machine counts as added: an enrolment that fails leaves no yes to
+// whoever adds the machine later, and one that finds it added keeps none.
+func executeEnrolledMachineAdd(ctx context.Context, in io.Reader, resolver awid.TXTResolver, reports bool, poll, life time.Duration) (machineAddOutput, error) {
 	enrolment, err := readMachineEnrolment(in)
 	if err != nil {
 		return machineAddOutput{}, err
@@ -248,7 +253,13 @@ func executeEnrolledMachineAdd(ctx context.Context, in io.Reader, resolver awid.
 			return machineAddOutput{}, refuse("enrolment_answer_invalid", "The service answered this machine's request with a state that is neither pending nor issued, so the machine was not added.")
 		}
 	}
+	if err := chooseReportAgents(reports); err != nil {
+		return machineAddOutput{}, err
+	}
 	if _, err := executeIDParentImport(ctx, machine, response, idParentImportInput{Domain: invitation.Domain, Resolver: resolver}); err != nil {
+		if reports {
+			err = errors.Join(err, chooseReportAgents(false))
+		}
 		return machineAddOutput{}, err
 	}
 	added, err := addedMachine(ctx, root, invitation.Parent.ID, resolver)

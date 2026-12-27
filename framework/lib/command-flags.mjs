@@ -1,4 +1,6 @@
 import { clientCommand, isFrameworkPair } from "./framework-pair.mjs";
+import { expandInlineValues, flagValue, harnessOfFlags } from "./argv.mjs";
+import { LAUNCH_HARNESSES } from "./kernel-features.mjs";
 /** A usage line as the command that was run takes it: under aweb's launcher without the flags aweb
  *  refuses before it hands a command over, --server and --run-source (cli/go/aweb/cmd/aweb/spawn.go,
  *  frameworkReadOnlyRefused; requireOrganisation in bin/oats.mjs). */
@@ -125,7 +127,7 @@ export const COMMAND_FLAGS = Object.freeze([
   // --for-thread, --thread-title, --doing and --for-task tie the agent to a thread (feature thread-tie,
   // lib/thread-tie.mjs).
   { command: "spawn", operands: ["soul", "task"], required: 1,
-    values: ["--agents-root", "--backend", "--base", "--branch", "--dir", "--doing", "--expect-decision", "--for-task", "--for-thread", "--harness", "--herdr-socket", "--idempotency-key", "--instance", "--launch-choice", "--launch-config", "--made-by-automation", "--max-age", "--model", "--name", "--owner-act", "--parent", "--permanent", "--provider", "--purpose", "--relation", "--relative-root", "--relative-to", "--repo", "--runtime", "--server", "--task", "--task-file", "--team", "--thread-title", "--trigger-event", "--wake-cron", "--wake-every", "--wake-file", "--wake-json", "--wake-message", "--wake-message-file", "--wake-tz", "--work", "--work-dir"],
+    values: ["--agents-root", "--answers-to", "--backend", "--base", "--branch", "--dir", "--doing", "--expect-decision", "--for-task", "--for-thread", "--harness", "--herdr-socket", "--idempotency-key", "--instance", "--launch-choice", "--launch-config", "--made-by-automation", "--max-age", "--model", "--name", "--owner-act", "--parent", "--permanent", "--provider", "--purpose", "--relation", "--relative-root", "--relative-to", "--repo", "--runtime", "--server", "--task", "--task-file", "--team", "--thread-title", "--trigger-event", "--wake-cron", "--wake-every", "--wake-file", "--wake-json", "--wake-message", "--wake-message-file", "--wake-tz", "--work", "--work-dir"],
     arity: { "--provider": 2 },
     switches: ["--allow-child-spawns", "--background", "--json", "--no-background", "--no-child-spawns", "--no-launch", "--no-yolo", "--preview", "--related-work", "--same-work", "--suggest-name", "--yolo"],
     // Local souls (local-agents/) are gone with the workspace model: a soul is a member
@@ -267,6 +269,25 @@ export function commandArgvProblem(argv) {
   if (operands) return operands;
   if (routed && given.length < c.required) return { code: "E_USAGE", message: shownUsage(c.usage) };
   return undefined;
+}
+
+/** What `spawn` refuses of a permanent agent's words, `argv` with its inline values expanded, or undefined. */
+export function permanentWordsProblem(argv) {
+  if (argv.includes("--no-launch") && !argv.includes("--preview")) return "a permanent grant belongs to a launched run; --no-launch cannot mint it";
+  if (argv.includes("--purpose")) return "--purpose cannot be used with --permanent; the agent's working home has the agent's name";
+  if (argv.includes("--name")) return "--name cannot be used with --permanent; the team declares the permanent agent's identity";
+  if (argv.filter((arg) => arg === "--permanent").length !== 1) return "select exactly one --permanent agent";
+  return undefined;
+}
+
+/** Whether `spawn` with the words `args` goes on to start a permanent agent, as far as its words say: they are no
+ *  question for its help, and nothing that it refuses. */
+export function acceptsPermanentSpawn(args) {
+  const typed = ["spawn", ...args];
+  if (args.some((a) => a === "--help" || a === "-h") || commandArgvProblem(typed)) return false;
+  const { argv, problem, inline } = expandInlineValues(typed), named = harnessOfFlags((name) => flagValue(argv, inline, name));
+  if (problem || named.problem || walkArgv(commandFlags(argv), argv).given === undefined || spawnTaskAsFlag(argv).problem || permanentWordsProblem(argv)) return false;
+  return !argv.includes("--server") && (named.harness === undefined || LAUNCH_HARNESSES.includes(named.harness));
 }
 
 /** `oats spawn <soul> "<task>"` (aweb product spec §9): the task given after the soul is --task's, so the

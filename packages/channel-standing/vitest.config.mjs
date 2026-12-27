@@ -6,6 +6,7 @@ import { defineConfig } from "vitest/config";
 // that are still making progress.
 export default defineConfig({
   test: {
+    globalSetup: ["../channel-core/test/own_temp_folder.mjs"],
     testTimeout: 60_000,
     hookTimeout: 60_000,
   },

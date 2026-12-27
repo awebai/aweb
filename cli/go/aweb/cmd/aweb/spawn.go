@@ -3,13 +3,16 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
 )
 
@@ -151,7 +154,6 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 		}
 		return 0, true, nil
 	}
-	var owner *permanentForegroundStartup
 	if globals.identityHome != nil {
 		if (verb != "retire" && (verb != "spawn" || !slices.Contains(frameworkArgs, "--permanent"))) ||
 			len(frameworkArgs) == 0 || frameworkArgs[0] == "" || strings.HasPrefix(frameworkArgs[0], "-") ||
@@ -161,15 +163,28 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 		if !filepath.IsAbs(*globals.identityHome) {
 			return 1, true, usage("--identity-home must be an absolute standing home path")
 		}
-		owner = &permanentForegroundStartup{Verb: verb, Target: frameworkArgs[0], Home: *globals.identityHome}
-	}
-	if owner == nil {
+		home, err := standinghome.Resolve("", globals.identityHome)
+		if err != nil {
+			return 1, true, err
+		}
+		if err := keepResidentPlace(home, &awid.NetTXTResolver{}); err != nil {
+			return 1, true, err
+		}
+	} else {
 		// An agent started on a machine since removed: aweb says so before
 		// the framework, which knows nothing of machines (aweb-aehv).
 		asJSON := globals.json || slices.Contains(frameworkArgs, "--json")
 		if exit, handled, err := beforeFrameworkVerb(context.Background(), verb, frameworkArgs, asJSON, root.OutOrStdout(), root.ErrOrStderr()); err != nil || handled {
 			return exit, true, err
 		}
+		if verb == "spawn" && len(frameworkArgs) > 0 && frameworkFlag(frameworkArgs, "--permanent") != "" {
+			if err := makeDeclaredPermanentAgent(root, frameworkArgs); err != nil {
+				return 1, true, err
+			}
+		}
+	}
+	if verb == "spawn" || verb == "start" {
+		sayOrganizationKeysTracked(root.ErrOrStderr())
 	}
 	if verb == "spawn" {
 		parsed, err := parseForThreadArgs(frameworkArgs, globals.json)
@@ -177,9 +192,7 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 			return 1, true, err
 		}
 		if parsed.present {
-			// --for-thread runs the framework itself, and does not carry a
-			// permanent spawn's foreground startup.
-			if owner != nil {
+			if globals.identityHome != nil {
 				return 1, true, usage("--for-thread cannot be given with --identity-home before spawn")
 			}
 			if err := runSpawnForThread(root.Context(), root.OutOrStdout(), root.ErrOrStderr(), parsed); err != nil {
@@ -191,7 +204,7 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 	if globals.json {
 		frameworkArgs = withFrameworkJSON(verb, frameworkArgs)
 	}
-	if err := handoffFrameworkCommand(verb, frameworkArgs, owner); err != nil {
+	if err := runFrameworkCommand(verb, frameworkArgs); err != nil {
 		return 1, true, err
 	}
 	return 0, true, nil
@@ -229,10 +242,6 @@ func frameworkCommandGlobals(args []string) (dispatchGlobals, error) {
 // the command's. It returns only a refusal, before anything runs, or a
 // handoff that failed to start.
 func runFrameworkCommand(verb string, args []string) error {
-	return handoffFrameworkCommand(verb, args, nil)
-}
-
-func handoffFrameworkCommand(verb string, args []string, owner *permanentForegroundStartup) error {
 	if err := checkFrameworkArgs(verb, args); err != nil {
 		return err
 	}
@@ -247,22 +256,7 @@ func handoffFrameworkCommand(verb string, args []string, owner *permanentForegro
 		return refuse(codeFrameworkRefused, "%v", err)
 	}
 	argv := append([]string{interpreter.Path, proof.Launcher, verb}, args...)
-	env := foregroundExecEnv()
-	if owner != nil {
-		for _, entry := range env {
-			key, _, _ := strings.Cut(entry, "=")
-			if key == "NODE_OPTIONS" || strings.HasPrefix(key, "LD_") || strings.HasPrefix(key, "DYLD_") {
-				return refuse(codeFrameworkRefused, "the verified permanent foreground does not accept a loader override")
-			}
-		}
-		owner.Interpreter = interpreter.Path
-		fd, abort, err := startPermanentForegroundOwner(*owner)
-		if err != nil {
-			return err
-		}
-		defer abort()
-		env = permanentForegroundExecEnv(fd)
-	}
+	env := os.Environ()
 	if err := syscall.Exec(interpreter.Path, argv, env); err != nil {
 		return fmt.Errorf("start the framework %s: %w", proof.Launcher, err)
 	}

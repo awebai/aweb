@@ -9,6 +9,14 @@ import { memberNameOf } from "./teams.mjs";
 
 /** The team of the people who administer the organisation. No agent is a member of it. */
 export const ADMIN = "admin";
+/** The code of the warning that a default capability is left out of an agent that has no repository to keep it in. */
+export const DEFAULT_WITHOUT_REPOSITORY = "default-without-repository";
+/** The same for one whose app the agent's team does not have. */
+export const DEFAULT_WITHOUT_APP = "default-without-app";
+/** The code of the warning that a start could not read whether the team has its app: the default stays. */
+export const DEFAULT_APP_UNREAD = "default-app-unread";
+/** The code of the warning that a default is there only if the team has its app, which this command did not ask. */
+export const DEFAULT_APP_NOT_ASKED = "default-app-not-asked";
 /** The capability that makes an agent a member of its team. */
 export const MESSAGING = "aweb.messaging";
 
@@ -19,6 +27,13 @@ const invalid = (path, message, details) => {
 
 /** The definition's file at `path` is all that says what its directory is: refused beside an oats-local.yaml. */
 export const refuseBeside = (path, local) => invalid(path, `${path}: ${local} is in the same directory; remove one`, { local });
+
+/**
+ * The key of the repository in which a capability that declares `requiresRepository` keeps the files of a soul of
+ * the organisation `workspace`: the soul's own, or for a soul from a package the first that the file lists for
+ * the whole organisation. null when there is none.
+ */
+export const repositoryOfSoul = (workspace, soul) => (typeof soul.package === "string" ? workspace.repository : soul.repoKey);
 
 /** The definition in `bytes`, the file at `path`; refused (E_ORG_INVALID) with every problem it has. */
 export function readOrganisation(bytes, path) {
@@ -76,6 +91,7 @@ export async function organisationWorkspace(definition, path, { keyOf, capabilit
     organisation: definition.organization,
     members: [...members.values()],
     shipped: Object.keys(builtin),
+    repository: definition.repositories.length ? keyOf(definition.repositories[0]) : null,
     packages: { ...Object.fromEntries(definition.packages.map(({ id, version }) => [id, version])), ...builtin },
     teams: Object.fromEntries(definition.teams.map((team) => [team.name, { team: team.teamId }])),
     souls: Object.fromEntries([...offers].map(([key, teams]) => [key, { teams, ...(teams.length === 1 ? { default: teams[0] } : {}) }])),

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -162,6 +163,7 @@ type Broker struct {
 	// machineActs is the machine act loop's last report, nil until it
 	// reports.
 	machineActs *MachineActsStatus
+	agentStates []AgentStatesStatus
 
 	ctx context.Context
 }
@@ -197,6 +199,10 @@ func (b *Broker) Run(ctx context.Context) error {
 	defer reconcile.Stop()
 	status := time.NewTicker(b.cfg.PollInterval)
 	defer status.Stop()
+	var ears *hearing
+	if claims, ok := b.cfg.Session.(waitingClaims); ok {
+		ears = newHearing(claims, b.cfg.Log, time.Now)
+	}
 
 	for {
 		select {
@@ -207,6 +213,9 @@ func (b *Broker) Run(ctx context.Context) error {
 			b.Reconcile()
 		case <-status.C:
 			b.writeStatus()
+			if ears != nil {
+				ears.look(ctx, b.Status().Instances)
+			}
 		}
 	}
 }
@@ -975,6 +984,7 @@ func (b *Broker) Status() Status {
 		copied := *b.machineActs
 		acts = &copied
 	}
+	states := slices.Clone(b.agentStates)
 	b.mu.Unlock()
 
 	enrichInstancesWithStreamStatus(instances, streams)
@@ -995,6 +1005,7 @@ func (b *Broker) Status() Status {
 		RegistrationFaults: faults,
 		KeyHolder:          holder,
 		MachineActs:        acts,
+		AgentStates:        states,
 	}
 }
 
@@ -1013,6 +1024,15 @@ func (b *Broker) SetKeyHolder(state KeyHolderStatus) {
 func (b *Broker) SetMachineActs(state MachineActsStatus) {
 	b.mu.Lock()
 	b.machineActs = &state
+	b.mu.Unlock()
+	b.writeStatus()
+}
+
+// SetAgentStates records which services are told what the agents do, as
+// SetKeyHolder does the key holder's state.
+func (b *Broker) SetAgentStates(states []AgentStatesStatus) {
+	b.mu.Lock()
+	b.agentStates = slices.Clone(states)
 	b.mu.Unlock()
 	b.writeStatus()
 }

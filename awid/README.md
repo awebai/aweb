@@ -22,6 +22,8 @@ Required environment:
 
 - `AWID_DATABASE_URL` or `DATABASE_URL`
 - `AWID_REDIS_URL` or `REDIS_URL`
+- `AWID_PUBLIC_ORIGINS`, the origins clients write to, such as
+  `http://localhost:8010`
 
 Optional environment:
 
@@ -34,8 +36,9 @@ Optional environment:
   prevents startup. See
   [rate limits for a company behind one address](../docs/awid-sot.md#rate-limits-for-a-company-behind-one-address).
 - `AWID_PUBLIC_ORIGINS` comma-separated canonical external registry origins
-  used by covering controller requests. Request or proxy headers do not
-  configure the trusted origin.
+  that controller requests name, for example `https://registry.example.com`.
+  Required: the service does not start without it. Request or proxy headers do
+  not configure the trusted origin.
 - `AWID_SERVED_NAMESPACES` comma-separated canonical namespace names, such as
   `awebai.org` for a registry serving only that namespace. Leave it unset for
   an unrestricted registry. A blank or malformed setting prevents startup.

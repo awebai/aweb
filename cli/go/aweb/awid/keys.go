@@ -17,6 +17,7 @@ import (
 
 	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/crashtest"
+	"github.com/awebai/aw/aweb/internal/githome"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
 	"github.com/awebai/aw/aweb/internal/signaturewire"
 )
@@ -356,6 +357,7 @@ type privateKeyFile struct {
 // The key file is written atomically at 0600, always.
 // A parent directory this writer creates has mode 0700.
 // A parent directory that already exists is left as it is.
+// Git is kept from taking the key before it is there (githome.WriteKey).
 func writePrivatePEM(keyFile privateKeyFile) error {
 	switch keyFile.Kind {
 	case ed25519PrivateKey, x25519PrivateKey:
@@ -365,6 +367,7 @@ func writePrivatePEM(keyFile privateKeyFile) error {
 	default:
 		return errors.New("unknown private-key PEM kind; select Ed25519 or X25519")
 	}
+	githome.WriteKey(keyFile.Path)
 	data := pem.EncodeToMemory(&pem.Block{Type: string(keyFile.Kind), Bytes: keyFile.Bytes})
 	switch keyFile.Mode {
 	case createKeyExclusively:

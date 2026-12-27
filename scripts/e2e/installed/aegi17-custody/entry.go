@@ -130,12 +130,16 @@ func serveResidentCustody(ctx context.Context, expected residentBinding) error {
 			return client.ProbeIdentityGrantStatus(ctx)
 		},
 	}
+	if err := expected.serveEncryption(custody); err != nil {
+		return err
+	}
+	go expected.keepEncryptionKey(ctx)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/status", func(out http.ResponseWriter, req *http.Request) {
 		status := custody.status(req.Context(), "running", nil)
-		status.Ops = []string{"status.v1", "sign_plain_message.v1", "sign_app_request.v1", "grant_never_ttl.v1"}
 		for _, team := range status.Teams {
 			if team["team_id"] == expected.Team {
+				status.Ops = append(status.Ops, nativeawid.CustodyThreadActOp, nativeawid.CustodyAppEventSubscriptionOp)
 				status.Teams = []map[string]any{team}
 				writeJSON(out, status)
 				return
@@ -144,6 +148,10 @@ func serveResidentCustody(ctx context.Context, expected residentBinding) error {
 		writeCustodyError(out, http.StatusServiceUnavailable, "custody_unavailable")
 	})
 	mux.HandleFunc("/sign_plain_message", custody.admitted(custody.handleSignPlainMessage))
+	mux.HandleFunc("/create_e2ee_envelope", custody.admitted(custody.handleCreateE2EEEnvelope))
+	mux.HandleFunc("/unwrap_e2ee_message", custody.admitted(custody.handleUnwrapE2EEMessage))
+	mux.HandleFunc("/"+nativeawid.CustodySignThreadAct, custody.admitted(expected.handleSignThreadAct(custody)))
+	mux.HandleFunc("/"+nativeawid.CustodyAppEventSubscription, custody.admitted(expected.handleAppEventSubscription(custody)))
 	mux.HandleFunc("/sign_app_request", custody.admitted(expected.handleSignAppRequest(custody)))
 	server := &http.Server{Handler: mux}
 	stop := context.AfterFunc(ctx, func() { _ = server.Close() })

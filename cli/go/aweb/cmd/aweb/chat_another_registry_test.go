@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -59,9 +60,15 @@ func TestAChatIsContinuedForAnIdentityOfAnotherRegistry(t *testing.T) {
 		}
 		homes[name] = home
 	}
-	run := func(name string, args ...string) commandRun {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As a process of its own, which finds the registries' hosts in the zone.
+	run := func(name string, args ...string) awebRun {
 		t.Helper()
-		r := runCommandLine(t, resolver, homes[name].Root, append([]string{"--team", teamID}, args...)...)
+		r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", []string{clientZoneEnv + "=" + world.stack.zoneAddress()},
+			append([]string{"--identity-home", homes[name].Root, "--team", teamID, "--json"}, args...)...)
 		if r.exit != 0 {
 			t.Fatalf("%s %q: exit %d %s%s", name, args, r.exit, r.stdout, r.stderr)
 		}
@@ -98,9 +105,10 @@ func TestAChatIsContinuedForAnIdentityOfAnotherRegistry(t *testing.T) {
 					continued = &history.Messages[i]
 				}
 			}
-			// Failed and IdentityMismatch are what a message for somebody else reads as.
-			if continued == nil || continued.VerificationStatus == awid.Failed || continued.VerificationStatus == awid.IdentityMismatch {
-				t.Fatalf("rae does not read the message as theirs: %+v", history.Messages)
+			// Bob is of rae's team, with a permanent ID at rae's registry and
+			// no address.
+			if continued == nil || continued.VerificationStatus != awid.Verified {
+				t.Fatalf("rae does not read bob's message as verified: %+v", history.Messages)
 			}
 			if mode == "--plaintext" {
 				var signed awid.MessageEnvelope
@@ -122,5 +130,45 @@ func TestAChatIsContinuedForAnIdentityOfAnotherRegistry(t *testing.T) {
 				t.Fatalf("asked for rae: %v, want rae's own registry only", asked)
 			}
 		})
+	}
+
+	// Rae's ID is ended at its own registry, which is not the team's: that one
+	// says who answered for what rae wrote before, and after.
+	run("rae", "mail", "send", "--to", "bob", "--subject", "before", "--body", "before", "--plaintext")
+	awaitSecondAfter(t, ctx, time.Now()) // The service gives a message's time in whole seconds.
+	cutoff := time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
+	run("rae", "mail", "send", "--to", "bob", "--subject", "after", "--body", "after", "--plaintext")
+	read := func() map[string]answeredMessage {
+		t.Helper()
+		var inbox struct {
+			Messages []answeredMessage `json:"messages"`
+		}
+		if err := json.Unmarshal(run("bob", "mail", "inbox", "--show-all").stdout, &inbox); err != nil {
+			t.Fatal(err)
+		}
+		mails := map[string]answeredMessage{}
+		for _, m := range inbox.Messages {
+			mails[m.Body] = m
+		}
+		return mails
+	}
+	for when, m := range read() {
+		if m.VerificationStatus != awid.Verified || m.Responsibility == nil || m.Responsibility.Reason != "verified" {
+			t.Errorf("%s, while the ID stands: %s, %+v", when, m.VerificationStatus, m.Responsibility)
+		}
+	}
+	head, err := idRevokeHead(ctx, idStatusAt(world.identityRegistry, resolver, world.idRegistry), world.idDomain, identity.StableID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := world.identityRegistry.RevokeIDCertificateAt(ctx, world.idRegistry, world.idDomain, identity.StableID, awid.KeySigner(world.idNamespaceKey), &head, &cutoff); err != nil {
+		t.Fatal(err)
+	}
+	mails := read()
+	if m := mails["before"]; m.VerificationStatus != awid.Verified || m.Responsibility == nil || m.Responsibility.EndedAt == "" {
+		t.Errorf("before the ID ended: %s, %+v", m.VerificationStatus, m.Responsibility)
+	}
+	if m := mails["after"]; m.VerificationStatus != awid.Failed || m.Responsibility == nil || !m.Responsibility.Ended() {
+		t.Errorf("after the ID ended: %s, %+v", m.VerificationStatus, m.Responsibility)
 	}
 }

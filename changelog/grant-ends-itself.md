@@ -1,1 +1,0 @@
-- A session grant can end itself: `POST /v1/identity-grants/{grant_id}/revoke`, signed with that grant's own session key, revokes it whatever its scopes, and the same request again gets the same answer. It can revoke no other grant. The audit entry `identity_grant.revoke` says who ended it (`by`: `subject` or `grant`).

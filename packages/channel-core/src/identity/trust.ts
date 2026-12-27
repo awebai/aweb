@@ -1,5 +1,6 @@
 import { verifyBytes } from "./signature_wire.js";
 import { isTrustedVerificationStatus } from "./signing.js";
+import { KeptAnswers } from "./kept_answers.js";
 import { readReceivedIdChain, type ReceivedIdChain } from "./received_id_chain.js";
 import type { APIClient } from "../api/client.js";
 import type { VerificationStatus } from "./signing.js";
@@ -7,8 +8,11 @@ import { extractPublicKey } from "./did.js";
 import {
   RegistryResolver,
   isValidDidLogSequence,
+  teamNamespace,
   type EarlyReceivedKeyRead,
+  type IdentityHome,
   type StableIdentityVerification,
+  type ReadEnrollment,
   type VerifiedLogHead,
 } from "./registry.js";
 import { PinStore, type IdentityScope } from "./pinstore.js";
@@ -124,32 +128,29 @@ interface PinCheckpoint {
   entryHash: string;
 }
 
-/** The checkpoint a registry verification was seeded from, if any. */
-interface CheckpointSeed {
-  registryURL: string;
-  checkpoint: PinCheckpoint | undefined;
-  /** The seed was the anchor an earlier client kept on the pin. */
-  fromPin: boolean;
-}
-
-interface PreparedStableIdentityCheck {
-  seed: CheckpointSeed | undefined;
+/** What was asked about a sender's permanent ID, before the trust critical section. */
+interface IdentityAnswer {
+  /** The ID's home when it was asked; "several" when states at more than one registry leave it open. */
+  home?: IdentityHome | "several";
+  /** Without a home: the anchor an earlier client kept on the pin, which seeded the check. */
+  anchor?: PinCheckpoint;
   result: StableIdentityVerification;
+  /** Every key in the history of the registry that was asked; read only for an entry that has no state and another key. */
+  history?: string[];
 }
 
-/** What the registry pass established for one message. */
-interface RegistryEvidence {
-  status: VerificationStatus | undefined;
-  confirmedCurrentKey: boolean;
-  /**
-   * The answering registry held no checkpoint for this identity while another
-   * does: across the move only the pin's key binding protects.
-   */
-  movedRegistry: boolean;
-  verifiedHead?: VerifiedLogHead;
-  registryURL?: string;
-  carriesPinAnchor: boolean;
+/** What that answer says of the message, on the newest state of the store. */
+interface JudgedIdentity {
+  status: "verified" | "identity_mismatch" | "verification_stale";
+  /** The state to record: what the home itself answered, whatever becomes of the message. */
+  record?: IdentityHome;
+  /** There was no home, and record makes one: only for a message that comes out verified. */
+  makesHome?: boolean;
+  moved?: boolean;
 }
+
+/** How a sender comes: under an address, or by a member row, which may name the member's key. */
+type SenderWay = { address: string } | { rowKey: string | undefined };
 
 export interface SenderMembership {
   team_id: string;
@@ -164,17 +165,20 @@ interface ReceivedSenderCheck {
   fromDID: string;
   stableID: string;
   status: VerificationStatus;
-  registryURL?: string;
-  checkpoint?: PinCheckpoint;
-  head?: VerifiedLogHead;
+  answer?: IdentityAnswer;
+  rowKey?: string;
 }
 
 interface ResolvedTrustMetadata {
   trustAddress: string;
   meta: AgentMeta;
-  stableIdentityCheck?: PreparedStableIdentityCheck;
+  stableIdentityCheck?: IdentityAnswer;
   receivedSender?: ReceivedSenderCheck;
   receivedLocalSender?: { did: string; status: VerificationStatus };
+  /** The address that only the row gives was not confirmed. */
+  withoutAddress?: boolean;
+  /** What the name that the message signs makes of a sender who is verified otherwise. */
+  nameStatus?: "identity_mismatch" | "verification_stale";
 }
 
 interface ResolveTrustContext {
@@ -205,9 +209,17 @@ type TeamRosterCacheEntry =
   | { roster: TeamRosterSnapshot; expiresAt: number }
   | { error: unknown; expiresAt: number };
 
+export interface KeyProof { registryURL: string; enrollment?: ReadEnrollment }
+
 export interface TrustResult {
   status: VerificationStatus | undefined;
   stored: boolean;
+  /** The reader's state of the sender is not the one that was asked about: ask again. */
+  moved?: boolean;
+  /** No registry confirmed the address that the row gives: it is not to be shown. */
+  withoutAddress?: boolean;
+  /** Of a verified sender with a permanent ID, the registry whose answer proved the key, and what that answer says of the enrollment. */
+  keyFrom?: KeyProof;
 }
 
 export function normalizeIdentityScope(
@@ -226,7 +238,7 @@ export function normalizeIdentityScope(
 }
 
 export class SenderTrustManager {
-  private readonly metaCache = new Map<string, AgentMetaCacheEntry>();
+  private readonly metaCache = new KeptAnswers().map<AgentMetaCacheEntry>();
   private readonly preparedMetadata = new WeakSet<ResolvedTrustMetadata>();
   private teamRosterCache: TeamRosterCacheEntry | undefined;
   private teamRosterRequest: Promise<TeamRosterSnapshot> | undefined;
@@ -284,12 +296,11 @@ export class SenderTrustManager {
     return this.registry.startReceivedKeyRead(this.teamID, stableID);
   }
 
-  verifyResponsibility(message: ReceivedIdChain, authenticated: boolean) {
+  /** keyFrom is what proved the sender's key (TrustResult): it says whether the ID is enrolled. */
+  verifyResponsibility(message: ReceivedIdChain, authenticated: boolean, keyFrom?: KeyProof) {
     return readReceivedIdChain(message, authenticated, {
       evidence: (chain, subject, domain) => this.registry.idStatus.evidence(chain, subject, domain),
-      enrollmentFor: (id, address) => address.includes("/")
-        ? this.registry.idStatus.enrollmentFor(id, address)
-        : this.registry.receivedIdEnrollment(this.teamID, id, message.from_did || ""),
+      enrollmentFor: async (id) => keyFrom ? this.registry.enrollmentAt(keyFrom.registryURL, id, message.from_did || "", keyFrom.enrollment) : { state: "unknown", domain: null },
     });
   }
 
@@ -329,30 +340,45 @@ export class SenderTrustManager {
     ) {
       return undefined;
     }
-    const rosterAlias = this.teamRosterAliasReference(trimmedAddress);
+    const rosterAlias = this.teamRosterAliasReference(trimmedAddress, !!fromStableID);
     const trustAddress = this.canonicalTrustAddress(trimmedAddress);
     const presentationRoster = rosterAlias !== undefined && isTrustedVerificationStatus(status)
       ? context?.presentationRoster
       : undefined;
+    // Of a sender with a permanent ID, the address says only whose it is.
+    const withID = !!fromStableID;
     let meta: AgentMeta;
     if (presentationRoster) {
       // The presentation owns roster freshness. Keep the ordinary registry
       // fallback for a projected address missing from a complete roster.
-      meta = await this.resolveAgentMeta(trimmedAddress,
+      meta = await this.resolveAgentMeta(trimmedAddress, withID,
         (alias) => presentationRoster(alias, context?.fromDID));
     } else {
-      meta = await this.resolveAgentMeta(trimmedAddress);
+      meta = await this.resolveAgentMeta(trimmedAddress, withID);
     }
-    const stableIdentityCheck = context && meta.resolved && meta.identityScope !== "local"
+    // Whose the address is may not be told now: the ID's home still says the key.
+    const addressUnread = withID && !meta.resolved && meta.resolutionError === "unavailable";
+    const stableIdentityCheck = context && (addressUnread || (meta.resolved && meta.identityScope !== "local"))
       ? await this.prepareStableIdentityRegistry(
         context.pinStore,
         status,
         context.verificationAddress,
         context.fromDID,
         fromStableID,
+        addressUnread,
       )
       : undefined;
-    const resolved = { trustAddress, meta, stableIdentityCheck };
+    const signedName = context && signsOnlyAName(context.signedName) ? signedLabel(context.signedName!) : undefined;
+    let nameStatus: ResolvedTrustMetadata["nameStatus"], receivedSender: ReceivedSenderCheck | undefined;
+    if (signedName && withID) {
+      // Only the row gives the address. Its registry was asked, and where it does not say
+      // that it is this ID's, the address counts for nothing: a sender without one.
+      const { registryURL, claimedAddress } = stableIdentityCheck?.result ?? {};
+      if (!registryURL || claimedAddress) receivedSender = await this.prepareReceivedSender(status, fromStableID!, context!);
+      else nameStatus = this.signedNameStatus(signedName, trimmedAddress, fromStableID!, context!.senderMembership);
+    }
+    const resolved: ResolvedTrustMetadata = receivedSender ? { trustAddress, meta: this.unavailableAgentMeta(), receivedSender, withoutAddress: true }
+      : { trustAddress, meta, stableIdentityCheck, nameStatus };
     this.preparedMetadata.add(resolved);
     return resolved;
   }
@@ -427,7 +453,7 @@ export class SenderTrustManager {
     resolvedMetadata?: ResolvedTrustMetadata,
   ): Promise<TrustResult> {
     const resolved = this.consumeResolvedMetadata(rawAddress, resolvedMetadata);
-    return checkedAsVerified(verificationStatus, (status) => this.normalizeTrustDecision(
+    const result = checkedAsVerified(verificationStatus, (status) => this.normalizeTrustDecision(
       store,
       status,
       rawAddress,
@@ -439,6 +465,12 @@ export class SenderTrustManager {
       replacementAnnouncement,
       resolved,
     ));
+    const { registryURL, enrollment } = (resolved?.receivedSender?.answer ?? resolved?.stableIdentityCheck)?.result ?? {};
+    return {
+      ...result,
+      ...(registryURL && isTrustedVerificationStatus(result.status) ? { keyFrom: { registryURL, ...(enrollment ? { enrollment } : {}) } } : {}),
+      ...(resolved?.withoutAddress ? { withoutAddress: true } : {}),
+    };
   }
 
   private consumeResolvedMetadata(
@@ -482,20 +514,11 @@ export class SenderTrustManager {
       if (received.fromDID !== fromDID || received.stableID !== fromStableID) {
         return { status: "verification_stale", stored: false };
       }
-      if (received.status !== "verified" || !received.registryURL || !received.head) {
-        return { status: received.status, stored: false };
-      }
-      try {
-        const checkpoint = store.receivedIdentityCheckpoint(received.registryURL, received.stableID);
-        // Another message of the sender, checked at the same time, may have
-        // recorded the very head that this check verified.
-        if (!this.sameCheckpoint(checkpoint, received.checkpoint) && !this.sameCheckpoint(checkpoint, received.head)) return { status: "verification_stale", stored: false };
-        return { status: "verified", stored: store.advanceReceivedIdentityCheckpoint(
-          received.registryURL, received.stableID, received.head) };
-      } catch (error) {
-        console.error("aweb: received sender checkpoint unavailable:", error);
-        return { status: "verification_stale", stored: false };
-      }
+      if (!received.answer) return { status: received.status, stored: false };
+      const judged = this.judgeIdentity(store, received.stableID, fromDID, received.answer, { rowKey: received.rowKey });
+      if (judged.moved) return { status: judged.status, stored: false, moved: true };
+      const recorded = judged.record && this.recordState(store, received.stableID, judged.record);
+      return { status: recorded === "refused" && judged.status === "verified" ? "verification_stale" : judged.status, stored: recorded === true };
     }
     if (!status || !rawAddress.trim()) return { status, stored: false };
 
@@ -505,9 +528,8 @@ export class SenderTrustManager {
     const trustAddress = this.canonicalTrustAddress(rawAddress);
     const meta = resolved?.meta || this.unavailableAgentMeta();
     if (!meta.resolved) {
-      // A sender pinned earlier stays verified by its pin while the authority
-      // for its address cannot be asked. Nothing is confirmed or written.
-      if (meta.resolutionError === "unavailable" && this.pinnedToKey(store, trustAddress, fromDID, fromStableID)) {
+      // A key alone that was pinned earlier stands while its address cannot be asked.
+      if (meta.resolutionError === "unavailable" && !fromStableID && store.addresses.get(trustAddress) === fromDID) {
         return { status, stored: false };
       }
       // The registry no longer has a pinned sender's address, and the message
@@ -516,49 +538,43 @@ export class SenderTrustManager {
       if (meta.resolutionError === "not_found" && this.pinnedToKey(store, trustAddress, fromDID, fromStableID)) {
         return { status: "verification_stale", stored: false };
       }
-      return this.unresolvedMetadataResult(meta);
+      // Of a sender with a permanent ID, its home was asked for the key, below.
+      if (meta.resolutionError !== "unavailable" || !resolved?.stableIdentityCheck) return this.unresolvedMetadataResult(meta);
     }
 
     // The message claims a permanent ID, which a local member does not have.
     if (meta.identityScope === "local") return { status: "identity_mismatch", stored: false };
 
-    const registryCheck = this.applyPreparedStableIdentityRegistry(
-      store,
-      status,
-      fromDID,
-      fromStableID,
-      resolved?.stableIdentityCheck,
-    );
-    status = registryCheck.status;
-    const pinResult = this.checkTOFUPinWithMeta(
-      store,
-      status,
-      rawAddress.trim(),
-      trustAddress,
-      fromDID,
-      fromStableID,
-      rotationAnnouncement,
-      replacementAnnouncement,
-      meta,
-      registryCheck,
-    );
-    // Advancing the checkpoint is itself a reason to persist the store. Relying
-    // on the pin-write path to have set stored would be coincidental coupling:
-    // a refactor of any return path would silently drop rollback protection.
-    // The registry's verified head is recorded whatever the message's own
-    // status: it is what this client has now seen of that registry's log.
-    const persisted = this.persistIdentityCheckpoint(store, {
-      registryURL: registryCheck.registryURL,
-      stableID: fromStableID,
-      head: registryCheck.verifiedHead,
-      carriesPinAnchor: registryCheck.carriesPinAnchor,
-    });
-    if (persisted === "refused") {
-      const verified = pinResult.status === "verified" || pinResult.status === "verified_custodial";
-      return { status: verified ? "verification_stale" : pinResult.status, stored: pinResult.stored };
+    if (!this.requiresStableIdentityCheck(status, fromDID, fromStableID)) {
+      return this.checkTOFUPinWithMeta(store, status, rawAddress.trim(), trustAddress, fromDID, fromStableID,
+        rotationAnnouncement, replacementAnnouncement, meta, { confirmedCurrentKey: false });
     }
-    const checkpointAdvanced = persisted;
-    return checkpointAdvanced ? { ...pinResult, stored: true } : pinResult;
+    if (!resolved?.stableIdentityCheck) return { status: "verification_stale", stored: false };
+    const judged = this.judgeIdentity(store, fromStableID!, fromDID, resolved.stableIdentityCheck, { address: trustAddress });
+    if (judged.moved) return { status: judged.status, stored: false, moved: true };
+    // An address that is pinned to another identity is not this one's until its
+    // namespace says so; while that cannot be asked, the message waits (judgeIdentity).
+    const holder = store.addresses.get(trustAddress);
+    const another = meta.resolved && holder !== undefined && holder !== fromStableID && holder !== fromDID
+      && !this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, fromDID, holder, meta);
+    const verdict = another ? "identity_mismatch"
+      : judged.status === "verified" && resolved.nameStatus ? resolved.nameStatus
+      // The address is another's, though its ID's key could not be read.
+      : judged.status === "verification_stale" && meta.resolved && meta.stableID !== fromStableID
+        && !resolved.stableIdentityCheck.result.claimedAddress ? "identity_mismatch"
+      : judged.status;
+    // The state first: where it cannot be recorded, no pin is written either.
+    // What the home answers is recorded whatever becomes of the message; only
+    // one that comes out verified gives an ID its home.
+    const recorded = judged.record && (verdict === "verified" || !judged.makesHome)
+      ? this.recordState(store, fromStableID!, judged.record) : false;
+    if (verdict !== "verified") return { status: verdict, stored: recorded === true };
+    if (recorded === "refused") return { status: "verification_stale", stored: false };
+    // Nothing is written on the word of a silent home.
+    if (!judged.record) return { status, stored: false };
+    const pinResult = this.checkTOFUPinWithMeta(store, status, rawAddress.trim(), trustAddress, fromDID, fromStableID,
+      rotationAnnouncement, replacementAnnouncement, meta.resolved ? meta : { ...meta, stableID: fromStableID, resolved: true }, { confirmedCurrentKey: true });
+    return recorded ? { ...pinResult, stored: true } : pinResult;
   }
 
   /**
@@ -610,6 +626,16 @@ export class SenderTrustManager {
     }
   }
 
+  /**
+   * Whether a name that the message signs is the sender's, whose address was
+   * confirmed: the name in that address, or theirs as an active member of a team.
+   */
+  private signedNameStatus({ did, name }: ReturnType<typeof signedLabel>, address: string, stableID: string, row: SenderMembership | undefined): "identity_mismatch" | "verification_stale" | undefined {
+    if (did || !name || name.toLowerCase() === address.slice(address.lastIndexOf("/") + 1).toLowerCase()) return undefined;
+    const alias = row?.state === "active" && row.member_did_aw === stableID ? row.member_alias : undefined;
+    return alias === name ? undefined : alias ? "identity_mismatch" : "verification_stale";
+  }
+
   private async prepareReceivedSender(
     status: VerificationStatus | undefined, stableID: string, context: ResolveTrustContext,
   ): Promise<ReceivedSenderCheck> {
@@ -623,20 +649,18 @@ export class SenderTrustManager {
       return check;
     }
     if (!this.teamID || membership.team_id !== this.teamID) return check;
-    const verified = await this.registry.verifyReceivedIdentity(this.teamID, stableID, context.fromDID, registryURL => {
-      const head = context.pinStore.receivedIdentityCheckpoint(registryURL, stableID);
-      check.checkpoint = head;
-      return head;
-    }, context.senderIdChain, registryURL => context.pinStore.receivedIdentityCheckpoint(registryURL, stableID) !== undefined,
-    context.earlyKeyRead);
-    if (verified.result.error) console.error("aweb: received sender identity verification:", verified.result.error);
-    if (verified.result.outcome === "HARD_ERROR") check.status = "identity_mismatch";
-    if (verified.result.outcome === "OK_VERIFIED" && verified.result.currentDidKey === context.fromDID
-        && verified.result.verifiedHead) {
-      check.status = "verified";
-      check.registryURL = verified.registryURL;
-      check.head = verified.result.verifiedHead;
+    if (signsOnlyAName(context.signedName)) {
+      const { did, name } = signedLabel(context.signedName!);
+      if (!did && membership.member_alias && membership.member_alias !== name) {
+        check.status = "identity_mismatch";
+        return check;
+      }
     }
+    check.status = "verified";
+    check.rowKey = membership.member_did_key || undefined;
+    check.answer = await this.askIdentity(context.pinStore, stableID, context.fromDID, (home) =>
+      this.registry.verifyReceivedIdentity(this.teamID, stableID, context.fromDID!, home, context.senderIdChain, context.earlyKeyRead));
+    if (check.answer.result.error) console.error("aweb: received sender identity verification:", check.answer.result.error);
     return check;
   }
 
@@ -716,93 +740,134 @@ export class SenderTrustManager {
     };
   }
 
+  /**
+   * The home of stableID: the registry of the one state that this reader has of
+   * it. No other registry's word about the ID's key is taken, and none adds a
+   * state. States at several registries leave it open. A state that cannot be
+   * read throws.
+   */
+  private homeOf(store: PinStore, stableID: string): IdentityHome | "several" | undefined {
+    const registries = store.identityCheckpointRegistries(stableID);
+    if (registries.length > 1) return "several";
+    return registries.length === 0 ? undefined
+      : { registryURL: registries[0], head: store.receivedIdentityCheckpoint(registries[0], stableID)! };
+  }
+
+  /** Whether the reader's entry for stableID is at trustAddress. */
+  private entryHolds(store: PinStore, trustAddress: string, stableID: string): boolean {
+    const pinKey = store.addresses.get(trustAddress);
+    // At another address of its own, an ID's entry stays under the key and names the ID.
+    return pinKey !== undefined && (pinKey === stableID || store.pins.get(pinKey)?.stable_id === stableID);
+  }
+
+  /**
+   * Whether a message under fromDID stays verified while the ID's home cannot be
+   * read: only under the key of the state accepted there, not of the entry. From
+   * an address, only from the one that the entry holds; without one, only when a
+   * member row that names a key names this one.
+   */
+  private silentHomeVouches(store: PinStore, stableID: string, fromDID: string, way: SenderWay): boolean {
+    try {
+      const home = this.homeOf(store, stableID);
+      return !!home && home !== "several" && home.head.currentDidKey === fromDID && !store.identityForkedAt(home.registryURL, stableID)
+        && ("address" in way ? this.entryHolds(store, way.address, stableID) : !way.rowKey || way.rowKey === fromDID);
+    } catch {
+      return false;
+    }
+  }
+
+  /** The key of the entry for stableID, when a registry confirmed it. */
+  private confirmedEntryKey(store: PinStore, stableID: string): string | undefined {
+    const pin = store.pins.get(stableID);
+    return pin?.confirmed_by === "registry" ? pin.did_key : undefined;
+  }
+
+  /** Ask for the key of stableID, at its home when it has one, else where ask finds. */
+  private async askIdentity(
+    store: PinStore, stableID: string, fromDID: string, ask: (home: IdentityHome | undefined) => Promise<StableIdentityVerification>,
+  ): Promise<IdentityAnswer> {
+    const unasked: StableIdentityVerification = { outcome: "OK_DEGRADED" };
+    let home: IdentityAnswer["home"];
+    try { home = this.homeOf(store, stableID); } catch (error) { return { result: { ...unasked, error: String(error) } }; }
+    if (home === "several") return { home, result: { ...unasked, error: "states of the sender's ID at more than one registry" } };
+    const answer: IdentityAnswer = { home, anchor: home ? undefined : this.pinCheckpoint(store, stableID), result: await ask(home) };
+    const { registryURL, currentDidKey: current, verifiedHead } = answer.result;
+    const entryKey = home ? undefined : this.confirmedEntryKey(store, stableID);
+    if (registryURL && current && entryKey && (entryKey !== current || current !== fromDID)) {
+      answer.history = await this.registry.historyKeys(registryURL, stableID, current, verifiedHead);
+    }
+    return answer;
+  }
+
+  /**
+   * What the answer about stableID says of a message that fromDID signed
+   * (docs/trust-model.md, "One ID, one home registry"). For the trust critical
+   * section: decided on the newest state, and stale when that is not the one
+   * that was asked about.
+   */
+  private judgeIdentity(store: PinStore, stableID: string, fromDID: string, answer: IdentityAnswer, way: SenderWay): JudgedIdentity {
+    const stale: JudgedIdentity = { status: "verification_stale" }, mismatch: JudgedIdentity = { status: "identity_mismatch" };
+    const { result } = answer, { registryURL, currentDidKey: current, verifiedHead: head } = result;
+    try {
+      const home = this.homeOf(store, stableID);
+      if (home === "several" || answer.home === "several") return stale;
+      // The address is another's, or there is no home and nobody could say whose it is.
+      if (!registryURL) return result.outcome === "HARD_ERROR" ? mismatch : stale;
+      // Another message of the sender, checked at the same time, may have
+      // recorded the very head that this check verified.
+      if (home ? home.registryURL !== registryURL || !(this.sameCheckpoint(home.head, answer.home?.head) || this.sameCheckpoint(home.head, head)) : answer.home) return { ...stale, moved: true };
+      if (!home && !this.sameCheckpoint(this.pinCheckpoint(store, stableID), answer.anchor)) return { ...stale, moved: true };
+      if (store.identityForkedAt(registryURL, stableID)) return mismatch;
+
+      // A key counts only with a history that verifies, up to that key.
+      const record = current && head ? { registryURL, head } : undefined;
+      if (home) {
+        // The right key does not make an address the ID's while nobody can say whose it is.
+        const claimed = !result.claimedAddress
+          || (result.claimedAddress === "unread" && "address" in way && this.entryHolds(store, way.address, stableID));
+        if (record) return { status: current !== fromDID ? "identity_mismatch" : claimed ? "verified" : "verification_stale", record };
+        if (result.outcome === "HARD_ERROR") return mismatch;
+        return !result.countsForNone && result.claimedAddress !== "anothers" && this.silentHomeVouches(store, stableID, fromDID, way) ? { status: "verified" } : stale;
+      }
+      const verified = record && current === fromDID;
+      const entryKey = this.confirmedEntryKey(store, stableID);
+      if (entryKey) {
+        // Of an entry without a state, only the registry of the address that it
+        // holds may become the home, and only when its history contains the
+        // entry's key: no log proved that entry.
+        if (!("address" in way) || !this.entryHolds(store, way.address, stableID)) return stale;
+        const contains = (key: string) => (record && key === current) || !!answer.history?.includes(key);
+        if (!contains(entryKey)) return stale;
+        // An earlier key waits until there is a home; any other is nobody's.
+        if (!verified) return contains(fromDID) ? stale : mismatch;
+      }
+      if (verified) return { status: "verified", record, makesHome: true };
+      return record || result.outcome === "HARD_ERROR" ? mismatch : stale;
+    } catch (error) {
+      console.error("aweb: sender state unavailable:", error);
+      return stale;
+    }
+  }
+
   private async prepareStableIdentityRegistry(
     store: PinStore,
     status: VerificationStatus | undefined,
     trustAddress: string,
     fromDID: string | undefined,
     fromStableID: string | undefined,
-  ): Promise<PreparedStableIdentityCheck | undefined> {
+    addressUnread: boolean,
+  ): Promise<IdentityAnswer | undefined> {
     if (!this.requiresStableIdentityCheck(status, fromDID, fromStableID)) return undefined;
-
-    // Registry verification can await DNS and HTTP. It is seeded from the
-    // checkpoint held for whichever registry answers, recorded here, and the
-    // same values are revalidated in the trust critical section before the
-    // result applies.
-    let seed: CheckpointSeed | undefined;
-    const result = await this.registry.verifyStableIdentity(trustAddress, fromStableID!, fromDID, (registryURL) => {
-      const held = this.heldCheckpoint(store, registryURL, fromStableID!);
-      seed = { registryURL, checkpoint: held?.checkpoint, fromPin: held?.fromPin ?? false };
-      return held?.head;
-    });
-    return { seed, result };
+    return this.askIdentity(store, fromStableID!, fromDID!, async (home) =>
+      addressUnread ? home ? this.registry.verifyAtHome(fromStableID!, fromDID!, home, "unread") : { outcome: "OK_DEGRADED" }
+      : this.registry.verifyStableIdentity(trustAddress, fromStableID!, fromDID, home, () => this.pinAnchorHead(store, fromStableID!)));
   }
 
-  /**
-   * The checkpoint held for stableID at registryURL; without one, the anchor an
-   * earlier client kept on the pin, offered as the seed it is carried from. An
-   * unreadable checkpoint seeds nothing: verification then runs from the log.
-   */
-  private heldCheckpoint(store: PinStore, registryURL: string, stableID: string)
-    : { head: VerifiedLogHead; checkpoint: PinCheckpoint; fromPin: boolean } | undefined {
-    let mapped: VerifiedLogHead | undefined;
-    try {
-      mapped = store.receivedIdentityCheckpoint(registryURL, stableID);
-    } catch {
-      mapped = undefined;
-    }
-    if (mapped) return { head: mapped, checkpoint: { seq: mapped.seq, entryHash: mapped.entryHash }, fromPin: false };
+  /** The anchor an earlier client kept on the pin, offered as the seed it is carried from. */
+  private pinAnchorHead(store: PinStore, stableID: string): VerifiedLogHead | undefined {
     const anchor = this.pinCheckpoint(store, stableID);
-    if (!anchor) return undefined;
-    return {
-      head: { seq: anchor.seq, entryHash: anchor.entryHash, stateHash: "",
-        currentDidKey: store.pins.get(stableID)?.did_key ?? "", fetchedAt: 0 },
-      checkpoint: anchor,
-      fromPin: true,
-    };
-  }
-
-  private applyPreparedStableIdentityRegistry(
-    store: PinStore,
-    status: VerificationStatus | undefined,
-    fromDID: string | undefined,
-    fromStableID: string | undefined,
-    prepared: PreparedStableIdentityCheck | undefined,
-  ): RegistryEvidence {
-    const none = (result: VerificationStatus | undefined): RegistryEvidence =>
-      ({ status: result, confirmedCurrentKey: false, movedRegistry: false, carriesPinAnchor: false });
-    if (!this.requiresStableIdentityCheck(status, fromDID, fromStableID)) return none(status);
-    if (!prepared) return none("verification_stale");
-
-    // Evidence verified against an older anti-rollback anchor cannot be applied
-    // after another decision advances or replaces that anchor. Degrade this
-    // message rather than resolving again while holding the pin lock.
-    if (prepared.seed) {
-      const held = this.heldCheckpoint(store, prepared.seed.registryURL, fromStableID!);
-      if (!this.sameCheckpoint(held?.checkpoint, prepared.seed.checkpoint)
-        && !(held && this.sameCheckpoint(held.checkpoint, prepared.result.verifiedHead))) return none("verification_stale");
-    }
-
-    const registryResult = prepared.result;
-    if (registryResult.outcome === "STALE_CACHE") return none("verification_stale");
-    if (registryResult.outcome === "HARD_ERROR") return none("identity_mismatch");
-    if (
-      registryResult.outcome === "OK_VERIFIED"
-      && registryResult.currentDidKey
-      && registryResult.currentDidKey !== fromDID
-    ) {
-      return none("identity_mismatch");
-    }
-    const registryURL = registryResult.registryURL;
-    return {
-      status,
-      confirmedCurrentKey: registryResult.outcome === "OK_VERIFIED" && registryResult.currentDidKey === fromDID,
-      movedRegistry: !!registryResult.newCheckpoint && !!registryURL
-        && store.identityCheckpointRegistries(fromStableID!).some((registry) => registry !== registryURL),
-      verifiedHead: registryResult.verifiedHead,
-      registryURL,
-      carriesPinAnchor: prepared.seed?.fromPin ?? false,
-    };
+    return anchor && { seq: anchor.seq, entryHash: anchor.entryHash, stateHash: "",
+      currentDidKey: store.pins.get(stableID)?.did_key ?? "", fetchedAt: 0 };
   }
 
   private pinCheckpoint(store: PinStore, stableID: string): PinCheckpoint | undefined {
@@ -820,26 +885,19 @@ export class SenderTrustManager {
   }
 
   /**
-   * Record a verified head as the checkpoint for (registry, stable ID). Only
-   * ever advances; a rollback or fork is refused, and the message is then
-   * stale. A head carried from the anchor kept on the pin clears the pin's copy.
+   * Record the state that a check established at the ID's home, or that makes
+   * its registry the home. Only ever advances; a rollback, a fork or a state
+   * that cannot be read is refused, and the message is then stale. A head
+   * carried from the anchor kept on the pin clears the pin's copy.
    */
-  private persistIdentityCheckpoint(store: PinStore, write: {
-    registryURL?: string;
-    stableID?: string;
-    head?: VerifiedLogHead;
-    carriesPinAnchor: boolean;
-  }): boolean | "refused" {
-    const { registryURL, stableID, head } = write;
-    if (!registryURL || !stableID || !head || !isValidDidLogSequence(head.seq) || !head.entryHash.trim()) return false;
-    let advanced: boolean;
+  private recordState(store: PinStore, stableID: string, { registryURL, head }: IdentityHome): boolean | "refused" {
+    if (!isValidDidLogSequence(head.seq) || !head.entryHash.trim()) return "refused";
     try {
-      advanced = store.advanceReceivedIdentityCheckpoint(registryURL, stableID, head);
+      const advanced = store.advanceReceivedIdentityCheckpoint(registryURL, stableID, head);
+      return store.clearPinLogAnchor(stableID) || advanced;
     } catch {
       return "refused";
     }
-    const cleared = write.carriesPinAnchor ? store.clearPinLogAnchor(stableID) : false;
-    return advanced || cleared;
   }
 
   private checkTOFUPinWithMeta(
@@ -852,7 +910,7 @@ export class SenderTrustManager {
     rotationAnnouncement: RotationAnnouncement | undefined,
     replacementAnnouncement: ReplacementAnnouncement | undefined,
     meta: AgentMeta,
-    registry: Pick<RegistryEvidence, "confirmedCurrentKey" | "movedRegistry">,
+    registry: { confirmedCurrentKey: boolean },
   ): TrustResult {
     const registryConfirmedCurrentKey = registry.confirmedCurrentKey;
     if (
@@ -916,22 +974,13 @@ export class SenderTrustManager {
           const pin = store.pins.get(pinKey);
           if (pin?.did_key && pin.did_key !== fromDID) {
             // Same stable identity, different did:key: this is key rotation,
-            // which the DID log DOES prove (did:aw -> did:key), so a verified
-            // registry chain is sufficient here. It says nothing about address
+            // which the DID log of the ID's home DOES prove (did:aw ->
+            // did:key), and only that log: an announcement in the message
+            // changes no entry of a permanent ID. It says nothing about address
             // ownership — that is enforced in the mismatch branch below.
-            // Across a registry move the new registry's chain has no checkpoint
-            // behind it: the pin's key binding decides, and a key other than
-            // the pinned one is a mismatch (docs/trust-model.md).
-            if (registryConfirmedCurrentKey && !registry.movedRegistry) {
-              store.recordVerifiedIdentity(pinKey, trustAddress, fromStableID, fromDID);
-              return { status, stored: true };
-            }
-            if (
-              !this.verifyRotationAnnouncement(rotationAnnouncement, fromDID, pin.did_key)
-              && !this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, fromDID, pin.did_key, meta)
-            ) {
-              return { status: "identity_mismatch", stored: false };
-            }
+            if (!registryConfirmedCurrentKey) return unconfirmed;
+            store.recordVerifiedIdentity(pinKey, trustAddress, fromStableID, fromDID);
+            return { status, stored: true };
           }
         }
         // The steady state: an already-pinned sender presenting the key it is
@@ -959,20 +1008,13 @@ export class SenderTrustManager {
             store.recordVerifiedIdentity(pinnedKey, trustAddress, fromStableID);
             return { status, stored: true };
           }
-          if (
-            pin?.did_key
-            && (
-              this.verifyRotationAnnouncement(rotationAnnouncement, fromDID, pin.did_key)
-              || this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, fromDID, pin.did_key, meta)
-            )
-          ) {
-            store.recordVerifiedIdentity(pinnedKey, trustAddress, fromStableID, fromDID);
-            return { status, stored: true };
-          }
+          if (!registryConfirmedCurrentKey) return unconfirmed;
+          store.recordVerifiedIdentity(pinnedKey, trustAddress, fromStableID, fromDID);
+          return { status, stored: true };
         }
 
         if (
-          this.verifyRotationAnnouncement(rotationAnnouncement, fromDID, pinnedKey)
+          (!fromStableID && this.verifyRotationAnnouncement(rotationAnnouncement, fromDID, pinnedKey))
           || this.verifyReplacementAnnouncement(trustAddress, replacementAnnouncement, fromDID, pinnedKey, meta)
         ) {
           store.replaceVerifiedIdentity(pinnedKey, pinKey, trustAddress, fromStableID, fromDID);
@@ -1063,20 +1105,21 @@ export class SenderTrustManager {
   }
 
   private async resolveAgentMeta(
-    address: string, presentationRoster?: PresentationRoster,
+    address: string, withID: boolean, presentationRoster?: PresentationRoster,
   ): Promise<AgentMeta> {
     const rawAddress = address.trim();
     const trustAddress = this.canonicalTrustAddress(rawAddress);
     if (!trustAddress) {
       return { identityScope: "global", custody: "self", resolved: false };
     }
-    const cached = this.metaCache.get(trustAddress);
+    const cacheKey = `${withID ? "id" : "key"}:${trustAddress}`;
+    const cached = this.metaCache.get(cacheKey);
     if (!presentationRoster && cached && this.now() <= cached.expiresAt) return cached.meta;
 
     try {
-      const identity = await this.resolveIdentity(rawAddress, presentationRoster);
+      const identity = await this.resolveIdentity(rawAddress, withID, presentationRoster);
       const meta: AgentMeta = {
-        did: identity.did,
+        did: withID && identity.identityScope !== "local" ? undefined : identity.did,
         stableID: identity.stableID,
         identityScope: identity.identityScope,
         custody: identity.custody || "self",
@@ -1084,7 +1127,7 @@ export class SenderTrustManager {
         resolved: true,
       };
       if (!presentationRoster) {
-        this.metaCache.set(trustAddress, { meta, expiresAt: this.now() + AGENT_META_CACHE_TTL_MS });
+        this.metaCache.set(cacheKey, { meta, expiresAt: this.now() + AGENT_META_CACHE_TTL_MS });
       }
       return meta;
     } catch (error) {
@@ -1098,7 +1141,7 @@ export class SenderTrustManager {
           : statusCode === 404 ? "not_found" : "unavailable",
       };
       if (!presentationRoster) {
-        this.metaCache.set(trustAddress, {
+        this.metaCache.set(cacheKey, {
           meta,
           expiresAt: this.now() + this.jitteredTTL(
             AGENT_META_FAILURE_CACHE_MIN_MS,
@@ -1115,7 +1158,13 @@ export class SenderTrustManager {
     return minimum + Math.floor(random * jitter);
   }
 
-  private teamRosterAliasReference(address: string): string | undefined {
+  /**
+   * The member of the reader's team that address names. An address is no
+   * membership: of a sender with a permanent ID, its domain's registry says whose
+   * it is, for the reader's own domain too.
+   */
+  private teamRosterAliasReference(address: string, withID: boolean): string | undefined {
+    if (withID && address.includes("/") && !address.trim().toLowerCase().startsWith(`${this.teamID.toLowerCase()}/`)) return undefined;
     const client = this.client as APIClient & { hasTeamCertificateAuth?: (teamID: string) => boolean };
     return teamRosterAliasReference(
       address,
@@ -1125,16 +1174,16 @@ export class SenderTrustManager {
   }
 
   private async resolveIdentity(
-    address: string, presentationRoster?: PresentationRoster,
+    address: string, withID: boolean, presentationRoster?: PresentationRoster,
   ): Promise<ResolvedIdentity> {
     const trimmed = address.trim();
     if (!trimmed) {
       throw new Error("missing address");
     }
-    const localAlias = this.teamRosterAliasReference(trimmed);
+    const localAlias = this.teamRosterAliasReference(trimmed, withID);
     if (localAlias === undefined) {
       if (trimmed.includes("/")) {
-        return this.registry.resolveIdentity(trimmed);
+        return this.registry.resolveIdentity(trimmed, !withID);
       }
       throw new Error(`unsupported local address ${trimmed}`);
     }
@@ -1160,7 +1209,7 @@ export class SenderTrustManager {
     if (!response) {
       if (roster.incomplete) throw new IncompleteTeamRosterError();
       if (trimmed.includes("/") && !trimmed.toLowerCase().startsWith(qualifiedTeamPrefix)) {
-        return this.registry.resolveIdentity(trimmed);
+        return this.registry.resolveIdentity(trimmed, !withID);
       }
       throw Object.assign(new Error(`local alias ${localAlias} is absent from the authenticated team roster`), {
         statusCode: 404,
@@ -1279,10 +1328,9 @@ function claimsNoPermanentID(stableID: string | undefined): boolean {
   return !!stableID && !stableID.startsWith("did:aw:");
 }
 
-/** The namespace of team:namespace, or nothing. */
-function teamNamespace(teamID: string): string {
-  const parts = teamID.split(":");
-  return parts.length === 2 && parts[0] && parts[1] ? parts[1] : "";
+/** Every message to a name signs its sender's name, and no address. */
+function signsOnlyAName(signedName: string | undefined): boolean {
+  return !!signedName?.trim() && !signedName.includes("/");
 }
 
 /** What a message signs for its sender: a did:key, or a name, alone or after its team or namespace. */
