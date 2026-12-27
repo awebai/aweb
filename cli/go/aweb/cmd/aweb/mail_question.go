@@ -620,18 +620,20 @@ func numberedChoices(choices []string) string {
 }
 
 // refuseActInARun refuses a command whose mail carries an act, in the session
-// of a permanent agent, before anything is read or sent. Its custody signs the
-// mail there, and signs only the fields that it knows: an act isn't one
-// (aweb-aeld.123). what is what the agent can't do; instead gives the way that
-// works.
-func refuseActInARun(c messaging, what string, instead func() string) error {
+// of a permanent agent whose custody doesn't sign one, before anything is read
+// or sent: an earlier aweb still runs it. what is what the agent can't do;
+// instead gives the way that works.
+func refuseActInARun(ctx context.Context, c messaging, what string, instead func() string) error {
 	if c.Home.State != standinghome.StateGrantSeat {
 		return nil
 	}
 	if c.readsAsPerson() {
 		return errReadingSeat // A person's own seat sends no mail at all.
 	}
-	return refuse("act_not_signed_in_a_run", "A permanent agent can't %s yet. %s", what, instead())
+	if signs, err := c.SignsThreadActs(ctx); err != nil || signs {
+		return err
+	}
+	return refuse("act_not_signed_in_a_run", "aweb's background service on this computer is an earlier version, and with it a permanent agent can't %s. %s", what, instead())
 }
 
 // toOwnPerson is the flag that names the person whom c's agent answers to, by
@@ -710,7 +712,7 @@ func newMailAskCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
-			if err := refuseActInARun(c, "send a question with choices", func() string {
+			if err := refuseActInARun(ctx, c, "send a question with choices", func() string {
 				return "Ask in an ordinary mail: aweb mail send " + toOwnPerson(ctx, c) + ` --subject "..." --body "..."`
 			}); err != nil {
 				return err
@@ -997,7 +999,7 @@ func newMailWithdrawCmd() *cobra.Command {
 			}
 			defer c.Close()
 			questionID := strings.TrimSpace(args[0])
-			if err := refuseActInARun(c, "withdraw a question", func() string {
+			if err := refuseActInARun(ctx, c, "withdraw a question", func() string {
 				return "Say in an ordinary mail that you no longer need the answer: aweb mail reply " + questionID + ` --body "..."`
 			}); err != nil {
 				return err
@@ -1067,7 +1069,7 @@ func newMailAnsweredCmd() *cobra.Command {
 			}
 			defer c.Close()
 			questionID := strings.TrimSpace(args[0])
-			if err := refuseActInARun(c, "close a question", func() string {
+			if err := refuseActInARun(ctx, c, "close a question", func() string {
 				return "Say in an ordinary mail that the person's words answer it: aweb mail reply " + by + ` --body "..."`
 			}); err != nil {
 				return err
@@ -1222,7 +1224,7 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 			}
 			defer c.Close()
 			conversationID := strings.TrimSpace(args[0])
-			if err := refuseActInARun(c, use+" a thread", func() string {
+			if err := refuseActInARun(ctx, c, use+" a thread", func() string {
 				instead := "Say in an ordinary mail that the matter is finished"
 				if reopen {
 					instead = "Go on in an ordinary mail"

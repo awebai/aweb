@@ -1,0 +1,1 @@
+- A permanent agent asks the person it answers to a question with choices, closes it with their words, withdraws it, and resolves and reopens a thread, as every agent does.

@@ -33,7 +33,20 @@ type heldMail struct {
 	selection personlocal.Selection
 	person    founderauth.Person
 	team      string
+	// asks, for a person at a terminal, is where they are told which page
+	// lets this computer read; nil answers the refusal instead.
+	asks io.Writer
 }
+
+// heldReadingPoll is how often a read that waits for the person's answer in
+// their browser is tried again.
+var heldReadingPoll = 3 * time.Second
+
+// heldReadingWait is how long it waits for that answer.
+const heldReadingWait = 30 * time.Minute
+
+// readerAtTerminal is whether a person is at this terminal, and no agent.
+var readerAtTerminal = humanAtTerminal
 
 // heldMailOf is the mail that cmd reads when the person who acts in it
 // (actingPerson) is one whose key their service holds, and nil for everyone
@@ -54,6 +67,9 @@ func heldMailOf(cmd *cobra.Command) (*heldMail, error) {
 	}
 	defer held.Close()
 	h := &heldMail{selection: selection, person: *held.Held(), team: selectedTeam(cmd)}
+	if readerAtTerminal() == nil {
+		h.asks = cmd.ErrOrStderr()
+	}
 	if h.team == "" {
 		if h.team, err = onlyHeldTeam(ctx, held); err != nil {
 			return nil, heldRefusal(err)
@@ -93,9 +109,39 @@ func onlyHeldTeam(ctx context.Context, held *founderauth.Profile) (string, error
 	return "", usage("you are in more than one team; name one with --team:\n\n  %s", strings.Join(teams, "\n  "))
 }
 
-// ask makes one request in the person's sign-in, which is open for that
-// request only: another command waits for it, and none waits for a stream.
+// ask makes one request in the person's sign-in. Where this computer may not
+// read their mail yet, a person at the terminal is told the page where they
+// allow it, and the request is made again until they have; one that failed
+// meanwhile and may come back doesn't end the wait.
 func (h *heldMail) ask(ctx context.Context, request func(*founderauth.Profile) error) error {
+	told, until := false, time.Now().Add(heldReadingWait)
+	for {
+		err := h.once(ctx, request)
+		var refused *founderauth.Error
+		notYet := h.asks != nil && errors.As(err, &refused) && refused.Code == codeReadingNotAllowed && refused.ApproveURL != ""
+		if !notYet && !(told && founderauth.MayComeBack(err)) || !time.Now().Before(until) {
+			return err
+		}
+		if !told {
+			told = true
+			if _, err := fmt.Fprintf(h.asks, "This computer may not read your mail in %s yet. Allow it in your browser:\n  %s\nWaiting for your answer…\n", h.team, refused.ApproveURL); err != nil {
+				return err
+			}
+		}
+		if !sleepUntil(ctx, heldReadingPoll) {
+			return err
+		}
+	}
+}
+
+// codeReadingNotAllowed is the service's refusal of a read that the person has
+// not allowed this computer, or has taken back.
+const codeReadingNotAllowed = "reading_not_allowed"
+
+// once makes one request in the person's sign-in, which is open for that
+// request only: another command waits for it, and none waits for a stream or
+// for the person's answer.
+func (h *heldMail) once(ctx context.Context, request func(*founderauth.Profile) error) error {
 	held, err := whileHeld(ctx, personCustodyHeld, func() (*founderauth.Profile, error) {
 		return founderauth.OpenHeld(h.selection, teamServiceResolver)
 	})
@@ -205,7 +251,7 @@ func (h *heldMail) stream(ctx context.Context, since string, mails bool, each fu
 		if err := each(line); err != nil {
 			return err
 		}
-		if line.Type == "error" && (line.Code == "session_ended" || line.Code == "not_a_member") {
+		if line.Type == "error" && slices.Contains([]string{"session_ended", "not_a_member", codeReadingNotAllowed}, line.Code) {
 			return heldRefusal(founderauth.HeldMailEnded(h.selection, h.team, line.Code))
 		}
 	}
@@ -504,6 +550,7 @@ func (h *heldMail) connected(ctx context.Context) (connectOutput, error) {
 	out := connectOutput{Status: "connected", TeamID: h.team, AwebURL: h.selection.Origin, StableID: h.person.ID}
 	open, stop := context.WithCancel(ctx)
 	defer stop()
+	h.asks = nil // Connected or not is no question of reading here.
 	yes := errors.New("the service reads the person's mail")
 	err := h.stream(open, "", false, func(line heldLine) error {
 		if line.Type == "error" {
@@ -518,6 +565,10 @@ func (h *heldMail) connected(ctx context.Context) (connectOutput, error) {
 		err = heldRefusal(founderauth.HeldMailEnded(h.selection, h.team, "mail_unavailable"))
 	}
 	var refused *founderauth.Error
+	if errors.As(err, &refused) && refused.Code == codeReadingNotAllowed {
+		// The service says so only of a team whose mail it reads.
+		return out, nil
+	}
 	if !errors.As(err, &refused) || refused.Code != "team_membership_missing" {
 		return connectOutput{}, err
 	}
