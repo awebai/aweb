@@ -80,7 +80,7 @@ test.each(vector.cases)("message presentation: $name", (row) => {
       content_withheld: "true", message_id: row.message_id,
     });
     expect(result.content).toBe("The message could not be decrypted. Check the receiving identity's encryption setup and fetch the message explicitly.");
-    expect(formatAwakeningForAgent(result)).not.toContain("Message:");
+    expect(formatAwakeningForAgent(result)).not.toContain("Message (");
     return;
   }
   if (row.responsibility_reason) {

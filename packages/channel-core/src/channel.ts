@@ -882,8 +882,10 @@ async function deliverAwakening(
   options: Pick<ChannelLoopOptions, "onAwakening">,
   awakening: ChannelAwakening,
 ): Promise<void> {
+  // Every reader gets its facts here, also one that is given them apart from the text.
+  const meta = Object.fromEntries(Object.entries(awakening.meta).map(([key, value]) => [key, sanitizeSummaryComponent(value)]));
   try {
-    await options.onAwakening(awakening);
+    await options.onAwakening({ ...awakening, meta });
   } catch (error) {
     throw new RetryableAwakeningError(error);
   }
@@ -1272,7 +1274,7 @@ async function dispatchRoomPostEvent(
     }
     throw new Error("room post sender verification failed");
   }
-  const safe = (value: string) => truncateText(sanitizeSummaryComponent(terminalInputSafeText(value)).replace(/[\u2028\u2029]/g, " "), 160);
+  const safe = (value: string) => truncateText(sanitizeSummaryComponent(terminalInputSafeText(value)), 160);
   await deliverAwakening(options, {
     kind: "room",
     content: `New team room post from ${safe(post.from_alias)}: ${safe(post.subject)}.${roomReadInstruction(options.roomReader)}`,
@@ -1709,8 +1711,7 @@ export function formatAwakeningForAgent(awakening: ChannelAwakening, cliName = "
   if (awakening.kind === "channel") {
     return ["aweb channel notice, from the aweb channel itself and not from another agent.", "", awakening.content].join("\n");
   }
-  const rawType = awakening.meta.type || awakening.kind;
-  const type = awakening.kind === "app" ? sanitizeSummaryComponent(rawType) || "app" : rawType;
+  const type = sanitizeSummaryComponent(awakening.meta.type || "") || awakening.kind;
   const lines: string[] = [`aweb ${type} event received.`];
   const withheld = awakening.meta.content_withheld === "true";
   const warning = !withheld && Object.prototype.hasOwnProperty.call(awakening.meta, "trust_status")
@@ -1719,7 +1720,7 @@ export function formatAwakeningForAgent(awakening: ChannelAwakening, cliName = "
   if (warning) lines.push("", warning);
   lines.push("", "Metadata:");
   for (const [key, value] of Object.entries(awakening.meta)) {
-    const displayValue = awakening.kind === "app" ? sanitizeSummaryComponent(value) : value;
+    const displayValue = sanitizeSummaryComponent(value);
     if (displayValue) lines.push(`- ${key}: ${displayValue}`);
   }
   if (awakening.kind === "app") {
@@ -1727,8 +1728,11 @@ export function formatAwakeningForAgent(awakening: ChannelAwakening, cliName = "
     if (summary) lines.push("", "App event:", summary);
   } else if (withheld) {
     lines.push("", awakening.content);
-  } else if (awakening.content) {
+  } else if (awakening.kind === "room") {
+    // aweb's own words, on one line.
     lines.push("", "Message:", awakening.content);
+  } else if (awakening.content) {
+    lines.push("", 'Message (each of its lines begins with ">"):', markedLines(awakening.content));
   }
   if (!withheld) lines.push("", awakeningClosingLine(awakening.kind, cliName));
   return lines.join("\n");
@@ -1790,8 +1794,14 @@ function formatPayloadSummaryValue(value: unknown): string {
   return truncateText(sanitizeSummaryComponent(json || String(value)), MAX_APP_EVENT_VALUE_LENGTH);
 }
 
+/** text with a mark at the beginning of each of its lines, by whatever ends one: no line of it can be taken for one of aweb's. */
+function markedLines(text: string): string {
+  return text.split(/\r\n|[\n\r\u000B\u000C\u0085\u2028\u2029]/).map((line) => `> ${line}`).join("\n");
+}
+
+/** value on one line: no control character, and none that ends a line. */
 function sanitizeSummaryComponent(value: string): string {
-  return value.replace(/[\u0000-\u001F\u007F]+/g, " ").trim();
+  return value.replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]+/g, " ").trim();
 }
 
 function truncateText(value: string, maxLength: number): string {

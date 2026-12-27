@@ -1,4 +1,4 @@
-"""Isolated cache refresh tests with simulated registry and Redis services.
+"""Isolated cache refresh tests with a simulated registry and a real Redis.
 
 These explicit unadmitted-team fixtures exercise crypto verification, refresh
 coalescing and cooldown behavior. They have no admitted native pin and cannot
@@ -9,8 +9,8 @@ test_team_key_pinning.py and test_admitted_team_key_cache.py.
 from __future__ import annotations
 
 import asyncio
-import json
 from types import SimpleNamespace
+from uuid import uuid4
 
 import awid.registry as registry_module
 import httpx
@@ -21,6 +21,7 @@ from aweb.team_auth_deps import verify_request_certificate
 from awid.registry import CachedRegistryClient
 from awid.signing import sign_message
 from fastapi import HTTPException
+from registry_cache_redis import redis_for_domain
 from team_facts_fixtures import LegacyTeamFacts
 from test_team_auth_deps import (
     _encode_certificate,
@@ -28,35 +29,6 @@ from test_team_auth_deps import (
     _make_keypair,
     _request_with_app_state,
 )
-
-
-class _Redis:
-    def __init__(self, clock):
-        self.clock = clock
-        self.values = {}
-        self.expires = {}
-        self.unavailable = False
-        self.deny_admission = False
-
-    async def get(self, key):
-        if self.unavailable:
-            raise OSError("Redis unavailable")
-        if self.expires.get(key, float("inf")) <= self.clock[0]:
-            self.values.pop(key, None)
-        return self.values.get(key)
-
-    async def set(self, key, value, ex=None, nx=False):
-        if self.unavailable or (nx and self.deny_admission):
-            raise OSError("Redis unavailable")
-        if nx and await self.get(key) is not None:
-            return False
-        self.values[key] = value
-        self.expires[key] = self.clock[0] + ex if ex else float("inf")
-        return True
-
-    async def delete(self, *keys):
-        for key in keys:
-            self.values.pop(key, None)
 
 
 class LegacyCacheRegistry(LegacyTeamFacts, CachedRegistryClient):
@@ -67,13 +39,12 @@ class LegacyCacheRegistry(LegacyTeamFacts, CachedRegistryClient):
 async def world(monkeypatch, aweb_cloud_db):
     monkeypatch.delenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", raising=False)
     monkeypatch.setenv("AWEB_ENFORCE_TEAM_KEY_PINS", "false")
-    clock = [1_000_000]
-    monkeypatch.setattr(registry_module, "_cache_now", lambda: clock[0])
+    domain = f"{uuid4().hex}.example"
     old, _, old_did = _make_keypair()
     new, _, new_did = _make_keypair()
     member, _, member_did = _make_keypair()
     env = SimpleNamespace(
-        clock=clock,
+        domain=domain,
         old=old,
         old_did=old_did,
         new=new,
@@ -116,8 +87,8 @@ async def world(monkeypatch, aweb_cloud_db):
         return httpx.Response(
             env.status,
             json={
-                "team_id": f"{name}:acme.com",
-                "domain": "acme.com",
+                "team_id": f"{name}:{domain}",
+                "domain": domain,
                 "name": name,
                 "team_did_key": env.keys[name],
                 "created_at": "2026-01-01T00:00:00Z",
@@ -128,12 +99,10 @@ async def world(monkeypatch, aweb_cloud_db):
         assert (
             await aweb_cloud_db.aweb_db.fetch_value(
                 "SELECT count(*) FROM {{tables.teams}} WHERE team_id=$1",
-                f"{name}:acme.com",
+                f"{name}:{domain}",
             )
             == 0
         )
-
-    env.redis = _Redis(clock)
 
     def client():
         value = LegacyCacheRegistry(
@@ -145,17 +114,27 @@ async def world(monkeypatch, aweb_cloud_db):
         return value
 
     env.client = client
-    env.registry = client()
-    for name in env.keys:
-        await env.registry.get_team_public_key("acme.com", name)
-        await env.registry.get_team_revocations("acme.com", name)
-    env.key_reads = env.revocation_reads = 0
-    env.entered.clear()
-    try:
-        yield env
-    finally:
-        for value in env.clients:
-            await value.aclose()
+    async with redis_for_domain(domain) as redis:
+        env.redis = redis
+        try:
+            env.registry = client()
+            for name in env.keys:
+                await env.registry.get_team_public_key(domain, name)
+                await env.registry.get_team_revocations(domain, name)
+            env.key_reads = env.revocation_reads = 0
+            env.entered.clear()
+            yield env
+        finally:
+            for value in env.clients:
+                await value.aclose()
+
+
+async def _elapse(env, seconds):
+    """What Redis holds for the test's domain expires that much sooner."""
+    async for key in env.redis.scan_iter(match=f"*{env.domain}*"):
+        left = await env.redis.pttl(key)
+        if left > 0:
+            await env.redis.pexpire(key, max(0, left - seconds * 1000))
 
 
 async def _verify(
@@ -171,7 +150,7 @@ async def _verify(
         getattr(env, signer),
         getattr(env, signer + "_did"),
         env.member_did,
-        team_id=f"{name}:acme.com",
+        team_id=f"{name}:{env.domain}",
     )
     cert.update(cert_patch or {})
     headers = signed_request_headers(
@@ -205,7 +184,7 @@ async def test_unadmitted_registry_key_change_refreshes_verification_inputs(worl
     assert env.key_reads == 0
     assert (await _verify(env))["verified_team_did_key"] == env.new_did
     assert env.key_reads == 1
-    assert await env.registry.get_team_public_key("acme.com", "backend") == env.new_did
+    assert await env.registry.get_team_public_key(env.domain, "backend") == env.new_did
     assert (await _refused(env, signer="old"))["code"] == "team_key_not_current"
     assert env.key_reads == 1
 
@@ -214,22 +193,30 @@ async def test_unadmitted_registry_key_change_refreshes_verification_inputs(worl
 async def test_bad_certificate_flood_is_coalesced_including_slow_attempt(world):
     env = world
     env.release = asyncio.Event()
-    # Count the callers that reached the shared refresh: verification awaits
-    # its database before it, so they arrive asynchronously.
-    arrived = []
+    # Count the callers that share the attempt: each joins it as soon as it
+    # has read from Redis which registry to ask.
+    refreshing, arrived = set(), []
     refresh = env.registry.refresh_team_key_after_signature_failure
+    read_origin = env.registry._team_read_origin
 
     async def counted_refresh(*args, **kwargs):
-        arrived.append(None)
+        refreshing.add(asyncio.current_task())
         return await refresh(*args, **kwargs)
 
+    async def counted_origin(*args, **kwargs):
+        origin = await read_origin(*args, **kwargs)
+        if asyncio.current_task() in refreshing:
+            arrived.append(None)
+        return origin
+
     env.registry.refresh_team_key_after_signature_failure = counted_refresh
+    env.registry._team_read_origin = counted_origin
     calls = [asyncio.create_task(_refused(env)) for _ in range(16)]
     try:
         await asyncio.wait_for(env.entered.wait(), timeout=1)
         # The attempt lasts longer than its cooldown: waiters must still join
         # that attempt rather than starting their own requests.
-        env.clock[0] += 6
+        await _elapse(env, 6)
         more = [asyncio.create_task(_refused(env)) for _ in range(8)]
         calls.extend(more)
         async with asyncio.timeout(5):
@@ -254,7 +241,7 @@ async def test_cooldown_is_shared_by_clients_and_independent_per_team(world):
     assert env.key_reads == 1
     await _refused(env, name="other", registry=other_client)
     assert env.key_reads == 2
-    env.clock[0] += 5
+    await _elapse(env, 5)
     await _refused(env, registry=other_client)
     assert env.key_reads == 3
 
@@ -268,7 +255,7 @@ async def test_second_unadmitted_registry_key_change_refreshes_after_cooldown(wo
     env.keys["backend"] = env.old_did
     await _refused(env, signer="old")
     assert env.key_reads == 1
-    env.clock[0] += 5
+    await _elapse(env, 5)
     assert (await _verify(env, signer="old"))["verified_team_did_key"] == env.old_did
     assert env.key_reads == 2
 
@@ -286,16 +273,18 @@ async def test_new_key_retry_reads_revocations_again(world):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [200, 500, 404])
 async def test_unchanged_or_failed_refresh_keeps_401_and_original_fact_age(
-    world, status
+    world, status, monkeypatch
 ):
     env = world
-    cache_key = env.registry._team_public_key_cache_key("acme.com", "backend")
-    before = env.redis.values[cache_key]
-    env.clock[0] += 2
+    cache_key = env.registry._team_public_key_cache_key(env.domain, "backend")
+    before = await env.redis.get(cache_key)
+    # A read that renewed the age would write another second than the first.
+    now = registry_module._cache_now
+    monkeypatch.setattr(registry_module, "_cache_now", lambda: now() + 2)
     env.status = status
     assert (await _refused(env))["code"] == "team_key_not_current"
     assert env.key_reads == 1
-    assert env.redis.values[cache_key] == before
+    assert await env.redis.get(cache_key) == before
     await _refused(env)
     assert env.key_reads == 1
 
@@ -309,8 +298,17 @@ async def test_member_mismatch_never_refreshes_team_key(world):
 
 
 @pytest.mark.asyncio
-async def test_redis_admission_failure_never_falls_back_to_an_unbounded_read(world):
-    world.redis.deny_admission = True
+async def test_redis_admission_failure_never_falls_back_to_an_unbounded_read(
+    world, monkeypatch
+):
+    write = world.redis.set
+
+    async def denied(*args, nx=False, **kwargs):
+        if nx:
+            raise OSError("Redis admission unavailable")
+        return await write(*args, nx=nx, **kwargs)
+
+    monkeypatch.setattr(world.redis, "set", denied)
     await _refused(world)
     await _refused(world)
     assert world.key_reads == 0
@@ -355,9 +353,9 @@ async def test_unknown_team_has_only_its_existing_discovery_read(world):
 
 @pytest.mark.asyncio
 async def test_cached_revocation_never_triggers_key_refresh(world):
-    key = world.registry._team_revocations_cache_key("acme.com", "backend")
-    entry = json.loads(world.redis.values[key])
-    entry["value"] = ["cert-001"]
-    world.redis.values[key] = json.dumps(entry)
+    key = world.registry._team_revocations_cache_key(world.domain, "backend")
+    await world.redis.delete(key)
+    world.revoked = ["cert-001"]
+    await world.registry.get_team_revocations(world.domain, "backend")
     assert (await _refused(world, signer="old"))["code"] == "certificate_revoked"
     assert world.key_reads == 0
