@@ -404,7 +404,7 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 	}
 	for i := range answer.Conversations {
 		item := &answer.Conversations[i]
-		if loop, _ := walkThreadParents(ctx, c, item.ConversationID, item.Thread.ParentConversationID, knownParents); loop {
+		if loop, _ := walkThreadParents(ctx, c, item.ConversationID, item.Thread.ParentConversationID, knownParents, parentByRow); loop {
 			item.Thread.dropLoopParent()
 		}
 	}
@@ -444,10 +444,16 @@ func stateOfThread(ctx context.Context, c messaging, conversationID string, mess
 	// verified line of the thread's own agent); which mails are lines, and so
 	// no messages, is ours (lineCounts).
 	state := threadStateOfForPerson(conversationID, messages, nativeThreadPair(indexed, conversationID, self), personID)
-	foldThreadParents(ctx, c, conversationID, messages, indexed, &state)
-	foldThreadStateLine(conversationID, messages, personID, c.identity(), &state)
-	foldThreadDropped(conversationID, messages, personID, c.identity(), &state)
+	foldThreadLines(ctx, c, conversationID, messages, personID, indexed, &state)
 	return state
+}
+
+// foldThreadLines sets what the lines among messages say: the thread's parent,
+// its state line and why it was dropped.
+func foldThreadLines(ctx context.Context, c messaging, conversationID string, messages []awid.InboxMessage, personID string, indexed *awid.ConversationItem, state *threadState) {
+	foldThreadParents(ctx, c, conversationID, messages, indexed, state)
+	foldThreadStateLine(conversationID, messages, personID, c.identity(), state)
+	foldThreadDropped(conversationID, messages, personID, c.identity(), state)
 }
 
 // readConversation is the whole mail of a conversation, in the server's
