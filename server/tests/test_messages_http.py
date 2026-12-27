@@ -4999,7 +4999,8 @@ async def test_send_message_rejects_unsigned_stable_id_address_binding_when_awid
             headers={"Content-Type": "application/json"},
         )
     assert resp.status_code == 404, resp.text
-    assert "Recipient address not found" in resp.text
+    assert resp.json()["reason"] == "recipient_identity_not_found"
+    assert "otherco.com/bob" in resp.json()["detail"]
     assert reads.count(("GET", "/v1/namespaces/otherco.com/addresses/bob")) == 1
 
 
@@ -8258,7 +8259,8 @@ async def test_send_message_to_address_does_not_fall_back_to_local_persistent_ag
             auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
         )
     assert resp.status_code == 404, resp.text
-    assert "Recipient address not found" in resp.text
+    assert resp.json()["reason"] == "recipient_identity_not_found"
+    assert "otherco.com/bob" in resp.json()["detail"]
     assert reads.count(("GET", "/v1/namespaces/otherco.com/addresses/bob")) == 1
 
 
@@ -8357,7 +8359,8 @@ async def test_send_message_to_address_rejects_cross_team_local_persistent_when_
             auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
         )
     assert resp.status_code == 404, resp.text
-    assert "Recipient address not found" in resp.text
+    assert resp.json()["reason"] == "recipient_identity_not_found"
+    assert "otherco.com/bob" in resp.json()["detail"]
     assert reads.count(("GET", "/v1/namespaces/otherco.com/addresses/bob")) == 1
 
 
@@ -8621,7 +8624,8 @@ async def test_send_message_to_private_address_rejects_unverified_client_recipie
         auth=identity_auth(alice.signing_key, alice.did_key, alice.stable_id),
     )
     assert resp.status_code == 404, resp.text
-    assert "Recipient address not found" in resp.text
+    assert resp.json()["reason"] == "recipient_identity_not_found"
+    assert "otherco.com/bob" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio

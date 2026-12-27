@@ -239,17 +239,20 @@ func checkHostedOrgApply(t *testing.T, o hostedOrganization) {
 		t.Fatalf("apply again: %q, %v", out, err)
 	}
 
-	// A removal is confirmed before the person's key is used.
+	// A removal is confirmed before the person's key is used. Who the person
+	// is decides where they are asked, so they are looked up before it.
 	o.define(t, "  admin: {}\n")
 	asks := "remove machine build-1 from team admin\nApply these changes to " + o.domain + "? [y/N] "
-	out, err = apply(t, orgApply{person: nobody, confirm: func(question string) (bool, error) {
+	looked := 0
+	lookedUp := func() (*personSelection, error) { looked++; return asPerson() }
+	out, err = apply(t, orgApply{person: lookedUp, confirm: func(question string) (bool, error) {
 		if question != asks {
 			t.Errorf("asked %q, want %q", question, asks)
 		}
 		return false, nil
 	}})
-	if confirmationClass(err) != "apply_not_confirmed" || out != "remove machine build-1 from team admin\n" || len(service.asked) != 0 {
-		t.Fatalf("a no: %q, %v, %d requests", out, err, len(service.asked))
+	if confirmationClass(err) != "apply_not_confirmed" || out != "remove machine build-1 from team admin\n" || len(service.asked) != 0 || looked != 1 {
+		t.Fatalf("a no: %q, %v, %d requests, looked up %d times", out, err, len(service.asked), looked)
 	}
 	service.answer(applyAnswer{status: 200, body: `{"status":"applied","instruction_id":"i-2"}`, does: func(asked map[string]any) {
 		o.publish(t, asked["record"].(map[string]any))
