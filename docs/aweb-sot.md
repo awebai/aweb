@@ -871,6 +871,7 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `agent_states`
 - `automations`
 - `automation_runs`
+- `automation_reports`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
 `maintenance_leases` holds one row per periodic

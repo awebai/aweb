@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from aweb.messaging.thread_evidence import rebuild_thread_evidence
 from awid.pagination import encode_cursor
 from test_chat_participant_state import ReadCost
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
@@ -26,11 +27,12 @@ async def _seal(env, message_id):
         WHERE message_id=$1""",
         UUID(message_id),
     )
-    # As the store of an encrypted mail does (record_thread_evidence).
-    await env.db.execute(
-        """UPDATE {{tables.conversations}} SET state_opaque=true WHERE conversation_id=
-        (SELECT conversation_id FROM {{tables.messages}} WHERE message_id=$1)""",
-        UUID(message_id),
+    await rebuild_thread_evidence(
+        env.db,
+        await env.db.fetch_value(
+            "SELECT conversation_id FROM {{tables.messages}} WHERE message_id=$1",
+            UUID(message_id),
+        ),
     )
 
 
