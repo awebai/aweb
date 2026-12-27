@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { TaughtCommand } from "./message_presentation.js";
 
 /** A message that was not shown: its sender is not confirmed, or it cannot be opened. */
 export interface HeldMessage {
@@ -32,10 +33,10 @@ export interface SetAsideOptions {
   unread(cursor?: string): Promise<{ messages: HeldMessage[]; next?: string }>;
   /** One line for the agent. It throws while the agent cannot be told. */
   tell(line: string): Promise<void>;
-  /** The client that lists what waits. */
-  command: string;
-  /** The command that reads the room, where there is one. */
-  roomCommand?: string;
+  /** Writes the command that lists what waits. */
+  command: TaughtCommand;
+  /** Whether a command reads the room here. */
+  readsRoom: boolean;
   log(message: string): void;
   now?: () => number;
 }
@@ -307,8 +308,8 @@ export class SetAside {
       ...(count.waiting ? [`${count.waiting} whose sender cannot be checked now (tried again by itself)`] : []),
       ...(count.refused ? [`${count.refused} refused (the sender is contradicted, or the text cannot be opened)`] : []),
     ];
-    const { command, roomCommand } = this.options, rooms = kinds.get("room");
-    const list = [...(kinds.has("mail") ? [`${command} mail inbox`] : []), ...(kinds.has("chat") ? [`${command} chat pending`] : []), ...(rooms && roomCommand ? [roomCommand] : [])];
+    const { command, readsRoom } = this.options, rooms = kinds.get("room");
+    const list = [...(kinds.has("mail") ? [command("mail inbox")] : []), ...(kinds.has("chat") ? [command("chat pending")] : []), ...(rooms && readsRoom ? [command("room read")] : [])];
     try {
       await this.options.tell(`[aweb] Messages wait that were not shown: ${parts.join(", ")}${more ? ", and more than are counted here" : ""}${rooms ? `; ${rooms} of them in the team room` : ""}.${list.length ? ` To list them: ${list.join(" ; ")}` : ""}`);
     } catch { return; } // The next round tells it.

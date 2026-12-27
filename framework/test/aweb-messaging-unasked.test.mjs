@@ -3,11 +3,11 @@ import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { channelAnswer } from "../oats-package/capabilities/aweb-messaging/lib/delivery.mjs";
-import { CLIENT_PLUGIN, claudeOptions, MESSAGES } from "../oats-package/capabilities/aweb-messaging/lib/unasked.mjs";
+import { CLIENT_PLUGIN, claudeOptions, MESSAGES, writeCodexRules } from "../oats-package/capabilities/aweb-messaging/lib/unasked.mjs";
 
 /** The words that a shell reads in `line`. */
 const words = (line) => execFileSync("/bin/sh", ["-c", `printf '%s\\n' ${line}`], { encoding: "utf8" }).trimEnd().split("\n");
@@ -57,4 +57,24 @@ test("each start of Claude is told the client's path in plain letters, and the f
   assert.match(said, /^Where a text writes "\$AWEB_STANDING_CLIENT", write that path instead/m);
   assert.match(said, /\/home\/ana\/agents\/desk\/\.aweb-messages\/ and give it with --body-file\.$/m);
   assert.equal(say({}), "", "no agent of aweb");
+});
+
+test("in Codex the same commands stand in the home's own rules, written anew at each start and by nothing else", async (t) => {
+  const home = homeOf(t), file = join(home, ".codex/rules/aweb.rules");
+  assert.equal(writeCodexRules("/opt/my apps/aweb", home), null);
+  const patterns = [...readFileSync(file, "utf8").matchAll(/^prefix_rule\(pattern = (\[.*\]), decision = "allow"\)$/gm)].map((m) => JSON.parse(m[1]));
+  assert.ok(patterns.every(([client, ...command]) => client === "/opt/my apps/aweb" && command.length >= 1));
+  assert.deepEqual(patterns.map(([, ...command]) => command.join(" ")), JSON.parse(readFileSync(new URL("../oats-package/capabilities/aweb-messaging/lib/unasked-commands.json", import.meta.url), "utf8")));
+  assert.equal(readFileSync(file, "utf8").split("\n").filter((line) => line && !line.startsWith("#")).length, patterns.length);
+  // A person's own rules beside them stay; a file that points elsewhere is replaced, and what it points to is not written.
+  writeFileSync(join(home, ".codex/rules/default.rules"), "theirs");
+  rmSync(file); writeFileSync(join(home, "elsewhere"), "kept"); symlinkSync(join(home, "elsewhere"), file);
+  assert.equal(writeCodexRules("/opt/aweb", home), null);
+  assert.ok(lstatSync(file).isFile());
+  assert.deepEqual([readFileSync(join(home, "elsewhere"), "utf8"), readFileSync(join(home, ".codex/rules/default.rules"), "utf8")], ["kept", "theirs"]);
+  // Through a link nothing is written.
+  const other = homeOf(t), outside = homeOf(t);
+  symlinkSync(outside, join(other, ".codex"));
+  assert.match(writeCodexRules("/opt/aweb", other), /^this agent asks before it reads or answers a message: .*\.codex is not a folder\)$/);
+  assert.deepEqual(readdirSync(outside), []);
 });
