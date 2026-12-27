@@ -26,7 +26,7 @@ func TestAMembersNameIsOneLineAndOneColumn(t *testing.T) {
 	// These are written to the terminal as they are; the others pass the
 	// terminal filter, as printOutput and the refusals write them.
 	unfiltered := map[string]bool{"the holder of an app's role": true, "signing as": true, "sending as": true, "the question of machine add": true,
-		"sending as the agent of the directory": true, "a permanent agent is created": true, "the question of a permanent agent": true}
+		"sending as the agent of the directory": true, "a permanent agent is created": true, "the question of a permanent agent": true, "a permanent agent is added to the file": true}
 	printed := map[string]func(t *testing.T, name string) string{
 		"team members": func(_ *testing.T, name string) string {
 			return formatTeamMembers(teamMembersOutput{TeamID: "main:acme.com", Members: []teamMemberItem{
@@ -159,6 +159,18 @@ func TestAMembersNameIsOneLineAndOneColumn(t *testing.T) {
 		},
 		"the question of a permanent agent": func(_ *testing.T, name string) string {
 			return makePermanentQuestion(orgPermanentAgent{Address: "acme.com/" + name})
+		},
+		"a permanent agent is added to the file": func(_ *testing.T, name string) string {
+			return permanentAgentAdded(orgPermanentAgent{Name: name})
+		},
+		"a permanent agent that another team has": func(t *testing.T, name string) string {
+			owner := "did:aw:one"
+			declared := []orgTeam{{Name: "main"}, {Name: name, PermanentAgents: []orgPermanentAgent{{Name: name}}}}
+			err := permanentAgentMaker{}.start(t.Context(), &orgDefinition{Teams: declared}, "main", orgPermanentAgent{Name: name, Soul: "planner", Owner: &owner})
+			if refusalCode(err) != "permanent_agent_name_taken" {
+				t.Fatal(err)
+			}
+			return err.Error()
 		},
 		"a permanent agent of another owner": func(t *testing.T, name string) string {
 			owner, other := "did:aw:one", "did:aw:two"

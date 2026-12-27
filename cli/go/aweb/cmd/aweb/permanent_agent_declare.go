@@ -16,6 +16,7 @@ import (
 
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 )
 
 // declare adds agent's missing entry to the file, commits that change alone,
@@ -26,14 +27,14 @@ import (
 // definition is the file without the entry. held is what the folder has: the
 // same, or the file with the entry, from a run that stopped before its commit.
 func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinition, held []byte, team orgTeam, agent orgPermanentAgent) error {
-	entry := fmt.Sprintf("    permanent-agents:\n      %s: {soul: %s, owner: %s}\n", agent.Name, agent.Soul, *agent.Owner)
+	entry := fmt.Sprintf("    permanent-agents:\n      %s: {soul: %s, owner: %s}\n", termtext.Line(agent.Name), termtext.Line(agent.Soul), termtext.Line(*agent.Owner))
 	byHand := func(why string, args ...any) error {
 		return refuse("permanent_agent_not_declared", "aweb-org.yaml doesn't name %s yet, and I can't add it here: %s. Nothing was changed.\nAdd this under team %s, or ask your aweb agent to propose it:\n%sCommit it. aweb org plan shows all that waits to take effect; a person who holds the organization's key applies it. Then run this again.",
-			agent.Name, fmt.Sprintf(why, args...), team.Name, entry)
+			termtext.Line(agent.Name), fmt.Sprintf(why, args...), termtext.Line(team.Name), entry)
 	}
 	for _, other := range definition.Teams {
 		if other.Name != team.Name && slices.ContainsFunc(other.PermanentAgents, func(there orgPermanentAgent) bool { return there.Name == agent.Name }) {
-			return refuse("permanent_agent_name_taken", "aweb-org.yaml has a permanent agent %s in team %s. Start that one with --team %s, or give the new agent another name.", agent.Name, other.Name, other.Name)
+			return refuse("permanent_agent_name_taken", "aweb-org.yaml has a permanent agent %s in team %s. Start that one with --team %s, or give the new agent another name.", termtext.Line(agent.Name), termtext.Line(other.Name), termtext.Line(other.Name))
 		}
 	}
 	if marker := agentRuntimeMarker(); marker != "" {
@@ -45,7 +46,7 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 	}
 	if _, err := os.Lstat(founder); errors.Is(err, os.ErrNotExist) {
 		if record, err := readOrgRecord(ctx, m.resolver, definition.Organization); err == nil && record.hosted {
-			return refuse("permanent_agent_not_declared", "aweb-org.yaml doesn't name %s yet. Nothing was changed. Ask an administrator of %s: a permanent agent can't be made from a terminal in this organization yet.", agent.Name, definition.Organization)
+			return refuse("permanent_agent_not_declared", "aweb-org.yaml doesn't name %s yet. Nothing was changed. Ask an administrator of %s: a permanent agent can't be made from a terminal in this organization yet.", termtext.Line(agent.Name), termtext.Line(definition.Organization))
 		}
 		return byHand("the organization's key, which applies the file, isn't on this computer")
 	} else if err != nil {
@@ -99,9 +100,9 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 	if err != nil {
 		return err
 	}
-	question := fmt.Sprintf("aweb-org.yaml doesn't name %s yet. I'll add this under team %s, with you as the owner:\n%s", agent.Name, team.Name, entry)
+	question := fmt.Sprintf("aweb-org.yaml doesn't name %s yet. I'll add this under team %s, with you as the owner:\n%s", termtext.Line(agent.Name), termtext.Line(team.Name), entry)
 	if !bytes.Equal(held, definition.source) {
-		question = fmt.Sprintf("aweb-org.yaml names %s under team %s, with you as the owner, and that isn't committed yet:\n%s", agent.Name, team.Name, entry)
+		question = fmt.Sprintf("aweb-org.yaml names %s under team %s, with you as the owner, and that isn't committed yet:\n%s", termtext.Line(agent.Name), termtext.Line(team.Name), entry)
 	}
 	switch {
 	case git.init:
@@ -123,7 +124,7 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 	if author != "" {
 		question += "I'll use " + email + " as the author of this commit only.\n"
 	}
-	question += fmt.Sprintf("Then I'll apply the file to %s.\n", definition.Organization)
+	question += fmt.Sprintf("Then I'll apply the file to %s.\n", termtext.Line(definition.Organization))
 	effects = beyondAgent(effects, team, agent)
 	shown := effects
 	if len(shown) > 0 && shown[0] == startsReportsChange+holdsOnceApplied {
@@ -134,18 +135,18 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 		question += "It also does this, for the first time:\n" + shownChanges(shown, *agent.Owner)
 	}
 	if address != nil {
-		question += fmt.Sprintf("%s already has an address, from an earlier run.\n", agent.Address)
+		question += fmt.Sprintf("%s already has an address, from an earlier run.\n", termtext.Line(agent.Address))
 	}
 	computer, err := os.Hostname()
 	if err != nil {
 		return err
 	}
-	yes, err := person.Confirm(question + asWhom(person.ID) + fmt.Sprintf("Create and start %s in %s on this computer, %s? You'll be responsible for what it does. [y/N] ", agent.Address, team.Name, strings.TrimSuffix(computer, ".local")))
+	yes, err := person.Confirm(question + asWhom(person.ID) + fmt.Sprintf("Create and start %s in %s on this computer, %s? You'll be responsible for what it does. [y/N] ", termtext.Line(agent.Address), termtext.Line(team.Name), strings.TrimSuffix(computer, ".local")))
 	if err != nil {
 		return err
 	}
 	if !yes {
-		return refuse("permanent_agent_not_made", "Cancelled. aweb-org.yaml is as it was, and %s wasn't created or started.", agent.Address)
+		return refuse("permanent_agent_not_made", "Cancelled. aweb-org.yaml is as it was, and %s wasn't created or started.", termtext.Line(agent.Address))
 	}
 
 	// What the person read still has to be so.
@@ -164,16 +165,21 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 	if err := commitDefinition(ctx, held, with, git, author, email, fmt.Sprintf("Add permanent agent %s to team %s", agent.Name, team.Name)); err != nil {
 		return err
 	}
-	fmt.Fprintf(m.out, "Added %s to aweb-org.yaml and committed it.\n", agent.Name)
+	fmt.Fprint(m.out, permanentAgentAdded(agent))
 	written, problems, err := readOrgDefinition(ctx)
 	if err != nil {
 		return err
 	}
 	if len(problems) > 0 || !bytes.Equal(written.source, with) {
-		return refuse("organization_changed", "aweb-org.yaml changed after it was committed, so %s wasn't created. Run this again.", agent.Name)
+		return refuse("organization_changed", "aweb-org.yaml changed after it was committed, so %s wasn't created. Run this again.", termtext.Line(agent.Name))
 	}
 	m.agreed, m.effects = with, effects
 	return m.start(ctx, written, team.Name, agent)
+}
+
+// permanentAgentAdded says that agent's entry is in the file, and committed.
+func permanentAgentAdded(agent orgPermanentAgent) string {
+	return fmt.Sprintf("Added %s to aweb-org.yaml and committed it.\n", termtext.Line(agent.Name))
 }
 
 // definitionWithAgent is source with agent's entry in team, as the framework
