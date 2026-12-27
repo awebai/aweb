@@ -101,6 +101,8 @@ func newMachineCommand() *cobra.Command {
 	add.Flags().BoolVar(&enrolment, "enrolment-stdin", false, "At a rented machine's first boot: read its enrolment from standard input, and add it with nobody at its terminal")
 	machine.AddCommand(add)
 	machine.AddCommand(newMachineActServiceCommand())
+	machine.AddCommand(newMachineAppLinkCommand())
+	machine.AddCommand(newMachineCheckCommand())
 	machine.AddCommand(newMachineRemoveCommand())
 	machine.AddCommand(newMachineReparentCommand())
 	return machine

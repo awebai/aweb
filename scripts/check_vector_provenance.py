@@ -366,6 +366,10 @@ ROOT_CONSUMERS = {
         "machine-act-seal-v1.json",
         '"../../../../docs/vectors/machine-act-seal-v1.json"',
     ),
+    PurePosixPath("cli/go/aweb/cmd/aweb/machine_app_link_test.go"): _consumer(
+        "machine-link-agent-states-v1.json",
+        '"../../../../../docs/vectors/machine-link-agent-states-v1.json"',
+    ),
     PurePosixPath("cli/go/aweb/awid/thread_act_test.go"): _consumer(
         ("thread-act-v1.json", "thread-act-v2.json", "thread-act-v3.json"),
         '"../../../../docs/vectors/thread-act-v1.json"',

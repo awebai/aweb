@@ -179,6 +179,9 @@ presented as shipped.
 - [Machine act](machine-act.md) — experimental contract for the request a
   machine's owner signs so that the machine starts or stops an agent, or says
   what it runs, and for the machine's signed answer.
+- [The link from a machine to the app's server](machine-link.md) — experimental
+  contract for the report by which each of a person's machines tells the
+  person's own app which agents it has and what they do.
 - [Owner-act delivery](owner-act-delivery.md) — specified contract for how a
   client delivers an app's human-role owner act to the app's declared human
   origin; not shipped.
