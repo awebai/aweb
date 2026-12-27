@@ -54,9 +54,14 @@ runs agents of the organisation; to anyone else, don't.
 1. Ask under which account and name, and say that the repository will be
    private. Wait for their yes.
 2. `./work` has to be a Git repository with `aweb-org.yaml` committed: step 3
-   of "Have an agent start by itself". Then run
-   `git log --all --format= --name-only | sort -u` in `./work`: it lists every
-   file that would go to GitHub. If it lists anything but `aweb-org.yaml`,
+   of "Have an agent start by itself". Then run this in
+   `./work`. It lists every file that would go to GitHub:
+
+   ```sh
+   (git log --all --root -m --format= --name-only; git ls-tree -r --name-only HEAD) | sort -u
+   ```
+
+   If it lists anything but `aweb-org.yaml`,
    show the person the list and ask. If it lists a key, or anything in
    `.aweb-founder`, `.aw` or `agents`, stop and tell them: that must never
    leave this computer.

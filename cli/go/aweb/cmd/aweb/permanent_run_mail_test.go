@@ -1,8 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httputil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +21,7 @@ import (
 	"github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/custodypath"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -224,9 +231,10 @@ func TestAPermanentRunDoesWhatItIsTold(t *testing.T) {
 	refused("an ended grant", `"code":"grant_revoked"`, p.as(p.grant, "workspace", "status", "--json"))
 }
 
-// An agent asks its person while it runs, by its grant, in words: a question
-// with choices is an act, which its custody does not sign. Each command that
-// sends one refuses before anything goes, with the way that works.
+// An agent asks its person while it runs, by its grant, as every agent does:
+// a question with choices reaches the person, verified, and their choice comes
+// back; it closes one by the person's words, takes one back, and settles the
+// thread. Its custody signs each of these, and nothing else that looks so.
 func TestAPermanentRunAsksItsPerson(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	t.Cleanup(cancel)
@@ -247,41 +255,73 @@ func TestAPermanentRunAsksItsPerson(t *testing.T) {
 	}
 
 	address := w.domain + "/person"
+	asked := mail(p.grant, "ask", "--subject", "Colour", "--body", "Which one?", "--choice", "Red", "--choice", "Blue").thread(t)
+	if got := message(t, mail(person, "inbox").inbox(t), asked.MessageID); got.VerificationStatus != awid.Verified || got.Body != "Which one?\n\n1. Red\n2. Blue\n" || got.FromStableID != p.residentID(t) {
+		t.Fatalf("the person received %+v", got)
+	}
+	chosen := mail(person, "answer", asked.MessageID, "2").thread(t)
+	if got := message(t, mail(p.grant, "inbox").inbox(t), chosen.MessageID); got.VerificationStatus != awid.Verified || got.Body != "2. Blue" || got.FromStableID != identity.StableID {
+		t.Fatalf("the run received %+v", got)
+	}
+	states := func(want ...string) {
+		t.Helper()
+		for who, home := range map[string]standinghome.Home{"the run": p.grant, "the person": person} {
+			var got []string
+			for _, question := range mail(home, "show", "--conversation-id", asked.ConversationID).thread(t).Thread.Questions {
+				got = append(got, string(question.State))
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("%s reads the questions as %v, want %v", who, got, want)
+			}
+		}
+	}
+	states("answered")
+	when := mail(p.grant, "ask", "--conversation-id", asked.ConversationID, "--body", "And when?", "--choice", "Now").thread(t)
+	words := mail(person, "reply", when.MessageID, "--body", "On Tuesday.").thread(t)
+	states("answered", "open")
+	mail(p.grant, "answered", when.MessageID, "--by", words.MessageID).thread(t)
+	sure := mail(p.grant, "ask", "--conversation-id", asked.ConversationID, "--body", "Sure?", "--choice", "Yes").thread(t)
+	mail(p.grant, "withdraw", sure.MessageID).thread(t)
+	states("answered", "answered", "withdrawn")
+	for _, c := range []struct {
+		act      string
+		resolved bool
+	}{{"resolve", true}, {"reopen", false}, {"resolve", true}} {
+		mail(p.grant, c.act, asked.ConversationID).thread(t)
+		if read := mail(person, "show", "--conversation-id", asked.ConversationID).thread(t).Thread; read.Resolved != c.resolved {
+			t.Fatalf("after %s the person reads %+v", c.act, read)
+		}
+	}
+	// A question under its parent, and one for a Task.
+	mail(p.grant, "ask", "--subject", "Oats", "--body", "More?", "--choice", "Yes", "--parent", asked.ConversationID, "--task", "oats").thread(t)
+	mail(p.grant, "send", "--to", address, "--subject", "Barley", "--body", "I begin.", "--task", "barley").thread(t)
+
+	p.custodyRefuses(identity)
+
+	// A background service of an earlier version signs no act: refused before
+	// anything goes, with the ordinary mail that works.
+	earlier := copiedHome(t, p.grant.Root)
+	withoutThreadActs(t, earlier, p.socket)
+	held := len(mail(person, "inbox", "--show-all").inbox(t).Messages)
 	for _, c := range []struct {
 		args []string
 		says string
 	}{
-		{[]string{"ask", "--subject", "Colour", "--body", "Which one?", "--choice", "Red"}, `can't send a question with choices yet. Ask in an ordinary mail: aweb mail send --to ` + address + ` --subject`},
-		{[]string{"answered", "Q", "--by", "WORDS"}, "can't close a question yet. Say in an ordinary mail that the person's words answer it: aweb mail reply WORDS --body"},
-		{[]string{"withdraw", "Q"}, "can't withdraw a question yet. Say in an ordinary mail that you no longer need the answer: aweb mail reply Q --body"},
-		{[]string{"resolve", "THREAD"}, "can't resolve a thread yet. Say in an ordinary mail that the matter is finished: aweb mail send --conversation-id THREAD --body"},
-		{[]string{"resolve", "THREAD", "--dropped", "not needed"}, "can't resolve a thread yet."},
-		{[]string{"reopen", "THREAD"}, "can't reopen a thread yet. Go on in an ordinary mail: aweb mail send --conversation-id THREAD --body"},
+		{[]string{"ask", "--subject", "Colour", "--body", "Which one?", "--choice", "Red"}, `can't send a question with choices. Ask in an ordinary mail: aweb mail send --to `},
+		{[]string{"answered", "Q", "--by", "WORDS"}, "can't close a question. Say in an ordinary mail that the person's words answer it: aweb mail reply WORDS --body"},
+		{[]string{"withdraw", "Q"}, "can't withdraw a question. Say in an ordinary mail that you no longer need the answer: aweb mail reply Q --body"},
+		{[]string{"resolve", "THREAD"}, "can't resolve a thread. Say in an ordinary mail that the matter is finished: aweb mail send --conversation-id THREAD --body"},
+		{[]string{"reopen", "THREAD"}, "can't reopen a thread. Go on in an ordinary mail: aweb mail send --conversation-id THREAD --body"},
 	} {
-		run := mail(p.grant, c.args...)
+		run := mail(earlier, c.args...)
 		var said cliErrorEnvelope
-		if run.exit == 0 || json.Unmarshal(run.stdout, &said) != nil || !strings.HasPrefix(said.Error.Message, "A permanent agent "+c.says) {
+		if run.exit == 0 || json.Unmarshal(run.stdout, &said) != nil || !strings.Contains(said.Error.Message, "is an earlier version, and with it a permanent agent "+c.says) {
 			t.Errorf("%v: exit %d: %s", c.args, run.exit, run.stdout)
 		}
 	}
-	if got := mail(person, "inbox").inbox(t); len(got.Messages) != 0 {
+	if got := mail(person, "inbox", "--show-all").inbox(t); held == 0 || len(got.Messages) != held {
 		t.Fatalf("a refused act was sent: %+v", got.Messages)
 	}
-
-	// The way that works, as it was printed; the answer comes back.
-	asked := mail(p.grant, "send", "--to", address, "--subject", "Colour", "--body", "Red or blue?").thread(t)
-	if got := message(t, mail(person, "inbox").inbox(t), asked.MessageID); got.VerificationStatus != awid.Verified || got.Body != "Red or blue?" {
-		t.Fatalf("the person received %+v", got)
-	}
-	answer := mail(person, "reply", asked.MessageID, "--body", "Blue.").thread(t)
-	if got := message(t, mail(p.grant, "inbox").inbox(t), answer.MessageID); got.VerificationStatus != awid.Verified || got.Body != "Blue." || got.FromStableID != identity.StableID {
-		t.Fatalf("the run received %+v", got)
-	}
-	mail(p.grant, "reply", answer.MessageID, "--body", "Blue it is.").thread(t)
-	mail(p.grant, "send", "--conversation-id", asked.ConversationID, "--body", "Done.").thread(t)
-	// A thread under it, and one for a Task: the run knows who its person is.
-	mail(p.grant, "send", "--to", address, "--subject", "Oats", "--body", "More.", "--parent", asked.ConversationID).thread(t)
-	mail(p.grant, "send", "--to", address, "--subject", "Barley", "--body", "I begin.", "--task", "barley").thread(t)
 
 	// A run that an earlier aweb started has no copy of the certificate.
 	old := copiedHome(t, p.grant.Root)
@@ -290,6 +330,134 @@ func TestAPermanentRunAsksItsPerson(t *testing.T) {
 	}
 	if run := mail(old, "send", "--to", address, "--subject", "Oats", "--body", "More.", "--parent", asked.ConversationID); run.exit == 0 || !strings.Contains(string(run.stdout), "stop and start the agent once") {
 		t.Fatalf("a run without the copy: exit %d: %s", run.exit, run.stdout)
+	}
+}
+
+func (p *permanentRunWorld) residentID(t *testing.T) string {
+	t.Helper()
+	return readPermanentMailIdentity(t, p.resident).StableID
+}
+
+// custodyRefuses asks the agent's custody itself, past our client, for what it
+// must not sign: person is whom the agent answers to.
+func (p *permanentRunWorld) custodyRefuses(person awconfig.WorktreeIdentity) {
+	t := p.t
+	t.Helper()
+	seat, err := standinghome.LoadGrantSeat(p.grant, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resident := readPermanentMailIdentity(t, p.resident)
+	custody := &awid.UnixCustodyClient{SocketPath: p.socket}
+	audience, err := custody.ServiceAudience(p.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := func() string {
+		id, err := awid.GenerateUUID4()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	const ask = `{"act":"ask","choices":["Red"],"v":2}`
+	request := func(change func(*awid.ThreadActSignRequest)) *awid.ThreadActSignRequest {
+		req := &awid.ThreadActSignRequest{Version: 1, Operation: awid.CustodySignThreadAct, GrantID: seat.Grant.GrantID,
+			SessionDIDKey: awid.ComputeDIDKey(seat.SessionKey.Public().(ed25519.PublicKey)), TeamID: p.w.teamID,
+			SubjectDIDAW: resident.StableID, SubjectDIDKey: resident.DID, Audience: audience, Act: json.RawMessage(ask),
+			Mail: awid.ThreadActMail{To: person.StableID, ToDID: person.DID, ToStableID: person.StableID, Subject: "S", Body: "B", MessageID: id(), ConversationID: id()}}
+		change(req)
+		if err := awid.SignThreadActCustodyProof(seat.SessionKey, req); err != nil {
+			t.Fatal(err)
+		}
+		return req
+	}
+	good := request(func(*awid.ThreadActSignRequest) {})
+	signed, err := custody.SignThreadAct(p.ctx, good)
+	if err != nil || string(signed.Act) != ask || !strings.Contains(signed.SignedPayload, `"thread_act":`+ask) {
+		t.Fatalf("a question to its person: %+v, %v", signed, err)
+	}
+	// The same request again is the same answer; its nonce for another isn't.
+	if again, err := custody.SignThreadAct(p.ctx, good); err != nil || again.Signature != signed.Signature {
+		t.Errorf("the same request again: %+v, %v", again, err)
+	}
+	for what, c := range map[string]struct {
+		change func(*awid.ThreadActSignRequest)
+		want   string
+	}{
+		"another request on a used nonce": {func(r *awid.ThreadActSignRequest) { r.Nonce = good.Nonce }, "replay"},
+		"a question to somebody else": {func(r *awid.ThreadActSignRequest) {
+			r.Mail.To, r.Mail.ToDID, r.Mail.ToStableID = resident.StableID, resident.DID, resident.StableID
+		}, "not_your_person"},
+		"a person's answer": {func(r *awid.ThreadActSignRequest) {
+			r.Act = json.RawMessage(`{"act":"answer","choice":1,"question":"Q","text":"Red"}`)
+		}, "message_not_allowed"},
+		"an act it doesn't know": {func(r *awid.ThreadActSignRequest) { r.Act = json.RawMessage(`{"act":"approve"}`) }, "message_not_allowed"},
+		"a field more in the act": {func(r *awid.ThreadActSignRequest) {
+			r.Act = json.RawMessage(`{"act":"ask","choices":["Red"],"note":"x","v":2}`)
+		}, "message_not_allowed"},
+		"another spelling of the act": {func(r *awid.ThreadActSignRequest) { r.Act = json.RawMessage(`{"choices":["Red"],"act":"ask","v":2}`) }, "message_not_allowed"},
+		"six choices": {func(r *awid.ThreadActSignRequest) {
+			r.Act = json.RawMessage(`{"act":"ask","choices":["1","2","3","4","5","6"],"v":2}`)
+		}, "message_not_allowed"},
+		"a recipient shown as another":  {func(r *awid.ThreadActSignRequest) { r.Mail.To = "bob" }, "message_not_allowed"},
+		"a recipient with no stable ID": {func(r *awid.ThreadActSignRequest) { r.Mail.To, r.Mail.ToStableID = person.DID, "" }, "message_not_allowed"},
+		"no conversation":               {func(r *awid.ThreadActSignRequest) { r.Mail.ConversationID = "" }, "message_not_allowed"},
+		"another custody's request":     {func(r *awid.ThreadActSignRequest) { r.Audience = "local-resident-custody:other" }, ""},
+		"another agent's request":       {func(r *awid.ThreadActSignRequest) { r.SubjectDIDAW = person.StableID }, ""},
+	} {
+		if out, err := custody.SignThreadAct(p.ctx, request(c.change)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %+v, %v, want %q", what, out, err, c.want)
+		}
+	}
+	changed := *request(func(*awid.ThreadActSignRequest) {})
+	changed.Mail.Body = "another body"
+	if out, err := custody.SignThreadAct(p.ctx, &changed); err == nil {
+		t.Errorf("a body changed after the session signed: %+v", out)
+	}
+}
+
+// withoutThreadActs has the grant in seat speak with the custody at socket as
+// one of an earlier version is: it doesn't name the operation.
+func withoutThreadActs(t *testing.T, seat standinghome.Home, socket string) {
+	t.Helper()
+	between := socketPath(t)
+	if err := custodypath.Prepare(between); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", between)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(between, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) { r.Out.URL.Scheme, r.Out.URL.Host = "http", "custody" },
+		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		}},
+		ModifyResponse: func(r *http.Response) error {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				return err
+			}
+			body = bytes.Replace(body, []byte(`,"`+awid.CustodyThreadActOp+`"`), nil, 1)
+			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+			r.Header.Set("Content-Length", strconv.Itoa(len(body)))
+			return nil
+		},
+	}
+	server := &http.Server{Handler: proxy}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	record, err := awconfig.LoadGrantHome(seat.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Custody.SocketPath = between
+	if err := awconfig.SaveGrantHomeTo(awconfig.GrantHomeStatePath(seat.Root), record); err != nil {
+		t.Fatal(err)
 	}
 }
 

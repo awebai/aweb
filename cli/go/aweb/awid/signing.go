@@ -114,10 +114,11 @@ type MessageEnvelope struct {
 	ReplyTo        string `json:"reply_to,omitempty"`
 	SenderLeaving  bool   `json:"sender_leaving,omitempty"`
 	HangOn         bool   `json:"hang_on,omitempty"`
-	// ThreadAct is signed as thread_act. A custody host signs the fields it
-	// knows, so an act is never sent to one.
+	// ThreadAct is signed as thread_act. sign_plain_message signs the fields
+	// it knows, and an act isn't one: a custody host signs it by an operation
+	// of its own (CustodySignThreadAct).
 	ThreadAct *ThreadAct `json:"-"`
-	// ThreadLine is signed as thread_line, under the same rule.
+	// ThreadLine is signed as thread_line, and never sent to a custody host.
 	ThreadLine *ThreadLine `json:"-"`
 	// ThreadReaders is signed as thread_readers, under the same rule.
 	ThreadReaders *ThreadReaders `json:"-"`

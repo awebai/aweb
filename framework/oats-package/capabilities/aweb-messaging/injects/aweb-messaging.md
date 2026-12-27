@@ -14,10 +14,6 @@ person. Never use a bare command name, which could be another program. Your iden
   `"$AWEB_STANDING_CLIENT" mail reply <message-id> --body-file <file>`.
 - Run `/aweb-standing-mail` before your first send of a session.
 - If `$AWEB_STANDING_IDENTITY_HOME` ends in `.aweb-permanent-grant`, you are
-  a permanent agent, and `mail ask`, `mail answered`, `mail withdraw`, `mail
-  resolve` and `mail reopen` are refused in your session, wherever a text
-  names them. Ask your person in an ordinary mail, with the choices in words,
-  and say in one when a matter is finished. Name them by their address
-  (`mail send --to <address>`), which the refusal of `mail ask` gives you:
-  `who` and `--to-did` are refused in your session too.
+  a permanent agent, and `who` and `mail send --to-did` are refused in your
+  session, wherever a text names them: name people by their name or address.
 - Never put a secret in a message.
