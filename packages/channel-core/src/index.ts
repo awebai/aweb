@@ -30,6 +30,7 @@ export {
   type TerminalReadinessState,
   type TerminalSession,
 } from "./terminal.js";
+export { taughtCommand, type TaughtCommand } from "./message_presentation.js";
 export { certificateIdentityScope, loadTeamCertificate, encodeTeamCertificateHeader, type CertificateIdentityScope, type LegacyCertificateLifetime, type TeamCertificate } from "./identity/certificate.js";
 export { verifyMessage, verifySignedPayload, type VerificationStatus } from "./identity/signing.js";
 export {

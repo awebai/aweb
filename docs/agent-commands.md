@@ -36,7 +36,17 @@ A client whose path has a space or a sign that means something in a rule gets no
 list. A Claude Code that a person starts by hand in the agent's home has none
 either. Both ask as before.
 
-**Codex** asks as before; its part is not built yet.
+**Codex.** Each start writes the same commands, by the client's full path, into
+`.codex/rules/aweb.rules` in the agent's home. Codex reads it there once the
+person trusts the folder of their agents, and lets nothing that the agent runs
+write below `.codex` without a question. An allowed command runs outside
+Codex's sandbox, but only as one plain command: with a redirection, a pipe, a
+variable or a second command in the line, all of it stays inside. That is how
+Codex 0.177 behaves; `framework/scripts/try-codex-rules.mjs` tries it against
+the installed one. The person's own rules stay, and the
+strictest one counts. When the file can't be written, the start says so and the
+agent asks as before. Codex writes files in the agent's home without a question,
+so it needs no folder for texts.
 
 ## What aweb itself refuses in an agent's session
 

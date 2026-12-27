@@ -109,7 +109,8 @@ order:
    gets `AWEB_STANDING_CLIENT`, the pinned client's path, and
    `AWEB_STANDING_IDENTITY_HOME`, the seat home: what its instructions run
    the client with. Claude Code also gets the commands of its messages that it
-   runs without a question, and `<home>/.aweb-messages` for their texts
+   runs without a question, and `<home>/.aweb-messages` for their texts;
+   Codex reads the commands in `<home>/.codex/rules/aweb.rules`
    ([docs/agent-commands.md](../../docs/agent-commands.md)).
 
 Each effect's input is its step's intent file, `NN-intent.json`, under the
