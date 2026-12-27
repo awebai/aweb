@@ -1728,8 +1728,11 @@ export function formatAwakeningForAgent(awakening: ChannelAwakening, cliName = "
     if (summary) lines.push("", "App event:", summary);
   } else if (withheld) {
     lines.push("", awakening.content);
-  } else if (awakening.content) {
+  } else if (awakening.kind === "room") {
+    // aweb's own words, on one line.
     lines.push("", "Message:", awakening.content);
+  } else if (awakening.content) {
+    lines.push("", 'Message (each of its lines begins with ">"):', markedLines(awakening.content));
   }
   if (!withheld) lines.push("", awakeningClosingLine(awakening.kind, cliName));
   return lines.join("\n");
@@ -1789,6 +1792,11 @@ function formatPayloadSummaryValue(value: unknown): string {
   }
   const json = JSON.stringify(value);
   return truncateText(sanitizeSummaryComponent(json || String(value)), MAX_APP_EVENT_VALUE_LENGTH);
+}
+
+/** text with a mark at the beginning of each of its lines, by whatever ends one: no line of it can be taken for one of aweb's. */
+function markedLines(text: string): string {
+  return text.split(/\r\n|[\n\r\u000B\u000C\u0085\u2028\u2029]/).map((line) => `> ${line}`).join("\n");
 }
 
 /** value on one line: no control character, and none that ends a line. */
