@@ -364,7 +364,7 @@ func (h *teamKeyHolder) answerTeam(ctx context.Context, asked holderCall) (undec
 		if err != nil {
 			return undecided, err
 		}
-		if _, err := postHolderQueue(ctx, service, body); err != nil {
+		if err := postHolderAnswer(ctx, service, body); err != nil {
 			return undecided, err
 		}
 	}
@@ -434,12 +434,21 @@ func signedHolderQueue(statement, signature string, answers []signedAnswer) ([]b
 	})
 }
 
+// holderQueue is what the service answers to a holder's call.
+type holderQueue struct {
+	Requests []string `json:"requests"`
+}
+
 func postHolderQueue(ctx context.Context, service heldService, body []byte) ([]string, error) {
-	var out struct {
-		Requests []string `json:"requests"`
-	}
+	var out holderQueue
 	err := postToServiceHeld(ctx, "team admission requests", service.base, teamAdmissionHolderPath, body, &out)
 	return out.Requests, err
+}
+
+// postHolderAnswer gives the service an answer. Nothing is waited for in it, so
+// it has the bound of an ordinary call: the holder's other teams wait for it.
+func postHolderAnswer(ctx context.Context, service heldService, body []byte) error {
+	return postToService(ctx, "team admission answer", service.base, teamAdmissionHolderPath, body, &holderQueue{})
 }
 
 // service is the one team's record names.

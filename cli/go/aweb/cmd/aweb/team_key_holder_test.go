@@ -687,6 +687,76 @@ func TestAHeldCallForOneTeamKeepsNoOtherWaiting(t *testing.T) {
 	}
 }
 
+// A computer's sleep can leave the connection of its held calls dead with
+// neither side told. The call that finds it so fails, and the next one works.
+func TestAHeldCallsConnectionThatDiedSilentlyIsGivenUp(t *testing.T) {
+	service := httptest.NewUnstartedServer(http.HandlerFunc(func(out http.ResponseWriter, req *http.Request) {
+		_, _ = io.WriteString(out, req.Proto)
+	}))
+	service.EnableHTTP2 = true
+	service.StartTLS()
+	defer service.Close()
+	// Between the two: once silent, the connections open by then carry nothing
+	// more, and new ones work.
+	between, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer between.Close()
+	var silences atomic.Int32
+	go func() {
+		for {
+			near, err := between.Accept()
+			if err != nil {
+				return
+			}
+			far, err := net.Dial("tcp", service.Listener.Addr().String())
+			if err != nil {
+				_ = near.Close()
+				continue
+			}
+			opened := silences.Load()
+			carry := func(from, to net.Conn) {
+				defer to.Close()
+				buffer := make([]byte, 32<<10)
+				for {
+					n, err := from.Read(buffer)
+					if err != nil {
+						return
+					}
+					if silences.Load() == opened {
+						_, _ = to.Write(buffer[:n])
+					}
+				}
+			}
+			go carry(near, far)
+			go carry(far, near)
+		}
+	}()
+
+	client := newHeldCalls(4*time.Second, 200*time.Millisecond)
+	client.Transport.(*http.Transport).TLSClientConfig = service.Client().Transport.(*http.Transport).TLSClientConfig
+	call := func() (string, error) {
+		answer, err := client.Get("https://" + between.Addr().String())
+		if err != nil {
+			return "", err
+		}
+		defer answer.Body.Close()
+		said, err := io.ReadAll(answer.Body)
+		return string(said), err
+	}
+	if said, err := call(); err != nil || said != "HTTP/2.0" {
+		t.Fatalf("the first call: %q, %v", said, err)
+	}
+	silences.Add(1)
+	if said, err := call(); err == nil {
+		t.Fatalf("a call on a dead connection was answered: %q", said)
+	}
+	if said, err := call(); err != nil {
+		t.Fatalf("the call after it: %q, %v", said, err)
+	}
+}
+
 // A holder that finds no founding says so once as it starts, naming where it
 // looked, rather than polling nothing in silence.
 func TestKeyHolderWithNoFoundingSaysSo(t *testing.T) {

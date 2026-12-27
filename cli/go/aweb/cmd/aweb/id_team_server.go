@@ -452,20 +452,32 @@ func postToServiceWithin(ctx context.Context, within time.Duration, what, base, 
 	return postToServiceBy(ctx, onceClient(within), what, base, path, body, out)
 }
 
-// heldCallLimit bounds a call that a service may hold open while nothing waits
-// for this computer.
-const heldCallLimit = 75 * time.Second
+const (
+	// heldCallLimit bounds a call that a service may hold open while nothing
+	// waits for this computer.
+	heldCallLimit = 75 * time.Second
+	// heldCallSilence is how long the connection of those calls may be silent
+	// before it is asked for a sign of life, and how long that may take.
+	heldCallSilence = 15 * time.Second
+)
 
 // heldCalls is the client of those calls. A computer makes one after the other
 // for as long as it is on, so they share one client, which keeps its connection
 // between two: the soonest that the next begins is keyHolderAsks after the one
 // before, and a server closes a connection that was idle for 5 seconds.
-var heldCalls = sync.OnceValue(func() *http.Client {
+var heldCalls = sync.OnceValue(func() *http.Client { return newHeldCalls(heldCallLimit, heldCallSilence) })
+
+// newHeldCalls is a client whose calls may each take limit. A computer's sleep
+// or a change of its network can leave the connection dead with neither side
+// told, and calls that overlap never let it be idle: one that gives no sign of
+// life after silence is given up, and the next call makes another.
+func newHeldCalls(limit, silence time.Duration) *http.Client {
 	transport := awid.NewAPITransport()
-	transport.ResponseHeaderTimeout = heldCallLimit
+	transport.ResponseHeaderTimeout = limit
 	transport.IdleConnTimeout = keyHolderAsks + time.Second
-	return &http.Client{Timeout: heldCallLimit, Transport: transport}
-})
+	transport.HTTP2 = &http.HTTP2Config{SendPingTimeout: silence, PingTimeout: silence}
+	return &http.Client{Timeout: limit, Transport: transport}
+}
 
 // postToServiceHeld is postToService for a call that the service may hold open.
 func postToServiceHeld(ctx context.Context, what, base, path string, body []byte, out any) error {

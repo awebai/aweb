@@ -154,6 +154,9 @@ func (p protectedAdmission) queue(ctx context.Context, answers ...signedAnswer) 
 	if err != nil {
 		return nil, err
 	}
+	if len(answers) > 0 {
+		return nil, postHolderAnswer(ctx, p.service, body)
+	}
 	return postHolderQueue(ctx, p.service, body)
 }
 
