@@ -80,6 +80,13 @@ func TestASendToAnAddressSaysThatTheRegistryIsAway(t *testing.T) {
 		}
 	}
 	away(false)
+	for _, to := range []string{"zoe", w.domain + "/zoe"} {
+		for name, args := range map[string][]string{"mail": mail(to), "chat": chat(to)} {
+			if run, failed := aweb(args...); run.exit == 0 || failed.Reason != awid.ErrorCodeRecipientIdentityNotFound {
+				t.Errorf("%s to %s, whom nobody is: exit %d; %s %s", name, to, run.exit, run.stdout, run.stderr)
+			}
+		}
+	}
 	if got := threadsTitled(t, ctx, bob, "To "+w.domain+"/zoe"); got != 0 {
 		t.Errorf("%d mails were sent", got)
 	}
@@ -160,5 +167,35 @@ func TestMailSyncSendsOnceWhenTheRegistryIsBack(t *testing.T) {
 	}
 	if got := stackSQL(t, ctx, w.stack, "SELECT count(*) FROM aweb.messages WHERE message_id = :'id'::uuid OR subject = 'By address';", "id="+id); got != "1" {
 		t.Errorf("%s mails are stored", got)
+	}
+}
+
+// A name that no current member holds and an address that nobody holds are
+// refused with one reason, by the commands and by mail sync.
+func TestARecipientWhomNobodyIsHasItsReason(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	proxy, _, _, asFounder, run := syncBehindIDProxy(t, ctx)
+	const reason = awid.ErrorCodeRecipientIdentityNotFound
+	recipients := map[string]string{"name": "zoe", "address": proxy.world.domain + "/zoe"}
+	for by, to := range recipients {
+		var failed cliErrorEnvelope
+		answer := run(append([]string{"mail", "send", "--to", to, "--subject", "To nobody", "--body", "Hello"}, asFounder...)...)
+		if err := json.Unmarshal(answer.stdout, &failed); err != nil || answer.exit == 0 || failed.Error.Reason != reason {
+			t.Errorf("mail send by %s: exit %d; %s %s", by, answer.exit, answer.stdout, answer.stderr)
+		}
+	}
+	sync := startMailSync(t, asFounder...)
+	sync.until("synced line", lineIs("synced"))
+	for by, to := range recipients {
+		op, err := json.Marshal(syncOp{Op: "send", ID: by, To: to, Subject: "To nobody", Body: "Hello"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sync.write(string(op))
+		lines := sync.until("the answer", func(line map[string]any) bool { return line["id"] == by })
+		if last := lines[len(lines)-1]; last["type"] != "error" || last["reason"] != reason {
+			t.Errorf("mail sync by %s: %v", by, last)
+		}
 	}
 }
