@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -1228,7 +1229,9 @@ async def test_pi_seat_replies_in_the_thread_through_its_bound_client(
             assert presented["details"]["trust_status"] == "verified", presented
             assert "local sender private text" in presented["content"]
             client = env["AWEB_STANDING_CLIENT"]
-            assert f"'{client}' mail reply <message_id>" in presented["content"]
+            # A path that needs no quotes has none (quotedAbsolutePath, terminal.ts).
+            taught = f"Answer in the conversation: {shlex.quote(client)} mail reply "
+            assert f"{taught}<message_id>" in presented["content"]
 
             original = await privacy_app.db.fetch_one(
                 "SELECT from_did, to_did FROM {{tables.messages}} WHERE message_id=$1",
