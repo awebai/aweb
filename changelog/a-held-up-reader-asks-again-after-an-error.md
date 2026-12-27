@@ -1,1 +1,0 @@
-- When a registry answers with a server error, or names nobody, while the computer sleeps or is very busy, `aweb` asks again too, and the message waits until then.
