@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { retirePendingMarkerPath, storedTreeDigest } from "../lib/core.mjs";
 import { KERNEL_FEATURES, STATUS_ACTIVITY_FEATURE } from "../lib/kernel-features.mjs";
+import { harnessPrompt } from "../lib/harness-prompt.mjs";
 import { rosterGroups, writeServers } from "../lib/servers.mjs";
 import { judgeInspect } from "../lib/session-providers.mjs";
 import { ACTIVITY, CLAUDE_OPEN_TURN_MAX_MS, RECORD_MAX, START_PENDING_FILE, TURN_EVENT, TURN_FILE, readActivity, tmuxActivity } from "../lib/turn-activity.mjs";
@@ -179,6 +180,9 @@ test("Codex: the last turn event of its own rollout since the start, under the s
   mkdirSync(codexHome);
   const started = Date.now() - 60_000, startedAt = new Date(started).toISOString();
   const read = () => tmuxActivity(home, { startedAt, harness: "codex" });
+  // What an input is typed by (lib/harness-prompt.mjs).
+  const says = () => harnessPrompt({ harness: "codex" }, { home, startedAt })("123")?.status;
+  assert.equal(says(), undefined, "nothing is typed before its first turn");
   // A start whose native receipt names no Codex launch: nothing to read.
   initializeNativeHistory(home);
   assert.equal(read(), null, "no receipt");
@@ -194,8 +198,10 @@ test("Codex: the last turn event of its own rollout since the start, under the s
   const events = (...rows) => writeFileSync(rollout, rows.map(([type, at]) => line("event_msg", { type, turn_id: "t" }, at)).join(""), { flag: "a" });
   events(["task_started", started + 2000], ["token_count", started + 2500]);
   assert.equal(read(), "working", "a turn that began, a line of another kind after it");
+  assert.equal(says(), "busy");
   events(["task_complete", started + 3000]);
   assert.equal(read(), "idle");
+  assert.equal(says(), "idle");
   events(["task_started", started + 4000], ["turn_aborted", started + 5000]);
   assert.equal(read(), "idle", "an interrupted turn ended");
   events(["task_started", started + 6000]);

@@ -1,7 +1,8 @@
 /** lib/turn-activity.mjs — the turn fact (feature status-activity): whether a running agent works on a
  *  turn now or waits at its prompt. `activity` on `oats status --json` instance rows and on `oats server
  *  roster --json` rows: `"working"` (the harness started a turn that has not ended), `"idle"` (its last
- *  turn ended and no new one started) or `null` (OATS cannot tell). Display only: no act reads it.
+ *  turn ended and no new one started) or `null` (OATS cannot tell). Display only; the boundary behind it also tells an input whether Codex or pi waits for a
+ *  message (lib/harness-prompt.mjs).
  *
  *  Two sources, one per backend, and neither can go stale:
  *  - a tmux home: `<home>/.oats/turn.json`, the last turn boundary the harness's own hooks wrote
@@ -65,14 +66,9 @@ function pendingStart(home) {
   } catch { return NaN; }
 }
 
-/** A tmux home's turn fact → `"working"`, `"idle"` or `null`. `startedAt`: the row's (the current
- *  start's instant); `harness`: the home's; `now`: the read's instant, in ms. `null` for: an
- *  Antigravity home, always; a Codex home whose rollout since the start names no turn event (or
- *  cannot be read); no file; a file that is not a regular one of at most RECORD_MAX bytes; bad JSON, a record without a known
- *  `event` or an `at` that is an instant, a row with no `startedAt` and no pending start, a record from before the start that counts, and a
- *  Claude Code turn-start older than CLAUDE_OPEN_TURN_MAX_MS. A record's other keys are not read.
- *  Never throws. */
-export function tmuxActivity(home, { startedAt, harness = null, now = Date.now() } = {}) {
+/** The last turn boundary of the harness that runs in a tmux home since its current start →
+ *  `{ event, at }` (`at` in ms) or null; the parameters and the nulls are tmuxActivity's. */
+export function turnBoundary(home, { startedAt, harness = null } = {}) {
   // agy reports nothing (no hook is installed in its home): whatever stands in its home (a record
   // written by hand, or by a pi started inside it) says nothing of its turn.
   if (harness === "antigravity") return null;
@@ -96,8 +92,20 @@ export function tmuxActivity(home, { startedAt, harness = null, now = Date.now()
   if (record === null || typeof record !== "object" || Array.isArray(record)) return null;
   const at = typeof record.at === "string" ? Date.parse(record.at) : NaN;
   if (!Number.isFinite(at) || at < started) return null;
-  if (record.event === TURN_EVENT.END) return ACTIVITY.IDLE;
-  if (record.event !== TURN_EVENT.START) return null;
-  if (harness === "claude" && now - at > CLAUDE_OPEN_TURN_MAX_MS) return null;
+  return Object.values(TURN_EVENT).includes(record.event) ? { event: record.event, at } : null;
+}
+
+/** A tmux home's turn fact → `"working"`, `"idle"` or `null`. `startedAt`: the row's (the current
+ *  start's instant); `harness`: the home's; `now`: the read's instant, in ms. `null` for: an
+ *  Antigravity home, always; a Codex home whose rollout since the start names no turn event (or
+ *  cannot be read); no file; a file that is not a regular one of at most RECORD_MAX bytes; bad JSON, a record without a known
+ *  `event` or an `at` that is an instant, a row with no `startedAt` and no pending start, a record from before the start that counts, and a
+ *  Claude Code turn-start older than CLAUDE_OPEN_TURN_MAX_MS. A record's other keys are not read.
+ *  Never throws. */
+export function tmuxActivity(home, { startedAt, harness = null, now = Date.now() } = {}) {
+  const last = turnBoundary(home, { startedAt, harness });
+  if (!last) return null;
+  if (last.event === TURN_EVENT.END) return ACTIVITY.IDLE;
+  if (harness === "claude" && now - last.at > CLAUDE_OPEN_TURN_MAX_MS) return null;
   return ACTIVITY.WORKING;
 }
