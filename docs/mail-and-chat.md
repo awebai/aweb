@@ -1650,8 +1650,9 @@ rules:
   threads-close-by-themselves: true
 ```
 
-`aweb org check --json` gives it as `threads_close_by_themselves`, `aweb org plan` names it
-among what is not compared, and `aweb org apply` sends it nowhere: the clients and the
+`aweb org check --json` gives it as `threads_close_by_themselves`, `aweb org plan` says what a
+committed file changes of it beside the applied one (where it cannot compare the two, it names
+it among what is not compared), and `aweb org apply` sends it nowhere: the clients and the
 bridges of the organisation's machines read it from the file. An `aweb` before this key
 refuses the whole file while the key is in it. So add it once every machine that reads the
 file has a build with it.
