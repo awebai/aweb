@@ -20,7 +20,6 @@ function fixture(t) {
   const base = fs.mkdtempSync(join(tmpdir(), "capture-failures-")), root = join(base, "record");
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   // Health here diagnoses an installed host: a record root alone is not one.
-  writeCurrentHook(base);
   const command = (...args) => spawnSync(process.execPath, [bin, "--root", root, ...args], {
     encoding: "utf8", env: { HOME: base, TMPDIR: base, PATH: process.env.PATH }, timeout: 15000,
   });
