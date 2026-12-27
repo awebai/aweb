@@ -2364,7 +2364,8 @@ def filled_person_step(step, values):
 # A person's key signs only at a human's interactive terminal; the lane runs
 # every command with no terminal and outside an agent runtime.
 NO_TERMINAL = (
-    "this command needs a human at an interactive terminal: human_approval_required"
+    "This command must be run by you, at a terminal of your own: it needs your answer"
+    " at the terminal. Open a terminal and run the same command there."
 )
 
 
