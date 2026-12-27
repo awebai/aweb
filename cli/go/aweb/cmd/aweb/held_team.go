@@ -36,14 +36,21 @@ func heldSignIn(ctx context.Context, id, domain string, resolver awid.TXTResolve
 	if (id != "" && id != selection.ID) || (domain != "" && domain != selection.Domain) {
 		return nil, selection, nil
 	}
+	held, err := openHeldSignIn(ctx, selection, resolver)
+	return held, selection, err
+}
+
+// openHeldSignIn opens the sign-in selection, selected or not, or answers nil
+// where the service does not hold that person's key.
+func openHeldSignIn(ctx context.Context, selection personlocal.Selection, resolver awid.TXTResolver) (*founderauth.Profile, error) {
 	// A sign-in another call holds is waited for, as a person's custody is.
 	held, err := whileHeld(ctx, personCustodyHeld, func() (*founderauth.Profile, error) {
 		return founderauth.OpenHeld(selection, resolver)
 	})
 	if founderauth.IsNotHeld(err) {
-		return nil, selection, nil
+		return nil, nil
 	}
-	return held, selection, err
+	return held, err
 }
 
 // heldTeamExport is `fetch-cert --export` for the held person: their

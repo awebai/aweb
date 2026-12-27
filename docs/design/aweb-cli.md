@@ -683,7 +683,15 @@ its account's existing access rules.
 **Resident custody drain.** When the unit serves resident custody, `install`
 and `remove` first drain it, in the store's private `machine-custody.json`:
 `{"version":1,"drain":"<uuid>","drain_owner":"did:aw:…","drain_lease":"<dev>:<ino>","runs":{…}}`. The
-drain is authorized by the selected machine owner. While it is recorded,
+drain for a change of the unit is authorized by the user account whose
+computer it is, on behalf of the person who added it, and keeps the runs; the
+drain for a removal by that person, selected. `drain_owner` is that person in
+both. The unit's own start takes them too, from the computer's installed chain,
+checked at the registry, whoever is selected. Where the registry does not
+answer, or only with what is too old, the unit stays as it is; where it answers
+that the computer no longer stands (revoked, replaced or unregistered, it or
+its person), the unit still changes, serves none of their runs, which stay
+recorded, and the command says so. While a drain is recorded,
 custody admission refuses with "the installed machine owner is draining
 resident custody". The drain keeps new runs out while the unit changes.
 
