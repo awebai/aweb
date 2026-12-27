@@ -1,0 +1,1 @@
+- `aweb start` of a permanent agent waits a moment for a command of its last run that still reads in its home. It could be refused then.

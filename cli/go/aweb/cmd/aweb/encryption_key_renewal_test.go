@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -78,4 +79,47 @@ func TestAWriterWaitsForTheHomesLock(t *testing.T) {
 // notTheLock holds of what a writer refuses once it has the lock.
 func notTheLock(err error) bool {
 	return err != nil && !errors.Is(err, awconfig.ErrLockUnavailable)
+}
+
+// A later start of a permanent agent uses the grant home that its last run
+// had, and meets the last reader of that one: it waits for it, in each of the
+// three places where it writes there.
+func TestALaterStartWaitsForTheLastReaderOfItsHome(t *testing.T) {
+	runtime := canonicalDir(t)
+	if err := os.Chmod(runtime, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	intent := &permanentRunIntent{permanentRunRequest: permanentRunRequest{RuntimeHome: runtime}}
+	seat := intent.grantHome()
+	if err := standinghome.WriteMarker(seat); err != nil {
+		t.Fatal(err)
+	}
+	read := func() io.Closer {
+		t.Helper()
+		lock, err := awconfig.TryLockShared(filepath.Join(seat, standinghome.MarkerFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lock
+	}
+	for name, write := range map[string]func() error{
+		"clearing what the last run left": func() error { return clearPermanentSeat(seat) },
+		"the run's own key":               func() error { _, err := intent.sessionKey(); return err },
+		"its grant":                       func() error { return intent.completeSeat(nil, standinghome.SignedService{}, nil) },
+	} {
+		reader, waited := read(), make(chan error, 1)
+		go func() { waited <- write() }()
+		select {
+		case err := <-waited:
+			t.Errorf("%s didn't wait: %v", name, err)
+			reader.Close()
+			continue
+		case <-time.After(100 * time.Millisecond):
+		}
+		reader.Close()
+		// There is no run to write for here: anything but the lock is past it.
+		if err := <-waited; errors.Is(err, awconfig.ErrLockUnavailable) {
+			t.Errorf("%s, after the reader was done: %v", name, err)
+		}
+	}
 }
