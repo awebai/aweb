@@ -1,1 +1,1 @@
-- Each metadata line of an event that an agent is shown is one line, whatever a message has in it.
+- In the text of an event that an agent is given, each metadata value is one line and each line of a message's body begins with `> `. `aweb chat pending` prints a sender's name on one line.
