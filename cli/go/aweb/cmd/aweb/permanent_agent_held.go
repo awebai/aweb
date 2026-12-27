@@ -383,7 +383,8 @@ func (m permanentAgentMaker) makeHeld(ctx context.Context, definition *orgDefini
 		return true, nil // The team has it, from elsewhere: the start says how to tell where it is.
 	}
 	if applied, _ := record.current["definition_commit"].(string); address != nil && applied == commit && recordNames(record.current, team.TeamID, address.DIDAW) {
-		return true, keepResidentPlace(home, m.resolver)
+		_, err := keepResidentPlace(home, m.resolver)
+		return true, err
 	}
 	if marker := agentRuntimeMarker(); marker != "" {
 		return true, m.personRuns(marker)
@@ -420,7 +421,7 @@ func (m permanentAgentMaker) makeHeld(ctx context.Context, definition *orgDefini
 	if home, err = standinghome.Resolve("", &root); err != nil {
 		return true, err
 	}
-	if err := keepResidentPlace(home, m.resolver); err != nil {
+	if _, err := keepResidentPlace(home, m.resolver); err != nil {
 		return true, err
 	}
 	fmt.Fprintf(m.out, "You created %s in team %s.\n", agent.Address, team.Name)
