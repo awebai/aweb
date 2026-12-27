@@ -7,6 +7,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -134,7 +135,7 @@ func memberNamed(roster []awid.RegistryCertificate, who, certificateID string) (
 	var names []string
 	for _, member := range roster {
 		if strings.TrimSpace(member.RevokedAt) == "" {
-			names = append(names, member.Alias)
+			names = append(names, termtext.Line(member.Alias))
 		}
 		if named(member) {
 			matched = append(matched, member)
@@ -154,7 +155,7 @@ func memberNamed(roster []awid.RegistryCertificate, who, certificateID string) (
 		if revoked := strings.TrimSpace(member.RevokedAt); revoked != "" {
 			state = "revoked " + revoked
 		}
-		holders = append(holders, fmt.Sprintf("%s (%s)", member.CertificateID, state))
+		holders = append(holders, termtext.Line(fmt.Sprintf("%s (%s)", member.CertificateID, state)))
 	}
 	return awid.RegistryCertificate{}, usage("%d members are named %s: %s; name one with --cert-id", len(matched), who, strings.Join(holders, ", "))
 }
