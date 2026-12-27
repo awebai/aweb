@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -91,6 +92,8 @@ func (l *fixtureTLS) serve(t *testing.T, handler http.Handler) *http.Server {
 // and recording the paths asked of it.
 type hookOrigin struct {
 	version int
+	// appID is the served app's, "fixture" when empty.
+	appID string
 	// other answers the app origin's requests that are not for a manifest.
 	other    http.Handler
 	mu       sync.Mutex
@@ -133,7 +136,7 @@ func (o *hookOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/.well-known/aweb-app-versions.json":
 		sum := sha256.Sum256(manifest)
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"catalog_version": 1, "app_id": "fixture",
+			"catalog_version": 1, "app_id": cmp.Or(o.appID, "fixture"),
 			"variants": []any{map[string]any{"manifest_version": o.version, "url": variant, "digest": "sha256:" + hex.EncodeToString(sum[:])}},
 		})
 	case variant:

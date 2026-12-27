@@ -99,7 +99,7 @@ func TestAPersonInstallsAnAppForTheirTeam(t *testing.T) {
 	if out, refused := run("install", w.appOrigin, "--json"); out.exit == 0 || refused.Code != "install_not_confirmed" || refused.Message != "fixture wasn't added. Nothing has changed." {
 		t.Fatalf("a no: exit %d %+v", out.exit, refused)
 	}
-	if len(questions) != 1 || !strings.HasPrefix(questions[0], "fixture at "+w.appOrigin+"\n") || !strings.HasSuffix(questions[0], "\nRequested permissions: "+strings.Join(scopes, ", ")+"\nAdd fixture ("+w.appOrigin+") to "+teamInWords(w.teamID)+"? [y/N] ") {
+	if len(questions) != 1 || !strings.HasPrefix(questions[0], "fixture at "+w.appOrigin+"\n") || !strings.HasSuffix(questions[0], "\nRequested permissions: "+strings.Join(scopes, ", ")+"\n\nfixture works together with other apps. That can't be turned on from here yet, so it stays off.\nAdd fixture ("+w.appOrigin+") to "+teamInWords(w.teamID)+"? [y/N] ") {
 		t.Fatalf("the person was asked %q", questions)
 	}
 	// With every permission named a person at a terminal is asked all the same.
@@ -253,7 +253,7 @@ func askedToInstall(t *testing.T, app *installableApp, offered *offeredApp, curr
 	t.Helper()
 	asked := ""
 	person := &personSelection{Terminal: func() error { return nil }, Confirm: func(question string) (bool, error) { asked = question; return true, nil }}
-	if err := confirmInstall(person, "crew:acme.example", app, offered, current, nil); err != nil {
+	if err := confirmInstall(person, "crew:acme.example", app, offered, current, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	return asked
@@ -302,7 +302,7 @@ func TestTheInstallQuestionExplainsEveryPermission(t *testing.T) {
 		t.Fatalf("a new permission that nothing explains: %q", got)
 	}
 	refuses := &personSelection{Terminal: func() error { return nil }, Confirm: func(string) (bool, error) { return false, nil }}
-	if err := confirmInstall(refuses, "crew:acme.example", app, nil, has, nil); err == nil || err.Error() != "fixture wasn't updated. Nothing has changed." {
+	if err := confirmInstall(refuses, "crew:acme.example", app, nil, has, nil, nil); err == nil || err.Error() != "fixture wasn't updated. Nothing has changed." {
 		t.Fatalf("a no to an update: %v", err)
 	}
 	if got := askedToInstall(t, resolvedApp(nil), nil, grantapps.Installation{}); !strings.Contains(got, "This app lists no commands for your agents.\n") || !strings.Contains(got, "No team permissions requested\n") {
@@ -368,6 +368,57 @@ func TestTheInstallReceiptSaysWhatStands(t *testing.T) {
 	}
 }
 
+// Connections that start or are off: the receipt says so, of recording where it
+// is known to be that, and gives the one command that asks again or turns them on.
+func TestTheInstallReceiptSaysHowConnectionsStand(t *testing.T) {
+	out := teamInstallOutput{TeamID: "main:acme.example", AppID: "secrets", Origin: "https://secrets.example", name: "Secrets", updated: true, connections: connectionsStarting}
+	rest := "\n  " + shellCommand("aweb", "plugin", "install", "https://secrets.example", "--team", "main:acme.example") + "\n\nAddress: https://secrets.example\nNo team permissions were granted.\n"
+	kept := &recording{recorder: "Logs", stops: []string{"Secrets"}}
+	missing := &recording{recorder: "Logs", stops: []string{"Secrets"}, other: &offeredApp{AppID: "logs", Origin: "https://logs.example"}, missing: true, stands: connectionsOff}
+	off := &recording{recorder: "Logs", stops: []string{"Secrets"}, other: missing.other, stands: connectionsOff}
+	logs := shellCommand("aweb", "plugin", "install", "https://logs.example", "--team", "main:acme.example")
+	for _, c := range []struct {
+		stand     appConnections
+		recording *recording
+		refused   string
+		want      string
+	}{
+		{connectionsStarting, kept, "", "Secrets was updated for main at acme.example. Recording is starting. Agents in main can use Secrets once recording is on.\n\nTo check again, run:"},
+		{connectionsStarting, nil, "", "Secrets was updated for main at acme.example. Some connections are starting. Features that need them are available once they're active.\n\nTo check again, run:"},
+		{connectionsOff, kept, "no", "Secrets was updated for main at acme.example. Recording is off. No agent in main can use Secrets.\nIt couldn't be turned on: no\n\nTo turn recording back on, run:"},
+		{connectionsOff, nil, "no", "Secrets was updated for main at acme.example. Some connections aren't active. Features that need those connections are unavailable.\nIt couldn't be turned on: no\n\nTo turn them on, run:"},
+	} {
+		of := out
+		of.connections, of.own, of.canTurnOn, of.recording, of.Refused = c.stand, c.stand, true, c.recording, c.refused
+		if got := formatTeamInstall(of); got != c.want+rest {
+			t.Fatalf("%+v: %q", c, got)
+		}
+	}
+	// Where the same command can't help, it isn't given: the app that records is
+	// what is missing or off, or the team's key isn't here.
+	facts := "\n\nAddress: https://secrets.example\nNo team permissions were granted.\n"
+	own := shellCommand("aweb", "plugin", "install", "https://secrets.example", "--team", "main:acme.example")
+	const isOff = "Secrets was updated for main at acme.example. Recording is off. No agent in main can use Secrets.\n\n"
+	for _, c := range []struct {
+		own                  appConnections
+		recording            *recording
+		canTurnOn, elsewhere bool
+		want                 string
+	}{
+		{connectionsStarting, missing, true, false, "main at acme.example doesn't have Logs, which records the use of Secrets. Until that changes, no agent in main can use Secrets. To add it, run:\n  " + logs},
+		{connectionsOn, off, true, false, "Recording in main's Logs is off. Until that changes, no agent in main can use Secrets. To turn it on, run:\n  " + logs},
+		{connectionsOff, off, true, false, "Recording in main's Logs is off. Until that changes, no agent in main can use Secrets. To turn it on, run:\n  " + logs + "\nTo turn recording back on, run:\n  " + own},
+		{connectionsOff, kept, false, false, "It can't be turned on from here yet."},
+		{connectionsOff, kept, false, true, "Whoever keeps the key of main at acme.example turns it on, on the computer that has it, with:\n  " + own},
+	} {
+		of := out
+		of.connections, of.own, of.recording, of.canTurnOn, of.elsewhere = connectionsOff, c.own, c.recording, c.canTurnOn, c.elsewhere
+		if got := formatTeamInstall(of); got != isOff+c.want+facts {
+			t.Fatalf("%+v: %q", c, got)
+		}
+	}
+}
+
 // Where nobody can be asked, only every permission named is a yes.
 func TestAnInstallInAScriptNeedsEveryPermissionNamed(t *testing.T) {
 	app := &installableApp{name: "fixture", origin: "https://app.example", resolved: &appmanifest.Resolved{InstallScopes: []string{"fixture:read", "fixture:write"}}}
@@ -380,7 +431,7 @@ func TestAnInstallInAScriptNeedsEveryPermissionNamed(t *testing.T) {
 		if named != "" {
 			scopes = strings.Split(named, ",")
 		}
-		err := confirmInstall(person, "crew:acme.example", app, nil, grantapps.Installation{}, scopes)
+		err := confirmInstall(person, "crew:acme.example", app, nil, grantapps.Installation{}, scopes, nil)
 		var refused *refusal
 		if code == "" && err != nil || code != "" && (!errors.As(err, &refused) || refused.code != code) {
 			t.Errorf("--grant-scope %q: %v, want %q", named, err, code)
@@ -394,7 +445,7 @@ func TestAHandedOverInstallAsksAtARealTerminal(t *testing.T) {
 	const child = "AWEB_TEST_CONFIRM_INSTALL"
 	if os.Getenv(child) != "" {
 		app := &installableApp{name: "fixture", origin: "https://app.example", resolved: &appmanifest.Resolved{InstallScopes: []string{"fixture:read"}}}
-		fmt.Printf("answered: %v\n", confirmInstall(&personSelection{}, "crew:acme.example", app, nil, grantapps.Installation{}, []string{"fixture:read"}))
+		fmt.Printf("answered: %v\n", confirmInstall(&personSelection{}, "crew:acme.example", app, nil, grantapps.Installation{}, []string{"fixture:read"}, nil))
 		return
 	}
 	for answer, want := range map[string]string{"y\n": "answered: <nil>", "\n": "answered: fixture wasn't added. Nothing has changed."} {
@@ -460,7 +511,7 @@ func TestTheQuestionHasTheServicesWordsForTheVersionTheyWereWrittenFor(t *testin
 		t.Helper()
 		var question string
 		person := &personSelection{Terminal: func() error { return nil }, Confirm: func(q string) (bool, error) { question = q; return true, nil }}
-		if err := confirmInstall(person, "main:acme.example", app, offeredWords(t.Context(), client, app), grantapps.Installation{}, nil); err != nil {
+		if err := confirmInstall(person, "main:acme.example", app, offeredWords(offeredApps(t.Context(), client), app), grantapps.Installation{}, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(question, "\nRequested permissions: ") || !strings.Contains(strings.SplitN(question, "\n", 2)[0], " at https://notes.example") {
