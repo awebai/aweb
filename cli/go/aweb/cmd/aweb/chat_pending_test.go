@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -28,9 +29,12 @@ type chatPendingAnswer struct {
 	} `json:"pending"`
 }
 
-// shellQuoteForTest single-quotes a value as the wake notice does
+// shellQuoteForTest writes a value for a shell as the wake notice does
 // (packages/channel-core/src/terminal.ts quotedAbsolutePath).
 func shellQuoteForTest(value string) string {
+	if regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`).MatchString(value) {
+		return value
+	}
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 

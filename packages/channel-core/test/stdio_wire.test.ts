@@ -91,7 +91,7 @@ describe("an awakening on the stdio wire", () => {
     cases: { name: string; kind: "mail" | "chat"; status: string; sender?: string; from_address?: string; message_id?: string; session_id?: string; recovery: string; decrypt_failed?: boolean }[];
   };
   const seat = { client: "/opt/aweb's tools/aweb", identityHome: "/seats/one home" };
-  const taught = `'/opt/aweb'\\''s tools/aweb' --identity-home '/seats/one home'`;
+  const taught = (words: string) => `'/opt/aweb'\\''s tools/aweb' ${words} --identity-home '/seats/one home'`;
   const presented = (row: (typeof vector.cases)[number]): ChannelAwakening => presentMessageAwakening({
     kind: row.kind,
     content: "private sample body",
@@ -109,7 +109,7 @@ describe("an awakening on the stdio wire", () => {
   test.each(vector.cases.filter((row) => row.recovery))("withheld, $name: teaches the bound client and home", (row) => {
     const awakening = presented(row);
     const line = stdioAwakening(awakening, seat);
-    expect(line.content).toBe(awakening.content.replace(`use ${row.recovery}.`, `use ${taught} ${row.recovery.replace(/^aw /, "")}.`));
+    expect(line.content).toBe(awakening.content.replace(`use ${row.recovery}.`, `use ${taught(row.recovery.replace(/^aw /, ""))}.`));
     expect(line.content).not.toContain(" aw ");
     expect(line.meta).toEqual(awakening.meta);
     expect(line.kind).toBe(awakening.kind);

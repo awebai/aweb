@@ -471,9 +471,9 @@ func TestRegistryRequestsOfAThreadFromAnAddressedTeammate(t *testing.T) {
 			reads++
 		}
 	}
-	// The sender's address, once for the mails shown and once for the state
-	// of the whole thread, which mail show reads after them.
-	if reads != 2 {
-		t.Errorf("a thread of %d mails from one teammate read an address at the registry %d times; it reads the sender's twice", mails, reads)
+	// The sender's address, once: the mails shown and the thread's state come
+	// from one read of the thread.
+	if reads != 1 {
+		t.Errorf("a thread of %d mails from one teammate read an address at the registry %d times; it reads the sender's once", mails, reads)
 	}
 }

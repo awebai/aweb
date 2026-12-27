@@ -583,6 +583,9 @@ func registerAppInstallation(ctx context.Context, client *aweb.Client, home stri
 		(selectedScopes == nil || (update && previous != nil && slices.Equal(current.GrantedScopes, grantedScopes) && previous.RegisteredTeam == service.Team && previous.RegisteredServer == service.Base))
 	installed := current
 	if !reuse {
+		if err := keepsConnections(ctx, client, service.Team, app.name, app, current); err != nil {
+			return false, err
+		}
 		installed, err = confirmTeamInstallation(ctx, client, service.Team, app, grantedScopes, expected)
 		if err != nil {
 			return false, err
@@ -626,6 +629,96 @@ func readTeamInstallation(ctx context.Context, client *aweb.Client, team, appID 
 // bytes.
 func (app *installableApp) isInstalled(installation grantapps.Installation) bool {
 	return installation.State == "active" && installation.OriginVerified && installation.Digest == app.variant.Digest
+}
+
+// connects is how many connections with other apps app's manifest declares.
+func (app *installableApp) connects() int {
+	if app.resolved.Hooks == nil {
+		return 0
+	}
+	return len(app.resolved.Hooks.Registrations) + len(app.resolved.Hooks.Productions)
+}
+
+// appConnections is how the hook bindings of a team's installation stand: what
+// it receives from other apps and sends to them, such as the record of its use.
+type appConnections int
+
+const (
+	connectionsNone appConnections = iota
+	connectionsOn
+	// connectionsStarting are active, and in force in a moment.
+	connectionsStarting
+	connectionsOff
+	connectionsUnread
+)
+
+// readConnections reads them for current. One that is active is in force only
+// from its active_from, a minute after its activation.
+func readConnections(ctx context.Context, client *aweb.Client, team, appID string, current grantapps.Installation) appConnections {
+	bindings, err := installationBindings(ctx, client, team, appID, current)
+	if err != nil {
+		return connectionsUnread
+	}
+	return connectionsOf(bindings)
+}
+
+// installationBindings are the hook bindings of current, in the generation
+// that it is in.
+func installationBindings(ctx context.Context, client *aweb.Client, team, appID string, current grantapps.Installation) ([]hookBinding, error) {
+	listed, err := listHookBindings(ctx, client, team, appID)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(listed.Bindings, func(binding hookBinding) bool {
+		return binding.InstallationID != current.InstallationID || binding.Generation != current.Generation
+	}), nil
+}
+
+// connectionsOf is how bindings stand together: as the one that stands worst.
+func connectionsOf(bindings []hookBinding) appConnections {
+	stand := connectionsNone
+	for _, binding := range bindings {
+		from, err := time.Parse(time.RFC3339, binding.ActiveFrom)
+		one := connectionsOn
+		switch {
+		case binding.State != "active" || err != nil:
+			one = connectionsOff
+		case time.Now().Before(from):
+			one = connectionsStarting
+		}
+		stand = max(stand, one)
+	}
+	return stand
+}
+
+// keepsConnections refuses to put app in the place of current where one of the
+// two has connections: a new version ends those that are on, and nothing here
+// turns the new ones on in the same yes. It is asked before the person is.
+func keepsConnections(ctx context.Context, client *aweb.Client, team, name string, app *installableApp, current grantapps.Installation) error {
+	if current.InstallationID == "" || current.State == "uninstalled" {
+		return nil
+	}
+	stand := readConnections(ctx, client, team, app.name, current)
+	if stand == connectionsUnread {
+		return connectionsNotRead(name, team)
+	}
+	if stand == connectionsNone && app.connects() == 0 {
+		return nil
+	}
+	return updateWithheld(name, team, app, current)
+}
+
+func connectionsNotRead(name, team string) error {
+	return refuse("app_connections_unread", "We couldn't check how %s works with other apps for %s. Nothing has changed. Try again in a moment.", name, teamInWords(team))
+}
+
+// updateWithheld is the refusal of an update that would leave connections off.
+func updateWithheld(name, team string, app *installableApp, current grantapps.Installation) error {
+	says := fmt.Sprintf("%[1]s can't be updated for %[2]s yet. An update could interrupt how %[1]s works with other apps. We left the setup of %[2]s unchanged.", name, teamInWords(team))
+	if current.Digest != app.variant.Digest {
+		says += fmt.Sprintf("\n\nThe service now offers a different version of %[1]s. Agents may be unable to use it until %[2]s can update. Don't remove %[1]s to update it: adding it again won't restore its connections.", name, teamInWords(team))
+	}
+	return refuse("app_update_ends_connections", "%s", says)
 }
 
 // confirmTeamInstallation makes app the team's installation, with

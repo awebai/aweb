@@ -109,7 +109,10 @@ order:
    gets `AWEB_STANDING_CLIENT`, the pinned client's path, and
    `AWEB_STANDING_IDENTITY_HOME`, the seat home: what its instructions run
    the client with. A move of the module can set another client there
-   ([Upgrade](#upgrade)).
+   ([Upgrade](#upgrade)). Claude Code also gets the commands of its messages that it
+   runs without a question, and `<home>/.aweb-messages` for their texts;
+   Codex reads the commands in `<home>/.codex/rules/aweb.rules`
+   ([docs/agent-commands.md](../../docs/agent-commands.md)).
 
 Each effect's input is its step's intent file, `NN-intent.json`, under the
 artifact directory. That file is the effect with a new attempt key: the
@@ -360,7 +363,9 @@ or works, waits, and Claude takes it afterwards.
 Where Claude ignores the channel (a telemetry opt-out, or an account with no
 channels), mail and chat stay unread, and the start [warns of it](configuration.md#the-development-channel-confirmation).
 
-On any other harness the wake broker delivers (`session`). The harness of the
+On any other harness the wake broker delivers (`session`). It types a wake
+only while the harness says that it waits for a message ([Input](desktop-cli-api.md#input)):
+during a turn the mail waits, and is tried again. The harness of the
 spawn decides: an agent spawned on Claude and later started on another gets no
 wake there, and one spawned on another and later started on Claude keeps the
 broker's.

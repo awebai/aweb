@@ -29,7 +29,7 @@ function side(given: { well?: Set<string>; cost?: number; unread?: HeldMessage[]
       return { messages: rest.slice(0, 50), next: rest.length > 50 ? rest[49].messageID : undefined };
     },
     tell: async (line) => { given.tell?.(); lines.push(line); },
-    command: "aweb", log: () => {}, now: () => now,
+    command: (words) => `aweb ${words}`, readsRoom: false, log: () => {}, now: () => now,
   });
   return { aside, record, tried, shown, lines, well, pages: () => pages, saves: () => saves, later: (ms: number) => { now += ms; } };
 }
@@ -150,7 +150,7 @@ async function loop(messages: Array<Record<string, any>>, given: { status: (id: 
   }
   const applied: boolean[] = [];
   await consumeAgentEvents({ client, trust, pinStore: new PinStore(), pinStoreWriter: { compareAndSet: async () => {} }, deliveryStore: store,
-    self: { alias: "bob", address: "home.example/bob", did: "did:key:zBob", stableID: "did:aw:bob" }, setAside: { command: "aweb", everyMs: 5, now: () => Date.now() * 100 }, // Ten seconds in a tenth of one.
+    self: { alias: "bob", address: "home.example/bob", did: "did:key:zBob", stableID: "did:aw:bob" }, setAside: { command: (words) => `aweb ${words}`, everyMs: 5, now: () => Date.now() * 100 }, // Ten seconds in a tenth of one.
     onAwakening: async ({ kind, content, meta }: { kind: string; content: string; meta: Record<string, string> }) => { if (kind !== "channel") shown.push(meta.message_id); else given.lines?.push(content); } } as never, new Set(), events(), () => {},
     { track: (delivery: Promise<boolean>) => { void delivery.then((ok) => applied.push(ok)); } });
   return { shown, marked, asked, applied, record: await readFile(path, "utf8").catch(() => "") };
@@ -254,7 +254,7 @@ async function until(one: ReturnType<typeof mixed>, limit = 24 * 360) {
 function mixed() {
   const one = side(), shown: string[] = [];
   let dns = false;
-  const aside: SetAside = new SetAside({ record: { heldKeys: () => [], hold: () => {}, release: () => {}, save: async () => {} }, command: "aweb", log: () => {}, now: () => clock, tell: async () => {}, unread: async () => ({ messages: [] }),
+  const aside: SetAside = new SetAside({ record: { heldKeys: () => [], hold: () => {}, release: () => {}, save: async () => {} }, command: (words) => `aweb ${words}`, readsRoom: false, log: () => {}, now: () => clock, tell: async () => {}, unread: async () => ({ messages: [] }),
     attempt: async (message) => { if (!message.refused && dns) shown.push(message.messageID); else await aside.add(message); return true; } });
   let clock = 0;
   return { ...one, aside, shown, later: (ms: number) => { clock += ms; }, back: () => { dns = true; } };
@@ -276,7 +276,7 @@ test("one that waits comes out at the first try after its sender can be checked,
 test("one that turns out to be refused leaves those that wait, is told as such, and is kept once", async () => {
   const record = new Set<string>(), lines: string[] = [];
   let now = 0;
-  const aside: SetAside = new SetAside({ record: { heldKeys: () => [...record], hold: (key) => { record.add(key); }, release: (key) => { record.delete(key); }, save: async () => {} }, command: "aweb", log: () => {}, now: () => now,
+  const aside: SetAside = new SetAside({ record: { heldKeys: () => [...record], hold: (key) => { record.add(key); }, release: (key) => { record.delete(key); }, save: async () => {} }, command: (words) => `aweb ${words}`, readsRoom: false, log: () => {}, now: () => now,
     tell: async (line) => { lines.push(line); }, unread: async () => ({ messages: [] }), attempt: async (message) => { await aside.add({ ...message, refused: true }); return true; } });
   await aside.add(held("ann", 0));
   now = 10_000; await aside.round(); await aside.round();
@@ -292,7 +292,7 @@ test("a message is not held before that is on disk: its event has failed, and th
   // Also when nothing saves it, no later event of it counts.
   let fail = true;
   const aside = new SetAside({ record: { heldKeys: () => [], hold: () => {}, release: () => {}, save: async () => { if (fail) throw new Error("disk full"); } },
-    attempt: async () => true, unread: async () => ({ messages: [] }), tell: async () => {}, command: "aweb", log: () => {} });
+    attempt: async () => true, unread: async () => ({ messages: [] }), tell: async () => {}, command: (words) => `aweb ${words}`, readsRoom: false, log: () => {} });
   for (let i = 0; i < 2; i++) await expect(aside.add(held("ann", 0))).rejects.toThrow("disk full");
   fail = false;
   await aside.add(held("ann", 0));

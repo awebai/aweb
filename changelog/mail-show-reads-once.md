@@ -1,0 +1,1 @@
+- `aweb mail show --conversation-id` asks the service for each mail of a thread once. Before, it read the thread's first mails twice, and looked for the thread in the list of your threads. What it answers is the same.

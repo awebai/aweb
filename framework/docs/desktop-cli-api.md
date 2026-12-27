@@ -197,7 +197,7 @@ see the [official catalog](official-catalog.md) for current pins.
 | `session-providers` | session backends a capability supplies ([Session providers](#session-providers-feature-session-providers)): `--backend <provider>` on `oats spawn` (a schedule's `backend`, a trigger's `spawn.backend`); a provider home's `backend`, `session` and `open` on its status row (the endpoint only on its local inspect, spawn and start answers; nothing of it relayed); `backend: "tmux"` on a tmux home's status row; `sessionProviders` in `oats inspect` and `oats capabilities show`; a provider's readiness in `oats readiness`; `backends` on a capability's `requires` row; the codes `E_BACKEND_UNKNOWN`, `E_BACKEND_AMBIGUOUS`, `E_BACKEND_HARNESS`, `E_BACKEND_LAUNCH_ARG`, `E_BACKEND_NOT_READY`, `E_SESSION_NO_TERMINAL`, `E_SESSION_PROMPT_OPEN`, `E_SESSION_INPUT_QUEUED`; `backend` on the sweep's rows of provider homes; `oats session resume --plan --without-provider-inspect`, which is `oats host run`'s own switch for its shutdown listing, not a client's. A routed `--backend <provider>` is sent only to a host that lists it. |
 | `provider-outside-oats` | a harness that runs in a provider home an operator stopped is reported: `outsideOats: {code: "running-outside-oats", backend, message}` on that home's `oats status --json` row and its `oats server roster --json` row, present only when it applies: a home an operator stopped ([`outsideOats`](#row-outside-oats)). The row's `running`, `runtimeState` and `sessionEnd` stay what OATS recorded. A home stopped with the host whose harness runs again has no key: it reads running, and the sweep adopts it. The provider's `stop` input carries `reason: "host"` for every stop of a recorded session after which the home stays stopped with the host: the host shutdown's, the stop after a failed resume notice of such a home, and the stop after an input that crossed a stop with the host; never a stop with `endpoint: null`. A row from a kernel or a host without the feature never carries the key, so its absence says nothing there. `oats instance upgrade` refuses such a home (`E_SESSION_RUNNING`). |
 | `launch-model-and-check-warnings` | a session provider's `check` is handed the model of the launch that is planned, `launch.model`, present only when the launch names one; and what a `ready` check warned of is relayed, one string per warning, in the `warnings` of `oats spawn --preview`, `oats launch-config preview --home`, and the answers of `oats spawn`, `oats session start` and `oats session restart` ([Relayed check warnings](#relayed-check-warnings)). The lines are text for a person: show them, never parse them. A kernel without the feature hands no model and drops those warnings; nothing else differs, so a client needs no gate, and a provider gates on it what it can judge only from the model | |
-| `status-activity` | the turn fact: `activity` (`"working"`, `"idle"` or `null`) on `oats status --json` instance rows and `oats server roster --json` rows, present only on a row whose session is there ([`activity`](#row-activity)). A tmux row reads it from the turn boundaries its harness's hooks write (oats.core for Claude Code, `@awebai/oats-pi` for pi; a Codex row reads `null`); a provider row carries its provider's answer, the optional `activity` key of `inspect` and `inspectMany` ([capabilities.md](capabilities.md#inspect-and-inspectmany)). Display only: no act reads it. A row from a kernel or a host without the feature never carries the key, so its absence says nothing there. |
+| `status-activity` | the turn fact: `activity` (`"working"`, `"idle"` or `null`) on `oats status --json` instance rows and `oats server roster --json` rows, present only on a row whose session is there ([`activity`](#row-activity)). A tmux row reads it from the turn boundaries its harness's hooks write (oats.core for Claude Code, `@awebai/oats-pi` for pi; for Codex, the turn events of its own rollout); a provider row carries its provider's answer, the optional `activity` key of `inspect` and `inspectMany` ([capabilities.md](capabilities.md#inspect-and-inspectmany)). Display only: no act reads it. A row from a kernel or a host without the feature never carries the key, so its absence says nothing there. |
 | `session-input-permission-refusal` | `oats session input` to a tmux home whose session holds a `permission` claim is refused `E_SESSION_PROMPT_OPEN`, with nothing typed, as a session provider refuses it ([Input](#input)). On a kernel without the feature that input is typed and its Enter answers the prompt, so read the code as "a prompt is open, nothing was sent" for a tmux home only where the feature is listed | |
 | `wake-starts-provider-home` | a due `wake` starts a home on a session provider that OATS stopped, at its due minute, in a new session, as it starts a stopped tmux home; its message is delivered once the session runs ([schedules.md](schedules.md#kinds)). The run's record is a tmux start's (`action: "started"`, then `delivered`), with no new field. A kernel without the feature never starts such a home: the run stays `skipped`, `errorCode: "E_SESSION_NOT_RUNNING"`, until a person starts it. A client that tells a person what a wake to a provider home will do reads this feature | |
 | `launch-choices` | provider-declared launch choices: `--launch-choice <name>=<value>` (repeatable) on `oats spawn`, `oats session start` and `oats session restart`, for a name the home's session provider declares in its manifest (`sessionProviders.<name>.launchChoices`); refused `E_BAD_ARGS`, never dropped, for any other name, on a tmux home, and for a recorded choice the provider no longer declares ([Launch choices](#launch-choices-feature-launch-choices)). No answer gains a key: a recorded choice is in no row, receipt or inspect answer. A routed command with the flag needs the host's feature (`E_REMOTE_INCOMPATIBLE`, nothing sent). `launchOptions` in the probe is the kernel's own list and is unchanged | |
@@ -2897,7 +2897,8 @@ this machine's cache:
   launch the fall-through would have given; `E_HARNESS_UNAVAILABLE`,
   `E_LAUNCH_CONFIG_UNKNOWN`,
   `E_LAUNCH_CONFIG_AMBIGUOUS` with `effective.launchConfig` `null`, or
-  `E_LAUNCH_EXECUTABLE` for a configuration whose own executable is missing). Only reports carry it;
+  `E_LAUNCH_EXECUTABLE` for a configuration whose own executable is missing, for
+  a harness whose file cannot be run, and for a pi older than 0.85.1). Only reports carry it;
   spawn and preview refuse instead. A `fix`, here and in a refusal's
   `details`, is a sentence for a person: its wording may change between
   releases, so a client shows it and never parses it. A report states a
@@ -4318,7 +4319,7 @@ its absence.
     |---|---|---|---|
     | Claude Code (oats.core's hooks) | `UserPromptSubmit`, a launch prompt's included | `Stop`; `StopFailure`; the `idle_prompt` notification, for a turn whose end no hook reported | with an oats.core from before the record; from 30 minutes after a turn start with no end |
     | pi (`@awebai/oats-pi`) | the agent's start, a launch prompt's included | the agent's end, an abort included | with a bridge from before the record |
-    | Codex | never | never | always, whatever stands in the file: its notify hook reports turn ends only, which would read `"idle"` while it works |
+    | Codex (its own rollout, never the file) | the rollout's `task_started` | `task_complete`, or `turn_aborted` for an interrupted turn | when the conversation since `startedAt` has no turn event to read (no rollout yet, or one of another shape) |
 
     **The first turn of a start reads `"working"`:** the launch prompt
     (`TASK.md`, or a wake's or an input's text) is a turn start like any
@@ -4362,7 +4363,10 @@ its absence.
     reads `"idle"` while the home's own turn goes on, until the next prompt
     there: a second Claude Code started inside a Claude Code home with the
     home's environment (a nested `claude -p`), and a pi started inside a
-    home whose harness is not pi (a Codex row reads `null` all the same).
+    home whose harness is not pi. A Codex row reads Codex's own rollout,
+    never the file, so neither moves it; nor does a helper Codex runs in
+    the home (`codex exec`, Codex serving MCP, a subagent), whose rollout
+    Codex marks as such and the kernel passes over.
   - **How it stands beside the row's other session fields:**
 
     | field | means | source | which acts read it |
@@ -5676,8 +5680,7 @@ automated keystroke.** A scheduled wake holds while the home has a live
 wake](schedules.md#a-held-wake), feature `wake-hold`), and `oats session
 input` is refused while a tmux home has a live `permission` claim
 ([Input](#input), feature `session-input-permission-refusal`). Nothing else in
-the kernel acts on a claim: `oats session input` types whatever other claim is
-set. `attention` never marks a screen an Enter
+the kernel acts on a claim. `attention` never marks a screen an Enter
 answers: a producer that wants one uses `question`, and review catches that.
 
 ```text
@@ -8578,9 +8581,9 @@ on the execution host, including when the wake broker invokes it there;
 bracketed paste and one Enter after the existing input/authority/target checks.
 
 **One input at a time per tmux home.** An input holds the home's input lock
-from before its paste to the end of its Enter's observation, so two inputs
-sent at the same moment are two messages, each with its own Enter, in the
-order they took the lock. (Before, the second paste could land ahead of the
+from before its paste until the harness took it, so two inputs sent at the same
+moment never become one message: the second goes once the harness waits again,
+and is refused while it works (below). (Before, the second paste could land ahead of the
 first Enter: the agent got both texts as one message, and both callers read
 `verified: true`.)
 
@@ -8654,34 +8657,34 @@ input. A trigger sends no input (it spawns). `--server` does not route
 input, so no server route meets it. The Desktop and the TUI do not call
 `session input`.
 
-**Session input takes no other hold.** It types whatever other claim is set,
-and its Enter can answer an open dialog, so don't run it from a script or an
-agent at a session that may show one:
+**Never over any prompt of the harness's own.** On a tmux home, an input is
+typed only when the harness says that it waits for a message. Anything else
+is refused, with nothing typed: no paste and no Enter.
 
-- a `question` claim: the input is typed. Where the dialog takes text
-  (Claude's AskUserQuestion), the text is the answer; where it takes a key
-  (pi's extension confirm), the Enter picks its default option and the text
-  is lost;
-- an `attention` claim is the agent asking for input: typing is the answer;
-- a dialog that raises no claim (Claude's folder trust at startup) is
-  answered by the Enter;
-- a permission prompt that opens between the kernel's read of the claims and
-  its paste is answered too. The read is made under the home's input lock,
-  right before the paste, which narrows that moment and cannot close it;
-- claims that cannot be read are not treated as a permission: the input is
-  typed.
+- It shows a prompt (a permission prompt, a question, a menu or dialog a
+  person opened): `E_SESSION_PROMPT_OPEN`.
+- It is working: `E_SESSION_INPUT_FAILED`. A prompt can open at any moment
+  of a turn. Send the input again when the turn ends.
+- It cannot be told: `E_SESSION_INPUT_FAILED`. Claude Code says what it is
+  doing in `sessions/<pid>.json` of its configuration folder. Codex and pi
+  say when a turn starts and ends, and ask their person only during one: an
+  input is typed between two turns of the current start, and none before the
+  first. An agy home's screen is read instead. A home that names no harness is
+  refused before tmux is asked anything.
 
-`submitted` means terminal-operation success, **not model acceptance or
-processing**. `verified` is display observation only: `true` means a bounded
-look changed, possibly because of unrelated output or a dialog; `false` means
-unchanged, unreadable or exhausted observation. False never authorizes retry
-and is not proof of a pending draft or absence of effects. No `reason` is
-emitted; the `enter-not-taken` result from 0.39.4 is removed.
+The harness is asked again right before the Enter. A prompt that opened since
+the paste gets no Enter (`E_SESSION_PROMPT_OPEN`), nor does a turn
+(`E_SESSION_INPUT_FAILED`): the text is then pasted and not submitted. A
+prompt that opens in the instant between that and the Enter is still answered.
+
+`submitted` and `verified` are `true` only when the harness took the text as a
+message: it went on from its input line after the Enter. When it did not
+within 5 seconds, the input is refused `E_SESSION_INPUT_FAILED`, and the text
+may be in its input line. Neither says what the model made of it.
 
 Read-only settling before Enter shares one monotonic 2-second budget starting
-when paste returns; up to two post-Enter looks share a 1-second budget. Probe
-timeouts and sleeps use the remaining budget. Observation failures produce
-`verified: false`, not input errors or extra keys. The original paste/key
+when paste returns. Probe timeouts and sleeps use the remaining budget, and a
+failed look never sends an extra key. The original paste/key
 command timeouts and `E_SESSION_INPUT_FAILED` errors remain; the observation
 budgets do not bound those commands, failed buffer cleanup or OS scheduling.
 No busy-pane submission or exactly-once guarantee is provided. Generic command

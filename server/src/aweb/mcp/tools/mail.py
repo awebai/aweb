@@ -15,6 +15,7 @@ from aweb.identity_auth_deps import participant_dids
 
 from aweb.attachments import readable_attachments
 
+import asyncio
 import json
 import uuid as uuid_mod
 from datetime import datetime, timezone
@@ -371,6 +372,10 @@ async def send_mail(
     )
 
 
+# Each opening is a request to the custody, which answers a page of them together.
+OPENED_AT_ONCE = 50
+
+
 @messaging_tool
 async def check_mail(
     db_infra,
@@ -417,8 +422,35 @@ async def check_mail(
         own_did_keys=[auth.did_key],
     )
 
-    # Auto-acknowledge unread messages
-    unread_message_ids = [r["message_id"] for r in rows if r["read_at"] is None]
+    opening = asyncio.Semaphore(OPENED_AT_ONCE)
+
+    async def opened(row) -> tuple[HostedMessageDecryptionResult | None, bool]:
+        """What the custody opened of an encrypted mail, and whether it answered."""
+        try:
+            async with opening:
+                return await decrypt_hosted_message_row(
+                    auth=auth,
+                    decryptor=hosted_decryptor,
+                    message_type="mail",
+                    row=dict(row),
+                ), True
+        except HostedMessageDecryptionError as exc:
+            return HostedMessageDecryptionResult(
+                decryptable=False,
+                content_notice=str(exc),
+            ), False
+
+    contents = await asyncio.gather(*(opened(r) for r in rows))
+
+    # Mail is read once it can be handed over: not when its custody gave no
+    # answer, and not when the client left while it was being opened.
+    unread_message_ids = [
+        r["message_id"]
+        for r, (_, answered) in zip(rows, contents, strict=True)
+        if r["read_at"] is None and answered
+    ]
+    if auth.request is not None and await auth.request.is_disconnected():
+        unread_message_ids = []
     if unread_message_ids:
         await acknowledge_mail(
             db_infra,
@@ -430,20 +462,7 @@ async def check_mail(
         )
 
     messages = []
-    for r, reading in zip(rows, readings, strict=True):
-        hosted_plaintext = None
-        try:
-            hosted_plaintext = await decrypt_hosted_message_row(
-                auth=auth,
-                decryptor=hosted_decryptor,
-                message_type="mail",
-                row=dict(r),
-            )
-        except HostedMessageDecryptionError as exc:
-            hosted_plaintext = HostedMessageDecryptionResult(
-                decryptable=False,
-                content_notice=str(exc),
-            )
+    for r, reading, (hosted_plaintext, _) in zip(rows, readings, contents, strict=True):
         msg = mcp_mail_message_from_row(
             dict(r),
             reading=reading,

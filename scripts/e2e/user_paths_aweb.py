@@ -2412,7 +2412,7 @@ def refused_without_a_terminal(scenario, args, message):
     """A person-path command run with no terminal refuses with message, exit 2,
     in JSON and human modes, and changes no local file, server or registry
     state. The JSON envelope is the ordinary error report: the message on
-    stderr and in the envelope; the refusal's reason is in its message."""
+    stderr and in the envelope, with the code human_approval_required."""
     evidence = []
     for json_output in (True, False):
         with tempfile.TemporaryDirectory(
@@ -2442,7 +2442,11 @@ def refused_without_a_terminal(scenario, args, message):
             reported = None
             if json_output:
                 reported = json.loads(result.stdout)
-                if reported["error"]["message"] != message:
+                error = reported["error"]
+                if (error["code"], error["message"]) != (
+                    "human_approval_required",
+                    message,
+                ):
                     raise AssertionError(f"{scenario} answered {reported}")
             elif result.stdout:
                 raise AssertionError(f"{scenario} wrote stdout: {result.stdout!r}")

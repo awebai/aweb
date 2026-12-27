@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -193,7 +193,6 @@ export function checkOperationalCapabilities(packageRoot) {
       assert.deepEqual(cap.workBriefing, workBriefing, `${slug}: the work briefing, one file per work mode`);
       for (const file of [workBriefing.boundary, ...Object.values(workBriefing.modes)]) assert.ok(lstatSync(join(root, file)).isFile(), `${slug}: ${file} must be a contained regular file`);
     }
-    assert.equal(cap.capability, slug.replace("oats-", "oats."));
     assert.match(cap.version, /^\d+\.\d+\.\d+$/);
     assert.deepEqual(cap.compatibility, { oats: compatibility }); // the kernel surface these skills (and oats.core's emitter) use
     assert.deepEqual(cap.requires, []);
@@ -231,12 +230,13 @@ export function checkKnowledgeTheoryPackage({ repoRoot = REPO_ROOT, packageRoot 
   assert.deepEqual(Object.keys(pkg).sort(), ["package", "version", "description", "compatibility", "capabilities", "souls"].sort());
   assert.deepEqual(Object.keys(cap).sort(), ["capability", "version", "description", "compatibility", "requires", "skills"].sort());
   assert.equal(pkg.package, DISTRIBUTION_PACKAGE_ID);
-  assert.equal(cap.capability, "oats.knowledge-theory");
   assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
   assert.equal(cap.version, "1.1.7");
   assert.deepEqual(cap.compatibility, { oats: ">=0.22.19" });
   assert.deepEqual(pkg.compatibility, { oats: ">=0.24.0" });
   assert.deepEqual(pkg.capabilities, DISTRIBUTION_CAPABILITIES);
+  // Each is named as its directory is: oats-core is oats.core.
+  for (const path of pkg.capabilities) assert.equal(JSON.parse(readFileSync(join(packageRoot, path, "oats.json"), "utf8")).capability, basename(path).replace("-", "."), path);
   assert.ok(validateCapability(cap), JSON.stringify(validateCapability.errors));
   checkOperationalCapabilities(packageRoot);
   assert.deepEqual(cap.requires, []);

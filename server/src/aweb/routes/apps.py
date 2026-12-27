@@ -31,7 +31,12 @@ from aweb.audit import (
 )
 from aweb.config import get_app_grant_max_age_seconds
 from aweb.db import DatabaseInfra, get_db_infra
-from aweb.install_authority import require_install_admin, require_install_admission
+from aweb.install_authority import (
+    InstallEvidence,
+    read_install_evidence,
+    require_install_admin,
+    require_install_admission,
+)
 from aweb.installation_requests import (
     approve_installation_request_on,
     get_installation_request_on,
@@ -193,6 +198,12 @@ def _require_current(identity) -> None:
         identity.live_authority.require_current()
 
 
+def _require_evidence(evidence: InstallEvidence | None) -> None:
+    """The same for what the host's policy rested on, where it has such."""
+    if evidence is not None:
+        evidence.require_current()
+
+
 def _fetcher(request: Request) -> ManifestFetcher:
     configured = getattr(request.app.state, "manifest_fetcher", None)
     return configured if configured is not None else ManifestFetcher()
@@ -341,7 +352,13 @@ async def list_installation_requests_route(
 ):
     try:
         authorized, identity = await _caller(request, db_infra, team_id)
-        async with db_infra.get_manager("aweb").transaction() as tx:
+        db = db_infra.get_manager("aweb")
+        evidence = None
+        if not mine:
+            evidence = await read_install_evidence(
+                db, request, identity, authorized, action="apps.requests.read"
+            )
+        async with db.transaction() as tx:
             if not mine:
                 await require_install_admin(
                     tx,
@@ -350,6 +367,7 @@ async def list_installation_requests_route(
                     authorized,
                     action="apps.requests.read",
                     app_id="*",
+                    evidence=evidence,
                 )
             rows = await tx.fetch_all(
                 """SELECT request_id,app_id,origin,digest,requested_scopes,requested_by,state,
@@ -380,6 +398,9 @@ async def approve_installation_request_route(
     try:
         authorized, identity = await _caller(request, db_infra, team_id, live=True)
         db = db_infra.get_manager("aweb")
+        evidence = await read_install_evidence(
+            db, request, identity, authorized, action="apps.requests.approve"
+        )
         async with db.transaction() as tx:
             pending = await get_installation_request_on(
                 tx, team_id=authorized, request_id=request_id
@@ -393,6 +414,7 @@ async def approve_installation_request_route(
                 action="apps.requests.approve",
                 app_id=pending["app_id"],
                 unverified_origin=pending["origin"],
+                evidence=evidence,
             )
             if pending["state"] != "pending":
                 raise HTTPException(
@@ -402,6 +424,9 @@ async def approve_installation_request_route(
             pending["origin"], expected_digest=pending["digest"]
         )
         identity = await _renewed(request, db_infra, identity)
+        evidence = await read_install_evidence(
+            db, request, identity, authorized, action="apps.requests.approve"
+        )
         async with db.transaction() as tx:
             await _lock_installation_on(
                 tx, team_id=authorized, app_id=pending["app_id"]
@@ -414,6 +439,7 @@ async def approve_installation_request_route(
                 action="apps.requests.approve",
                 app_id=pending["app_id"],
                 verified_origin=fetched.origin,
+                evidence=evidence,
             )
             row = await approve_installation_request_on(
                 tx,
@@ -426,6 +452,7 @@ async def approve_installation_request_route(
             )
             await audit_success(tx, request, authorized)
             _require_current(identity)
+            _require_evidence(evidence)
         return row
     except ServiceError as exc:
         raise _failure(exc) from exc
@@ -440,7 +467,11 @@ async def decline_installation_request_route(
 ):
     try:
         authorized, identity = await _caller(request, db_infra, team_id, live=True)
-        async with db_infra.get_manager("aweb").transaction() as tx:
+        db = db_infra.get_manager("aweb")
+        evidence = await read_install_evidence(
+            db, request, identity, authorized, action="apps.requests.decline"
+        )
+        async with db.transaction() as tx:
             row = await get_installation_request_on(
                 tx, team_id=authorized, request_id=request_id, for_update=True
             )
@@ -452,6 +483,7 @@ async def decline_installation_request_route(
                 authorized,
                 action="apps.requests.decline",
                 app_id=row["app_id"],
+                evidence=evidence,
             )
             if row["state"] != "pending":
                 raise HTTPException(
@@ -462,6 +494,7 @@ async def decline_installation_request_route(
                 request_id,
             )
             await audit_success(tx, request, authorized)
+            _require_evidence(evidence)
         return {"request_id": request_id, "state": "declined"}
     except ServiceError as exc:
         raise _failure(exc) from exc
@@ -479,9 +512,19 @@ async def reverify_installation_route(
         authorized, identity = await _caller(request, db_infra, team_id, live=True)
         app_id = normalize_app_id(app_id)
         request.state.operator_audit_target = "app:" + app_id
-        async with db_infra.get_manager("aweb").transaction() as tx:
+        db = db_infra.get_manager("aweb")
+        evidence = await read_install_evidence(
+            db, request, identity, authorized, action="apps.reverify"
+        )
+        async with db.transaction() as tx:
             await require_install_admin(
-                tx, request, identity, authorized, action="apps.reverify", app_id=app_id
+                tx,
+                request,
+                identity,
+                authorized,
+                action="apps.reverify",
+                app_id=app_id,
+                evidence=evidence,
             )
             job = await queue_installation_verification_on(
                 tx,
@@ -490,6 +533,7 @@ async def reverify_installation_route(
                 expected_generation=payload.expected_generation,
             )
             await audit_success(tx, request, authorized)
+            _require_evidence(evidence)
         return job
     except ServiceError as exc:
         raise _failure(exc) from exc
@@ -512,6 +556,9 @@ async def install_app_route(
         db = db_infra.get_manager("aweb")
         # Admission permits only network work. Final authority uses the verified
         # origin in the writing transaction, never the unverified request hint.
+        evidence = await read_install_evidence(
+            db, request, identity, authorized, action="apps.install"
+        )
         async with db.transaction() as tx:
             await require_install_admission(
                 tx,
@@ -521,6 +568,7 @@ async def install_app_route(
                 action="apps.install",
                 app_id=app_id,
                 unverified_origin=payload.origin,
+                evidence=evidence,
             )
         fetched = await _fetcher(request).fetch(
             payload.origin, expected_digest=payload.digest
@@ -534,6 +582,9 @@ async def install_app_route(
                 },
             )
         identity = await _renewed(request, db_infra, identity)
+        evidence = await read_install_evidence(
+            db, request, identity, authorized, action="apps.install"
+        )
         async with db.transaction() as tx:
             await _lock_installation_on(tx, team_id=authorized, app_id=app_id)
             await require_install_admin(
@@ -544,6 +595,7 @@ async def install_app_route(
                 action="apps.install",
                 app_id=app_id,
                 verified_origin=fetched.origin,
+                evidence=evidence,
             )
             row = await install_verified_manifest_on(
                 tx,
@@ -557,6 +609,7 @@ async def install_app_route(
             )
             await audit_success(tx, request, authorized)
             _require_current(identity)
+            _require_evidence(evidence)
         return row
     except ServiceError as exc:
         raise _failure(exc) from exc
@@ -574,7 +627,11 @@ async def uninstall_installation_route(
         authorized, identity = await _caller(request, db_infra, team_id, live=True)
         app_id = normalize_app_id(app_id)
         request.state.operator_audit_target = "app:" + app_id
-        async with db_infra.get_manager("aweb").transaction() as tx:
+        db = db_infra.get_manager("aweb")
+        evidence = await read_install_evidence(
+            db, request, identity, authorized, action="apps.uninstall"
+        )
+        async with db.transaction() as tx:
             await require_install_admin(
                 tx,
                 request,
@@ -582,6 +639,7 @@ async def uninstall_installation_route(
                 authorized,
                 action="apps.uninstall",
                 app_id=app_id,
+                evidence=evidence,
             )
             row = await uninstall_installation_on(
                 tx,
@@ -590,6 +648,7 @@ async def uninstall_installation_route(
                 expected_generation=payload.expected_generation,
             )
             await audit_success(tx, request, authorized)
+            _require_evidence(evidence)
         return row
     except ServiceError as exc:
         raise _failure(exc) from exc

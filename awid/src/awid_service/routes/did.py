@@ -889,19 +889,19 @@ async def update_mapping(request: Request, did_aw: str, req: DidUpdateRequest) -
     return await write_with_signer_charge(request, write)
 
 
+LATEST_TREE_EVENT_FOR_KEY_HOLDER = """
+    SELECT GREATEST(
+        (SELECT MAX(GREATEST(registered_at, COALESCE(superseded_at, registered_at)))
+         FROM {{tables.id_certificates}} WHERE id = $1 OR parent_id = $1),
+        (SELECT revoked_at FROM {{tables.id_identities}} WHERE id = $1)
+    )
+"""
+
+
 async def _latest_tree_event_for_key_holder(tx, did_aw: str):
     """The latest identity-tree event that selected this identity's key.
 
     Its own registrations and revocation proved its current key, and its
     children's registrations selected that key as their issuer key.
     """
-    return await tx.fetch_value(
-        """
-        SELECT GREATEST(
-            (SELECT MAX(GREATEST(registered_at, COALESCE(superseded_at, registered_at)))
-             FROM {{tables.id_certificates}} WHERE id = $1 OR parent_id = $1),
-            (SELECT revoked_at FROM {{tables.id_identities}} WHERE id = $1)
-        )
-        """,
-        did_aw,
-    )
+    return await tx.fetch_value(LATEST_TREE_EVENT_FOR_KEY_HOLDER, did_aw)

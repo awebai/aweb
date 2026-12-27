@@ -59,6 +59,7 @@ func newEventsCommand() *cobra.Command {
 	stream.Flags().Bool("local-drafts", false, "A stopgap, with --json: also print the drafts that this user's agents on this machine write with 'mail draft --local'; for a person whose key the service holds it does nothing")
 	addPersonFlags(stream, &human, &humanDomain, "Listen")
 	events.AddCommand(stream)
+	addSubscriptionCommands(events)
 	return events
 }
 

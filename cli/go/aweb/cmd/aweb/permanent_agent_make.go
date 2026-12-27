@@ -48,6 +48,9 @@ type permanentAgentMaker struct {
 // makeDeclaredPermanentAgent makes the agent that `aweb spawn SOUL --team TEAM
 // --permanent NAME` names, when it is this person's to make here. In every
 // other case it does nothing, and the start gives its own refusal.
+//
+// A team's full name, which aweb itself prints, is shortened in args, as the
+// file and the framework name the organization's own teams.
 func makeDeclaredPermanentAgent(cmd *cobra.Command, args []string) (made error) {
 	team, name, soul := frameworkFlag(args, "--team"), frameworkFlag(args, "--permanent"), args[0]
 	if team == "" || name == "" || slices.Contains(args, "--preview") {
@@ -84,12 +87,20 @@ func makeDeclaredPermanentAgent(cmd *cobra.Command, args []string) (made error) 
 	if err != nil {
 		return err
 	}
+	if short, full := strings.CutSuffix(team, ":"+definition.Organization); full {
+		for i, arg := range args {
+			if arg == team && i > 0 && args[i-1] == "--team" || arg == "--team="+team {
+				args[i] = strings.TrimSuffix(arg, team) + short
+			}
+		}
+		team = short
+	}
 	selected, err := personlocal.Selected()
 	if err != nil || selected.ID == "" {
 		return nil
 	}
 	maker := permanentAgentMaker{resolver: teamServiceResolver, out: cmd.ErrOrStderr(), person: func() *personSelection { return creatingPerson(cmd) }, command: append([]string{"aweb", "spawn"}, args...),
-		computer: func(ctx context.Context) error { return computerForPermanentAgents(ctx, teamServiceResolver) }}
+		computer: func(ctx context.Context) error { return computerForPermanentAgents(ctx, teamServiceResolver, args) }}
 	return maker.start(ctx, definition, team, orgPermanentAgent{Name: name, Address: definition.Organization + "/" + name, Soul: soul, Owner: &selected.ID})
 }
 
@@ -133,14 +144,19 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 	if err != nil {
 		return err
 	}
-	if _, err := os.Lstat(founder); errors.Is(err, os.ErrNotExist) {
-		return nil // Another computer holds the domain's key, or a service does.
-	} else if err != nil {
-		return err
+	_, kept := os.Lstat(founder)
+	if kept != nil && !errors.Is(kept, os.ErrNotExist) {
+		return kept
 	}
 	record, err := readOrgRecord(ctx, m.resolver, domain)
 	if err != nil {
 		return err
+	}
+	if kept != nil {
+		if record.hosted {
+			_, err = m.makeHeld(ctx, definition, record, team, agent)
+		}
+		return err // Another computer holds the domain's key.
 	}
 	root, home, address, err := m.place(ctx, record, team, agent)
 	if err != nil {
@@ -193,7 +209,7 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 			return err
 		}
 	}
-	if err := keepResidentPlace(home, m.resolver); err != nil {
+	if _, err := keepResidentPlace(home, m.resolver); err != nil {
 		return err
 	}
 
@@ -384,6 +400,13 @@ func (m permanentAgentMaker) apply(ctx context.Context, definition *orgDefinitio
 	if err := applyOrgPlan(ctx, io.Discard, m.resolver, definition, plan, commit, shown, false); err != nil {
 		return stoppedAfter(fmt.Sprintf("%s joined %s but hasn't started, and aweb-org.yaml wasn't applied; once it is, run this again", termtext.Line(agent.Name), termtext.Line(team.Name)), err)
 	}
+	m.sayApplied(ctx, commit, agent)
+	return nil
+}
+
+// sayApplied says that the file which names agent is in effect, what the
+// organization's other computers need, and that the agent starts now.
+func (m permanentAgentMaker) sayApplied(ctx context.Context, commit any, agent orgPermanentAgent) {
 	fmt.Fprintln(m.out, "Applied aweb-org.yaml.")
 	if note := pushNote(ctx, commit, termtext.Line(agent.Name)); note != "" {
 		fmt.Fprintln(m.out, note)
@@ -391,7 +414,6 @@ func (m permanentAgentMaker) apply(ctx context.Context, definition *orgDefinitio
 		fmt.Fprintf(m.out, "Does your organization have another computer? It knows %s once this commit reaches it, through a Git repository that both can read.\n", termtext.Line(agent.Name))
 	}
 	fmt.Fprintf(m.out, "Starting %s.\n", termtext.Line(agent.Name))
-	return nil
 }
 
 // personRuns refuses an agent's session what its person decides, with the

@@ -11,7 +11,7 @@ import (
 
 func TestHumanAliasScopedEncryptionDiscovery(t *testing.T) {
 	for _, kind := range []string{"mail", "chat"} {
-		for _, scenario := range []string{"valid", "missing", "invalid", "wrong-team"} {
+		for _, scenario := range []string{"valid", "missing", "invalid", "wrong-team", "earlier"} {
 			t.Run(kind+"/"+scenario, func(t *testing.T) {
 				pub, priv, _ := ed25519.GenerateKey(nil)
 				did, stable := ComputeDIDKey(pub), ComputeStableID(pub)
@@ -21,6 +21,12 @@ func TestHumanAliasScopedEncryptionDiscovery(t *testing.T) {
 				}
 				if scenario == "invalid" {
 					assertion.Signature = "invalid"
+				}
+				// The registry says which key is current: a key that only the
+				// service answers with is an earlier one.
+				current := assertion
+				if scenario == "earlier" {
+					current = nil
 				}
 				genesis := signedDidKeyResolution(t, priv, &DidKeyResolution{DIDAW: stable, CurrentDIDKey: did,
 					LogHead: &DidKeyEvidence{Seq: 1, Operation: "create", NewDIDKey: did, AuthorizedBy: did, Timestamp: "2026-01-01T00:00:00Z"}}).LogHead
@@ -39,7 +45,7 @@ func TestHumanAliasScopedEncryptionDiscovery(t *testing.T) {
 					case "/v1/messaging/participants/juan":
 						_ = json.NewEncoder(w).Encode(map[string]any{"alias": "juan", "team_id": returnedTeam, "did_key": did, "did_aw": stable, "agent_type": "human", "status": "active", "encryption_key": assertion})
 					case "/v1/did/" + stable + "/key":
-						_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": stable, "current_did_key": did, "id_tree": map[string]any{"enrolled": false}, "log_head": genesis})
+						_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": stable, "current_did_key": did, "encryption_key": current, "id_tree": map[string]any{"enrolled": false}, "log_head": genesis})
 					case "/v1/did/" + stable + "/log":
 						_ = json.NewEncoder(w).Encode([]any{genesis})
 					default:

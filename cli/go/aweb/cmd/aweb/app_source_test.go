@@ -15,7 +15,7 @@ func TestAnAgentUsesItsTeamsAppWithNoInstallOfItsOwn(t *testing.T) {
 	t.Setenv("HOME", canonicalDir(t))
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
-	w := newOwnerActWorld(t, ctx, 2, false, func(origin string) []byte { return hookedManifest(t, origin, "1.0.0") })
+	w := newOwnerActWorld(t, ctx, 2, false, func(origin string) []byte { return plainManifest(t, origin, "1.0.0") })
 	calls := &workspaceApp{}
 	w.app.handle(calls)
 	read := func() hookRun { return w.run(t, w.other, "fixture", "workspace-read", "--page_id", "p1") }
@@ -36,7 +36,7 @@ func TestAnAgentUsesItsTeamsAppWithNoInstallOfItsOwn(t *testing.T) {
 
 	// A home with a copy of its own follows the team as well.
 	w.run(t, w.other, "plugin", "install", w.appOrigin).must(t)
-	w.app.publish(hookedManifest(t, w.appOrigin, "2.0.0"))
+	w.app.publish(plainManifest(t, w.appOrigin, "2.0.0"))
 	read().must(t) // The copy is the approved manifest: no other is read.
 	reached := len(calls.requests())
 	w.run(t, w.owner, "plugin", "update", "fixture").must(t)
@@ -51,7 +51,7 @@ func TestAnAgentUsesItsTeamsAppWithNoInstallOfItsOwn(t *testing.T) {
 	}
 
 	// The app serves another manifest than the one that the team approved.
-	w.app.publish(hookedManifest(t, w.appOrigin, "3.0.0"))
+	w.app.publish(plainManifest(t, w.appOrigin, "3.0.0"))
 	if out := read(); out.exit == 0 || !strings.Contains(string(out.stdout), "no longer serves the manifest") {
 		t.Fatalf("an unapproved manifest: exit %d %s %s", out.exit, out.stdout, out.stderr)
 	}

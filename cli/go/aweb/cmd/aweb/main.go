@@ -119,19 +119,23 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 			"  aweb machine add                   let your agents run on this computer",
 		SilenceErrors: true,
 		SilenceUsage:  true,
-		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			if err := seatSpeaksAsItself(cmd); err != nil {
+				return err
+			}
 			cmd.SetContext(awid.WithSenderRosterRead(cmd.Context()))
 			// A seat binding's step waits out the registry's rate limit: one it
 			// ends midway leaves a half-made agent. A step that is not told its
 			// limit does not wait, as it could be ended in its write.
 			if !cmd.Flags().Changed("expected-binding-file") {
-				return
+				return nil
 			}
 			if ms, err := strconv.ParseUint(os.Getenv(stepLimitEnvVar), 10, 31); err == nil {
 				limit := time.Duration(ms) * time.Millisecond
 				until := time.Now().Add(limit - stepReserve)
 				cmd.SetContext(context.WithValue(awid.WithRegistryReadWait(cmd.Context(), until), stepDeadlineKey{}, until))
 			}
+			return nil
 		},
 	}
 	stdout := &trackedWriter{w: out}

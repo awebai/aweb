@@ -104,6 +104,21 @@ async def read_snapshot(tx, *, domain: str, ids: list[str], clock: Clock) -> dic
         ]
         included.extend(frontier)
 
+    # What the answer carries word for word: more than it may hold is refused
+    # before any of it is read.
+    carried = await tx.fetch_value(
+        """
+        SELECT (SELECT COALESCE(SUM(octet_length(signed_json)), 0)
+                FROM {{tables.id_certificates}} WHERE id = ANY($1::text[]))
+             + (SELECT COALESCE(SUM(octet_length(new_did_key) + octet_length(entry_hash)
+                    + octet_length(state_hash) + octet_length(signature)), 0)
+                FROM {{tables.did_aw_log}} WHERE did_aw = ANY($1::text[]))
+        """,
+        included,
+    )
+    if carried > MAX_RESPONSE_BYTES:
+        raise IdentityTreeRefusal("evidence_unavailable", 503)
+
     identities = {
         row["id"]: row
         for row in await tx.fetch_all(

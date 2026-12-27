@@ -1,0 +1,1 @@
+- `aweb --identity-home HOME retire RUN` ends the agent of HOME and no other: it refuses another agent's RUN before it does anything, and names the right one. `aweb status` says which permanent agent each run is that an earlier version started.

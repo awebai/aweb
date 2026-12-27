@@ -275,7 +275,7 @@ func TestThreadStateReadsLines(t *testing.T) {
 		// show and threads --state drop a parent that leads back to the
 		// thread (walkThreadParents). The thread itself is such a parent,
 		// found before any read.
-		loop, err := walkThreadParents(context.Background(), messaging{}, testParentUUID2, testParentUUID2, nil)
+		loop, err := walkThreadParents(context.Background(), messaging{}, testParentUUID2, testParentUUID2, nil, parentByRow)
 		if err != nil || !loop {
 			t.Fatalf("a thread that names itself: loop %t, err %v; want a loop, which a reader reads as no parent", loop, err)
 		}

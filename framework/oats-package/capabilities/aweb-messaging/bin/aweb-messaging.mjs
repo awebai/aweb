@@ -17,6 +17,15 @@ import { receiptPublisher } from "../lib/receipt.mjs";
 import { retireSeat } from "../lib/seat-retire.mjs";
 import { startSeat } from "../lib/seat-start.mjs";
 import { upgradeSeat } from "../lib/seat-upgrade.mjs";
+import { writeCodexRules } from "../lib/unasked.mjs";
+
+/** What a start in Codex writes into the home for `answer`, the hook's: its warnings, with why it could not. */
+function withCodexRules(answer) {
+  const client = answer.env?.AWEB_STANDING_CLIENT;
+  if (process.env.OATS_HARNESS !== "codex" || process.env.OATS_LAUNCH_PREVIEW === "1" || !client) return answer.warning;
+  const why = writeCodexRules(client, process.env.OATS_INSTANCE_HOME);
+  return [answer.warning, why && `aweb.messaging: ${why}`].filter(Boolean).join(" ") || undefined;
+}
 
 // One ack line from fd 4, a byte at a time, as the kernel's receipt channel is read
 // (framework/test/spawn-hook-receipt.test.mjs, the PUBLISHER fixture's ack()).
@@ -46,11 +55,11 @@ if (event === "spawn") {
   }
   // Every launch of the agent has these: its client, the home it speaks from, and, on Claude, the
   // channel its mail comes through.
-  console.log(JSON.stringify({ env: answer.env, ...(answer.launch ? { launch: answer.launch } : {}), ...(answer.warning ? { warning: answer.warning } : {}) }));
+  console.log(JSON.stringify({ env: answer.env, ...(answer.launch ? { launch: answer.launch } : {}), warning: withCodexRules(answer) }));
 } else if (event === "launch") {
   let receipt;
   try { receipt = JSON.parse(process.env.OATS_META || "{}"); } catch { receipt = null; }
-  if (!hasPermanentReceipt(receipt) && process.env.OATS_LAUNCH_UNCHANGED === "1") console.log(JSON.stringify({ unchanged: true }));
+  if (!hasPermanentReceipt(receipt) && process.env.OATS_LAUNCH_UNCHANGED === "1") console.log(JSON.stringify({ unchanged: true, warning: withCodexRules(recordedLaunch(process.env)) }));
   else {
     const { ok, code, message, ...answer } = hasPermanentReceipt(receipt) ? relaunchPermanentRun(process.env, receipt) : recordedLaunch(process.env);
     if (!ok) {
@@ -59,7 +68,7 @@ if (event === "spawn") {
       console.log(JSON.stringify({ warning: reason }));
       process.exit(1);
     }
-    console.log(JSON.stringify(answer));
+    console.log(JSON.stringify({ ...answer, warning: withCodexRules(answer) }));
   }
 } else if (event === "retire") {
   let receipt;

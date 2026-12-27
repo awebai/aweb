@@ -1,0 +1,1 @@
+- A thread's parents are found by their rows, and no longer by reading each parent's thread.

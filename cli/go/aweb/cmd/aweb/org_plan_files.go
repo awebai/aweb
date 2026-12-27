@@ -17,10 +17,18 @@ const (
 	stopsReportsChange  = "stop telling teams whether the organization's agents work, and when they ran (report-agents)"
 	threadsCloseChange  = "let threads with a person close by themselves (threads-close-by-themselves)"
 	threadsStayChange   = "let no thread with a person close by itself (threads-close-by-themselves)"
+
+	startsAutomationReportsChange = "let each team see its automations: their names and times, the soul with its description, its program and owner, the watched repositories by their full names, and each run with its cause, a pull request's link too (report-automations). Update aweb on every computer first: an aweb before 0.1.12 can't read a file with this line"
+	idleAutomationReports         = "report-automations does nothing without report-agents: true"
+	stopsAutomationReportsChange  = "stop telling teams which automations run for them, and how each run went (report-automations)"
 )
 
+// reportsAutomations is whether the file has automations and runs reported:
+// only beside the agents, of whom a run's end is told.
+func (d *orgDefinition) reportsAutomations() bool { return d.ReportAgents && d.ReportAutomations }
+
 // compareFiles adds to the plan what definition changes of what an
-// organisation's record does not hold: report-agents, souls, automations,
+// organisation's record does not hold: report-agents, report-automations, souls, automations,
 // packages, default capabilities, repositories, the souls of permanent
 // agents, the readers of sessions and Tasks, the warm coordinators and the rule
 // that threads close by themselves. They are compared with the
@@ -32,7 +40,7 @@ func (p *orgPlan) compareFiles(ctx context.Context, definition *orgDefinition) {
 		file, err := definitionAt(ctx, commit)
 		if err != nil {
 			p.unread = true
-			p.uncompared = append(definition.uncompared(), "report-agents (the applied file, at commit "+commit+", cannot be read here; what this one says holds once it is committed and applied)")
+			p.uncompared = append(definition.uncompared(), "report-agents and report-automations (the applied file, at commit "+commit+", cannot be read here; what this one says holds once it is committed and applied)")
 			return
 		}
 		applied = file
@@ -44,9 +52,18 @@ func (p *orgPlan) compareFiles(ctx context.Context, definition *orgDefinition) {
 	if applied.ReportAgents && !definition.ReportAgents {
 		p.changes = append(p.changes, stopsReportsChange+holdsOnceApplied)
 	}
+	if applied.reportsAutomations() && !definition.reportsAutomations() {
+		p.changes = append(p.changes, stopsAutomationReportsChange+holdsOnceApplied)
+	}
 	p.uncompared = definition.uncompared()
+	if definition.ReportAutomations && !definition.ReportAgents {
+		p.uncompared = append(p.uncompared, idleAutomationReports)
+	}
 	if definition.ReportAgents && !applied.ReportAgents {
 		p.uncompared = append(p.uncompared, "report-agents: true (nothing is told yet"+holdsOnceApplied+")")
+	}
+	if definition.reportsAutomations() && !applied.reportsAutomations() {
+		p.uncompared = append(p.uncompared, "report-automations: true (nothing is told yet"+holdsOnceApplied+")")
 	}
 }
 
@@ -58,6 +75,14 @@ func fileChanges(applied, next *orgDefinition) []string {
 		changes = append(changes, startsReportsChange+holdsOnceApplied)
 	} else if applied.ReportAgents && !next.ReportAgents {
 		changes = append(changes, stopsReportsChange+holdsOnceApplied)
+	}
+	if next.ReportAutomations && !next.ReportAgents && (!applied.ReportAutomations || applied.ReportAgents) {
+		changes = append(changes, idleAutomationReports)
+	}
+	if next.reportsAutomations() && !applied.reportsAutomations() {
+		changes = append(changes, startsAutomationReportsChange+holdsOnceApplied)
+	} else if applied.reportsAutomations() && !next.reportsAutomations() {
+		changes = append(changes, stopsAutomationReportsChange+holdsOnceApplied)
 	}
 	if next.ThreadsCloseByThemselves && !applied.ThreadsCloseByThemselves {
 		changes = append(changes, threadsCloseChange)

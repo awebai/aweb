@@ -224,6 +224,7 @@ _BUCKET_DEFAULTS: dict[str, tuple[int, int]] = {
     "id_certificate_register": (300, 3600),
     "id_certificate_revoke": (300, 3600),
     "id_certificate_status": (600, 60),
+    "id_certificate_list": (60, 60),
     "certificate_list": (600, 60),
     "certificate_fetch": (600, 60),
     "certificate_status": (1200, 60),
@@ -241,11 +242,13 @@ _BUCKET_DEFAULTS: dict[str, tuple[int, int]] = {
     "namespace_delete_signer": (10, 3600),
     "address_register_signer": (1000, 3600),
     "address_holders_signer": (1000, 3600),
+    "address_list_signer": (1000, 3600),
     "address_update_signer": (1000, 3600),
     "address_delete_signer": (1000, 3600),
     "address_reassign_signer": (1000, 3600),
     "address_atomic_claim_signer": (1000, 3600),
     "team_create_signer": (300, 3600),
+    "team_list_signer": (1000, 3600),
     "team_delete_signer": (300, 3600),
     "team_rotate_signer": (30, 3600),
     "team_update_signer": (300, 3600),
@@ -254,6 +257,7 @@ _BUCKET_DEFAULTS: dict[str, tuple[int, int]] = {
     "certificate_revoke_signer": (1000, 3600),
     "id_certificate_register_signer": (300, 3600),
     "id_certificate_revoke_signer": (300, 3600),
+    "id_certificate_list_signer": (1000, 3600),
 }
 
 

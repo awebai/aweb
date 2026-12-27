@@ -61,7 +61,7 @@
     "oats": "./bin/oats.mjs"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "0.80.3",
+    "@earendil-works/pi-coding-agent": "0.85.1",
     "ajv": "8.17.1"
   }
 }

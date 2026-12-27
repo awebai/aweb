@@ -33,27 +33,28 @@ func residentPlaceFile(did string) (awconfig.RecoveryFile, error) {
 		Name: strings.ReplaceAll(did, ":", "-") + ".json"}, nil
 }
 
-// keepResidentPlace records home as the place of the agent it holds.
-func keepResidentPlace(home standinghome.Home, resolver awid.TXTResolver) error {
+// keepResidentPlace records home as the place of the agent it holds, and
+// returns that agent's did:aw.
+func keepResidentPlace(home standinghome.Home, resolver awid.TXTResolver) (string, error) {
 	if home.State != standinghome.StateStanding || !filepath.IsAbs(home.Root) {
-		return refuse("permanent_resident_unavailable", "%s is not a permanent agent's own home.", home.Root)
+		return "", refuse("permanent_resident_unavailable", "%s is not a permanent agent's own home.", home.Root)
 	}
 	self, err := selectStandingIdentity(home, resolver)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if self.record.Address == "" {
-		return refuse("permanent_resident_unavailable", "%s holds no permanent agent: its identity has no address.", home.Root)
+		return "", refuse("permanent_resident_unavailable", "%s holds no permanent agent: its identity has no address.", home.Root)
 	}
 	file, err := residentPlaceFile(self.record.StableID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	raw, err := json.Marshal(residentPlace{Home: home.Root})
 	if err != nil {
-		return err
+		return "", err
 	}
-	return file.Write(raw)
+	return self.record.StableID, file.Write(raw)
 }
 
 // keptResidentHome is the home kept for the agent did.

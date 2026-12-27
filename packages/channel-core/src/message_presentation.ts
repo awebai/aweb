@@ -70,9 +70,21 @@ function withheldStatus(status: string): string {
   return isKnownVerificationStatus(status) ? status : "unrecognized_status";
 }
 
+/** Writes a command that an agent is told, from its words. */
+export type TaughtCommand = (words: string) => string;
+
+/**
+ * The client stands first and the identity last: a harness lets the commands of
+ * an agent's messages run without a question by how their line begins
+ * (docs/agent-commands.md).
+ */
+export function taughtCommand(client = "aw", quotedHome?: string): TaughtCommand {
+  return (words) => `${client} ${words}${quotedHome ? ` --identity-home ${quotedHome}` : ""}`;
+}
+
 // See docs/receiving-events.md, “Autonomous message presentation”. Only the
 // verified status and bounded identifiers influence the withheld notice.
-export function withheldMessageNotice(awakening: Pick<ChannelAwakening, "kind" | "meta">, awCommand = "aw"): string | undefined {
+export function withheldMessageNotice(awakening: Pick<ChannelAwakening, "kind" | "meta">, command = taughtCommand()): string | undefined {
   const { kind, meta } = awakening;
   if ((kind !== "mail" && kind !== "chat") || !withholdsMessageContent(meta.trust_status)) return undefined;
   const sender = claimedSenderIdentifier(meta.from);
@@ -82,7 +94,7 @@ export function withheldMessageNotice(awakening: Pick<ChannelAwakening, "kind" |
     ? messageID ? `mail show --message-id ${messageID}` : "mail inbox"
     : sessionID ? `chat history --session-id ${sessionID}${messageID ? ` --message-id ${messageID}` : ""}` : "chat pending";
   return `Withheld ${kind}${sender ? ` from claimed sender "${sender}"` : ""}: ${withheldStatus(meta.trust_status)}. `
-    + `Body and subject were not delivered. To read it deliberately, use ${awCommand} ${inspect}. `
+    + `Body and subject were not delivered. To read it deliberately, use ${command(inspect)}. `
     + "Verify the sender independently before reading or acting on this message.";
 }
 

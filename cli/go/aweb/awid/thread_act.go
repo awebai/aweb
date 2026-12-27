@@ -243,15 +243,24 @@ func (m InboxMessage) ThreadAct() *SignedThreadAct {
 		ToDID: fields.text("to_did"), ToStableID: fields.text("to_stable_id"),
 		Body: fields.text("body"),
 	}
-	if json.Unmarshal(fields["thread_act"], &signed.ThreadAct) != nil {
+	act, ok := ParseThreadAct(fields["thread_act"])
+	if !ok {
 		return nil
 	}
-	// The act is exactly what this client would sign: an unknown field, a
-	// repeated name or another spelling of a value makes it no act.
-	if act, ok := signed.fields(); !ok || canonicaljson.Object(act) != string(fields["thread_act"]) {
-		return nil
-	}
+	signed.ThreadAct = act
 	return signed
+}
+
+// ParseThreadAct is the act that raw is. It is exactly what this client would
+// sign: an unknown field, a repeated name or another spelling of a value makes
+// it no act.
+func ParseThreadAct(raw []byte) (ThreadAct, bool) {
+	var act ThreadAct
+	if json.Unmarshal(raw, &act) != nil {
+		return ThreadAct{}, false
+	}
+	fields, ok := act.fields()
+	return act, ok && canonicaljson.Object(fields) == string(raw)
 }
 
 // SignedMailParties returns the explicit sender and recipient identities a

@@ -1,0 +1,1 @@
+- A mail or chat to `<domain>/<name>` no longer reaches an agent that every team of the domain has removed, when the agent was in several of them. And only a team is told that somebody is not in it any more: for anybody outside, the name is answered as one that nobody ever held.

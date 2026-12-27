@@ -137,7 +137,8 @@ func newMailSyncCmd() *cobra.Command {
 			"message ID: given again under it, it never makes a second mail, and its line's\n" +
 			"result says what is true (sent, sent_before, sent_before_body_not_compared,\n" +
 			"conflict or unknown).\n\n" +
-			"It marks nothing read, and it sends plaintext only, as a person does. It ends\n" +
+			"It marks nothing read. A new thread is plaintext, and a mail into a thread is\n" +
+			"encrypted as the thread is. It ends\n" +
 			"when its stdin closes, on SIGTERM, and with the process that started it. Each\n" +
 			"send that it took has its line before it ends: for the mail that it is sending\n" +
 			"at a SIGTERM it waits " + mailSyncSendWait.String() + " for the answer, and it sends no other.",
@@ -798,7 +799,7 @@ func (s *mailSync) open(ctx context.Context) (messaging, error) {
 		// its own on stderr for each act.
 		m.person.told = true
 	}
-	return m, nil
+	return m.namingHeldPersons(s.errOut, "aweb mail sync: "), nil
 }
 
 // client is the mail client of one act: the person's own, signed through
@@ -2196,11 +2197,13 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 		}
 	} else {
 		if err = startNewThread(req); err == nil {
-			// A stable ID takes the strict path of `mail send --to-did`; the
-			// sync sends plaintext only, which that path needs.
+			// A stable ID takes the strict path of `mail send --to-did`.
 			byStableTeamID := kind == "did" && strings.HasPrefix(value, "did:aw:")
 			kind, value, err = nameMailRecipient(ctx, m, req, kind, value, true, byStableTeamID)
 		}
+	}
+	if err == nil && req.EncryptE2EE {
+		err = m.prepareToEncrypt(ctx)
 	}
 	if err == nil {
 		err = ctx.Err()
@@ -2272,32 +2275,24 @@ type syncThreadReader interface {
 	AddressMailConversationFrom(req *awid.SendMessageRequest, thread awid.ConversationItem) (bool, error)
 }
 
-var (
-	// errSyncEncrypted is a send into a thread that is end-to-end encrypted.
-	errSyncEncrypted = refuse(encryptedNeedsKeyCode, "this conversation is end-to-end encrypted, and aweb mail sync sends server-readable text only; no mail was sent")
-	// errSyncNotPlaintext is a send into a thread that the service does not
-	// say is plaintext.
-	errSyncNotPlaintext = errors.New("the conversation's plaintext mode could not be verified; no mail was sent")
-)
+// errSyncNotTold is a send into a thread whose encryption the service does
+// not say: it is sent neither way.
+var errSyncNotTold = errors.New("whether the conversation is encrypted could not be verified; no mail was sent")
 
 // syncErrorReason is the reason of the error line of err, empty for one that
 // only the message says.
 func syncErrorReason(err error) string {
 	switch {
-	case errors.Is(err, errSyncEncrypted):
-		return encryptedNeedsKeyCode
 	case isOtherPerson(err):
 		return otherPersonCode
 	case errors.Is(err, errReadingSeat):
 		return codeSendNeedsOwnClient
-	case awid.RecipientRegistryUnavailable(err):
-		return awid.ErrorCodeRecipientRegistryUnavailable
 	case errors.Is(err, errNeedsBrowser):
 		return codeNeedsBrowser
 	case errors.Is(err, errThreadInOtherTeam):
 		return codeThreadInOtherTeam
 	}
-	return ""
+	return awid.DescribeError(err).Reason
 }
 
 // codeThreadInOtherTeam is why a send that names its team is not sent into a
@@ -2320,10 +2315,12 @@ func threadInTeam(ctx context.Context, m messaging, conversationID, team string)
 	return nil
 }
 
-// continueThread names whom req, a mail into an existing thread, goes to, and
-// refuses it unless the thread reads as plaintext: the sync sends plaintext
-// only. A thread that the process has listed says who it is with, and any
-// other is asked for it beside the question of its encryption.
+// continueThread makes req, a mail into an existing thread, encrypted as the
+// thread is, which the service says, and names whom a plaintext one goes to. A
+// thread whose encryption the service does not say is refused. A thread that the
+// process has listed says who it is with, and any other is asked for it beside
+// the question of its encryption, as a plaintext thread, which most are: the
+// send asks again for an encrypted one, whose reader it names in another way.
 func (s *mailSync) continueThread(ctx context.Context, c syncThreadReader, req *awid.SendMessageRequest) error {
 	var reading awid.ConversationEncryptionReading
 	read := make(chan error, 1)
@@ -2333,27 +2330,31 @@ func (s *mailSync) continueThread(ctx context.Context, c syncThreadReader, req *
 		reading, err = c.MailConversationEncryption(ctx, conversationID)
 		read <- err
 	}()
-	addressed := false
+	plain, addressed := *req, false
 	var addressErr error
 	if thread, listed := s.thread(conversationID); listed {
-		addressed, addressErr = c.AddressMailConversationFrom(req, thread)
+		addressed, addressErr = c.AddressMailConversationFrom(&plain, thread)
 	}
 	if addressErr == nil && !addressed {
-		addressErr = c.AddressMailConversation(ctx, req)
+		addressErr = c.AddressMailConversation(ctx, &plain)
 	}
 	if err := <-read; err != nil {
 		return err
 	}
 	switch reading.State {
 	case awid.ConversationPlaintext:
+		if addressErr == nil {
+			*req = plain
+		}
 		return addressErr
 	case awid.ConversationEncrypted:
-		return errSyncEncrypted
+		req.EncryptE2EE, req.E2EEInherited = true, true
+		return nil
 	}
 	if reading.Unanswered != nil {
-		return fmt.Errorf("%w: %w", errSyncNotPlaintext, reading.Unanswered)
+		return fmt.Errorf("%w: %w", errSyncNotTold, reading.Unanswered)
 	}
-	return errSyncNotPlaintext
+	return errSyncNotTold
 }
 
 // syncSendFailure is the code of a send that the client gave to the service

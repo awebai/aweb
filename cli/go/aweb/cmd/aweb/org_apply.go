@@ -95,6 +95,14 @@ func applyOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver,
 		if request.home != "" {
 			return usage("--home is for a domain whose key you hold; the hosted service holds the key of %s", definition.Organization)
 		}
+		if held, err := request.yesInBrowser(ctx, resolver); err != nil {
+			return err
+		} else if held {
+			if commit == nil {
+				return refuse("definition_not_committed", "Commit aweb-org.yaml, then run aweb org apply again. Nothing was applied.")
+			}
+			request.confirm = shownForThePage(os.Stderr)
+		}
 		if err := confirmPlan(ctx, out, resolver, definition, plan, commit, request, asJSON); err != nil {
 			return err
 		}
@@ -133,6 +141,34 @@ func applyOrgPlan(ctx context.Context, out io.Writer, resolver awid.TXTResolver,
 		return err
 	}
 	return sayToPush(ctx, out, commit)
+}
+
+// shownForThePage takes the place of the terminal's question where the person
+// says yes on a page: what the question would have shown, since the output goes
+// elsewhere, is written to out, beside the page's address. The page names the
+// commit alone, and so no removal.
+func shownForThePage(out io.Writer) awid.ConfirmPrompt {
+	return func(question string) (bool, error) {
+		if end := strings.LastIndex(question, "\n"); end >= 0 {
+			fmt.Fprintln(out, question[:end])
+		}
+		return true, nil
+	}
+}
+
+// yesInBrowser is whether the person who applies says yes in their browser,
+// since the service holds their key.
+func (r orgApply) yesInBrowser(ctx context.Context, resolver awid.TXTResolver) (bool, error) {
+	person, err := r.person()
+	if err != nil {
+		return false, nil // The apply says so, once it needs them.
+	}
+	held, _, err := heldSignIn(ctx, person.ID, person.Domain, resolver)
+	if err != nil || held == nil {
+		return false, heldRefusal(err)
+	}
+	held.Close()
+	return true, nil
 }
 
 func sayToPush(ctx context.Context, out io.Writer, commit any) error {

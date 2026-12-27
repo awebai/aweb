@@ -1,0 +1,1 @@
+- `aweb mail show --conversation-id ID --newest N` reads the N mails that it shows, and what the thread's row says of its last question, its state and its parent. It read the whole thread before. `--json` still has every question of the thread, and reads it whole.

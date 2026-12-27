@@ -194,6 +194,20 @@ type Renewal struct {
 	Renews    string
 }
 
+// RenewalDue reports whether assertion expires within the renewal window,
+// and the time to verify it as of: now, or just before its expiry when it has
+// expired, so that an expired assertion of the right key can be renewed.
+func RenewalDue(assertion *awid.EncryptionKeyAssertion, now time.Time) (due bool, verifyAt time.Time, err error) {
+	expiry, err := time.Parse(time.RFC3339Nano, assertion.ExpiresAt)
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	if !expiry.After(now) {
+		return true, expiry.Add(-time.Nanosecond), nil
+	}
+	return !expiry.After(now.Add(encryptionAssertionRenewalWindow)), now, nil
+}
+
 // PrepareRenewal is the local half of aw's
 // renewIdentityEncryptionAssertionWithBackoff
 // (cli/go/cmd/aw/encryption_renewal.go:26-109): when the active assertion
@@ -226,16 +240,9 @@ func PrepareRenewal(root string, signing ed25519.PrivateKey, did, stableID strin
 	if err != nil {
 		return nil, err
 	}
-	expiry, err := time.Parse(time.RFC3339Nano, key.Assertion.ExpiresAt)
-	if err != nil {
+	due, at, err := RenewalDue(key.Assertion, now)
+	if err != nil || !due {
 		return nil, err
-	}
-	if expiry.After(now.Add(encryptionAssertionRenewalWindow)) {
-		return nil, nil
-	}
-	at := now
-	if !expiry.After(now) {
-		at = expiry.Add(-time.Nanosecond)
 	}
 	if err := awid.VerifyEncryptionKeyAssertion(key.Assertion, did, stableID, at); err != nil {
 		return nil, err
@@ -321,7 +328,15 @@ func rotationCreatedAt(ctx context.Context, root string, predecessor *awconfig.E
 	if err != nil {
 		return time.Time{}, fmt.Errorf("current E2E encryption key %s has no readable created_at (%q): %w", predecessor.KeyID, predecessorCreatedAt, err)
 	}
-	after = after.UTC().Truncate(time.Second)
+	return RotationTime(ctx, after, clock)
+}
+
+// RotationTime is the creation time of a key that replaces one created at
+// predecessor: the clock's, once it is past that second, waited for up to
+// rotationClockBudget. A key held in a home and a person's derived key rotate
+// by this one rule.
+func RotationTime(ctx context.Context, predecessor time.Time, clock func() time.Time) (time.Time, error) {
+	after := predecessor.UTC().Truncate(time.Second)
 	deadline := time.NewTimer(rotationClockBudget)
 	defer deadline.Stop()
 	for {

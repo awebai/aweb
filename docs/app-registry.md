@@ -121,7 +121,8 @@ through two more calls of `aweb.embedding`:
   so a host can tell whether its own act did.
 - `hook_binding_owner_act_subject` gives the subject to sign for one of the
   team's bindings. For `hook-binding.activate` it fetches the manifest at the
-  binding's origin, requires the binding's pinned digest, and requires the
+  binding's origin, at the version the team installed whatever newer one the
+  app also offers, requires the binding's pinned digest, and requires the
   manifest to declare exactly that binding (`binding_manifest_mismatch`
   otherwise). For `hook-binding.revoke` it names the stored binding and never
   contacts the origin. A binding that is not pending, or for revocation not
@@ -147,11 +148,34 @@ through two more calls of `aweb.embedding`:
     `team_mismatch`, `audience_mismatch`, `expired` or `act_not_allowed`.
   - `409`: `subject_mismatch` or `nonce_reused`, or a binding that is
     superseded, ended, not pending, without installation identity, or a
-    production without a `hook-event` key.
+    production without a `hook-event` key (`hook_keys_required`).
   - `422`: a malformed request body, including an `act` that is not standard
     base64.
   - `503`: AWID cannot be reached for the team's key. Nothing is changed, and
     the same act can be retried.
+
+```http
+POST /v1/apps/hook-bindings/activate-set
+```
+
+The same body and authentication. The act's `act` is
+`hook-binding.activate-set` ([owner act](owner-act.md#acts-and-subjects)):
+one act activates every `pending` binding of the installations its subject
+lists, all or none.
+
+- The server builds the expected subject from its own rows: every `pending`
+  binding of the listed installations, each as a `hook-binding.activate` names
+  it, in ascending `binding_id` order. A binding changed, added or gone since
+  the owner saw the set is `subject_mismatch`, so a set is never a subset.
+- Every binding is activated in one transaction with the act's single use,
+  and each keeps the act's SHA-256. A production in the set needs its
+  `hook-event` key, as for one binding; without it nothing is activated and
+  the same act can be sent again.
+- The answer is `{"team_id": ..., "bindings": [...]}`, the activated bindings
+  in ascending `binding_id` order. Refusals are those of one binding, with:
+  - `404`: a listed installation is not the caller's team's, or the server
+    does not hold it.
+  - `409`: also when the listed installations have no `pending` binding.
 
 ## An app reads its own grant
 
@@ -397,14 +421,16 @@ communication service.
 
 `aweb.install_authority.require_install_admin(tx, request, identity, team_id,
 *, action, app_id, verified_origin=None)` is the shared administration check for installation
-mutations and team app-key revocation. Certificate ingress passes its verified
+mutations. Certificate ingress passes its verified
 `TeamIdentity`; authenticated internal ingress may pass `None`. Internal context
 is verified through the existing proxy trust/HMAC verifier.
 
 The serving application's `app.state.install_admin_policy` implements
 `InstallAdminPolicy`:
 `async __call__(tx, subject, *, action, app_id, verified_origin: str | None = None) -> bool`.
-It reads current authority inside the passed mutation transaction. A standalone
+What the host keeps itself it reads inside the passed mutation transaction. What
+it has to ask of the network comes from the evidence below, which is under 30
+seconds old at the commit: no registry call is made under a lock. A standalone
 operator configures authority rooted in its team controller and explicit
 delegations; an embedding host supplies its authoritative policy. A configured
 host policy is the only source: its denial never falls back to standalone grants.
@@ -448,6 +474,23 @@ and request approval have two separate policy phases:
   guarded fetch and manifest reader, never the submitted `origin` string.
   Authority is read again; an admission decision is not reused. Final refusal
   leaves no installation mutation or success audit record.
+
+A host whose policy needs the network sets
+`app.state.install_authority_evidence`, implementing `InstallAuthorityEvidence`:
+`async __call__(subject, *, action) -> HostEvidence | None`. The server calls it
+with no transaction open, before every transaction that asks the policy, and
+again after the fetch: the evidence that admitted a fetch is never used for the
+write. It names no app: who may does not depend on it, and an approval learns
+its app only from the request's row.
+
+- The answer goes to `install_admin_policy`, and to `install_admission_policy`
+  where there is one, as the keyword `evidence`. The policy compares it with the
+  subject and with its own tables, and permits nothing on a difference.
+- It is opaque to the server but for `require_current()`, which raises when it is
+  30 seconds old or older. The routes call it last before the commit.
+- A hook that raises is answered as a policy that raises, and never permits.
+- Without the hook no `evidence` keyword is passed: such a host, and the
+  standalone policy, are called as before.
 
 Both phases use the same verified subject and require exactly `True` to permit.
 Unexpected policy exceptions return `503 install_policy_unavailable` without

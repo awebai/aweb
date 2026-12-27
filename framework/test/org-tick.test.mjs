@@ -166,16 +166,37 @@ test("an update's timer runs the new version, with the PATH and the node it had,
   const PATH = process.env.PATH;
   process.env.PATH = "/usr/bin:/bin";
   try {
-    assert.deepEqual(T.renewTick({ exec: m.exec }), { renewed: true, warnings: [] });
+    assert.deepEqual(T.renewTick({ exec: m.exec }), { renewed: true, active: true, warnings: [] });
     assert.doesNotMatch(command(), /0\.1\.10/);
     assert.match(command(), /aweb-framework/);
     assert.match(command(), /\/Users\/alex\/tools\/bin:\/usr\/bin:\/bin["<]/, "its PATH stays as it was");
     assert.ok(command().includes(process.execPath));
     assert.equal(m.loaded(), true);
     m.calls.length = 0;
-    assert.deepEqual(T.renewTick({ exec: m.exec }), { renewed: false, warnings: [] });
+    assert.deepEqual(T.renewTick({ exec: m.exec }), { renewed: false, active: true, warnings: [] });
     assert.deepEqual(changes(m), [], "the same timer is not loaded again");
   } finally { process.env.PATH = PATH; }
+});
+
+test("a timer that was turned off names the new version after an update, and stays off", () => {
+  const m = managerOf([process.execPath]);
+  const earlier = { node: process.execPath, oatsBin: EARLIER, path: "/usr/bin:/bin", oatsHomeDir: process.env.OATS_HOME_DIR };
+  writeUnit(earlier);
+  assert.deepEqual(T.renewTick({ exec: m.exec }), { renewed: true, active: false, warnings: [] });
+  assert.doesNotMatch(command(), /0\.1\.10/);
+  assert.equal(m.loaded(), false);
+  // The same under systemd and launchd, whatever this computer has.
+  for (const os of ["linux", "darwin"]) {
+    const unitDir = join(base, `off-${os}`), off = manager(), p = hostUnitPaths(os, { unitDir });
+    mkdirSync(unitDir);
+    if (p.plist) writeFileSync(p.plist, renderLaunchdPlist(earlier));
+    else { const units = renderSystemdUnits(earlier); writeFileSync(p.service, units.service); writeFileSync(p.timer, units.timer); }
+    const exec = (bin, args) => (args.at(-1) === "--version" ? "" : off.exec(bin, args));
+    assert.deepEqual(renewHostUnit({ exec, os, unitDir }), { renewed: true, active: false, warnings: [] }, os);
+    assert.doesNotMatch(readFileSync(p.plist ?? p.service, "utf8"), /0\.1\.10/, os);
+    assert.equal(off.loaded(), false, os);
+    assert.deepEqual(off.calls.filter((c) => /bootstrap|enable|restart|start /.test(c)), [], os);
+  }
 });
 
 test("a node that can't run the new version is replaced", () => {
@@ -213,7 +234,11 @@ test("an update makes no timer, and leaves one alone that isn't aweb's or runs n
 
 test("a timer that can't be renewed says why, and in which directory machine add installs it", () => {
   const [org] = readRegistry().workspaces;
-  const refusing = managerOf([process.execPath], (bin, args) => { if (args.includes("daemon-reload") || args[0] === "bootstrap") throw Object.assign(new Error("refused"), { stderr: "not today" }); });
+  let refuses = false;
+  const refusing = managerOf([process.execPath], (bin, args) => { if (refuses && (args.includes("daemon-reload") || args[0] === "bootstrap")) throw Object.assign(new Error("refused"), { stderr: "not today" }); });
+  // The timer is on.
+  if (hostUnitPaths().plist) refusing.exec("launchctl", ["bootstrap"]); else refusing.exec("systemctl", ["--user", "enable"]);
+  refuses = true;
   writeUnit({ node: process.execPath, oatsBin: EARLIER, path: "/usr/bin:/bin", oatsHomeDir: process.env.OATS_HOME_DIR });
   const said = T.renewTick({ exec: refusing.exec });
   assert.equal(said.renewed, false);
@@ -236,4 +261,33 @@ test("on a Mac the timer is loaded again once launchd has let the running tick g
   const exec = (bin, args) => { if (args[0] === "bootstrap" && busy-- > 0) throw Object.assign(new Error("5"), { stderr: "Bootstrap failed: 5: Input/output error" }); return args.at(-1) === "--version" ? "" : m.exec(bin, args); };
   assert.equal(renewHostUnit({ exec, os, unitDir }).renewed, true);
   assert.equal(m.loaded(), true);
+});
+
+test("a timer that launchd refused after the update let it go is on again with the next install", () => {
+  const os = "darwin", unitDir = join(base, "refused"), m = manager();
+  mkdirSync(unitDir);
+  const { plist } = hostUnitPaths(os, { unitDir });
+  writeFileSync(plist, renderLaunchdPlist({ node: process.execPath, oatsBin: EARLIER, path: "/usr/bin:/bin" }));
+  m.exec("launchctl", ["bootstrap"]);
+  let refuses = true;
+  const exec = (bin, args) => { if (args[0] === "bootstrap" && refuses) throw Object.assign(new Error("5"), { stderr: "Input/output error" }); return args.at(-1) === "--version" ? "" : m.exec(bin, args); };
+  assert.throws(() => renewHostUnit({ exec, os, unitDir }), /launchctl bootstrap failed/);
+  assert.equal(m.loaded(), false);
+  refuses = false;
+  assert.equal(renewHostUnit({ exec, os, unitDir }).active, true);
+  assert.equal(m.loaded(), true);
+  // From here on, off is the operator's; also where the login after a restart loaded it, and not an install.
+  const operators = () => {
+    m.exec("launchctl", ["bootout"]);
+    assert.deepEqual(renewHostUnit({ exec, os, unitDir }), { renewed: false, active: false, warnings: [] });
+    assert.equal(m.loaded(), false);
+  };
+  operators();
+  writeFileSync(plist, renderLaunchdPlist({ node: process.execPath, oatsBin: EARLIER, path: "/usr/bin:/bin" }));
+  m.exec("launchctl", ["bootstrap"]);
+  refuses = true;
+  assert.throws(() => renewHostUnit({ exec, os, unitDir }), /launchctl bootstrap failed/);
+  m.exec("launchctl", ["bootstrap"]);
+  assert.deepEqual(renewHostUnit({ exec, os, unitDir }), { renewed: false, active: true, warnings: [] });
+  operators();
 });

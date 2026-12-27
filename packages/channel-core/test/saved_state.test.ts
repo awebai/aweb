@@ -66,7 +66,7 @@ async function channel(silent: boolean) {
         if ((await loadPinStore(file)).toYAML() !== PinStore.fromYAML(expected).toYAML()) throw new PinStoreCASConflictError("changed");
         await save(desired);
       } },
-      ...(meanwhile ? { setAside: { command: "aweb", everyMs: 5, now: () => Date.now() * 100 }, deliveryStore: await DeliveryStore.load(`${path}.delivered`) } : {}),
+      ...(meanwhile ? { setAside: { command: (words) => `aweb ${words}`, everyMs: 5, now: () => Date.now() * 100 }, deliveryStore: await DeliveryStore.load(`${path}.delivered`) } : {}),
       onAwakening: ({ kind, meta }: ChannelAwakening) => { if (kind !== "channel") shown.push(meta.trust_status); } } as never, new Set(), events());
     return shown[0];
   };

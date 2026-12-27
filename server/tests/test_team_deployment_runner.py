@@ -96,6 +96,7 @@ def test_connect_hands_the_journey_the_origins_and_how_to_reach_and_remove_the_d
             "emailSmtpHost": "smtp.example.com",
             "emailFrom": "secrets@example.com",
             "egressDeniedNetworks": ["169.254.0.0/16"],
+            "maxBackupAgeSeconds": 604800,
         },
     }
     path = deployment(tmp_path, config)
@@ -189,6 +190,7 @@ def test_up_checks_every_service_even_though_exec_reads_its_input(tmp_path):
         for app in ("secrets", "logs")
     }
     apps["secrets"]["hookInternalOrigins"] = ["https://logs.example.com"]
+    apps["secrets"]["maxBackupAgeSeconds"] = 604800
     aweb = {
         **EXAMPLE["aweb"],
         "appInternalOrigins": [
