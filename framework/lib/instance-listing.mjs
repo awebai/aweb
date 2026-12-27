@@ -43,6 +43,10 @@ const LEGACY_LOCAL_AGENTS_DIR = "local-agents";
 function subdirs(d) {
   try { return readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".")).map((e) => e.name); } catch { return []; }
 }
+/** The instant of an instance's last session start or restart, or null for one never launched. */
+export const lastStartOf = (meta) => (Array.isArray(meta?.restarts) && meta.restarts.length ? meta.restarts[meta.restarts.length - 1]?.startedAt : null)
+  ?? (meta?.launched ? meta.createdAt ?? null : null);
+
 /** What OATS 0.25 left under <scope>/local-agents/ (and the nested <root>/local-agents|
  *  tmp-agents) for the agents root `root`: one `legacy-local-agents` problem naming the
  *  instance homes there, or null. Names only — nothing there is read, spawned into or
@@ -513,8 +517,7 @@ export function listInstances(root, tmuxSession = DEFAULT_TMUX_SESSION, io, { re
         // else the spawn's own launch (createdAt), else null (never launched); `identityAddress` — the
         // messaging identity's address (or alias) its capability recorded, null otherwise; `modelFrom` — null
         // for a home spawned before it was recorded.
-        const lastStart = Array.isArray(meta.restarts) && meta.restarts.length ? meta.restarts[meta.restarts.length - 1]?.startedAt ?? null : null;
-        const facts = { startedAt: lastStart ?? (meta.launched ? meta.createdAt ?? null : null), identityAddress: identity ? identity.address ?? identity.alias ?? null : null, modelFrom: meta.modelFrom ?? null, attributedHuman: attributedHumanOf(meta) };
+        const facts = { startedAt: lastStartOf(meta), identityAddress: identity ? identity.address ?? identity.alias ?? null : null, modelFrom: meta.modelFrom ?? null, attributedHuman: attributedHumanOf(meta) };
         // The home IS the directory enumerated here, and the instance its name:
         // a file inside it cannot relocate or rename itself in the roster (every
         // consumer acting on `home` — retire, inspect --home, the Desktop's file

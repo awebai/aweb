@@ -371,8 +371,8 @@ async def test_requests_waiting_on_the_network_do_not_starve_the_pool(small_pool
 
 
 @pytest.mark.asyncio
-async def test_an_exhausted_pool_fails_a_request_with_a_retryable_503(
-    small_pool, monkeypatch
+async def test_an_exhausted_pool_fails_a_request_with_a_retryable_503_and_is_logged(
+    small_pool, monkeypatch, caplog
 ):
     import aweb.connection_scope as connection_scope_module
 
@@ -403,6 +403,14 @@ async def test_an_exhausted_pool_fails_a_request_with_a_retryable_503(
     }
     assert response.headers["retry-after"] == "1"
     assert seconds < 1.0
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "aweb.connection_scope"
+    ] == [
+        "database_unavailable: the pool gave no connection in 0.3 s "
+        "(size 3, idle 0, max 3)"
+    ]
 
 
 @pytest.mark.asyncio

@@ -38,6 +38,7 @@ from .recipient_changes import append_change_targets, ChangeTarget
 from .connection_scope import connection_scope
 from .messaging.waiting import unregister_waiting_strict
 from .presence import clear_workspace_presence
+from .presence_due import note_presence
 from .workspace_activity import (
     WorkspaceActivityRefusal,
     workspace_activity_by_id,
@@ -1020,6 +1021,7 @@ async def _deliver_lifecycle_side_effect(
         status, cleared_count = await _clear_presence(redis, workspace_ids)
         if status != "cleared":
             raise RuntimeError(f"presence cleanup returned {status}")
+        await note_presence(redis, team_id=str(payload.get("team_id") or ""))
         return 0, int(cleared_count or 0)
     raise ValueError(f"unknown lifecycle outbox effect kind: {effect_kind}")
 
