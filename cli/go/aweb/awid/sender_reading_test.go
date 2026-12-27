@@ -173,6 +173,9 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 	if strings.Contains(r.URL.Path, "/addresses/") {
 		at = "address"
 	}
+	// Whoever waits for a reader to leave ends with ErrAbortHandler: a return would
+	// write an empty 200, and a reader that is slow to leave still gets it, as an
+	// answer that is broken.
 	switch {
 	case target == "after":
 		// It takes its time, and then answers or breaks off.
@@ -192,17 +195,17 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 		panic(http.ErrAbortHandler)
 	case how == "silent":
 		<-r.Context().Done()
-		return
+		panic(http.ErrAbortHandler)
 	case strings.HasPrefix(how, "gone") && at == "address":
 		rw.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(rw, `{"detail":{"code":"address_not_found","message":"Address not found"}}`)
 		return
 	case how == "gone, silent":
 		<-r.Context().Done()
-		return
+		panic(http.ErrAbortHandler)
 	case target == at && body == "silent":
 		<-r.Context().Done()
-		return
+		panic(http.ErrAbortHandler)
 	case target == at && body == "500":
 		http.Error(rw, "{}", http.StatusInternalServerError)
 		return
@@ -215,7 +218,7 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 			case <-time.After(10 * time.Millisecond):
 			}
 		}
-		return
+		panic(http.ErrAbortHandler)
 	case target == at && body != "":
 		_, _ = io.WriteString(rw, body)
 		return

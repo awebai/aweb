@@ -17,6 +17,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -693,5 +694,5 @@ func upsertWorkspaceMembership(workspace *awconfig.WorktreeWorkspace, membership
 
 func formatConnect(v any) string {
 	out := v.(connectOutput)
-	return fmt.Sprintf("Connected %s to %s as %s (workspace %s)\n", out.TeamID, out.AwebURL, out.Alias, firstNonEmpty(out.WorkspaceID, "-"))
+	return fmt.Sprintf("Connected %s to %s as %s (workspace %s)\n", out.TeamID, out.AwebURL, termtext.Line(out.Alias), firstNonEmpty(out.WorkspaceID, "-"))
 }

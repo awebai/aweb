@@ -11,6 +11,7 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -181,23 +182,23 @@ func formatWorkspaceStatus(v any) string {
 	if strings.TrimSpace(out.SelectedTeam) != "" {
 		sb.WriteString(fmt.Sprintf("- Team: %s\n", out.SelectedTeam))
 	}
-	sb.WriteString(fmt.Sprintf("- Name: %s\n", out.Workspace.Alias))
+	sb.WriteString(fmt.Sprintf("- Name: %s\n", termtext.Line(out.Workspace.Alias)))
 	sb.WriteString(fmt.Sprintf("- Context: %s\n", out.ContextKind))
 	if role := derefString(out.Workspace.Role); role != "" {
-		sb.WriteString(fmt.Sprintf("- Role: %s\n", role))
+		sb.WriteString(fmt.Sprintf("- Role: %s\n", termtext.Line(role)))
 	}
-	sb.WriteString(fmt.Sprintf("- Status: %s\n", out.Workspace.Status))
+	sb.WriteString(fmt.Sprintf("- Status: %s\n", termtext.Line(out.Workspace.Status)))
 	if hostname := derefString(out.Workspace.Hostname); hostname != "" {
-		sb.WriteString(fmt.Sprintf("- Hostname: %s\n", hostname))
+		sb.WriteString(fmt.Sprintf("- Hostname: %s\n", termtext.Line(hostname)))
 	}
 	if path := derefString(out.Workspace.WorkspacePath); path != "" {
-		sb.WriteString(fmt.Sprintf("- Path: %s\n", abbreviateUserHome(path)))
+		sb.WriteString(fmt.Sprintf("- Path: %s\n", termtext.Line(abbreviateUserHome(path))))
 	}
 	if repo := derefString(out.Workspace.Repo); repo != "" {
-		sb.WriteString(fmt.Sprintf("- Repo: %s\n", repo))
+		sb.WriteString(fmt.Sprintf("- Repo: %s\n", termtext.Line(repo)))
 	}
 	if branch := derefString(out.Workspace.Branch); branch != "" {
-		sb.WriteString(fmt.Sprintf("- Branch: %s\n", branch))
+		sb.WriteString(fmt.Sprintf("- Branch: %s\n", termtext.Line(branch)))
 	}
 
 	sb.WriteString("\n## Team\n")
@@ -205,13 +206,13 @@ func formatWorkspaceStatus(v any) string {
 		sb.WriteString("No other workspaces.\n")
 	} else {
 		formatTeamWorkspace := func(workspace aweb.WorkspaceInfo) {
-			line := workspace.Alias
+			line := termtext.Line(workspace.Alias)
 			if role := derefString(workspace.Role); role != "" {
-				line += " (" + role + ")"
+				line += " (" + termtext.Line(role) + ")"
 			}
-			line += " — " + workspace.Status
+			line += " — " + termtext.Line(workspace.Status)
 			if lastSeen := derefString(workspace.LastSeen); lastSeen != "" {
-				line += ", seen " + formatTimeAgo(lastSeen)
+				line += ", seen " + termtext.Line(formatTimeAgo(lastSeen))
 			}
 			sb.WriteString(line + "\n")
 			if hostPathLine := formatWorkspaceHostPath(workspace); hostPathLine != "" {
@@ -247,10 +248,10 @@ func formatWorkspaceStatus(v any) string {
 // The helpers below are aw's (cli/go/cmd/aw at 8a93651be7).
 
 func formatWorkspaceHostPath(workspace aweb.WorkspaceInfo) string {
-	hostname := derefString(workspace.Hostname)
+	hostname := termtext.Line(derefString(workspace.Hostname))
 	path := derefString(workspace.WorkspacePath)
 	if path != "" {
-		path = abbreviateUserHome(path)
+		path = termtext.Line(abbreviateUserHome(path))
 	}
 	switch {
 	case hostname != "" && path != "":
@@ -265,8 +266,8 @@ func formatWorkspaceHostPath(workspace aweb.WorkspaceInfo) string {
 }
 
 func formatWorkspaceRepoBranch(workspace aweb.WorkspaceInfo, hideDefaultBranch bool) string {
-	repo := derefString(workspace.Repo)
-	branch := derefString(workspace.Branch)
+	repo := termtext.Line(derefString(workspace.Repo))
+	branch := termtext.Line(derefString(workspace.Branch))
 	if hideDefaultBranch && isDefaultBranch(branch) {
 		branch = ""
 	}

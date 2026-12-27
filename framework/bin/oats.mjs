@@ -154,7 +154,8 @@ const AWEB_USAGE = {
     "      --doing <what>      it opens no thread; what it does for that thread",
     "      --for-task <slug>   the Task it does: in its agent line (--doing), or in the thread it opens (--thread-title)",
   ],
-  status: ["  aweb status", "      Your agents here, and whether each is running.", "      --json --watch      the same as JSON, a line now and one at each change"],
+  status: ["  aweb status", "      Your agents here, and whether each is running.", "      --json --watch      the same as JSON, a line now and one at each change",
+    "      --json --watch --rows  only what each agent is and does, at a tenth of the work"],
   stop: ["  aweb stop <agent>", "      Stop an agent, and the agents it started.", "      --no-recursive      stop it alone"],
   start: [
     "  aweb start <agent>",
@@ -1649,10 +1650,11 @@ async function instanceRenewCmd(name, bail) {
     const { root, ...one } = runningScope(name, RENEW_USAGE, bail);
     const { renewRunning } = await import("../lib/live-renewal.mjs");
     const result = await renewRunning(dirFlag(), root, { ...one, remoteOptions: remoteOptionsFromEnv() });
-    if (result.status === "failed") process.exitCode = 1;
+    if (result.status === "failed" || result.status === "behind") process.exitCode = 1;
     if (JSON_MODE) { jsonOk(result); return; }
     if (!result.agents.length) console.log(`nothing to do: ${result.reason}`);
     for (const row of result.agents) console.log(terminalText(`${row.agent}: ${row.status}${row.reason ? ` (${row.reason})` : ""}${row.told ? "; it is told at its next turn" : ""}${row.restart ? `; needs a restart (${row.restart.join(", ")})` : ""}${row.respawn ? `; needs a new agent (${row.respawn.join("; ")})` : ""}`));
+    if (result.behind) console.log(`behind: ${result.behind} of ${result.agents.length}`);
   } catch (e) { return lifecycleFail(e, "E_UPGRADE_FAILED", e.details); }
 }
 /** Feature live-rules: whether an agent is due for its quiet restart, and its next turn held back for one
@@ -3031,17 +3033,19 @@ async function status() {
 const STATUS_WATCH_MS = 2000;
 /** `status --watch --json`: status's answer, a refusal included, on one line, now and whenever an
  *  instance's row changes. It ends with the process that started it, whose end it cannot otherwise
- *  learn while nothing changes. */
+ *  learn while nothing changes. `--rows` prints the listing that it compares and reads nothing
+ *  more: a tenth of the work, for a caller that wants what each agent does and no drift. */
 async function watchStatus(ctx) {
   if (!JSON_MODE) cmdFail("E_BAD_ARGS", "--watch goes with --json");
   if (ctx.team) return sayRead(await statusAnswer(ctx));
   const startedBy = process.ppid;
   for (let shown; process.ppid === startedBy; await new Promise((next) => setTimeout(next, STATUS_WATCH_MS))) {
-    let rows;
+    let rows, listed = true;
     try { rows = JSON.stringify(listInstances(ensureRoot(ctx.dir), undefined, undefined, { askProviders: false })); }
-    catch (e) { rows = e.message; }
+    catch (e) { rows = e.message; listed = false; }
     if (rows === shown) continue;
     shown = rows;
+    if (listed && args.includes("--rows")) { console.log(`{"agents":${rows}}`); continue; }
     // Its remote budget is each read's own.
     const session = callSession({ maxAge: maxAgeGiven, budgetMs: readBudgetMs });
     try {
@@ -5592,6 +5596,7 @@ if (AWEB_COMMANDS.has(cmd) && isFrameworkPair()) {
   if (cmd === "session") sessionHome = requireOrganisationsHome();
   else requireOrganisation();
 }
+if (cmd === "status" && args.includes("--rows") && !args.includes("--watch")) cmdFail("E_BAD_ARGS", "--rows goes with --watch");
 if (cmd === "status" && flag("server") !== undefined && args.includes("--watch")) cmdFail("E_BAD_ARGS", "--watch is of this machine's instances: it takes no --server");
 if (flag("server") !== undefined && ROUTED_COMMANDS.has(cmd)) await serverRouteCmd();
 else if (cmd === "server") await serverCmd();
@@ -5689,7 +5694,7 @@ function usageText() {
 Usage:
   oats version [--json]                      kernel version; --json emits the
                                             Desktop CLI API v1 probe payload
-  ${clientCommand()} status [--json [--watch]]             agents, souls, running instances; --watch: again at each change
+  ${clientCommand()} status [--json [--watch [--rows]]]    agents, souls, running instances; --watch: again at each change; --rows: the instances alone
       [--max-age <s>]                        reuse head observations up to <s> s old (below)
   oats reader --stdio                        the warm reader: a client starts it as its child and
                                             asks it status and workspace status reads, one JSON

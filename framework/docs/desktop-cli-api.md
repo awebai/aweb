@@ -4155,14 +4155,17 @@ the keyed-spawn fields `decision`, `spawnIdempotencyKey`, `spawnCompleted` and
 ### The roster (`oats status --json`)
 
 ```text
-oats status [--dir <d>] [--max-age <s>] --json [--watch]
+oats status [--dir <d>] [--max-age <s>] --json [--watch [--rows]]
 ```
 
 `--watch` prints the answer on one line, a refusal included, now and again
 whenever an instance's row changes, so a caller need not ask again. It looks
 every two seconds at this machine's instances, asks no session provider, and
 takes no `--server` (`E_BAD_ARGS`). It ends when it is stopped, or when the
-process that started it ends.
+process that started it ends. With `--rows` a line is `{agents}` alone, the
+agent and instance rows as the look read them: no `soulSource`, no `status` of
+a module or a soul, no `workspace`, no `features`. A refusal, and a roster with
+no agent yet, are as without it.
 
 Not an envelope: `{root, agents, observation?, features, workspace?, problems?, warnings?}`
 (`observation` only with [`--max-age`](#observation-reuse-feature-observe-max-age-oats-0311)).
@@ -4547,8 +4550,8 @@ its absence.
   runs has its newest rules, `{state, notice, restart, reason?, checked}`; absent
   on every other row. `state` is `current`, `waiting` (it is told at its next
   turn), `restart` (`restart: {since, reasons}` says which parts are old until its
-  program starts again), `behind` (the last renewal did not reach it; `reason`
-  says why) or `unchecked` (no renewal read its rules yet, and its program gives
+  program starts again), `behind` (the last renewal did not reach it, or a part
+  of its rules stayed old; `reason` says why, and names the part) or `unchecked` (no renewal read its rules yet, and its program gives
   no notices, so nobody knows whether they are old). `notice` says that a notice waits for its next turn, also beside a
   `restart`. `checked` is the time of the last renewal, `null` before the first.
 - <a id="row-board"></a>**`board`** (feature `instance-board`): the agent's

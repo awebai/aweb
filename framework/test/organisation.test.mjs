@@ -776,6 +776,23 @@ test("status --watch says what status says, and again at each change, until who 
   // Its end of the output closes only when the watcher itself has ended.
   assert.equal((await lines.next()).done, true);
   assert.equal(w.aweb(["status", "--watch", "--server", "x"]).error.code, "E_BAD_ARGS");
+  assert.equal(w.aweb(["status", "--rows"]).error.code, "E_BAD_ARGS");
+});
+
+test("status --watch --rows says each agent's row and nothing else", { timeout: 60_000 }, async (t) => {
+  const w = await beside(t);
+  const app = spawn(process.execPath, [LAUNCHER, "status", "--watch", "--rows", "--json"], { cwd: w.dir, env: w.fx.env, stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => app.kill("SIGKILL"));
+  const lines = createInterface({ input: app.stdout })[Symbol.asyncIterator]();
+  const next = async () => JSON.parse((await lines.next()).value);
+  assert.deepEqual((await next()).agents, []);
+  assert.equal(spawnHelper(w).error, undefined);
+  const rows = (answer) => answer.agents.flatMap((agent) => agent.instances.map((row) => [agent.name, row.instance, row.running, row.liveState]));
+  const status = rows(w.aweb(["status"]));
+  assert.equal(status.length, 1);
+  let said;
+  do said = await next(); while (!isDeepStrictEqual(rows(said), status));
+  assert.deepEqual(Object.keys(said), ["agents"]);
 });
 
 test("PI_AGENTS_ROOT and OATS_ROOT, which an OATS agent's shell carries, name no agent of aweb's", async (t) => {

@@ -137,6 +137,64 @@ echo '{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,
 	}
 }
 
+// An agent whose rule stays old is not "already current": neither the plan nor
+// the refresh says it, in the text or in the JSON, and nothing is stopped. The
+// refresh ends with 1; a plan was only asked for, and given.
+func TestRefreshNamesARuleThatStaysOld(t *testing.T) {
+	oats, logPath := scriptedOats(t, `
+echo '{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev0","modules":[],"added":[],"removed":[],"soul":null,"kept":[{"capability":"x.rules","reason":"its package soul is not offered"}],"memberDrift":[{"module":"x.rules","status":"moved"},{"module":"y.rules","status":"moved"}]}}'
+`)
+	useFramework(t, frameworktest.Write(t, oats))
+	t.Setenv("OATS_INSTANCE", "")
+	const old = "x.rules, y.rules stayed old: its package soul is not offered"
+	for _, tc := range []struct {
+		args []string
+		want string
+		code int
+	}{
+		{[]string{"refresh", "dev-1", "--plan"}, "dev-1: behind (" + old + ")\n", 0},
+		{[]string{"refresh", "dev-1"}, "keep dev-1: behind (" + old + ")\nplan dev-1: nothing to move\n", 1},
+		{[]string{"refresh", "dev-1", "--plan", "--json"}, `"already_current":false`, 0},
+		{[]string{"refresh", "dev-1", "--json"}, `"status":"behind"`, 1},
+	} {
+		var out, errOut bytes.Buffer
+		if code := runCLI(tc.args, &out, &errOut); code != tc.code {
+			t.Fatalf("%q: exit=%d stderr=%q", tc.args, code, errOut.String())
+		}
+		if !strings.Contains(out.String(), tc.want) || strings.Contains(out.String(), "already current") {
+			t.Fatalf("%q: stdout = %q, want %q", tc.args, out.String(), tc.want)
+		}
+	}
+	for _, call := range readCalls(t, logPath) {
+		if call != "instance upgrade dev-1 --members --plan --json" {
+			t.Fatalf("expected only plan calls (no stop/start), got %q", call)
+		}
+	}
+}
+
+// What moves is applied, and the agent starts again; the rule that stays old
+// still ends the command with 1.
+func TestRefreshThatLeavesARuleOldEndsWithOne(t *testing.T) {
+	oats, logPath := scriptedOats(t, `
+case "$*" in
+  *"instance upgrade dev-1 --members --plan "*) echo '{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev1","modules":[{"capability":"a.pkg","from":{"version":"1.0.0","commit":"111111111111"},"to":{"version":"1.1.0","commit":"222222222222"}}],"added":[],"removed":[],"soul":null,"kept":[{"capability":"x.rules","reason":"its package soul is not offered"}],"memberDrift":[{"module":"x.rules","status":"moved"}]}}' ;;
+  status*) echo '{"instances":[{"instance":"dev-1","running":true}]}' ;;
+  *) echo '{"ok":true,"result":{}}' ;;
+esac
+`)
+	useFramework(t, frameworktest.Write(t, oats))
+	t.Setenv("OATS_INSTANCE", "")
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{"refresh", "dev-1", "--json"}, &out, &errOut)
+	var doc refreshApplyOutput
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatalf("%v: %q", err, out.String())
+	}
+	if code != 1 || doc.Status != "behind" || !doc.Upgraded || !doc.Stopped || !doc.Started {
+		t.Fatalf("exit=%d %+v stderr=%q calls=%q", code, doc, errOut.String(), readCalls(t, logPath))
+	}
+}
+
 func TestRefreshRunningAgentFullCycle(t *testing.T) {
 	prevSettle := refreshPostStartSettle
 	refreshPostStartSettle = 0

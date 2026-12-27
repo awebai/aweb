@@ -9,6 +9,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/termtext"
 )
 
 // Removing a person stops their agents (product spec section 7, "Removal is
@@ -171,7 +172,7 @@ func refuseOwnedPermanentAgents(ctx context.Context, controller teamController, 
 			name, _ := agent["did_aw"].(string)
 			for _, member := range roster {
 				if member.MemberDIDAW == name && strings.TrimSpace(member.RevokedAt) == "" {
-					name = member.Alias
+					name = termtext.Line(member.Alias)
 				}
 			}
 			return refuse("permanent_agent_owned", "This person still owns the permanent agent %s in %s; the organization must give it another owner before they can be removed.", name, teamID)

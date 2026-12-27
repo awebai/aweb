@@ -20,6 +20,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
 	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/awebai/aw/aweb/registryselection"
 )
 
@@ -637,7 +638,7 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 	}
 	if asked && original.Certificate.Alias != memberName {
 		// The first-run analysis, J13.
-		return result, refusal("organisation_original_conflict", "You are already in "+slug+" as "+original.Certificate.Alias+". Run the same command without --member-name.")
+		return result, refusal("organisation_original_conflict", "You are already in "+slug+" as "+termtext.Line(original.Certificate.Alias)+". Run the same command without --member-name.")
 	}
 	memberships := []*awid.TeamCertificate{original.Certificate}
 	if main {

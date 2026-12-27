@@ -11,6 +11,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/termtext"
 )
 
 // Whoever creates a team is in it.
@@ -85,7 +86,7 @@ func installCreatedTeam(ctx context.Context, resolver awid.TXTResolver, selected
 		return fmt.Errorf("read your membership of %s: %w", teamID, err)
 	}
 	if member.TeamID != teamID || member.MemberDIDAW != record.StableID || member.MemberDIDKey != record.DIDKey || member.IdentityScope != awid.IdentityModeGlobal {
-		return teamCreateContradicted(teamID, fmt.Errorf("its member %s is not you", acting.cert.Alias))
+		return teamCreateContradicted(teamID, fmt.Errorf("its member %s is not you", termtext.Line(acting.cert.Alias)))
 	}
 	certificate, err := registry.FetchTeamCertificateWithSigner(ctx, pin, domain, name, member.CertificateID, record.DIDKey, sign)
 	if err != nil {

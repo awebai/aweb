@@ -182,6 +182,9 @@ presented as shipped.
 - [Agent state](agent-state.md) — built, not yet released: how a computer
   tells the service whether its agents work, are idle, have stopped or need
   somebody, and what a member of their team reads.
+- [The link from a machine to the app's server](machine-link.md) — experimental
+  contract for the report by which each of a person's machines tells the
+  person's own app which agents it has and what they do.
 - [Owner-act delivery](owner-act-delivery.md) — specified contract for how a
   client delivers an app's human-role owner act to the app's declared human
   origin; not shipped.

@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -30,6 +31,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -196,12 +198,19 @@ func newPersonMessaging(ctx context.Context, cmd *cobra.Command, p *personSelect
 	if err != nil {
 		return messaging{}, err
 	}
-	if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "%s as %s in %s, at %s.\n", actingVerb(cmd), m.Service.Alias, m.Service.Team, m.Service.Base); err != nil {
+	if err := writeActingAs(cmd.ErrOrStderr(), actingVerb(cmd), m.Service); err != nil {
 		m.Close()
 		return messaging{}, err
 	}
 	m.person.told = true
 	return m, nil
+}
+
+// writeActingAs says in one line as whom, in which team and where the command
+// acts.
+func writeActingAs(w io.Writer, verb string, s standinghome.Service) error {
+	_, err := fmt.Fprintf(w, "%s as %s in %s, at %s.\n", verb, termtext.Line(s.Alias), s.Team, s.Base)
+	return err
 }
 
 // personMessaging is newPersonMessaging's client for the selected person p,

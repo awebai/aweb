@@ -1009,7 +1009,13 @@ Its limits:
   `reply_cut` notice while the bridge runs, also when the turn wrote nothing:
   after 5 s, and when the notice's own turn ends in an error too, again after
   15 s, 1 min, 5 min, and then every 15 min. Until then the mail has no
-  answer. The next start gives the notice too. `[no reply]` stays no reply,
+  answer. The next start gives the notice too. After an error that is no fault
+  of the service or of the account (the next two points), such as a full
+  context, the same turn would meet it again: so each of the five waits is used
+  one time, and then the notice does not come again before the next start. The
+  terminal says so, and a try that ends on a fault of the service or of the
+  account does not count. Where the home took no record of the turn, no start
+  would ask, so the last wait repeats there too. `[no reply]` stays no reply,
   and a held reply to which the extra turn added nothing goes as it is.
   The mail itself is never given again. The notice says that the conversation
   shows each command that ran and its result, that none of them is to be run

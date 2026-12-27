@@ -9,6 +9,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -171,7 +172,7 @@ func removeTeamMember(ctx context.Context, request teamRemoveMemberRequest, sour
 	for _, agent := range plan.agents {
 		agentStatus, err := revokeTeamCertificate(ctx, controller.registry, controller.pin, domain, team, agent.CertificateID, controller.key)
 		if err != nil {
-			return out, fmt.Errorf("the person's certificate is %s, but their member %s (%s) is still in the team: %w; %s", status, agent.Alias, agent.CertificateID, err, again)
+			return out, fmt.Errorf("the person's certificate is %s, but their member %s (%s) is still in the team: %w; %s", status, termtext.Line(agent.Alias), termtext.Line(agent.CertificateID), err, again)
 		}
 		out.Agents = append(out.Agents, teamRemovedMember{Alias: agent.Alias, CertificateID: agent.CertificateID, Status: agentStatus})
 	}
@@ -189,7 +190,7 @@ func formatTeamRemoveMember(v any) string {
 	sb.WriteString(fmt.Sprintf("Team:        %s\n", out.TeamID))
 	sb.WriteString(fmt.Sprintf("Certificate: %s\n", out.CertificateID))
 	for _, agent := range out.Agents {
-		sb.WriteString(fmt.Sprintf("Also %s, as it answers to this person: %s (%s)\n", agent.Status, agent.Alias, agent.CertificateID))
+		termtext.Fprintln(&sb, "Also %s, as it answers to this person: %s (%s)", agent.Status, agent.Alias, agent.CertificateID)
 	}
 	if len(out.Unattributed) > 0 {
 		// Each comes with the whole exact-certificate command: the team
@@ -202,8 +203,8 @@ func formatTeamRemoveMember(v any) string {
 		sb.WriteString("These members' certificates stay active, as the registry does not tie them to this person. Any of them that answers to this person is no longer accepted by the team: its requests are refused once the team's service sees the removal. Once you have confirmed one is theirs, remove it from the same home, with the --founder-home or --registry you gave here, if any:\n")
 		namespace, team, _ := awid.ParseTeamID(out.TeamID)
 		for _, member := range out.Unattributed {
-			sb.WriteString(fmt.Sprintf("  %s (%s): %s\n", member.Alias, member.CertificateID, member.Reason))
-			sb.WriteString(fmt.Sprintf("    aweb id team remove-member --team %s --namespace %s --cert-id %s\n", team, namespace, member.CertificateID))
+			termtext.Fprintln(&sb, "  %s (%s): %s", member.Alias, member.CertificateID, member.Reason)
+			termtext.Fprintln(&sb, "    aweb id team remove-member --team %s --namespace %s --cert-id %s", team, namespace, shellQuoteIfNeeded(member.CertificateID))
 		}
 	}
 	if out.Removal != "" {

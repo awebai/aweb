@@ -17,6 +17,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -107,7 +108,7 @@ func newTeamInstallCertCmd() *cobra.Command {
 				return err
 			}
 			return printOutput(cmd, out, func(any) string {
-				return fmt.Sprintf("Certificate %s for %s as %s %s in %s\n", out.CertificateID, out.TeamID, out.Alias, out.Status, out.IdentityHome)
+				return fmt.Sprintf("Certificate %s for %s as %s %s in %s\n", out.CertificateID, out.TeamID, termtext.Line(out.Alias), out.Status, out.IdentityHome)
 			})
 		},
 	}
@@ -795,7 +796,7 @@ func formatTeamFetchCert(v any) string {
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("Status:      %s\n", out.Status))
 	sb.WriteString(fmt.Sprintf("Team:        %s\n", out.TeamID))
-	sb.WriteString(fmt.Sprintf("Name:        %s\n", out.Alias))
+	sb.WriteString(fmt.Sprintf("Name:        %s\n", termtext.Line(out.Alias)))
 	sb.WriteString(fmt.Sprintf("Certificate: %s\n", out.CertificateID))
 	sb.WriteString(fmt.Sprintf("Path:        %s\n", out.CertPath))
 	return sb.String()

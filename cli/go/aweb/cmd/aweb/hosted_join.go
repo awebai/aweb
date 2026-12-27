@@ -17,6 +17,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -503,7 +504,7 @@ func formatHostedJoin(v any) string {
 	var b strings.Builder
 	switch out.Admission.Status {
 	case "joined", "already_joined":
-		fmt.Fprintf(&b, "You are in %s as %s.\n", out.Admission.TeamID, out.Admission.Alias)
+		fmt.Fprintf(&b, "You are in %s as %s.\n", out.Admission.TeamID, termtext.Line(out.Admission.Alias))
 	case "pending":
 		if out.Identity.Status == "pending" {
 			_, domain, _ := strings.Cut(out.Admission.TeamID, ":")

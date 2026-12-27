@@ -148,11 +148,11 @@ Modules move whole, with skills, instructions and hooks recomposed from the
 same sources as spawn. By default the soul body stays at its recorded commit,
 and member modules stay unchanged. With `--members`, the upgrade also moves
 member modules to the member's current commit, recomposes the soul body from
-its current member commit (recording the new soul commit), and adds or removes
-member capabilities to match the soul's present list when those capabilities
-declare no lifecycle hooks and fill no provider slot (adding or removing a
-capability with any hook or provider slot refuses the whole plan with
-`E_UPGRADE_REFUSED` — respawn instead). It also writes the home's record of
+its current member commit (recording the new soul commit; a package soul stays
+at its recorded one), and adds or removes member capabilities to match the
+soul's present list when those capabilities declare no lifecycle hooks and fill
+no provider slot (adding or removing a capability with any hook or provider slot
+refuses the whole plan with `E_UPGRADE_REFUSED` — respawn instead). It also writes the home's record of
 top-level threads (feature `top-level-threads`, `instance.json`
 `topLevelThreads`) when the record is not the value of the soul the home will
 record (a package soul's at its recorded commit), and takes the record away
@@ -319,13 +319,19 @@ nothing new does nothing.
   retire keeps a recovery copy.
 - **There is no undo.** To go back, take the change of the rules back and run
   it again. A renewal also ends the undo of the home's last upgrade.
+- **An agent whose soul is from a package** gets the new rules of its member
+  capabilities too; the soul itself stays at its recorded commit. When the
+  workspace no longer offers that soul, they cannot move, and the agent is
+  `behind`: its row and its status name them.
 - **When a repository does not answer,** no home changes, each agent's row says
   `sources unreachable: …`, and the next run catches up.
 
-The answer names each agent, `{status, code?, agents: [{agent, status, reason?,
-told?, restart?, respawn?}]}`. `status` is `done`, `nothing` or `failed` (for one
-agent or more: the others are done, and the exit status is 1). An agent's is
-`renewed`, `current` or `failed`. A failed row has a `code` when the next run
+The answer names each agent, `{status, code?, behind?, agents: [{agent, status,
+reason?, told?, restart?, respawn?}]}`. `status` is `done`, `nothing` or `failed`
+(for one agent or more: the others are done, and the exit status is 1). An agent's
+is `renewed`, `current`, `behind` or `failed`. `behind` counts the agents with that
+status. They do not fail a run over every agent, because no next run mends them; a
+run for that one agent has the status `behind` and the exit status 1. A failed row has a `code` when the next run
 mends it with no help: `sources_unreachable` (a repository did not answer) or
 `busy` (another command had the agent for all of the 45 seconds that the renewal
 waits for it). The run has the `code` only when each of its failed rows has one,
@@ -337,11 +343,14 @@ so it never hides a fault.
 - `current`;
 - `told at its next turn` (`waiting`);
 - `needs a restart` (`restart`), with the reasons;
-- `not renewed` (`behind`): the last renewal did not reach it, or only a new agent
-  gets a part;
+- `not renewed` (`behind`): the last renewal did not reach it, a member capability
+  of it stayed old, or only a new agent gets a part;
 - `not checked yet` (`unchecked`): no renewal read its rules, and its program
   gives no notices, so nobody knows whether they are old. The first `--live` run
   ends that.
+
+An agent that is retired while the run goes on is left out of the answer, and
+nothing is written into its home.
 
 The agents are renewed one after the other, each in 60 seconds at most. One that
 takes longer is `failed`, with `not done in 60 seconds` as its reason and no

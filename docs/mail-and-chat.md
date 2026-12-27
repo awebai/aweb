@@ -653,7 +653,8 @@ takes drafts.
   listen on this machine.
 - `aweb events stream --json --local-drafts` listens for them and prints each
   one as a `message_draft` line. A reader cannot tell it from a line of the
-  service, and follows the same rules.
+  service, and follows the same rules. For a person whose key the service holds,
+  `--local-drafts` does nothing, here and in `aweb mail sync`.
 
 A listening stream has a socket of its own in `aweb/drafts` under the user's
 runtime folder (`XDG_RUNTIME_DIR`, else `/run/user/<uid>`). The folders have

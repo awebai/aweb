@@ -152,6 +152,10 @@ func TestRefreshLiveTellsItsOutcomesApart(t *testing.T) {
 			[]string{"--all"}, "instance renew --running", "nothing to do: no deployment found\n", 3},
 		{"one failed, one done", `{"ok":true,"result":{"status":"failed","agents":[{"agent":"dev-1","status":"failed","reason":"the disk is full"},{"agent":"dev-2","status":"renewed","told":{"rules":1},"restart":["old bridge"]}]}}`,
 			[]string{"--all"}, "instance renew --running", "dev-1: failed (the disk is full)\ndev-2: renewed; it is told after its restart; needs a restart (old bridge)\n", 1},
+		{"one behind, one done", `{"ok":true,"result":{"status":"done","behind":1,"agents":[{"agent":"dev-1","status":"behind","reason":"x.rules stayed old"},{"agent":"dev-2","status":"renewed","told":{"rules":1}}]}}`,
+			[]string{"--all"}, "instance renew --running", "dev-1: behind (x.rules stayed old)\ndev-2: renewed; it is told at its next turn\nbehind: 1 of 2\n", 0},
+		{"the one agent is behind", `{"ok":true,"result":{"status":"behind","behind":1,"agents":[{"agent":"dev-1","status":"behind","reason":"x.rules stayed old"}]}}`,
+			[]string{"dev-1"}, "instance renew dev-1", "dev-1: behind (x.rules stayed old)\nbehind: 1 of 1\n", 1},
 		{"the framework refuses", `{"ok":false,"error":{"code":"E_NO_INSTANCE","message":"no such agent"}}`,
 			[]string{"dev-9"}, "instance renew dev-9", "", 1},
 	} {
