@@ -1145,19 +1145,21 @@ test("the text of an unsent reply goes when the agent sends it by command in the
   assert.match(again.shown, new RegExp(`the reply to ${FIRST} that was not sent is older than 30 days: .*${old} is removed`));
 });
 
+/** The folder of a run whose home takes no record of a turn, and no text of a reply. */
+const blockedHome = (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "home", ".aweb-stream"), { recursive: true });
+  for (const name of ["cut", "unsent"]) writeFileSync(join(dir, "home", ".aweb-stream", name), "a file where the bridge wants a folder");
+  return dir;
+};
+
 test("where the home takes no file, Claude is still told of a reply that was not sent, and asked for one that an error ended", async (t) => {
-  const blocked = () => {
-    const dir = realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    mkdirSync(join(dir, "home", ".aweb-stream"), { recursive: true });
-    for (const name of ["cut", "unsent"]) writeFileSync(join(dir, "home", ".aweb-stream", name), "a file where the bridge wants a folder");
-    return dir;
-  };
   // The stand-in copies the file that the notice names while the bridge runs: the bridge's own folder
   // is gone after it.
   const [unsent, error] = await Promise.all([
-    bridge(t, { dir: blocked(), awakenings: [mail()], turns: [[START, text(0, "Yes.")], [START, { copies: true }, ...SENDS_IT()]], files: ["fail-reply"] }),
-    bridge(t, { dir: blocked(), awakenings: [mail()], turns: [[START, text(0, "Half."), { fails: true }], [START, text(0, "[no reply]")], []], askRetryMs: [50], stopAtRest: true }),
+    bridge(t, { dir: blockedHome(t), awakenings: [mail()], turns: [[START, text(0, "Yes.")], [START, { copies: true }, ...SENDS_IT()]], files: ["fail-reply"] }),
+    bridge(t, { dir: blockedHome(t), awakenings: [mail()], turns: [[START, text(0, "Half."), { fails: true }], [START, text(0, "[no reply]")], []], askRetryMs: [50], stopAtRest: true }),
   ]);
   assert.match(unsent.shown, /could not be kept in the home/);
   assert.match(unsent.given[1], /notice="reply_not_sent">/);
@@ -3127,6 +3129,71 @@ test("an error that is no fault of the service or of the account is not asked ag
     assert.equal(stoppedRecord(r), null);
     assert.deepEqual(mailed(r), ["Four.\n"], "and it holds nothing back");
   }));
+});
+
+// A mail's turn that met a full context was asked again each 15 min for as long as the bridge ran, and each
+// try cost a request. The waits of these tests are short, and the last one is another number of seconds.
+const FULL = { fails: "invalid_request" }, NO_MORE = /Claude is not asked again in this run for the reply to the mail (\S+): .*/g;
+const askedAfter = (r) => [...r.shown.matchAll(/Claude is asked: .* it is tried again in (\d+) s/g)].map(([, seconds]) => Number(seconds));
+
+test("a mail's turn that ends in an error of its own is asked again one time after each wait, and then not again in this run; the next start asks again", async (t) => {
+  await Promise.all([FULL, { fails: "" }].map(async (error) => {
+    const lost = [START, text(0, "Half of the answer."), error], again = [START, error];
+    const r = await bridge(t, { awakenings: [mail()], turns: [lost, again, again, again, again, again, []], askRetryMs: [50, 50, 50, 50, 1600], stopAtRest: true });
+    assert.equal(r.given.length, 6, `the mail, and five notices: ${r.shown}`);
+    assert.match(r.given[1], ERROR_NOTICE(join(unsentDir(r), `${MAIL}.${r.drafts[0].message_id}.md`)));
+    assert.deepEqual(r.given.slice(2), Array(4).fill(r.given[1]));
+    assert.deepEqual(askedAfter(r), [1, 1, 1, 1, 2], "each wait of the list, one time");
+    assert.deepEqual([...r.shown.matchAll(NO_MORE)].map(([, id]) => id), [MAIL], r.shown);
+    assert.deepEqual(mailed(r), []);
+    assert.equal(records(r).length, 1, "the matter is open");
+    // The next start gives the notice, and has the whole list again.
+    const next = await bridge(t, { dir: r.dir, prompt: "Go on.", turns: [[START, text(0, "Resumed.")], again, again, []], askRetryMs: [50], stopAtRest: true });
+    assert.deepEqual(next.given, ["Go on.", r.given[1], r.given[1]], next.shown);
+    assert.equal(next.shown.match(NO_MORE)?.length, 1, next.shown);
+    const done = await bridge(t, { dir: r.dir, ...secondStart() });
+    assert.equal(done.given[1], r.given[1]);
+    assert.deepEqual(records(done), []);
+  }));
+});
+
+test("a fault of the account or of the service has no end of tries: the last wait repeats, and none of them counts for an error of the turn's own", async (t) => {
+  const lost = (error) => [START, text(0, "Half."), error], again = (error) => [START, error], DOWN = { fails: true };
+  const [refused, down, both] = await Promise.all([
+    bridge(t, { awakenings: [mail()], turns: [lost(REFUSED), ...Array(3).fill(again(REFUSED)), SENDS_IT(), []], askRetryMs: [50, 1600], stopAtRest: true }),
+    bridge(t, { awakenings: [mail()], turns: [lost(DOWN), ...Array(3).fill(again(DOWN)), SENDS_IT(), []], askRetryMs: [50, 1600], stopAtRest: true }),
+    // Two waits, so the third error of the turn's own is the last. Between them the account and the service fail, and one turn sends no reply.
+    bridge(t, { awakenings: [mail()], turns: [lost(FULL), ...[DOWN, REFUSED, FULL, text(0, "I look."), REFUSED, DOWN, DOWN, FULL].map(again), []], askRetryMs: [50, 50], stopAtRest: true }),
+  ]);
+  assert.deepEqual([...refused.shown.matchAll(/one turn is tried again in (\d+) s/g)].map(([, seconds]) => Number(seconds)), [1, 2, 2, 2]);
+  assert.deepEqual(askedAfter(down), [1, 2, 2, 2]);
+  for (const r of [refused, down]) {
+    assert.equal(r.given.length, 5, r.shown);
+    assert.doesNotMatch(r.shown, NO_MORE);
+    assert.deepEqual(records(r), []);
+  }
+  assert.equal(both.given.length, 9, both.shown);
+  assert.equal(both.shown.match(NO_MORE)?.length, 1, both.shown);
+  assert.equal(records(both).length, 1);
+});
+
+test("after an error of the turn's own the asking ends only where the next start goes on: for a mail that Claude did not take too, and not where the home took no record", async (t) => {
+  const again = [START, FULL];
+  const [blocked, untaken] = await Promise.all([
+    bridge(t, { dir: blockedHome(t), awakenings: [mail()], turns: [[START, text(0, "Half."), FULL], again, again, again, SENDS_IT(), []], askRetryMs: [50, 50], stopAtRest: true }),
+    bridge(t, { awakenings: [EVENT, mail()], echoWaitMs: 50, askRetryMs: [50, 50], turns: [[{ unechoed: true }, START, text(0, "Lost.")], again, again, again, []], stopAtRest: true }),
+  ]);
+  assert.match(blocked.shown, /could not be kept in the home/);
+  assert.equal(blocked.given.length, 5, `three turns on the notice failed, with two waits, and it came again: ${blocked.shown}`);
+  assert.doesNotMatch(blocked.shown, NO_MORE);
+  // The notice of the mail, and one after each wait. The mail is unread, and the next start gives it.
+  assert.equal(untaken.given.length, 4, untaken.shown);
+  for (const given of untaken.given.slice(1)) assert.match(given, NOT_TAKEN(MAIL));
+  assert.match(untaken.shown.match(NO_MORE)?.join("\n") ?? "", /; the next start asks again$/, untaken.shown);
+  assert.deepEqual([waitingRecords(untaken), records(untaken)], [[["waiting", MAIL]], []]);
+  const next = await bridge(t, { dir: untaken.dir, prompt: "Go on.", turns: [[START, text(0, "Resumed.")], [START, text(0, "Four.")]] });
+  assert.deepEqual(order(next.given), ["Go on.", MAIL], next.shown);
+  assert.deepEqual(mailed(next), ["Four.\n"]);
 });
 
 test("while the account refuses, one turn at a time is a try and the rest waits, unread; the first that ends well frees it, in its order", async (t) => {

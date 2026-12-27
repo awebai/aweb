@@ -290,7 +290,8 @@ export const UNSENT_KEEP_MS = 30 * 86_400_000;
 /** How long the bridge waits before it asks Claude, or asks again, to finish a turn that an error of
  *  Claude's service ended (askAgain, goOn), and before each try while the account refuses every request
  *  (accountSays): one delay for each turn that ended in an error; the last one repeats while the bridge
- *  runs. A used-up limit can last hours. */
+ *  runs. A used-up limit can last hours. After an error that is no fault of the account or of the service
+ *  the last one does not repeat (askAgain). */
 export const ASK_RETRY_MS = [5_000, 15_000, 60_000, 300_000, 900_000];
 /** How many turns on one notice of a reply may end with no reply seen, in one run of the bridge. The
  *  record stays, and the next start asks again. */
@@ -1696,7 +1697,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // ---- a turn on a mail that ended in an error (Claude's service is down, a limit is used up). What it
     // wrote is not the answer, and nobody can tell how much is missing. So it is not sent: it stays in
     // the home as the reply of a turn that was cut (owe), and Claude is asked to finish it, after a time
-    // (ASK_RETRY_MS), and again when that turn ends in an error too. The next start asks as well. ----
+    // (ASK_RETRY_MS), and again when that turn ends in an error too (askAgain). The next start asks as well. ----
     /** The text so far of a turn that an error ended before its reply was whole, "" for none; null when the
      *  turn says all the same what its end is: `[no reply]`, or a held reply that the extra turn added
      *  nothing to, which goes as it is. */
@@ -1706,8 +1707,25 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       return none || (turn.short?.text && !said) ? null : [held, said].filter(Boolean).join("\n\n");
     };
     const askLater = (ask, attempt = 0) => later(`Claude is asked: ${ask.label}: it`, attempt, () => enqueue({ ...ask, attempt }), askRetryMs);
-    // While the account refuses, the ask waits with the rest, before it: its turn was before theirs.
-    const askAgain = (ask, attempt = 0) => (refused ? enqueue({ ...ask, attempt }, true) : askLater(ask, attempt));
+    /** Asks Claude for the reply of a record, after the turn on its mail or on its `notice` ended in an error.
+     *  This is the one place that says when, and whether. A fault of the account or of the service (faultOf)
+     *  ends some time: so it is asked at the wait of the `attempt`, and the last wait repeats. The same turn
+     *  meets any other error again (a full context), and each try is a request: so each wait is used one time,
+     *  and then Claude is asked no more in this run. `failed`: how many turns of the record ended so in this
+     *  run; a turn that ended on a fault is none of them.
+     *  It stops only where the home holds what the next start goes on with: the record, or the mail itself, which
+     *  waits there when Claude did not take it (untakenNotice). Where the home took neither, only this run knows
+     *  that the mail has no answer: then the last wait repeats after every error. */
+    const askAgain = (notice, attempt = 0) => {
+      const { record, mail, of, failed = 0 } = notice;
+      if (!faultOf(fault) && (record || of?.record)) {
+        if (failed < askRetryMs.length) return askLater(noticeOf({ ...notice, failed: failed + 1 }), failed);
+        return say(`Claude is not asked again in this run for the reply to the mail ${mail}: ${failed + 1} turns on it ended in an error that is no fault of the account or of the service${fault && ` (the last: ${oneLine(fault)})`}; the next start asks again`);
+      }
+      const ask = noticeOf(notice);
+      // While the account refuses, the ask waits with the rest, before it: its turn was before theirs.
+      return refused ? enqueue({ ...ask, attempt }, true) : askLater(ask, attempt);
+    };
 
     // ---- while the account refuses every request (faultOf), each new turn is lost as the one before it was.
     // So the bridge gives none: what waits stays where it is, a message unread and in the home. After each
@@ -1763,8 +1781,9 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // by command, or wrote `[no reply]`; where the notice asks for none, a result with no error does it. An
     // answer written as text reached nobody, and the bridge cannot tell it from a remark: so the record
     // stays, and Claude is asked again, UNSEEN_MAX times in all, and at the next start. A stop during the
-    // turn leaves the record too, and so does an error: then the notice is given again after a wait. True when
-    // nothing more is to ask after an error: the notice comes again, or its mail had its own turn (`late`). ----
+    // turn leaves the record too, and so does an error: then askAgain says whether the notice is given again,
+    // and when. True when no other notice is to ask after an error: the record has its own, or the mail had its
+    // own turn (`late`). ----
     const finishNotice = (turn, result) => {
       const { record, mail, file, replied, late = false, unseen = 0 } = turn.notice;
       if (late) return true;
@@ -1777,7 +1796,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       }
       if (result.is_error) {
         say(`the notice of ${record ? `the cut turn ${record}` : `the mail ${mail}`} ended in an error: the next start gives it again, if no try before it ends well`);
-        askAgain(noticeOf(turn.notice), (turn.attempt ?? 0) + 1);
+        askAgain(turn.notice, (turn.attempt ?? 0) + 1);
         return true;
       }
       say(`the turn on the notice of the mail ${mail} sent no reply that the bridge saw${unseen + 1 < UNSEEN_MAX ? "" : `, and Claude was asked ${UNSEEN_MAX} times: the next start asks again`}`);
@@ -1826,7 +1845,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         // Where the home takes no file, Claude is asked all the same, and answers the mail anew.
         const { record = "", file = "", two = false, replied = "" } = owe(turn, { why, ...owed }) ? turn.owed : { record: turn.owed?.record, replied: owed.replied };
         say(file ? `the reply to ${messageId} is not whole, and is not sent: it is kept in ${file}` : halted ? `the reply to ${messageId} is not whole, and is not sent` : "the turn wrote no reply");
-        askAgain(noticeOf({ record, mail: messageId, conversation: conversationId(turn), messageId: turn.draftId, file, two, why, replied }));
+        askAgain({ record, mail: messageId, conversation: conversationId(turn), messageId: turn.draftId, file, two, why, replied });
       } else if (turn.target && !turn.mixed) {
         const read = showDraft(turn, true, turn.short ? wholeReply(turn) : null);
         answered = Boolean(read.answer);
