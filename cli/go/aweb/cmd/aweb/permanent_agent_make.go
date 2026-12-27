@@ -389,6 +389,13 @@ func (m permanentAgentMaker) apply(ctx context.Context, definition *orgDefinitio
 	if err := applyOrgPlan(ctx, io.Discard, m.resolver, definition, plan, commit, shown, false); err != nil {
 		return stoppedAfter(fmt.Sprintf("%s joined %s but hasn't started, and aweb-org.yaml wasn't applied; once it is, run this again", agent.Name, team.Name), err)
 	}
+	m.sayApplied(ctx, commit, agent)
+	return nil
+}
+
+// sayApplied says that the file which names agent is in effect, what the
+// organization's other computers need, and that the agent starts now.
+func (m permanentAgentMaker) sayApplied(ctx context.Context, commit any, agent orgPermanentAgent) {
 	fmt.Fprintln(m.out, "Applied aweb-org.yaml.")
 	if note := pushNote(ctx, commit, agent.Name); note != "" {
 		fmt.Fprintln(m.out, note)
@@ -396,7 +403,6 @@ func (m permanentAgentMaker) apply(ctx context.Context, definition *orgDefinitio
 		fmt.Fprintf(m.out, "Does your organization have another computer? It knows %s once this commit reaches it, through a Git repository that both can read.\n", agent.Name)
 	}
 	fmt.Fprintf(m.out, "Starting %s.\n", agent.Name)
-	return nil
 }
 
 // personRuns refuses an agent's session what its person decides, with the

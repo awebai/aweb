@@ -383,7 +383,7 @@ func (m permanentAgentMaker) makeHeld(ctx context.Context, definition *orgDefini
 		return true, nil // The team has it, from elsewhere: the start says how to tell where it is.
 	}
 	if applied, _ := record.current["definition_commit"].(string); address != nil && applied == commit && recordNames(record.current, team.TeamID, address.DIDAW) {
-		return true, nil
+		return true, keepResidentPlace(home, m.resolver)
 	}
 	if marker := agentRuntimeMarker(); marker != "" {
 		return true, m.personRuns(marker)
@@ -414,7 +414,18 @@ func (m permanentAgentMaker) makeHeld(ctx context.Context, definition *orgDefini
 		return applyHeldOrg(ctx, held, m.out, plan)
 	}
 	maker := heldAgentMaker{held: held, person: selection, resolver: m.resolver, show: m.out, poll: heldInvitePoll, commit: commit, apply: apply}
-	return true, maker.make(ctx, team.TeamID, agent, root)
+	if err := maker.make(ctx, team.TeamID, agent, root); err != nil {
+		return true, err
+	}
+	if home, err = standinghome.Resolve("", &root); err != nil {
+		return true, err
+	}
+	if err := keepResidentPlace(home, m.resolver); err != nil {
+		return true, err
+	}
+	fmt.Fprintf(m.out, "You created %s in team %s.\n", agent.Address, team.Name)
+	m.sayApplied(ctx, commit, agent)
+	return true, nil
 }
 
 // recordChanges is what next changes of the applied record current, as a plan

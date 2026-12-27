@@ -209,6 +209,18 @@ func TestAHeldPersonMakesAPermanentAgentByAYesInTheBrowser(t *testing.T) {
 		t.Fatalf("a file with an operation more: %v", err)
 	}
 
+	// The yes is given in the browser, so nobody has to be at a terminal: it goes
+	// on to the file here, which is in no commit.
+	o.define(t, "  admin: {}\n  crew: {souls: [aweb-agent]}\n")
+	unnamed, problems, err := readOrgDefinition(ctx)
+	if err != nil || len(problems) > 0 {
+		t.Fatalf("read the file: %v, %v", problems, err)
+	}
+	alone := permanentAgentMaker{resolver: resolver, out: io.Discard, person: func() *personSelection { return nil }}
+	if err := alone.start(ctx, unnamed, "crew", orgPermanentAgent{Name: "scribe", Address: o.domain + "/scribe", Soul: "aweb-agent", Owner: &selection.ID}); refusalCode(err) != "permanent_agent_not_declared" || !strings.Contains(err.Error(), "the file isn't in Git") {
+		t.Fatalf("without a terminal: %v", err)
+	}
+
 	// The same command again: no page and no second yes.
 	before := len(requests)
 	if again, err := run(); err == nil || strings.Contains(again, heldApproveURL) || h.approvals != 1 || len(requests) != before || identity().StableID != made.StableID {
