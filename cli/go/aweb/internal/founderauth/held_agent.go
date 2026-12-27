@@ -108,7 +108,7 @@ func (p *Profile) permanentAgentIssue(ctx context.Context, method, invitation st
 	}
 	out := PermanentAgentIssue{MachineIssue: issue}
 	if answer.Apply != nil {
-		if out.Apply, err = p.heldApply(*answer.Apply); err != nil {
+		if out.Apply, err = heldApply(*answer.Apply); err != nil {
 			return PermanentAgentIssue{}, err
 		}
 	}

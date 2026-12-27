@@ -23,8 +23,9 @@ type HeldApply struct {
 }
 
 // heldApply is a, or a refusal of an answer that this client doesn't know or
-// that names a page which isn't the service's own.
-func (p *Profile) heldApply(a HeldApply) (HeldApply, error) {
+// that names no page to open. The page is on the service's dashboard, which
+// may be at another origin than the service.
+func heldApply(a HeldApply) (HeldApply, error) {
 	known := false
 	switch a.State {
 	case "waiting", "applying", "applied", "declined", "expired":
@@ -33,7 +34,8 @@ func (p *Profile) heldApply(a HeldApply) (HeldApply, error) {
 		known = a.Reason != ""
 	}
 	if a.ApproveURL != "" {
-		known = known && p.ownPage(a.ApproveURL) != ""
+		page, err := url.Parse(a.ApproveURL)
+		known = known && err == nil && page.Scheme == "https" && page.Host != "" && page.User == nil
 	}
 	if !known {
 		return HeldApply{}, refusal("apply_answer_invalid", "The service's answer doesn't say how putting aweb-org.yaml into effect stands. See it with aweb org plan.")
@@ -59,7 +61,7 @@ func (p *Profile) AskApply(ctx context.Context, domain string, record, base map[
 	if !uuid.MatchString(asked.ID) || asked.ApproveURL == "" {
 		return "", HeldApply{}, refusal("apply_answer_invalid", "The service's answer names no page to say yes on; nothing was applied.")
 	}
-	now, err := p.heldApply(HeldApply{State: "waiting", ApproveURL: asked.ApproveURL})
+	now, err := heldApply(HeldApply{State: "waiting", ApproveURL: asked.ApproveURL})
 	return asked.ID, now, err
 }
 
@@ -73,7 +75,7 @@ func (p *Profile) AppliedNow(ctx context.Context, domain, id string) (HeldApply,
 	if err := p.do(ctx, http.MethodGet, path, nil, false, &now); err != nil {
 		return HeldApply{}, err
 	}
-	return p.heldApply(now)
+	return heldApply(now)
 }
 
 func (p *Profile) appliesPath(domain, tail string) (string, error) {

@@ -2,13 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +20,10 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/founderauth"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/standingregistry"
 )
 
 // A person whose key the service holds makes a permanent agent by a yes in the
@@ -171,6 +178,37 @@ func TestAHeldPersonMakesAPermanentAgentByAYesInTheBrowser(t *testing.T) {
 		t.Fatalf("the agent answers to %+v, %v", who, err)
 	}
 
+	// A file that says more of the record than this agent is not asked for: the
+	// service would put the agent alone into effect, at a commit that says more.
+	o.define(t, "  admin: {}\n")
+	record, err := readOrgRecord(ctx, resolver, o.domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waits := func(crew string) (string, error) {
+		t.Helper()
+		o.define(t, "  admin: {}\n  crew: {souls: [aweb-agent], permanent-agents: {keeper: {soul: aweb-agent, owner: "+selection.ID+"}}"+crew+"}\n")
+		definition, problems, err := readOrgDefinition(ctx)
+		if err != nil || len(problems) > 0 {
+			t.Fatalf("read the file: %v, %v", problems, err)
+		}
+		// The team stands in the applied record already.
+		with := map[string]any{"every_agent_answers_to_a_person": definition.EveryAgentAnswersToAPerson, "definition_commit": nil, "teams": append(slices.Clone(record.current["teams"].([]any)),
+			map[string]any{"team_id": teamID, "machine_ids": []any{}, "operations": []any{}, "permanent_agents": []any{}})}
+		var said bytes.Buffer
+		err = permanentAgentMaker{resolver: resolver, out: &said}.heldWaiting(ctx, definition, &orgPlan{current: with}, definition.Teams[1], definition.Teams[1].PermanentAgents[0])
+		return said.String(), err
+	}
+	if said, err := waits(""); err != nil || said != onlyTheAgent+"\n" {
+		t.Fatalf("a file with this agent alone: %q, %v", said, err)
+	}
+	if _, err := waits(", machines: {build-1: {}}"); refusalCode(err) != "definition_not_applied" || !strings.Contains(err.Error(), "add machine build-1 to team crew") {
+		t.Fatalf("a file with a computer more: %v", err)
+	}
+	if _, err := waits(", operations: [agents.create]"); refusalCode(err) != "definition_not_applied" {
+		t.Fatalf("a file with an operation more: %v", err)
+	}
+
 	// The same command again: no page and no second yes.
 	before := len(requests)
 	if again, err := run(); err == nil || strings.Contains(again, heldApproveURL) || h.approvals != 1 || len(requests) != before || identity().StableID != made.StableID {
@@ -178,5 +216,145 @@ func TestAHeldPersonMakesAPermanentAgentByAYesInTheBrowser(t *testing.T) {
 	}
 	if _, err := os.Stat(root); err != nil {
 		t.Fatal(err)
+	}
+	checkHeldAgentJoins(t, o, h, selection, resolvedHome(t, root), orgPermanentAgent{Name: name, Address: address})
+}
+
+// checkHeldAgentJoins has the agent in home accept its invitation to team crew,
+// at a stand-in of the hosted service's acceptance: a run that stopped after it
+// kept the request, and whose invitation is over since, is gone on with by a new
+// one. Before the service says that it is over, the first attempt stands.
+func checkHeldAgentJoins(t *testing.T, o hostedOrganization, h *heldPersonService, selection personlocal.Selection, home standinghome.Home, agent orgPermanentAgent) {
+	t.Helper()
+	ctx, resolver, teamID := t.Context(), o.stack.TXTResolver(), awid.BuildTeamID(o.domain, "crew")
+	registry, err := registrysel.Client(resolver, o.pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := standingregistry.CreateTeam(ctx, resolver, o.pin, o.domain, "crew", "", didOf(o.teamKey), o.key); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The service's answers to an accept, in turn; "admits" registers the
+	// agent's certificate first.
+	var base string
+	var answers, accepted []string
+	invites := []string{"41000000-0000-4000-8000-000000000001", "42000000-0000-4000-8000-000000000002"}
+	const admission = "43000000-0000-4000-8000-000000000003"
+	claim := func(asked map[string]any) map[string]any {
+		return map[string]any{
+			"invite_id": invites[len(h.mints)-1], "team_id": teamID, "server_url": base, "subject_id": identity.StableID, "subject_did_key": identity.DID,
+			"creator_id": selection.ID, "subject_issuer_domain": selection.Domain, "subject_kind": "agent", "identity_scope": "global",
+			"issuer_kind": "person", "issuer_did_key": h.person.Person.DIDKey, "issuer_certificate_id": "issuer-certificate", "issuer_did_aw": selection.ID,
+			"alias_hint": agent.Name, "for_human": nil, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		}
+	}
+	h.minted = claim
+	front := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		reply := func(status int, body any) {
+			rw.Header().Set("Content-Type", "application/json")
+			rw.WriteHeader(status)
+			_ = json.NewEncoder(rw).Encode(body)
+		}
+		switch r.URL.Path {
+		case "/api/v1/spawn/agent-invitations/inspect":
+			open := claim(nil)
+			open["status"] = "open"
+			reply(http.StatusOK, open)
+		case "/api/v1/spawn/agent-invitations/accept":
+			next := answers[0]
+			answers, accepted = answers[1:], append(accepted, invites[len(h.mints)-1])
+			if next != "admits" {
+				status := map[string]int{"invitation_expired": http.StatusGone, "commitment_mismatch": http.StatusConflict}[next]
+				reply(status, map[string]any{"code": next})
+				return
+			}
+			added, err := addTeamMember(ctx, teamAddMemberRequest{Team: "crew", Namespace: o.domain, Member: agent.Address}, resolver,
+				func(context.Context, string, string) (teamController, ed25519.PrivateKey, func(), error) {
+					return teamController{key: o.teamKey, pin: o.pin, registry: registry}, nil, func() {}, nil
+				})
+			if err != nil {
+				t.Errorf("the service admits the agent: %v", err)
+				reply(http.StatusInternalServerError, nil)
+				return
+			}
+			certificate, err := registry.FetchTeamCertificate(ctx, o.pin, o.domain, "crew", added.CertificateID, key)
+			if err != nil {
+				t.Errorf("read the agent's certificate: %v", err)
+			}
+			header, err := awid.EncodeTeamCertificateHeader(certificate)
+			if err != nil {
+				t.Error(err)
+			}
+			reply(http.StatusOK, map[string]any{"status": "admitted", "invite_id": invites[len(h.mints)-1], "admission_id": admission, "certificate_id": added.CertificateID,
+				"team_id": teamID, "server_url": base, "subject_id": identity.StableID, "subject_did_key": identity.DID, "identity_scope": "global",
+				"name": agent.Name, "team_cert": header, "certificate_status": "active"})
+		default:
+			t.Errorf("a request with no answer: %s %s", r.Method, r.URL.Path)
+			rw.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(front.Close)
+	base = strings.Replace(front.URL, "127.0.0.1", "localhost", 1) + "/api"
+	served := awid.NewTeamServerRecord(teamID, didOf(o.teamKey), base, time.Now().UTC())
+	signature, err := awid.SignTeamServerRecord(o.teamKey, served)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.PublishTeamServerRecord(ctx, o.pin, o.domain, "crew", served, signature); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := registry.UpdateNamespaceDeliveryOrigin(ctx, o.domain, o.key, strings.TrimSuffix(base, "/api")); err != nil {
+		t.Fatalf("deliver the organization's mail to the service: %v", err)
+	}
+	envelope, err := json.Marshal(map[string]any{"v": 1, "t": "aw_inv_" + strings.Repeat("a", 43), "a": base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.mintToken = "aw_inv_v1_" + base64.RawURLEncoding.EncodeToString(envelope)
+	h.memberships = map[string]string{teamID: "the person's certificate"}
+
+	held, err := founderauth.OpenHeld(selection, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	poll := heldInvitePoll
+	heldInvitePoll = 10 * time.Millisecond
+	defer func() { heldInvitePoll = poll }()
+	accept := globalAcceptRequest{file: standinghome.BesidePath(home.Root, heldInvitationFile), team: "crew", namespace: o.domain, name: agent.Name, service: base, subject: identity.StableID}
+	admitted := func(next ...string) error {
+		t.Helper()
+		answers = next
+		return heldAgentMaker{held: held, person: selection, resolver: resolver, show: io.Discard, poll: 10 * time.Millisecond}.admitted(ctx, home, agent, accept)
+	}
+
+	// The run that stops: its request is kept, and nothing was accepted.
+	if err := admitted("commitment_mismatch"); refusalCode(err) != "commitment_mismatch" || len(h.mints) != 1 {
+		t.Fatalf("the first attempt: %v, after %d invitations", err, len(h.mints))
+	}
+	// Not said to be over: the first attempt stands, and no other is asked for.
+	if err := admitted("commitment_mismatch"); refusalCode(err) != "commitment_mismatch" || len(h.mints) != 1 {
+		t.Fatalf("an invitation that isn't over: %v, after %d invitations", err, len(h.mints))
+	}
+	if err := admitted("invitation_expired", "admits"); err != nil || len(h.mints) != 2 {
+		t.Fatalf("an invitation that is over: %v, after %d invitations", err, len(h.mints))
+	}
+	if want := []string{invites[0], invites[0], invites[0], invites[1]}; !slices.Equal(accepted, want) {
+		t.Fatalf("accepted %v, want %v", accepted, want)
+	}
+	if _, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(home.Root, teamID); err != nil {
+		t.Fatalf("the agent's certificate of the team isn't in its home: %v", err)
+	}
+	if _, err := os.Stat(standinghome.BesidePath(home.Root, "ended-admission-"+invites[0]+".json")); err != nil {
+		t.Fatalf("the attempt that is over isn't kept: %v", err)
 	}
 }

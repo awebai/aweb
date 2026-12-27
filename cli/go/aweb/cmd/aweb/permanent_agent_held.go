@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -121,8 +120,20 @@ func (m heldAgentMaker) joined(ctx context.Context, home standinghome.Home, team
 	if err != nil {
 		return err
 	}
-	accept := globalAcceptRequest{file: standinghome.BesidePath(home.Root, heldInvitationFile), team: team, namespace: domain,
-		name: agent.Name, service: served.ServerURL, subject: self.record.StableID}
+	if err := m.admitted(ctx, home, agent, globalAcceptRequest{file: standinghome.BesidePath(home.Root, heldInvitationFile), team: team, namespace: domain,
+		name: agent.Name, service: served.ServerURL, subject: self.record.StableID}); err != nil {
+		return err
+	}
+	if _, err := executeWorkspaceConnect(ctx, home, served.ServerURL, teamID, m.resolver); err != nil {
+		return err
+	}
+	return os.Remove(standinghome.BesidePath(home.Root, heldInvitationFile))
+}
+
+// admitted has the agent accept the invitation in accept's file, which it asks
+// for when there is none, and waits until its certificate of the team is here.
+func (m heldAgentMaker) admitted(ctx context.Context, home standinghome.Home, agent orgPermanentAgent, accept globalAcceptRequest) error {
+	teamID := awid.BuildTeamID(accept.namespace, accept.team)
 	for until, minted := time.Now().Add(heldAddressLimit), false; ; {
 		if _, err := os.Lstat(accept.file); errors.Is(err, fs.ErrNotExist) {
 			if err := m.invited(ctx, home, teamID, accept); err != nil {
@@ -134,11 +145,13 @@ func (m heldAgentMaker) joined(ctx context.Context, home standinghome.Home, team
 		}
 		out, err := executeGlobalHostedAccept(ctx, home, accept, m.resolver)
 		if err != nil {
-			// One that an earlier run left, and that nothing was accepted
-			// with, may be too old by now: a new one is asked for, once.
-			kept, readErr := readHostedAcceptIndexAt(home.Root, true)
-			if minted || readErr != nil || len(kept) > 0 {
+			// One that an earlier run left may be over by now: a new one is
+			// asked for, once.
+			if minted {
 				return err
+			}
+			if over, asideErr := laidAside(home, teamID, accept.subject, err); asideErr != nil || !over {
+				return errors.Join(err, asideErr)
 			}
 			if err := os.Remove(accept.file); err != nil {
 				return err
@@ -149,16 +162,57 @@ func (m heldAgentMaker) joined(ctx context.Context, home standinghome.Home, team
 			break
 		}
 		if out.Status != "pending" || !time.Now().Before(until) {
-			return refuse("admission_pending", "%s is yours, and it hasn't joined %s yet. It isn't running yet. Run the same command again to go on.", agent.Address, team)
+			return refuse("admission_pending", "%s is yours, and it hasn't joined %s yet. It isn't running yet. Run the same command again to go on.", agent.Address, accept.team)
 		}
 		if err := waitOnce(ctx, m.poll); err != nil {
 			return err
 		}
 	}
-	if _, err := executeWorkspaceConnect(ctx, home, served.ServerURL, teamID, m.resolver); err != nil {
-		return err
-	}
-	return os.Remove(accept.file)
+	return nil
+}
+
+// laidAside is whether the agent's invitation to teamID, which refused ended
+// with, can never admit it, so that a new one may be asked for. What this home
+// kept of accepting it is then moved out of the way, beside the home. The service
+// answers "expired" and "revoked" only for an invitation that nobody accepted,
+// after it has looked for the acceptance (aweb-cloud agent_invitation_routes.py),
+// and an admission that it refused is final. After any other answer the original
+// attempt stands.
+func laidAside(home standinghome.Home, teamID, subject string, refused error) (over bool, err error) {
+	err = withHomeLock(home, func() error {
+		records, err := readHostedAcceptIndexAt(home.Root, true)
+		if err != nil {
+			return err
+		}
+		for id, kept := range records {
+			if kept.meta.TeamID != teamID || kept.meta.SubjectID != subject {
+				continue
+			}
+			switch refusalCode(refused) {
+			case "invitation_expired", "invitation_revoked":
+				if kept.meta.State != "prepared" || kept.meta.AdmissionID != "" {
+					return nil
+				}
+			case "original_admission_refused":
+			default:
+				return nil
+			}
+			file := hostedAcceptFileAt(home.Root, id, true)
+			raw, err := file.Read()
+			if err != nil {
+				return err
+			}
+			if err := standinghome.WriteBeside(home.Root, "ended-admission-"+id+".json", raw); err != nil {
+				return err
+			}
+			if err := file.Remove(); err != nil {
+				return err
+			}
+		}
+		over = true // Nothing was sent, or it is over.
+		return nil
+	})
+	return over, err
 }
 
 // invited has the service mint the agent's invitation to teamID, and keeps it
@@ -347,9 +401,12 @@ func (m permanentAgentMaker) makeHeld(ctx context.Context, definition *orgDefini
 		if err != nil {
 			return err
 		}
-		others := beyondAgent(slices.DeleteFunc(slices.Clone(plan.changes), func(change string) bool {
-			return strings.HasPrefix(change, "add permanent agent ") && recordNames(plan.record, team.TeamID, strings.Fields(change)[3])
-		}), team, agent)
+		self, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, "identity.yaml"))
+		if err != nil {
+			return err
+		}
+		own := fmt.Sprintf("add permanent agent %s to team %s", self.StableID, team.Name)
+		others := beyondAgent(slices.DeleteFunc(slices.Clone(plan.changes), func(change string) bool { return change == own }), team, agent)
 		if applied, _ := plan.current["definition_commit"].(string); applied != "" && len(others)+len(plan.uncompared) > 0 {
 			return refuse("definition_not_applied", "aweb-org.yaml changes more than this agent now:\n%sRun aweb org apply, then this again.", shownChanges(others, *agent.Owner))
 		}
@@ -358,6 +415,50 @@ func (m permanentAgentMaker) makeHeld(ctx context.Context, definition *orgDefini
 	}
 	maker := heldAgentMaker{held: held, person: selection, resolver: m.resolver, show: m.out, poll: heldInvitePoll, commit: commit, apply: apply}
 	return true, maker.make(ctx, team.TeamID, agent, root)
+}
+
+// recordChanges is what next changes of the applied record current, as a plan
+// says it, before its permanent agents have IDs: they are compared by name with
+// those of applied, the file that is in effect.
+func recordChanges(current map[string]any, applied, next *orgDefinition) []string {
+	agents := func(definition *orgDefinition, teamID string) []any {
+		listed := []any{}
+		for _, team := range definition.Teams {
+			for _, agent := range team.PermanentAgents {
+				if team.TeamID == teamID {
+					row := map[string]any{"did_aw": agent.Name}
+					if agent.Owner != nil {
+						row["owner_did_aw"] = *agent.Owner
+					}
+					listed = append(listed, row)
+				}
+			}
+		}
+		return listed
+	}
+	values := func(count int, value func(int) string) []any {
+		listed := make([]any, count)
+		for i := range listed {
+			listed[i] = value(i)
+		}
+		return listed
+	}
+	const rule = "every_agent_answers_to_a_person"
+	was, is := map[string]any{rule: current[rule]}, map[string]any{rule: next.EveryAgentAnswersToAPerson}
+	before, after := []any{}, []any{}
+	for _, item := range current["teams"].([]any) {
+		team := item.(map[string]any)
+		id := team["team_id"].(string)
+		before = append(before, map[string]any{"team_id": id, "machine_ids": team["machine_ids"], "operations": team["operations"], "permanent_agents": agents(applied, id)})
+	}
+	for _, team := range next.Teams {
+		after = append(after, map[string]any{"team_id": team.TeamID,
+			"machine_ids": values(len(team.Machines), func(i int) string { return team.Machines[i].ID }),
+			"operations":  values(len(team.Operations), func(i int) string { return team.Operations[i] }), "permanent_agents": agents(next, team.TeamID)})
+	}
+	was["teams"], is["teams"] = before, after
+	changes, _ := orgChanges(was, is)
+	return changes
 }
 
 // heldWaiting shows what putting a file that names the agent already into
@@ -371,6 +472,13 @@ func (m permanentAgentMaker) heldWaiting(ctx context.Context, definition *orgDef
 		if applied, err = definitionAt(ctx, commit); err != nil {
 			return refuse("definition_not_applied", "%s isn't made yet: the applied aweb-org.yaml can't be read here, so I can't tell what else would take effect. Bring this folder's Git up to date, then run this again.", agent.Name)
 		}
+	}
+	// What the record holds: the service builds the applied one with this agent
+	// alone, so that a file which says more there would never hold.
+	own := fmt.Sprintf("add permanent agent %s to team %s", agent.Name, team.Name)
+	recorded := slices.DeleteFunc(recordChanges(record.current, applied, definition), func(change string) bool { return change == own })
+	if len(recorded) > 0 {
+		return refuse("definition_not_applied", "%s isn't made yet: aweb-org.yaml changes more than this agent, and those changes aren't applied yet:\n%sRun aweb org apply for them first, or take them out, then run this again.", agent.Name, shownChanges(recorded, *agent.Owner))
 	}
 	others := beyondAgent(fileChanges(applied, definition), team, agent)
 	if len(others) == 0 {

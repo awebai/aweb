@@ -40,7 +40,10 @@ func sameJSON(t *testing.T, a, b any) bool {
 
 const heldApplyID = "30000000-0000-4000-8000-000000000003"
 
-func (a *heldApplies) serve(origin func() string) func(string, []byte, func(int, any)) bool {
+// heldApplyPage is on the service's dashboard, at another origin than its API.
+const heldApplyPage = "https://dashboard.example.test/applies/" + heldApplyID
+
+func (a *heldApplies) serve() func(string, []byte, func(int, any)) bool {
 	path := "/organizations/" + a.o.domain + "/applies"
 	return func(what string, raw []byte, reply func(int, any)) bool {
 		switch what {
@@ -54,7 +57,7 @@ func (a *heldApplies) serve(origin func() string) func(string, []byte, func(int,
 				reply(http.StatusConflict, map[string]any{"code": a.refuses})
 				return true
 			}
-			reply(http.StatusAccepted, map[string]any{"apply_id": heldApplyID, "approve_url": origin() + "/applies/" + heldApplyID, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+			reply(http.StatusAccepted, map[string]any{"apply_id": heldApplyID, "approve_url": heldApplyPage, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
 		case "GET " + path + "/" + heldApplyID:
 			a.reads++
 			now := a.states[0]
@@ -83,7 +86,7 @@ func TestAHeldPersonAppliesTheFileByAYesInTheBrowser(t *testing.T) {
 	t.Cleanup(func() { heldInvitePoll = poll })
 	h := &heldPersonService{t: t, person: o.person, resolver: o.stack.TXTResolver()}
 	applies := &heldApplies{o: o, t: t}
-	h.door = applies.serve(func() string { return h.origin })
+	h.door = applies.serve()
 	selection := signInHeld(t, t.Context(), h)
 	person := func() (*personSelection, error) {
 		return &personSelection{ID: selection.ID, Domain: selection.Domain, Terminal: func() error { return nil }}, nil
@@ -122,7 +125,7 @@ func TestAHeldPersonAppliesTheFileByAYesInTheBrowser(t *testing.T) {
 	if err != nil || len(applies.asked) != 1 || applies.reads != 3 {
 		t.Fatalf("apply: %q, %v, asked %d times and read %d times", out, err, len(applies.asked), applies.reads)
 	}
-	if page := h.origin + "/applies/" + heldApplyID; strings.Count(out, page) != 1 || !strings.Contains(out, "Compare with the page:\n  Commit ") || !strings.HasSuffix(out, "Applied.\n") {
+	if strings.Count(out, heldApplyPage) != 1 || !strings.Contains(out, "Compare with the page:\n  Commit ") || !strings.HasSuffix(out, "Applied.\n") {
 		t.Fatalf("the terminal shows:\n%s", out)
 	}
 	if after := o.published(t); !sameJSON(t, after, applies.asked[0]["record"]) || reflect.DeepEqual(after, before) {
