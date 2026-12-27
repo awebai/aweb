@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -445,24 +446,52 @@ func postToService(ctx context.Context, what, base, path string, body []byte, ou
 	return postToServiceWithin(ctx, awid.APITimeout(), what, base, path, body, out)
 }
 
-// postToServiceWithin is postToService for a call the service may hold open:
-// within bounds the whole call.
+// postToServiceWithin is postToService with within as the bound of the whole
+// call.
 func postToServiceWithin(ctx context.Context, within time.Duration, what, base, path string, body []byte, out any) error {
-	return postJSON(ctx, within, what, base+path, body, out, func(client *http.Client, req *http.Request) (*http.Response, error) {
+	return postToServiceBy(ctx, onceClient(within), what, base, path, body, out)
+}
+
+// heldCallLimit bounds a call that a service may hold open while nothing waits
+// for this computer.
+const heldCallLimit = 75 * time.Second
+
+// heldCalls is the client of those calls. A computer makes one after the other
+// for as long as it is on, so they share one client, which keeps its connection
+// between two: the soonest that the next begins is keyHolderAsks after the one
+// before, and a server closes a connection that was idle for 5 seconds.
+var heldCalls = sync.OnceValue(func() *http.Client {
+	transport := awid.NewAPITransport()
+	transport.ResponseHeaderTimeout = heldCallLimit
+	transport.IdleConnTimeout = keyHolderAsks + time.Second
+	return &http.Client{Timeout: heldCallLimit, Transport: transport}
+})
+
+// postToServiceHeld is postToService for a call that the service may hold open.
+func postToServiceHeld(ctx context.Context, what, base, path string, body []byte, out any) error {
+	return postToServiceBy(ctx, heldCalls(), what, base, path, body, out)
+}
+
+func postToServiceBy(ctx context.Context, client *http.Client, what, base, path string, body []byte, out any) error {
+	return postJSON(ctx, client, what, base+path, body, out, func(client *http.Client, req *http.Request) (*http.Response, error) {
 		return awid.DoServerRequest(client, req, base)
 	})
 }
 
-// postJSON posts body to url by send, for what, the whole call within
-// within: a refusal is the answer's, its open code kept as the error's code.
-func postJSON(ctx context.Context, within time.Duration, what, url string, body []byte, out any, send func(*http.Client, *http.Request) (*http.Response, error)) error {
+// onceClient is the client of one call, the whole of it within within.
+func onceClient(within time.Duration) *http.Client {
+	return &http.Client{Timeout: within, Transport: awid.NewAPITransport()}
+}
+
+// postJSON posts body to url by send with client, for what: a refusal is the
+// answer's, its open code kept as the error's code.
+func postJSON(ctx context.Context, client *http.Client, what, url string, body []byte, out any, send func(*http.Client, *http.Request) (*http.Response, error)) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	client := &http.Client{Timeout: within, Transport: awid.NewAPITransport()}
 	resp, err := send(client, req)
 	if err != nil {
 		return err

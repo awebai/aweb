@@ -11,9 +11,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,7 +42,8 @@ const (
 	teamAdmissionPath       = "/v1/teams/admission-requests"
 	teamAdmissionHolderPath = teamAdmissionPath + "/holder"
 
-	// keyHolderAsks is how often a holder asks for requests, and
+	// keyHolderAsks is the least time between a holder's calls for one team,
+	// each of which its service may hold open while no request waits, and
 	// keyHolderReads how long it goes on asking the service the team's
 	// record named. One whose service or registry fails asks ever less often,
 	// down to once in keyHolderRests.
@@ -91,8 +94,14 @@ type teamKeyHolder struct {
 	report   func(wake.KeyHolderStatus)
 	state    wake.KeyHolderStatus
 	services map[string]heldService
-	said     map[string]string
-	faults   map[string]holderPause
+	// began is when the last call for each team began, asking which of them
+	// have no answer yet, and answers where those arrive. Only run's own
+	// goroutine touches anything but answers.
+	began   map[string]time.Time
+	asking  map[string]bool
+	answers chan holderCall
+	said    map[string]string
+	faults  map[string]holderPause
 	// serverSet is when this computer last set a team's server, as it was at
 	// the last round (noteTeamServerSet).
 	serverSet time.Time
@@ -108,10 +117,22 @@ type holderPause struct {
 	until  time.Time
 }
 
-// longer is the pause after p: twice as long, up to keyHolderRests.
+// longer is the pause after p: its bound is twice as long, up to
+// keyHolderRests, and it is drawn within that, as a machine's is
+// (machineActRetryWait), so that holders whose calls a deploy dropped together
+// do not come back together.
 func (p holderPause) longer() holderPause {
 	length := min(max(2*p.length, 2*keyHolderAsks), keyHolderRests)
-	return holderPause{length: length, until: time.Now().Add(length)}
+	return holderPause{length: length, until: time.Now().Add(machineActRetryWait(length, rand.Float64()))}
+}
+
+// holderCall is what service answered a call for team: the requests that
+// wait.
+type holderCall struct {
+	team    orgcreate.HeldTeam
+	service heldService
+	waiting []string
+	err     error
 }
 
 // heldService is the service a team's record named when it was read.
@@ -121,18 +142,21 @@ type heldService struct {
 }
 
 func newTeamKeyHolder(resolver awid.TXTResolver, logf func(string, ...any)) *teamKeyHolder {
-	return &teamKeyHolder{resolver: resolver, logf: logf, services: map[string]heldService{}, said: map[string]string{}, faults: map[string]holderPause{}, invited: map[string]holderPause{}}
+	return &teamKeyHolder{resolver: resolver, logf: logf, services: map[string]heldService{}, began: map[string]time.Time{}, asking: map[string]bool{}, answers: make(chan holderCall), said: map[string]string{}, faults: map[string]holderPause{}, invited: map[string]holderPause{}}
 }
 
 // run answers requests until ctx ends. Between them it holds no lock and no
-// key.
+// key, and a call for one team keeps no other waiting.
 func (h *teamKeyHolder) run(ctx context.Context) {
 	h.announce()
 	for {
-		h.answerAll(ctx)
+		homes := h.ask(ctx)
+		h.invitations(ctx, homes)
 		select {
 		case <-ctx.Done():
 			return
+		case answer := <-h.answers:
+			h.settle(ctx, answer)
 		case <-time.After(keyHolderAsks):
 		}
 	}
@@ -183,7 +207,9 @@ func (h *teamKeyHolder) announce() {
 	h.publish()
 }
 
-func (h *teamKeyHolder) answerAll(ctx context.Context) {
+// ask begins a call for each team that has none open and whose last began long
+// enough ago, and gives the founder homes of all.
+func (h *teamKeyHolder) ask(ctx context.Context) (homes []string) {
 	teams, err := orgcreate.HeldTeams(chosenFounding())
 	h.say("", err)
 	if set := teamServerSetAt(); !set.Equal(h.serverSet) {
@@ -191,32 +217,62 @@ func (h *teamKeyHolder) answerAll(ctx context.Context) {
 		clear(h.faults)
 	}
 	for _, team := range teams {
-		pause, paused := h.faults[team.TeamID]
-		if paused && time.Now().Before(pause.until) {
+		if !slices.Contains(homes, team.Home) {
+			homes = append(homes, team.Home)
+		}
+		now := time.Now()
+		if h.asking[team.TeamID] || now.Before(h.faults[team.TeamID].until) || now.Before(h.began[team.TeamID].Add(keyHolderAsks)) {
 			continue
 		}
-		undecided, err := h.answerTeam(ctx, team)
-		var unserved *teamServerRecordMissing
-		if errors.As(err, &unserved) {
-			// Nobody can ask for this team yet. Its server is set where its key
-			// is, which the note tells; else it is found within keyHolderRests.
-			h.say(team.TeamID, nil)
-			h.faults[team.TeamID] = pause.longer()
+		h.began[team.TeamID] = now
+		service, body, err := h.call(ctx, team)
+		if err != nil {
+			h.over(team, nil, err)
 			continue
 		}
-		h.say(team.TeamID, errors.Join(undecided, err))
-		if err == nil {
-			delete(h.faults, team.TeamID)
-			continue
-		}
-		h.faults[team.TeamID] = pause.longer()
+		h.asking[team.TeamID] = true
+		go func() {
+			answer := holderCall{team: team, service: service}
+			answer.waiting, answer.err = postHolderQueue(ctx, service, body)
+			select {
+			case h.answers <- answer:
+			case <-ctx.Done():
+			}
+		}()
 	}
-	homes := map[string]bool{}
-	for _, team := range teams {
-		if !homes[team.Home] {
-			homes[team.Home] = true
-			h.say(team.Home, h.carryOutInvitations(ctx, team.Home))
-		}
+	return homes
+}
+
+// settle answers the requests that a call for a team gave.
+func (h *teamKeyHolder) settle(ctx context.Context, answer holderCall) {
+	delete(h.asking, answer.team.TeamID)
+	undecided, err := h.answerTeam(ctx, answer)
+	h.over(answer.team, undecided, err)
+}
+
+// over ends a call for team, which failed when err is set; undecided is why a
+// request it gave could not be decided.
+func (h *teamKeyHolder) over(team orgcreate.HeldTeam, undecided, err error) {
+	pause := h.faults[team.TeamID]
+	var unserved *teamServerRecordMissing
+	if errors.As(err, &unserved) {
+		// Nobody can ask for this team yet. Its server is set where its key
+		// is, which the note tells; else it is found within keyHolderRests.
+		h.say(team.TeamID, nil)
+		h.faults[team.TeamID] = pause.longer()
+		return
+	}
+	h.say(team.TeamID, errors.Join(undecided, err))
+	if err == nil {
+		delete(h.faults, team.TeamID)
+		return
+	}
+	h.faults[team.TeamID] = pause.longer()
+}
+
+func (h *teamKeyHolder) invitations(ctx context.Context, homes []string) {
+	for _, home := range homes {
+		h.say(home, h.carryOutInvitations(ctx, home))
 	}
 }
 
@@ -258,37 +314,57 @@ func (h *teamKeyHolder) say(team string, err error) {
 	h.said[team] = text
 }
 
-// answerTeam takes the requests that wait for team, and gives an answer to
-// each it can decide; undecided is why it could not decide another.
-func (h *teamKeyHolder) answerTeam(ctx context.Context, team orgcreate.HeldTeam) (undecided, err error) {
-	domain, name, err := awid.ParseTeamID(team.TeamID)
+// call is the call that asks for the requests that wait for team, signed, and
+// the service to make it at.
+func (h *teamKeyHolder) call(ctx context.Context, team orgcreate.HeldTeam) (heldService, []byte, error) {
+	key, domain, name, err := heldTeamKey(team)
 	if err != nil {
-		return nil, err
-	}
-	key, err := standinghome.LoadTeamKey(team.Home, domain, name)
-	if err != nil {
-		return nil, err
+		return heldService{}, nil, err
 	}
 	defer clear(key)
 	service, err := h.service(ctx, team, domain, name, key)
 	if err != nil {
-		return nil, err
+		return heldService{}, nil, err
 	}
-	waiting, err := h.hold(ctx, team, service, key)
-	if routeMissing(err) {
-		return nil, fmt.Errorf("the team's service at %s does not support key-holder admission: it is older than this client, so no request reaches this holder (%w)", service.base, err)
+	body, err := holderQueueBody(team, service, key)
+	return service, body, err
+}
+
+func heldTeamKey(team orgcreate.HeldTeam) (key ed25519.PrivateKey, domain, name string, err error) {
+	if domain, name, err = awid.ParseTeamID(team.TeamID); err != nil {
+		return nil, "", "", err
 	}
+	key, err = standinghome.LoadTeamKey(team.Home, domain, name)
+	return key, domain, name, err
+}
+
+// answerTeam gives an answer to each request of asked that it can decide;
+// undecided is why it could not decide another.
+func (h *teamKeyHolder) answerTeam(ctx context.Context, asked holderCall) (undecided, err error) {
+	team, service := asked.team, asked.service
+	if routeMissing(asked.err) {
+		return nil, fmt.Errorf("the team's service at %s does not support key-holder admission: it is older than this client, so no request reaches this holder (%w)", service.base, asked.err)
+	}
+	if asked.err != nil || len(asked.waiting) == 0 {
+		return nil, asked.err
+	}
+	key, _, _, err := heldTeamKey(team)
 	if err != nil {
 		return nil, err
 	}
+	defer clear(key)
 	held := heldTeam{home: team.Home, id: team.TeamID, didKey: awid.ComputeDIDKey(key.Public().(ed25519.PublicKey)), registryURL: team.Registry}
-	for _, signed := range waiting {
+	for _, signed := range asked.waiting {
 		answer, err := h.answer(ctx, held, service, signed, key)
 		if err != nil {
 			undecided = err
 			continue
 		}
-		if _, err := h.hold(ctx, team, service, key, answer); err != nil {
+		body, err := holderQueueBody(team, service, key, answer)
+		if err != nil {
+			return undecided, err
+		}
+		if _, err := postHolderQueue(ctx, service, body); err != nil {
 			return undecided, err
 		}
 	}
@@ -340,28 +416,29 @@ func decide(ctx context.Context, held heldTeam, signed []byte, resolver awid.TXT
 	return answerTeamAdmission(ctx, held, request, resolver)
 }
 
-// hold gives the service answers, and is the requests that wait for team.
-func (h *teamKeyHolder) hold(ctx context.Context, team orgcreate.HeldTeam, service heldService, key ed25519.PrivateKey, answers ...signedAnswer) ([]string, error) {
+// holderQueueBody is a call that gives the service answers and asks for the
+// requests that wait for team.
+func holderQueueBody(team orgcreate.HeldTeam, service heldService, key ed25519.PrivateKey, answers ...signedAnswer) ([]byte, error) {
 	statement, err := awid.CanonicalJSONValue(map[string]any{
 		"team_id": team.TeamID, "service_url": service.origin, "holder": team.MemberName, "made_at": time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
 		return nil, err
 	}
-	return postHolderQueue(ctx, service, statement, signaturewire.SignStd(key, []byte(teamAdmissionListType+statement)), answers)
+	return signedHolderQueue(statement, signaturewire.SignStd(key, []byte(teamAdmissionListType+statement)), answers)
 }
 
-func postHolderQueue(ctx context.Context, service heldService, statement, signature string, answers []signedAnswer) ([]string, error) {
-	body, err := json.Marshal(map[string]any{
+func signedHolderQueue(statement, signature string, answers []signedAnswer) ([]byte, error) {
+	return json.Marshal(map[string]any{
 		"statement": statement, "signature": signature, "answers": append([]signedAnswer{}, answers...),
 	})
-	if err != nil {
-		return nil, err
-	}
+}
+
+func postHolderQueue(ctx context.Context, service heldService, body []byte) ([]string, error) {
 	var out struct {
 		Requests []string `json:"requests"`
 	}
-	err = postToService(ctx, "team admission requests", service.base, teamAdmissionHolderPath, body, &out)
+	err := postToServiceHeld(ctx, "team admission requests", service.base, teamAdmissionHolderPath, body, &out)
 	return out.Requests, err
 }
 

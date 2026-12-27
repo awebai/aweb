@@ -70,8 +70,12 @@ func (p protectedAdmission) run(ctx context.Context, log func(error)) error {
 		return fmt.Errorf("lock protected admission worker: %w", err)
 	}
 	defer lock.Close()
+	var pause holderPause
 	for {
-		if err := p.poll(ctx, domain, name, log); err != nil {
+		began := time.Now()
+		if err := p.poll(ctx, domain, name, log); err == nil {
+			pause = holderPause{until: began.Add(keyHolderAsks)}
+		} else {
 			select {
 			case <-p.bridge.closed:
 				return p.bridge.err
@@ -81,11 +85,12 @@ func (p protectedAdmission) run(ctx context.Context, log func(error)) error {
 				return err
 			}
 			log(err)
+			pause = pause.longer()
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(keyHolderAsks):
+		case <-time.After(time.Until(pause.until)):
 		}
 	}
 }
@@ -145,7 +150,11 @@ func (p protectedAdmission) queue(ctx context.Context, answers ...signedAnswer) 
 	if err := p.bridge.call(ctx, "admission_list", nil, &listed); err != nil {
 		return nil, err
 	}
-	return postHolderQueue(ctx, p.service, listed.Statement, listed.Signature, answers)
+	body, err := signedHolderQueue(listed.Statement, listed.Signature, answers)
+	if err != nil {
+		return nil, err
+	}
+	return postHolderQueue(ctx, p.service, body)
 }
 
 func (p protectedAdmission) decide(ctx context.Context, signed string) (signedAnswer, error) {

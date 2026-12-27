@@ -9,10 +9,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,6 +43,17 @@ func (w keyHolderWorld) askHolder(t *testing.T, key, file string) commandRun {
 	exit := runCLI([]string{"id", "team", "add-member", "--team", w.binding.Team.Name, "--namespace", w.binding.Team.Namespace,
 		"--did", key, "--name", "seat-agent", "--local", "--expected-binding-file", file, "--key-holder", "--json"}, &stdout, &stderr)
 	return commandRun{stdout: stdout.Bytes(), stderr: stderr.Bytes(), exit: exit}
+}
+
+// answerAll is one round of the holder: every team asked now, and each answer
+// settled.
+func (h *teamKeyHolder) answerAll(ctx context.Context) {
+	clear(h.began)
+	homes := h.ask(ctx)
+	for len(h.asking) > 0 {
+		h.settle(ctx, <-h.answers)
+	}
+	h.invitations(ctx, homes)
 }
 
 // newAgent is the file of the admit effect of a new agent, and its key.
@@ -588,6 +606,84 @@ func TestKeyHolderLeavesATeamWithNoServerAlone(t *testing.T) {
 	round()
 	if holder.services[main].base != w.stack.ServerURL {
 		t.Fatalf("after its server was set it knows %+v, pause %+v", holder.services[main], holder.faults[main])
+	}
+}
+
+// A service may hold a holder's call open while no request waits for that team
+// (aweb-aeld.167). Meanwhile the holder goes on asking for its other teams, over
+// the connection it has.
+func TestAHeldCallForOneTeamKeepsNoOtherWaiting(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	selectedFounder(t, w)
+	teams, err := orgcreate.HeldTeams(chosenFounding())
+	if err != nil || len(teams) < 2 {
+		t.Fatalf("the founder holds %+v, %v", teams, err)
+	}
+	// Between the holder and the real service: it holds each call for the
+	// first team until the test ends, and counts the connections.
+	service, err := url.Parse(w.stack.ServerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass, over, connections := httputil.NewSingleHostReverseProxy(service), make(chan struct{}), atomic.Int32{}
+	between := httptest.NewUnstartedServer(http.HandlerFunc(func(out http.ResponseWriter, req *http.Request) {
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			t.Errorf("a call: %v", err)
+		}
+		if bytes.Contains(body, []byte(teams[0].TeamID)) {
+			select {
+			case <-over:
+			case <-req.Context().Done():
+				return
+			}
+		}
+		req.Body, req.ContentLength, req.Host = io.NopCloser(bytes.NewReader(body)), int64(len(body)), service.Host
+		pass.ServeHTTP(out, req)
+	}))
+	between.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	between.Start()
+	defer between.Close()
+	defer close(over)
+
+	holder := newTeamKeyHolder(w.stack.TXTResolver(), func(format string, args ...any) { t.Errorf(format, args...) })
+	for _, team := range teams {
+		if _, name, err := awid.ParseTeamID(team.TeamID); err != nil {
+			t.Fatal(err)
+		} else if _, err := setTeamServer(ctx, name, w.domain, w.stack.ServerURL, w.stack.TXTResolver(), founderTeamAuthority(w.home, w.stack.TXTResolver())); err != nil {
+			t.Fatal(err)
+		}
+		holder.services[team.TeamID] = heldService{base: between.URL, origin: w.stack.ServerURL, readAt: time.Now()}
+	}
+	for round := range 3 {
+		clear(holder.began)
+		holder.ask(ctx)
+		for range teams[1:] {
+			select {
+			case answer := <-holder.answers:
+				if answer.team.TeamID == teams[0].TeamID || answer.err != nil {
+					t.Fatalf("round %d: %s was answered, %v", round, answer.team.TeamID, answer.err)
+				}
+				holder.settle(ctx, answer)
+			case <-time.After(20 * time.Second):
+				t.Fatalf("round %d: a team waits for %s", round, teams[0].TeamID)
+			}
+		}
+	}
+	if !holder.asking[teams[0].TeamID] || len(holder.asking) != 1 {
+		t.Fatalf("calls still open: %+v", holder.asking)
+	}
+	if made := int(connections.Load()); made > len(teams) {
+		t.Fatalf("%d connections for %d teams", made, len(teams))
+	}
+	if limit := heldCalls().Transport.(*http.Transport).ResponseHeaderTimeout; limit != heldCallLimit {
+		t.Fatalf("a held call is given up after %s", limit)
 	}
 }
 

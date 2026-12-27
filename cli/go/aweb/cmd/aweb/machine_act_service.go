@@ -33,9 +33,6 @@ const (
 	// and answers, and gives the acts that wait for it.
 	machineActsPath = "/api/v1/machine-acts"
 
-	// machineActCallLimit bounds one call, which the service may hold open
-	// for up to a minute while nothing waits.
-	machineActCallLimit = 75 * time.Second
 	// The service says when to ask again, within these bounds.
 	machineActAskSoonest = time.Second
 	machineActAskLatest  = 5 * time.Minute
@@ -501,7 +498,7 @@ func (l *machineActLoop) ask(ctx context.Context, home standinghome.Home, servic
 			left = append(left, answer)
 		}
 	}
-	if err := postToServiceWithin(ctx, machineActCallLimit, "machine acts", service, machineActsPath, body, &out); err != nil {
+	if err := postToServiceHeld(ctx, "machine acts", service, machineActsPath, body, &out); err != nil {
 		return out, nil, nil, false, err
 	}
 	return out, carried, left, give < len(answers), nil
