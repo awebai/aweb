@@ -688,9 +688,10 @@ computer it is, on behalf of the person who added it, and keeps the runs; the
 drain for a removal by that person, selected. `drain_owner` is that person in
 both. The unit's own start takes them too, from the computer's installed chain,
 checked at the registry, whoever is selected. Where the registry does not
-answer, the unit stays as it is; where it holds the computer's ID or the
-person's revoked, the unit still changes and serves none of their runs. While a
-drain is recorded,
+answer, or only with what is too old, the unit stays as it is; where it answers
+that the computer no longer stands (revoked, replaced or unregistered, it or
+its person), the unit still changes, serves none of their runs, which stay
+recorded, and the command says so. While a drain is recorded,
 custody admission refuses with "the installed machine owner is draining
 resident custody". The drain keeps new runs out while the unit changes.
 

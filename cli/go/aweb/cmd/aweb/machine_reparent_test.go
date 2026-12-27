@@ -108,6 +108,14 @@ func TestAMachineMovesToThePersonSignedInHere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	installed := filepath.Join(root, standinghome.InstalledChainFile)
+	last, err := os.ReadFile(installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if note := endedOwnerNote(ctx, resolver); note != "" {
+		t.Fatalf("a computer that stands: %q", note)
+	}
 
 	moved, err := executeMachineReparent(ctx, replacement(true), resolver)
 	if err != nil || moved.Status != "moved" || moved.ID != added.ID || moved.HumanID != replaced.Person.StableID || moved.From != w.Person.StableID {
@@ -121,6 +129,21 @@ func TestAMachineMovesToThePersonSignedInHere(t *testing.T) {
 	if err != nil || who.ID != added.ID || who.HumanID == nil || *who.HumanID != replaced.Person.StableID {
 		t.Fatalf("the moved machine is %+v (%v), want %s under %s", who, err, added.ID, replaced.Person.StableID)
 	}
+	// A computer that never got its new certificate stays superseded for good:
+	// an answer, so its background service changes, for nobody's runs, and says
+	// so (aweb-aeld.158).
+	latest, err := os.ReadFile(installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, installed, string(last), 0o600)
+	if owner, err := installedMachineOwner(ctx, resolver); err != nil || owner.ID != w.Person.StableID || !owner.ended {
+		t.Fatalf("the owner of a superseded computer: %+v, %v", owner, err)
+	}
+	if note := endedOwnerNote(ctx, resolver); note != "This computer's ID no longer stands, so permanent agents don't run here until the person who added it runs aweb machine add again." {
+		t.Fatalf("a superseded computer: %q", note)
+	}
+	writeFileMode(t, installed, string(latest), 0o600)
 	// The agent running through the move still carries the machine's old
 	// certificate, so it does not verify, and what it is shown says why and
 	// what to do.

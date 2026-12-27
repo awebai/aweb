@@ -108,6 +108,9 @@ func runWakeServiceInstall(cmd *cobra.Command, service func() (wakeservice.Servi
 	}
 	out.TickRenewed, out.TickActive = renewal.Renewed, renewal.Active
 	out.Warnings = append(out.Warnings, renewal.Warnings...)
+	if note := endedOwnerNote(cmd.Context(), &awid.NetTXTResolver{}); note != "" {
+		out.Warnings = append(out.Warnings, note)
+	}
 	if renewal.Failed != "" {
 		out.Warnings = append(out.Warnings, tickNotRenewed(renewal))
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
@@ -20,9 +21,9 @@ type machineOwner struct {
 	// machine is the certificate that they signed for this computer. Added
 	// again, for them or for another person, it has another.
 	machine string
-	// ended is set where the registry holds the ID of the computer or of the
-	// person revoked: the service still changes, and serves none of their
-	// runs.
+	// ended is set where the registry answered that the computer's ID no
+	// longer stands (endedReasons): the service still changes, and serves none
+	// of its person's runs.
 	ended bool
 }
 
@@ -48,11 +49,31 @@ func installedMachineOwner(ctx context.Context, resolver awid.TXTResolver) (mach
 		return machineOwner{}, withErrorCode("machine_unverified", fmt.Errorf("%s: %w", ownerUnread, err))
 	case who.Outcome == string(awid.IDChainOutcomeNearestHuman) && who.HumanID != nil && *who.HumanID == owner.ID:
 		return owner, nil
-	case who.Reason == string(awid.IDRefusalRevoked):
+	case slices.Contains(endedReasons, awid.IDRefusal(who.Reason)):
 		owner.ended = true
 		return owner, nil
+	case slices.Contains(unansweredReasons, awid.IDRefusal(who.Reason)):
+		return machineOwner{}, refuse("machine_unverified", "%s: %s", ownerUnread, who.Reason)
 	}
-	return machineOwner{}, refuse("machine_unverified", "%s: %s", ownerUnread, who.Reason)
+	return machineOwner{}, refuse("machine_unverified", "This computer's ID is refused (%s), so its background service stays as it is.", who.Reason)
+}
+
+// endedReasons are the registry's answers that this computer does not stand,
+// some of them for good: an update that waited for another would wait for
+// ever.
+var endedReasons = []awid.IDRefusal{awid.IDRefusalRevoked, awid.IDRefusalParentRevoked, awid.IDRefusalRootReplaced,
+	awid.IDRefusalSupersededCertificate, awid.IDRefusalUnregisteredIdentity, awid.IDRefusalUnregisteredParent}
+
+// unansweredReasons say that there was no answer, or one too old to go by.
+var unansweredReasons = []awid.IDRefusal{awid.IDRefusalEvidenceUnavailable, awid.IDRefusalStatusExpired, awid.IDRefusalStaleIssuerKey}
+
+// endedOwnerNote is what a change of the service says of a computer that no
+// longer stands: else somebody learns it from an agent that is silent.
+func endedOwnerNote(ctx context.Context, resolver awid.TXTResolver) string {
+	if owner, err := installedMachineOwner(ctx, resolver); err != nil || !owner.ended {
+		return ""
+	}
+	return "This computer's ID no longer stands, so permanent agents don't run here until the person who added it runs aweb machine add again."
 }
 
 const ownerUnread = "aweb couldn't check now who added this computer, so its background service stays as it is. Run the same command again in a moment"
