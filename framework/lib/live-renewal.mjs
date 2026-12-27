@@ -15,7 +15,7 @@
  *  gigabytes, and the agents after this one wait. So it does not compare the home with its spawn baseline,
  *  and leaves that as it is: a renewed home counts as changed, and its retire keeps a recovery copy. */
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { claimHomeFor, inspectInstanceSession, listInstances, releaseHomeClaim } from "./core.mjs";
@@ -27,7 +27,7 @@ import { derivedMetadata, oldMembers, prepare, sharedReads, unreadSource } from 
 import { finishSwap, LIVE_DIR, stagingName, swapBegun, swapRows } from "./live-swap.mjs";
 import { stageMaterialize } from "./materialize.mjs";
 import { contentDigest, OATS_ALIAS_SYMLINK } from "./remote.mjs";
-import { held, programReasons, recordFailure, recordRenewal, restartNeeded, UNTOLD } from "./renewal-record.mjs";
+import { held, isGone, programReasons, recordFailure, recordRenewal, restartNeeded, UNTOLD } from "./renewal-record.mjs";
 import { runFolder } from "./run-folder.mjs";
 import { tooLargeToRead } from "./tree-copy.mjs";
 
@@ -75,12 +75,20 @@ export async function renewRunning(ctx, root, { name = null, home, io, remoteOpt
     const found = resolveInstance(ctx, root, name, { home });
     homes = inspectInstanceSession(found.home, { io }).running === true ? [{ name, home: found.home }] : [];
   } else homes = runningHomes(root, io);
-  if (!homes.length) return { status: "nothing", agents: [], reason: name ? `${name} does not run` : "no agent runs" };
+  const nobody = () => ({ status: "nothing", agents: [], reason: name ? `${name} does not run` : "no agent runs" });
+  if (!homes.length) return nobody();
   const { dir, remove } = runFolder("renew");
   const opts = { live: true, members: true, io, remoteOptions, catalog, runningClient, shared: sharedReads(dir) };
-  const agents = [];
+  let agents = [];
   let unreachable = null;
+  // → its row, or null: it was retired since the run began, so it does not run any more.
   const renew = async (one) => {
+    const row = await renewed(one);
+    if (!isGone(one.home)) return row;
+    dropEmpty(one.home);
+    return null;
+  };
+  const renewed = async (one) => {
     if (held(one.home)) return { agent: one.name, status: "failed", code: AGENT_BUSY, reason: "another command restarts it now" };
     try { return await within(agentMs, (goOn) => renewHome(ctx, root, one, opts, goOn)); }
     catch (error) {
@@ -101,9 +109,11 @@ export async function renewRunning(ctx, root, { name = null, home, io, remoteOpt
     }
     // Another command had the home (a restart, a stop): again, after all the others, until it is free.
     for (const n of agents.keys()) {
-      for (const end = Date.now() + busyMs; agents[n].code === AGENT_BUSY && Date.now() < end;) { await sleep(Math.min(BUSY_LOOK_MS, busyMs)); agents[n] = await renew(homes[n]); }
+      for (const end = Date.now() + busyMs; agents[n]?.code === AGENT_BUSY && Date.now() < end;) { await sleep(Math.min(BUSY_LOOK_MS, busyMs)); agents[n] = await renew(homes[n]); }
     }
   } finally { remove(); }
+  agents = agents.filter(Boolean);
+  if (!agents.length) return nobody();
   const failed = agents.filter((row) => row.status === "failed");
   const code = runCode(failed), behind = agents.filter((row) => row.status === "behind").length;
   return {
@@ -112,6 +122,12 @@ export async function renewRunning(ctx, root, { name = null, home, io, remoteOpt
     ...(behind ? { behind } : {}),
     agents,
   };
+}
+
+/** Removes what a renewal made of a home that is gone: its folders, and only empty ones. */
+function dropEmpty(home) {
+  try { for (const dir of [join(home, LIVE_DIR), join(home, ".oats"), home]) if (existsSync(dir)) rmdirSync(dir); }
+  catch { /* it holds something: not a renewal's */ }
 }
 
 /** The code of a run with these failed rows, or null: it says "the next run mends it", so it stands only when
@@ -165,7 +181,6 @@ async function renewHome(ctx, root, { name, home }, opts, goOn) {
   } finally { plan.clean(); }
 }
 function kept(home, agent, restart, respawn = []) {
-  mkdirSync(join(home, LIVE_DIR), { recursive: true, mode: 0o700 });
   recordRenewal(home, { restart, respawn });
   return { agent, status: "current", restart, ...(respawn.length ? { respawn } : {}) };
 }

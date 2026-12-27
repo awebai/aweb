@@ -11,7 +11,7 @@
  *                  start with the conversation marks it (`started`), and it goes when, past its time, the
  *                  program is found to run. So one that is past its time in a home where nothing runs
  *                  says that a restart died before its start, or its new program after it */
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { noticeOf } from "./home-notices.mjs";
 import { LIVE_DIR } from "./live-swap.mjs";
@@ -39,13 +39,21 @@ export const OLD_CLIENT = "old client";
 export const CLIENT_MS = 24 * 60 * 60_000;
 export const ofProgram = (reasons) => [OLD_BRIDGE, UNTOLD, OLD_RULES].some((reason) => reasons.includes(reason));
 
+/** Whether the agent of the home was retired, which can be in the middle of a run: a write would make the home
+ *  again, as an agent that nobody started and whose name is taken. */
+export const isGone = (home) => !existsSync(join(home, "instance.json"));
+
 const read = (home, name) => {
   try {
     const value = JSON.parse(readFileSync(join(home, LIVE_DIR, name), "utf8"));
     return value?.api === API ? value : null;
   } catch { return null; }
 };
-const write = (home, name, value) => writeFileAtomic(join(home, LIVE_DIR, name), `${JSON.stringify({ api: API, ...value }, null, 2)}\n`, { mode: 0o600 });
+const write = (home, name, value) => {
+  if (isGone(home)) return;
+  mkdirSync(join(home, LIVE_DIR), { recursive: true, mode: 0o700 });
+  writeFileAtomic(join(home, LIVE_DIR, name), `${JSON.stringify({ api: API, ...value }, null, 2)}\n`, { mode: 0o600 });
+};
 
 export const readRenewal = (home) => read(home, "renewal.json");
 export const readRunner = (home) => { const r = read(home, "runner.json"); return r?.notices === true ? r : null; };
@@ -74,7 +82,6 @@ export function recordRenewal(home, { restart = [], respawn = [], at = new Date(
 }
 /** Records that a renewal did not reach the home; the next one that does removes it. */
 export function recordFailure(home, reason, at = new Date().toISOString()) {
-  mkdirSync(join(home, LIVE_DIR), { recursive: true, mode: 0o700 });
   write(home, "renewal.json", { ...readRenewal(home), failed: { at, reason } });
 }
 /** An upgrade of the stopped home brought its files up: what is left for a start is the program itself, and

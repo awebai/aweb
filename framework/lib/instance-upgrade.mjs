@@ -1110,7 +1110,7 @@ export async function prepare(ctx, root, name, opts, { own = false, planOnly = f
                 : members
                   ? freshResolution
                     ? "current"
-                    : `not checked: ${NOT_OFFERED}`
+                    : NOT_OFFERED
                   : "member module"
               : !entry
                 ? "package no longer locked"

@@ -349,6 +349,9 @@ so it never hides a fault.
   gives no notices, so nobody knows whether they are old. The first `--live` run
   ends that.
 
+An agent that is retired while the run goes on is left out of the answer, and
+nothing is written into its home.
+
 The agents are renewed one after the other, each in 60 seconds at most. One that
 takes longer is `failed`, with `not done in 60 seconds` as its reason and no
 `code`; its home stays as it was, and the run goes on with the next. When not even

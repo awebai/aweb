@@ -611,6 +611,33 @@ test("renew: when one repository of a package soul's agent does not answer, its 
   assert.match(keeper.rules(), /Be calm\./);
 });
 
+test("renew: an agent that is retired while a run goes on is left out, and its home does not come back", async (t) => {
+  const { fx, renew, renewAll, rules, keeper } = await withPackageSoul(t);
+  await renewAll();
+  fx.commit({ "capabilities/local.rules/inject.md": "## Mail\nBe long." });
+  // At each point of its renewal: before its plan, at the new files, and just before they go in.
+  const away = `${keeper.home}.retired`;
+  const retire = () => { if (existsSync(join(keeper.home, "instance.json"))) renameSync(keeper.home, away); };
+  const back = () => { assert.deepEqual([existsSync(keeper.home), existsSync(away)], [false, true]); renameSync(away, keeper.home); };
+  const exec = (args, options) => { retire(); return runGit(args, options); };
+  const first = await renew({ name: keeper.instance, remoteOptions: { ...fx.remoteOptions, exec } });
+  assert.deepEqual([first.status, first.agents], ["nothing", []]);
+  back();
+  for (const [name, hit] of [["mkdirSync", (path) => /\/staging-[^/]+$/.test(path) || path.endsWith(LIVE_DIR)], ["writeFileSync", (path) => path.endsWith("AGENTS.md.next") || path.endsWith("AGENTS.md")]]) {
+    const real = fs[name];
+    fs[name] = (path, ...rest) => { if (String(path).startsWith(keeper.home) && hit(String(path))) retire(); return real(path, ...rest); };
+    syncBuiltinESMExports();
+    let run;
+    try { run = await renew({ name: keeper.instance }); }
+    finally { fs[name] = real; syncBuiltinESMExports(); }
+    assert.deepEqual([name, run.status, run.agents], [name, "nothing", []]);
+    back();
+  }
+  assert.equal((await renew()).status, "done", "the others get their rules");
+  assert.match(rules(), /Be long\./);
+  assert.equal((await renew({ name: keeper.instance })).agents[0].status, "renewed");
+});
+
 test("renew: an undo of a stopped agent leaves it old on purpose, and is no reason to call it behind", async (t) => {
   const { fx, home, renew } = await running(t);
   runner(home);
