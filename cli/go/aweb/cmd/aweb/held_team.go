@@ -136,7 +136,7 @@ func heldInstalledApps(ctx context.Context, p *personSelection, teamID string) (
 	defer profile.Close()
 	if teamID = strings.TrimSpace(teamID); teamID == "" {
 		if teamID, err = heldAppsTeam(ctx, profile); err != nil {
-			return out, true, heldRefusal(err)
+			return out, true, err
 		}
 	}
 	apps, err := profile.HeldTeamApps(ctx, teamID)
@@ -153,7 +153,7 @@ func heldAppsTeam(ctx context.Context, held *founderauth.Profile) (string, error
 	var refused *founderauth.Error
 	switch {
 	case errors.As(err, &refused) && slices.Contains([]string{"signed_out", "session_gone", "expired", "consumed"}, refused.Code):
-		return "", err // it says how to sign in again
+		return "", heldRefusal(err) // it says how to sign in again
 	case err != nil:
 		return "", withErrorCode("teams_unread", &plainRefusal{text: "We couldn't check which teams you belong to. Try again in a moment.", err: err})
 	case len(teams) == 0:
