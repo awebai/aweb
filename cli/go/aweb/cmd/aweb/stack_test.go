@@ -94,10 +94,13 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	// Set before any client reads it: Go reads the proxy environment once.
-	if err := os.Setenv("HTTPS_PROXY", proxy); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	// Set before any client reads it: Go reads the proxy environment once. The
+	// Python helpers take the small letters first, which the egress guard sets.
+	for _, name := range []string{"HTTPS_PROXY", "https_proxy"} {
+		if err := os.Setenv(name, proxy); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	}
 	// The egress guard (scripts/test-egress/native.py) keeps .test from its own
 	// proxy. This one is the way to teamRegistryHost, and where networkDown is:

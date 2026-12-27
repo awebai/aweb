@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -403,7 +404,7 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 	}
 	for i := range answer.Conversations {
 		item := &answer.Conversations[i]
-		if loop, _ := walkThreadParents(ctx, c, item.ConversationID, item.Thread.ParentConversationID, knownParents); loop {
+		if loop, _ := walkThreadParents(ctx, c, item.ConversationID, item.Thread.ParentConversationID, knownParents, parentByRow); loop {
 			item.Thread.dropLoopParent()
 		}
 	}
@@ -424,6 +425,13 @@ func readThread(ctx context.Context, c messaging, conversationID string, indexed
 		}
 		return nil, threadState{}, err
 	}
+	return messages, stateOfThread(ctx, c, conversationID, messages, indexed), nil
+}
+
+// stateOfThread is the state of the thread whose whole mail is messages, in
+// the server's order. indexed is its item of the conversation index, nil when
+// the caller has none.
+func stateOfThread(ctx context.Context, c messaging, conversationID string, messages []awid.InboxMessage, indexed *awid.ConversationItem) threadState {
 	self := c.identity().id()
 	if indexed == nil {
 		indexed = findThreadParticipants(ctx, c, conversationID, messages)
@@ -436,33 +444,50 @@ func readThread(ctx context.Context, c messaging, conversationID string, indexed
 	// verified line of the thread's own agent); which mails are lines, and so
 	// no messages, is ours (lineCounts).
 	state := threadStateOfForPerson(conversationID, messages, nativeThreadPair(indexed, conversationID, self), personID)
-	foldThreadParents(ctx, c, conversationID, messages, indexed, &state)
-	foldThreadStateLine(conversationID, messages, personID, c.identity(), &state)
-	foldThreadDropped(conversationID, messages, personID, c.identity(), &state)
-	return messages, state, nil
+	foldThreadLines(ctx, c, conversationID, messages, personID, indexed, &state)
+	return state
+}
+
+// foldThreadLines sets what the lines among messages say: the thread's parent,
+// its state line and why it was dropped.
+func foldThreadLines(ctx context.Context, c messaging, conversationID string, messages []awid.InboxMessage, personID string, indexed *awid.ConversationItem, state *threadState) {
+	foldThreadParents(ctx, c, conversationID, messages, indexed, state)
+	foldThreadStateLine(conversationID, messages, personID, c.identity(), state)
+	foldThreadDropped(conversationID, messages, personID, c.identity(), state)
 }
 
 // readConversation is the whole mail of a conversation, in the server's
 // order, with the service's own error when a read fails. It marks nothing
 // read.
 func readConversation(ctx context.Context, c messaging, conversationID string) ([]awid.InboxMessage, error) {
-	var messages []awid.InboxMessage
-	cursor, seen := "", map[string]bool{}
-	for {
-		page, err := c.MailConversationWithParams(ctx, awid.MailConversationParams{ConversationID: conversationID, Limit: 500, Cursor: cursor, KeepUndecryptable: true})
-		if err != nil {
-			return nil, err
-		}
-		messages = append(messages, page.Messages...)
-		if !page.HasMore {
-			return messages, nil
-		}
-		cursor = strings.TrimSpace(page.NextCursor)
+	page, err := readConversationPage(ctx, c, conversationID, "")
+	if err != nil {
+		return nil, err
+	}
+	return readOn(ctx, c, conversationID, page)
+}
+
+func readConversationPage(ctx context.Context, c messaging, conversationID, cursor string) (*awid.InboxResponse, error) {
+	return c.MailConversationWithParams(ctx, awid.MailConversationParams{ConversationID: conversationID, Limit: 500, Cursor: cursor, KeepUndecryptable: true})
+}
+
+// readOn is the mail of page, which is the start of a conversation, and all
+// that comes after it.
+func readOn(ctx context.Context, c messaging, conversationID string, page *awid.InboxResponse) ([]awid.InboxMessage, error) {
+	messages, seen := slices.Clone(page.Messages), map[string]bool{}
+	for page.HasMore {
+		cursor := strings.TrimSpace(page.NextCursor)
 		if cursor == "" || seen[cursor] {
 			return nil, errors.New("mail conversation: invalid continuation")
 		}
 		seen[cursor] = true
+		var err error
+		if page, err = readConversationPage(ctx, c, conversationID, cursor); err != nil {
+			return nil, err
+		}
+		messages = append(messages, page.Messages...)
 	}
+	return messages, nil
 }
 
 // nativeThreadPair accepts only the caller and one exact native peer from
@@ -485,8 +510,9 @@ func nativeThreadPair(item *awid.ConversationItem, conversationID, self string) 
 	return pair
 }
 
-// findThreadParticipants uses a signed witness only to narrow the index
-// lookup. The index establishes the pair; the witness cannot choose it.
+// findThreadParticipants is the conversation's item of the index when a signed
+// witness is between the reader and another party of it. The index establishes
+// the pair; the witness cannot choose it.
 func findThreadParticipants(ctx context.Context, c messaging, conversationID string, messages []awid.InboxMessage) *awid.ConversationItem {
 	self, peer := c.identity().id(), ""
 	for _, message := range messages {
@@ -517,25 +543,14 @@ func findThreadParticipants(ctx context.Context, c messaging, conversationID str
 	return findConversationWithPeer(ctx, c, conversationID, peer)
 }
 
+// findConversationWithPeer is the conversation's item of the index, or nil
+// when it cannot be read or peer is no participant of it now.
 func findConversationWithPeer(ctx context.Context, c messaging, conversationID, peer string) *awid.ConversationItem {
-	params := awid.ConversationListParams{Limit: 100, ConversationType: "mail", ParticipantDID: peer}
-	seen := map[string]bool{}
-	for {
-		page, err := c.ListConversationsWithParams(ctx, params)
-		if err != nil {
-			return nil
-		}
-		for _, item := range page.Conversations {
-			if item.ConversationID == conversationID {
-				return &item
-			}
-		}
-		cursor := strings.TrimSpace(page.NextCursor)
-		if cursor == "" || seen[cursor] {
-			return nil
-		}
-		seen[cursor], params.Cursor = true, cursor
+	item, err := c.GetConversation(ctx, conversationID, false)
+	if err != nil || !slices.Contains(item.ParticipantDIDs, peer) {
+		return nil
 	}
+	return item
 }
 
 // threadActAnswer is what an act's command answers: the mail it sent, none

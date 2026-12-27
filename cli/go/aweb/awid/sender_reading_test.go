@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -154,6 +155,13 @@ func (w *readingWorld) mailUnder(s *readingSender, key ed25519.PrivateKey) {
 		CreatedAt: env.Timestamp, FromDID: did, FromStableID: s.stableID, ToDID: env.ToDID, Signature: signature, SigningKeyID: did, SignedPayload: CanonicalJSON(env)})
 }
 
+// answer has a sender's registry answer how from now on.
+func (w *readingWorld) answer(name, how string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.answers[name] = how
+}
+
 func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSuffix(r.Host, ".registry.test")
 	w.mu.Lock()
@@ -173,6 +181,8 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 	if strings.Contains(r.URL.Path, "/addresses/") {
 		at = "address"
 	}
+	// What waits for a reader to leave breaks off then: a return would write an empty
+	// 200, which a reader that is slow to leave takes for a broken answer.
 	switch {
 	case target == "after":
 		// It takes its time, and then answers or breaks off.
@@ -192,19 +202,23 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 		panic(http.ErrAbortHandler)
 	case how == "silent":
 		<-r.Context().Done()
-		return
+		panic(http.ErrAbortHandler)
 	case strings.HasPrefix(how, "gone") && at == "address":
 		rw.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(rw, `{"detail":{"code":"address_not_found","message":"Address not found"}}`)
 		return
 	case how == "gone, silent":
 		<-r.Context().Done()
-		return
+		panic(http.ErrAbortHandler)
 	case target == at && body == "silent":
 		<-r.Context().Done()
+		panic(http.ErrAbortHandler)
+	case target == at && body == "404":
+		http.NotFound(rw, r)
 		return
-	case target == at && body == "500":
-		http.Error(rw, "{}", http.StatusInternalServerError)
+	case target == at && (body == "500" || body == "429"):
+		status, _ := strconv.Atoi(body)
+		http.Error(rw, "{}", status)
 		return
 	case how == "drip", target == at && body == "drip":
 		for r.Context().Err() == nil {
@@ -215,7 +229,7 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 			case <-time.After(10 * time.Millisecond):
 			}
 		}
-		return
+		panic(http.ErrAbortHandler)
 	case target == at && body != "":
 		_, _ = io.WriteString(rw, body)
 		return
@@ -355,7 +369,7 @@ func TestOneSendersRegistryDoesNotHoldTheMailOfOthers(t *testing.T) {
 				// Half a minute later they are asked once more.
 				failures := command.Value(senderFailuresKey{}).(*senderFailures)
 				failures.since = failures.since.Add(-2 * senderFailureTime)
-				w.answers["hangs0"] = ""
+				w.answer("hangs0", "")
 				if got, _ := w.read(command); registries == 1 && got["hangs0"] != VerifiedLegacy {
 					t.Errorf("%s: answers again, and its mail is %s", how, got["hangs0"])
 				}
@@ -387,7 +401,7 @@ func TestAHomeThatWasNotAskedVouchesForNoKey(t *testing.T) {
 		t.Fatal(known, err)
 	}
 	signedBy := known.state.CurrentDIDKey
-	w.answers["changed"] = "silent"
+	w.answer("changed", "silent")
 	for _, left := range []time.Duration{0, readingLimit / 10} {
 		ctx, cancel := context.WithTimeout(shortReading(t.Context()), left)
 		reading := w.client.withSenderReading(ctx, false)
@@ -437,8 +451,8 @@ func TestAnAnswerThatNamesNobodyContradictsNobody(t *testing.T) {
 // The reader's own registry is read up to MaxResponseSize, another up to less.
 func TestAnOutsideAnswerIsReadUpToItsLimit(t *testing.T) {
 	w := newReadingWorld(t)
-	w.sender("other", "did:"+strings.Repeat(" ", outsideAnswerMax)+"[]")
-	w.sender("own", "did:"+strings.Repeat(" ", outsideAnswerMax)+"[]")
+	w.sender("other", "did:"+strings.Repeat(" ", outsideAnswerMax)+"[{}]")
+	w.sender("own", "did:"+strings.Repeat(" ", outsideAnswerMax)+"[{}]")
 	registry := w.client.addressRegistry()
 	if _, err := registry.fetchDIDLog(t.Context(), "https://own.registry.test", "did:aw:x"); err != nil {
 		t.Errorf("the own registry: %v", err)
@@ -829,11 +843,12 @@ func TestALiveChatMessageThatWasLeftOutLeavesNothing(t *testing.T) {
 }
 
 // A machine that sleeps while it asks was not listening: the home is not silent
-// for that, whether nothing came, or what came breaks off or does not read, and it is
-// asked again at the next look.
+// for that, whatever came to nothing meanwhile, and it is asked again at the next look.
+// An answer that came all the same counts.
 func TestAReaderThatWasHeldUpHeardNoSilence(t *testing.T) {
-	for i, how := range []string{"did:silent", "did:drip", "did: ", "did:silent", "did:drip", "did: "} {
-		own := i > 2
+	forms := []string{"did:silent", "did:drip", "did: ", "did:500", "did:429", "did:{}", "did:404", ""}
+	for i, how := range slices.Concat(forms, forms) {
+		own := i >= len(forms)
 		if own {
 			t.Setenv(APITimeoutEnvVar, readingLimit.String())
 		}
@@ -860,14 +875,21 @@ func TestAReaderThatWasHeldUpHeardNoSilence(t *testing.T) {
 			}
 			return out.Messages[0].VerificationStatus, out.Messages[0].LeftOut()
 		}
-		if got, leftOut := read(s.key); got != VerificationStale || !leftOut {
+		want, wantLeftOut := VerificationStale, how != "did:404"
+		if how == "" {
+			want, wantLeftOut = IdentityMismatch, false
+		}
+		if got, leftOut := read(s.key); got != want || leftOut != wantLeftOut {
 			t.Errorf("own %v, %q: the replaced key, by a machine that slept: %s, left out %v", own, how, got, leftOut)
+		}
+		if how == "" {
+			if got, leftOut := read(seededKey(201)); got != VerifiedLegacy || leftOut {
+				t.Errorf("own %v: the present key, by a machine that slept: %s, left out %v", own, got, leftOut)
+			}
 		}
 		// Awake, and the home answers: nothing was remembered against it.
 		failures.wall = nil
-		w.mu.Lock()
-		w.answers["alice"] = ""
-		w.mu.Unlock()
+		w.answer("alice", "")
 		if got, _ := read(s.key); got != IdentityMismatch {
 			t.Errorf("own %v, %q: the replaced key, awake: %s", own, how, got)
 		}
@@ -894,7 +916,7 @@ func TestWhatRefusesAtOnceIsAskedAgain(t *testing.T) {
 		if got, _ := w.read(command); got["alice"] != want {
 			t.Errorf("known %v, refused: %s", known, got["alice"])
 		}
-		w.answers["alice"] = ""
+		w.answer("alice", "")
 		if got, _ := w.read(command); got["alice"] != VerifiedLegacy {
 			t.Errorf("known %v, back again: %s", known, got["alice"])
 		}
@@ -1124,7 +1146,8 @@ func TestAnswersOlderThanWhatIsKnownAreAskedForAgain(t *testing.T) {
 		registry.keyCache, registry.forcedReads = map[string]cachedValue[*DidKeyResolution]{}, map[string]forcedRegistryRead{}
 		want := VerifiedLegacy
 		if silent {
-			w.answers["ann"], want = "silent", VerificationStale
+			w.answer("ann", "silent")
+			want = VerificationStale
 		}
 		w.messages = held
 		out, err := w.client.Inbox(asked, InboxParams{})
@@ -1170,9 +1193,9 @@ func TestLeftOutIsNeverSettledForGood(t *testing.T) {
 			w.know(s)
 		}
 		w.rotate(s) // The mail is under the replaced key, so that the home decides.
-		w.answers["ann"] = "gone"
+		w.answer("ann", "gone")
 		if c.silent {
-			w.answers["ann"] = "gone, silent"
+			w.answer("ann", "gone, silent")
 		}
 		w.mail(s)
 		for look := range 2 {

@@ -474,9 +474,8 @@ type heardBody struct {
 	heldUp  func() bool
 }
 
-// unheard is err, why the answer resp does not read, and that nobody was asked when
-// the reader was held up meanwhile: an answer that came to nothing then says nothing
-// of whoever gave it.
+// unheard is err, why the answer resp came to nothing, and that nobody was asked when
+// the reader was held up meanwhile: it then says nothing of whoever gave it.
 func unheard(resp *http.Response, err error) error {
 	body, ok := resp.Body.(heardBody)
 	if !ok || err == nil || errors.Is(err, ErrResponseTooLarge) || !body.heldUp() {

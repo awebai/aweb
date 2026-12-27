@@ -13,6 +13,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/spf13/cobra"
 )
@@ -94,7 +95,11 @@ func (p *orgPlan) write(out io.Writer, asJSON bool, status, conclusion string) e
 	if !p.announced {
 		lines = append(slices.Clone(p.changes), conclusion)
 	}
+	self, _ := personlocal.Selected()
 	for _, owner := range owners {
+		if owner.DID == self.ID {
+			continue // Their own ID tells them nothing.
+		}
 		lines = append(lines, fmt.Sprintf("Verified owner of %s in %s is %s (name unavailable).", owner.Address, owner.TeamID, owner.DID))
 	}
 	if len(p.uncompared) > 0 && !p.announced {

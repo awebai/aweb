@@ -794,7 +794,7 @@ Between two agents every mail is a message, also one that starts with a key.
 
 A line is left out of the text of `mail show`, `mail inbox` and `mail threads`, out of every
 unread count (`mail inbox --count-only`, `unread_count` of `mail threads`), and is never a
-thread's last line. `--json` of `mail show` and `mail inbox` keeps every mail. `mail inbox`,
+thread's last line; the plain list knows only the typed ones (below). `--json` of `mail show` and `mail inbox` keeps every mail. `mail inbox`,
 which marks what it shows read, marks read only the mails that it showed and the mails that
 counted as lines, so it never marks a mail read unseen. For a question, a line is no words:
 `aweb mail answered --by` refuses the person's verified rename as a line, and reads a mail that
@@ -808,26 +808,11 @@ for each thread that has such a row, and for the person's count one read of the 
 index for the thread's pair; a row that the newest 100 do not hold is read exactly (at most
 4), and else the thread is read whole, once. A row whose check cannot be read stays counted.
 
-Plain `aweb mail threads` (without `--state`) takes the lines of a thread that has unread
-mail, or whose last mail looks like a parent line, out of its unread count and last line; a
-thread with no unread mail whose last mail is another line keeps that line as its preview.
-When the list says `quiet_lines_excluded`, the service has already left the typed lines out
-of unread (see "Thread lines"), so the client takes out only the lines it reads from a body,
-and a typed line that the service counted stays counted.
-
-It reads such a thread whole, each mail with its identity checked, but not a thread that
-shows no line. To know those, it walks the unread inbox once, as the service stores it
-(pages of 200, at most 10, and no more pages than threads): when the walk meets all the
-unread mails that the row counts, none of them encrypted or starting with a line's key, and
-the row's last line starts with none either, the thread keeps the service's row. A row read
-with no identity check never makes a mail a line: it can only send the thread to its whole
-read. So a list of plain threads whose unread mails are messages costs a few pages of the
-inbox, and a list of encrypted threads costs a read of each one with unread mail.
-
-`mail threads --state` reads every thread whole. `aweb mail threads --rows-only` reads no
-thread: it gives the service's rows as they are, whose unread counts and last lines include
-an agent's lines sent without the typed field; its JSON says `"rows_only": true`, its text
-ends with a line that says so, and it is refused with `--state`.
+Plain `aweb mail threads` (without `--state`) is one request: its unread counts and last
+lines are the service's. The service leaves the typed lines out of both (see "Thread
+lines"). A line without the typed field, as an older client sends it, counts there as a
+mail and can be the last line. An encrypted thread's title is one read more, of its first
+mail. `mail threads --state` reads every thread whole.
 
 ### The state of a thread
 
@@ -1055,15 +1040,20 @@ nothing that needs a person's own confirmation.
 by default, at most 500), as `aw` does. `--newest N` shows the newest N of
 the whole conversation instead, still oldest first. `--before MESSAGE_ID`
 with it shows the N mails before that mail, to read on from the oldest one
-shown; a `MESSAGE_ID` that is no mail of the conversation is refused. The
-client reuses the complete conversation read that computes thread state,
-following the service's opaque cursors in pages of up to 500. Pass a
+shown; a `MESSAGE_ID` that is no mail of the conversation is refused. Pass a
 positive `N`. `--newest` cannot be used with `--limit` or `--message-id`,
 and `--before` needs `--newest`.
 
+The text of `--newest` asks the service for the mails that it shows and then for
+the thread's row (`GET /v1/conversations/{id}`), whose signed mails say the last
+question, the resolution, the state and the parent. The row comes after the
+mails, so that no question is called open beside the mail that closes it. Where
+the row does not settle the state, as in an encrypted thread, the thread is read
+whole. `--json` has every question of the thread, and reads it whole. A line that
+an older client sent without the typed field is in no row; a whole read finds it.
+
 No thread read ends without saying whether mail was left out: every answer
-has `has_more`, from the service for `--limit` and from the whole read for
-`--newest`, and the note the client prints follows it. A window that the
+has `has_more`, and the note the client prints follows it. A window that the
 thread exactly fills has `has_more: false` and no note.
 
 `aweb mail show --conversation-id ID --json` answers the thread's state as
@@ -1910,6 +1900,16 @@ read is an `error` line with code
 `read_failed` and no `synced` line; the process tries again by itself. A
 `sync` op has no other field.
 
+A mail that starts a thread is plaintext. A mail into a thread is encrypted
+as the thread is: into a thread that holds an encrypted mail it is encrypted,
+with the person's own key
+([a person's own encryption keys](e2e-messaging-contract.md#a-persons-own-encryption-keys)),
+under the rule of
+[mail with a person](e2e-messaging-contract.md#mail-with-a-person), and a
+notice on standard error names a recipient whose service can read it. When the
+process cannot tell whether the thread is encrypted, nothing is sent
+(`not_sent`).
+
 The process replies with `sent` and the exact `id`, `message_id`, and
 `conversation_id`, or with `error`, `id` when available, and `code`.
 `bad_line` rejects invalid inputs, such as a field that is unknown or given two
@@ -1924,10 +1924,8 @@ An `error` line may have a `reason`, one word for a program beside the `code`.
 A reason that the service gives is handed on. `recipient_identity_not_found`: no
 current member has the name, or nobody holds the address; nothing was sent. An
 agent that has yet to reconnect after a change of the team's key gets it too.
-`encrypted_conversation_needs_key`, on `not_sent`: the thread is end-to-end
-encrypted, and the sync sends plaintext only. `recipient_registry_unavailable`,
-on `not_sent`: a registry that the send needs did not answer, the service or this
-client: who holds the recipient's address, or whether the sender and the
+`recipient_registry_unavailable`, on `not_sent`: a registry that the send needs
+did not answer, the service or this client: who holds the recipient's address, or whether the sender and the
 recipient are still members; or the service could not read what the send needs
 first. It says nothing about an earlier try: send it again under the same
 `message_id`, and it is stored once.

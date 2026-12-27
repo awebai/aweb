@@ -123,14 +123,18 @@ function readDefinition(root, refuse, written) {
   const organization = text(root.organization, "/organization", "a domain in lower case, like acme.com", isDomain);
 
   // Whether the organization's computers tell its teams' services which agents run (docs/agent-state.md of
-  // aweb). A file that says nothing says no.
-  let everyAgentAnswersToAPerson = true, reportAgents = false;
-  if (root.rules !== undefined && map(root.rules, "/rules", ["every-agent-answers-to-a-person", "report-agents"])) {
+  // aweb), and which automations and how each run went (docs/automation-runs.md). A file that says nothing says
+  // no to each: a yes covers what its line named when it was given. report-automations counts only beside
+  // report-agents: true, so that whoever wants quiet needs to change that line alone.
+  let everyAgentAnswersToAPerson = true, reportAgents = false, reportAutomations = false;
+  if (root.rules !== undefined && map(root.rules, "/rules", ["every-agent-answers-to-a-person", "report-agents", "report-automations"])) {
     const rule = root.rules["every-agent-answers-to-a-person"];
     if (rule !== undefined) everyAgentAnswersToAPerson = rule;
     if (typeof everyAgentAnswersToAPerson !== "boolean") refuse("/rules/every-agent-answers-to-a-person", "every-agent-answers-to-a-person must be true or false.");
     if (root.rules["report-agents"] !== undefined) reportAgents = root.rules["report-agents"];
     if (typeof reportAgents !== "boolean") refuse("/rules/report-agents", "report-agents must be true or false.");
+    if (root.rules["report-automations"] !== undefined) reportAutomations = root.rules["report-automations"];
+    if (typeof reportAutomations !== "boolean") refuse("/rules/report-automations", "report-automations must be true or false.");
   }
   // A tag or a catalog version can move, and the lock that records the commit is each machine's own, so a
   // fresh machine would run whatever it points at then. The file is signed by its commit; its packages are
@@ -210,5 +214,5 @@ function readDefinition(root, refuse, written) {
     });
     teams.push({ name, teamId: `${name}:${organization}`, repositories: repositories(value.repositories, `${at}/repositories`), souls, machines, permanentAgents, automations, operations });
   }
-  return { organization, everyAgentAnswersToAPerson, reportAgents, repositories: repositories(root.repositories, "/repositories"), packages, defaultCapabilities, teams };
+  return { organization, everyAgentAnswersToAPerson, reportAgents, reportAutomations, repositories: repositories(root.repositories, "/repositories"), packages, defaultCapabilities, teams };
 }

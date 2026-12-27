@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from contextlib import suppress
 
 import anyio
@@ -84,6 +85,7 @@ def _dashboard_stream(redis):
         db=None,
         redis=redis,
         team_id="lease-ownership:local",
+        until=int(time.time()) + 3600,
     )
 
 

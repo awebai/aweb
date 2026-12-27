@@ -102,7 +102,7 @@ func TestAMachineMakesTheDirectoryItsOwnersAgentsStartIn(t *testing.T) {
 
 // The file that org create writes is aweb's too while nobody has touched it: an
 // agent of a second team, started from the browser, has its team added, and what
-// the file says of report-agents stays. So it is with one that an aweb before
+// the file says of reports stays. So it is with one that an aweb before
 // 0.1.11 wrote. A person who has changed the line has made the file theirs.
 func TestAMachineAddsATeamToTheFileOfOrgCreate(t *testing.T) {
 	t.Setenv("HOME", canonicalDir(t))
@@ -117,7 +117,12 @@ func TestAMachineAddsATeamToTheFileOfOrgCreate(t *testing.T) {
 	file := filepath.Join(directory, orgDefinitionFile)
 	created := orgcreate.Definition("acme", "acme.example", true)
 	older := orgcreate.TeamDefinition("acme", "acme.example", orgcreate.MainTeam)
-	for _, held := range [][]byte{created, older} {
+	// 0.1.11's has the yes to the agents alone, and keeps it: nothing is added.
+	generations := orgcreate.Generations(created)
+	if len(generations) != 3 || !bytes.Equal(generations[2], older) || !bytes.Contains(generations[1], []byte("\n  report-agents: true\nteams:\n")) || bytes.Contains(generations[1], []byte("report-automations")) {
+		t.Fatalf("the files of older awebs: %s", generations)
+	}
+	for _, held := range generations {
 		if err := os.WriteFile(file, held, 0o644); err != nil {
 			t.Fatal(err)
 		}

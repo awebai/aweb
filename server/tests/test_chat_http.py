@@ -3436,7 +3436,8 @@ async def test_create_chat_session_to_address_does_not_fall_back_to_local_persis
             headers={"Content-Type": "application/json"},
         )
     assert resp.status_code == 404, resp.text
-    assert "Recipient address not found" in resp.text
+    assert resp.json()["reason"] == "recipient_identity_not_found"
+    assert "otherco.com/bob" in resp.json()["detail"]
     assert reads.count(("GET", "/v1/namespaces/otherco.com/addresses/bob")) == 1
 
 
@@ -3538,7 +3539,8 @@ async def test_create_chat_session_to_address_rejects_cross_team_local_persisten
             headers={"Content-Type": "application/json", "X-Team-ID": alice.team_id},
         )
     assert resp.status_code == 404, resp.text
-    assert "Recipient address not found" in resp.text
+    assert resp.json()["reason"] == "recipient_identity_not_found"
+    assert "otherco.com/bob" in resp.json()["detail"]
     assert reads.count(("GET", "/v1/namespaces/otherco.com/addresses/bob")) == 1
 
 
@@ -3744,7 +3746,8 @@ async def test_create_chat_session_to_private_address_rejects_unverified_client_
         headers={"Content-Type": "application/json"},
     )
     assert resp.status_code == 404, resp.text
-    assert "Recipient address not found" in resp.text
+    assert resp.json()["reason"] == "recipient_identity_not_found"
+    assert "otherco.com/bob" in resp.json()["detail"]
 
 
 async def _signed_local_chat_app(aweb_cloud_db):

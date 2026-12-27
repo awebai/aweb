@@ -24,9 +24,11 @@ rules:
 
 - **What leaves the computer:** which agents of the organization's teams run on
   it, by their keys, whether each works, is idle, waits, has stopped or was
-  lost, and when that changed. Also which of the organization's automations run
-  on it, and their runs ([automation-runs.md](automation-runs.md)). Nothing that
-  an agent reads or writes, and no names of files.
+  lost, and when that changed. Nothing that an agent reads or writes, and no
+  names of files. The organization's automations and their runs have a line of
+  their own, `report-automations`
+  ([automation-runs.md](automation-runs.md#who-decides)): a yes covers what its
+  line named when it was given.
 - **To whom:** the service of the agent's team, which shows it to the team's
   members. To nobody else.
 - **How often:** within seconds when something changes, and every few minutes

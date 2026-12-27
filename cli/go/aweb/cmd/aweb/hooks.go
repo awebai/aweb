@@ -174,7 +174,7 @@ func runHookOwnerAct(cmd *cobra.Command, act, appID, bindingID string, yes bool,
 	}
 	var subject map[string]any
 	if act == "hook-binding.activate" {
-		subject, err = declaredBindingSubject(ctx, *binding)
+		subject, err = declaredBindingSubject(ctx, client, *binding, reservedRootCommandNames(cmd.Root()))
 	} else {
 		// Revoking only takes authority away, and an owner needs it most when
 		// the app's origin is down or serves something else, so it names the
@@ -216,22 +216,25 @@ func runHookOwnerAct(cmd *cobra.Command, act, appID, bindingID string, yes bool,
 	})
 }
 
-// declaredBindingSubject fetches the app manifest from binding's origin at its
-// pinned digest and returns the subject that activates binding, as the
-// manifest declares it.
-func declaredBindingSubject(ctx context.Context, binding hookBinding) (map[string]any, error) {
-	variant, err := discoverManifest(ctx, binding.Origin, true)
+// declaredBindingSubject is the subject that activates binding, as the
+// manifest of the team's installation declares it (installedTeamApp): the
+// binding must be that installation's, at the manifest it pins, whatever
+// newer version the app also offers.
+func declaredBindingSubject(ctx context.Context, client *aweb.Client, binding hookBinding, reserved map[string]bool) (map[string]any, error) {
+	app, err := installedTeamApp(ctx, client, binding.TeamID, binding.AppID, reserved)
+	switch appmanifest.ErrorCode(err) {
+	case appmanifest.CodeVariantDigestMismatch, appmanifest.CodeVariantMismatch, appmanifest.CodeNoSupportedVariant:
+		// The code docs/app-registry.md gives a binding whose manifest the app
+		// no longer serves.
+		return nil, withErrorCode("binding_manifest_mismatch", err)
+	}
 	if err != nil {
-		return nil, manifestError(err)
+		return nil, err
 	}
-	if variant.Digest != binding.Digest {
-		return nil, withErrorCode("binding_manifest_mismatch", fmt.Errorf("%s serves manifest %s, not the %s this binding pins; update the app installation", binding.Origin, variant.Digest, binding.Digest))
+	if app.Installation.InstallationID != binding.InstallationID || app.Installation.Digest != binding.Digest {
+		return nil, withErrorCode("binding_manifest_mismatch", fmt.Errorf("binding %s is for manifest %s, not the %s team %s has installed now; list the bindings again", binding.BindingID, binding.Digest, app.Installation.Digest, binding.TeamID))
 	}
-	resolved, err := appmanifest.Load(variant.Bytes, nil)
-	if err != nil {
-		return nil, manifestError(err)
-	}
-	return hookBindingSubject(binding, resolved)
+	return hookBindingSubject(binding, app.Resolved)
 }
 
 // addFounderKeyFlag gives an owner-act command the second source of the

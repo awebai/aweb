@@ -12,7 +12,7 @@ from aweb.member_team_key import (
     verified_addresses,
 )
 from aweb.messaging.recipient import Recipient
-from aweb.messaging.refusals import RecipientLeftTeam, before_a_message_is_stored
+from aweb.messaging.refusals import before_a_message_is_stored, refuse_removed_members
 from aweb.service_errors import ConflictError, ValidationError
 
 
@@ -44,9 +44,10 @@ async def get_agent_by_id(
     with before_a_message_is_stored():
         current = await members_in_standing(registry_client, team, rows)
     if not current:
-        if team_id is None:
-            return None
-        raise RecipientLeftTeam(names=[str(rows[0]["alias"])], team_id=team)
+        refuse_removed_members(
+            names=[str(rows[0]["alias"])], team_id=team, caller_team_id=team_id
+        )
+        return None
     return Recipient.from_member_projection(rows[0])
 
 

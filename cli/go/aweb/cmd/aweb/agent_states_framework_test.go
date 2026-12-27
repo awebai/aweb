@@ -43,7 +43,9 @@ func TestTheTeamSeesWhatAnAgentOnThisComputerDoes(t *testing.T) {
 		homes:  func() []string { return []string{home} },
 		report: func(states []wake.AgentStatesStatus) { reported = states },
 		watch:  agentWatch{framework: f.framework, now: time.Now, logf: t.Logf},
-		allows: func(context.Context, string, []string) bool { return true },
+		allows: func(context.Context, string, []string) reportsAllowed {
+			return reportsAllowed{agents: true, automations: true}
+		},
 	}
 	framework := func(args ...string) {
 		t.Helper()
@@ -234,9 +236,11 @@ func TestTheTeamSeesTheRunsOfItsAutomations(t *testing.T) {
 
 	loop := &agentStateLoop{
 		home: machineHomePath, resolver: w.stack.TXTResolver(), now: time.Now, logf: t.Logf,
-		homes:  func() []string { return []string{ran.Result.Run.Home} },
-		watch:  agentWatch{framework: f.framework, now: time.Now, logf: t.Logf},
-		allows: func(context.Context, string, []string) bool { return true },
+		homes: func() []string { return []string{ran.Result.Run.Home} },
+		watch: agentWatch{framework: f.framework, now: time.Now, logf: t.Logf},
+		allows: func(context.Context, string, []string) reportsAllowed {
+			return reportsAllowed{agents: true, automations: true}
+		},
 	}
 	client, _, err := newTeamClient(ctx, resolvedHome(t, filepath.Join(ran.Result.Run.Home, standinghome.SeatDirName)), "")
 	if err != nil {
