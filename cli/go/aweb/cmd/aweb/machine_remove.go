@@ -264,10 +264,18 @@ func clearMachineHome(root string) error {
 	if root == "" || filepath.Base(root) != "machine" {
 		return fmt.Errorf("refusing to clear %q as the machine's home", root)
 	}
-	if err := standinghome.RemoveBeside(root); err != nil {
-		return err
+	remove := func() error {
+		if err := standinghome.RemoveBeside(root); err != nil {
+			return err
+		}
+		return os.RemoveAll(root)
 	}
-	return os.RemoveAll(root)
+	// One whose add stopped at its beginning has no lock yet, and nobody's
+	// effect on it (machineOwner.whileStanding).
+	if _, err := os.Lstat(filepath.Join(root, standinghome.MarkerFile)); errors.Is(err, fs.ErrNotExist) {
+		return remove()
+	}
+	return withHomeLock(standinghome.Home{Root: root}, remove)
 }
 
 // removeUnfinishedMachine removes a machine whose add stopped before its

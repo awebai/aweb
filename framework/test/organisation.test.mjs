@@ -20,6 +20,7 @@ import { admissionSettings, chooseTeam } from "../lib/seat-settings.mjs";
 import { addSchedule, readState, tickWorkspace, withHostLock } from "../lib/schedule.mjs";
 import { unsubmittedPaste } from "../lib/session-input-lock.mjs";
 import { readStartExited } from "../lib/session-end.mjs";
+import { firstMessageStep } from "../lib/first-agent.mjs";
 import { keepHomeOut, keysAtStart, trackedKeys } from "../lib/keys-in-git.mjs";
 
 const OATS_PACKAGE = fileURLToPath(new URL("../oats-package", import.meta.url));
@@ -748,8 +749,12 @@ test("a listed agent whose files are not in place: the start says where they bel
   assert.match(start(), /soul\.yaml\n\nAsk your aweb agent to create proofreader in souls\/proofreader of /);
   other((c) => { writeFileSync(join(c, "proofreader", "soul.yaml"), yaml); mkdirSync(join(c, "souls", "proofreader"), { recursive: true }); symlinkSync("../../proofreader/AGENTS.md", join(c, "souls", "proofreader", "AGENTS.md")); });
   assert.match(start(), /soul\.yaml\n\nAsk your aweb agent to create proofreader /);
+  // Nor over a submodule.
+  other((c) => { execFileSync("git", ["-C", c, "rm", "-rq", "souls"]); execFileSync("git", ["-C", c, "update-index", "--add", "--cacheinfo", `160000,${"2".repeat(40)},souls/proofreader`]); mkdirSync(join(c, "souls", "proofreader"), { recursive: true }); });
+  assert.match(start(), /soul\.yaml\n\nAsk your aweb agent to create proofreader /);
+  other((c) => { execFileSync("git", ["-C", c, "rm", "-q", "--cached", "souls/proofreader"]); });
   // One that is there and is not valid is not missing, whatever else is in its folder.
-  other((c) => { const d = join(c, "souls", "proofreader"); for (let i = 0; i < 205; i++) writeFileSync(join(d, `a${i}.md`), "x\n"); writeFileSync(join(d, "soul.yaml"), "schemaVersion: 2\nname: proofreader\nnonsense: 1\n"); });
+  other((c) => { mkdirSync(join(c, "souls", "proofreader"), { recursive: true }); const d = join(c, "souls", "proofreader"); for (let i = 0; i < 205; i++) writeFileSync(join(d, `a${i}.md`), "x\n"); writeFileSync(join(d, "soul.yaml"), "schemaVersion: 2\nname: proofreader\nnonsense: 1\n"); });
   assert.match(start(), /but this file in \S+ isn't valid:\n\n {4}souls\/proofreader\/soul\.yaml\n {4}.*nonsense/);
   assert.match(check()[0]?.[2] ?? "", /soul\.yaml in \S+ isn't valid: .*nonsense/);
   // A repository that cannot be read shows nothing to be missing.
@@ -769,12 +774,21 @@ test("a listed agent whose files are not in place: the start says where they bel
   assert.deepEqual([check(), w.orgSouls().soulsUnread?.length], [[], 1]);
   writeFileSync(head, was);
   git("add", "-A"); git("commit", "-qm", "in place"); list(repo);
+  // A start takes a soul by its declared name, from a folder of any name, so the check does too.
+  git("mv", "souls/proofreader", "souls/old"); git("commit", "-qm", "another folder's name");
+  assert.deepEqual(check(), []);
+  assert.equal(w.aweb(COMMAND.split(" ").slice(1)).error, undefined);
+  git("mv", "souls/old", "souls/proofreader"); git("commit", "-qm", "back");
   // Each listed name is its own: one in place hides no other, and a name with another repository's is not listed.
   const beta = join(base, "beta"); execFileSync("git", ["init", "-q", "-b", "main", beta]); execFileSync("git", ["-C", beta, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "--allow-empty", "-m", "one"]);
   writeFileSync(join(w.dir, "aweb-org.yaml"), `organization: acme.example\nrepositories: [${repo}, ${beta}]\nteams:\n  admin: {}\n  product:\n    souls:\n      - souls/proofreader\n      - beta/proofreader\n`);
   assert.deepEqual(check(), [["/teams/product/souls/1", 8, `beta/proofreader is listed under product. Missing ${beta}/souls/proofreader/soul.yaml.`]]);
   const named = (soul) => w.aweb(["spawn", soul, "--team", "product", "--no-launch", "--harness", "claude"]).error?.message;
   assert.match(named("beta/proofreader"), /^aweb couldn't start beta\/proofreader\. It's listed under product/);
+  // Listed without a repository, the one that is asked for is the one that is told of.
+  writeFileSync(join(w.dir, "aweb-org.yaml"), `organization: acme.example\nrepositories: [${repo}, ${beta}]\nteams:\n  admin: {}\n  product: { souls: [proofreader] }\n`);
+  assert.deepEqual(check(), []);
+  assert.match(named("beta/proofreader"), new RegExp(`but this file is missing:\\n\\n    ${beta}/souls/proofreader/soul\\.yaml`));
   assert.match(named("other/proofreader"), /^No agent called "other\/proofreader" can be started/);
   list(repo);
   assert.deepEqual(check(), []);
@@ -1095,6 +1109,13 @@ test("a pi that is older than aweb supports is refused by name before anything i
   const said = w.aweb(["start", "helper-1"]);
   assert.equal(said.error?.code, "E_LAUNCH_EXECUTABLE", JSON.stringify(said));
   assert.match(said.error.message, /the pi here is 0\.80\.3, and agents need 0\.85\.1 or newer/);
+});
+
+test("the first message: a command, or the browser for a person whose key their service holds", () => {
+  assert.match(firstMessageStep({ agent: "helper-1", team: "product:acme.example" }), /\n\n {2}aweb mail send --team product:acme\.example --to helper-1 --subject Hello /);
+  const held = firstMessageStep({ agent: "helper-1", team: "product:acme.example", writesAt: "https://app.example" });
+  assert.match(held, /^To message it, sign in at https:\/\/app\.example in your browser\./);
+  assert.doesNotMatch(held, /mail send/);
 });
 
 test("spawn and status say nothing that means something only to OATS", async (t) => {

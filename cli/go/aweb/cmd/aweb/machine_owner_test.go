@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -48,6 +49,19 @@ func TestTheServiceIsChangedForWhoAddedTheComputer(t *testing.T) {
 	ran := false
 	if err := owner.whileStanding(func() error { ran = true; return nil }); err != nil || !ran {
 		t.Fatalf("an effect for the owner: %v, %v", ran, err)
+	}
+	// Nobody replaces or clears the computer while an effect for its owner runs.
+	if err := owner.whileStanding(func() error {
+		root, err := machineHomePath()
+		if err != nil {
+			return err
+		}
+		if err := clearMachineHome(root); !errors.Is(err, awconfig.ErrLockUnavailable) {
+			t.Errorf("cleared under an effect: %v", err)
+		}
+		return owner.standing()
+	}); err != nil {
+		t.Fatalf("an effect while another clears the computer: %v", err)
 	}
 	if now, err := personlocal.Selected(); err != nil || now != other {
 		t.Fatalf("the selection was changed to %+v, %v", now, err)

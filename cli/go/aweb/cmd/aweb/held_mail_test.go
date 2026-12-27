@@ -438,6 +438,7 @@ func TestAPersonWhoseKeyTheServiceHoldsReadsTheirMailAndSendsNone(t *testing.T) 
 		{"mail", "reply", first, "--body", "B"},
 		{"mail", "resolve", thread},
 		{"mail", "reopen", thread},
+		{"chat", "send-and-wait", "--start-conversation", "founder", "hello"},
 	} {
 		out := run(append(send, append(asBob, "--team", teamID)...)...)
 		if said := string(out.stdout) + string(out.stderr); out.exit == 0 || !strings.Contains(said, "in the browser, at "+h.origin) {

@@ -129,11 +129,20 @@ func (o machineOwner) standing() error {
 	return nil
 }
 
-// whileStanding runs effect as long as the computer is still this owner's. It
-// needs nobody selected, and selects nobody.
+// whileStanding runs effect as long as the computer is still this owner's: it
+// holds the lock of the computer's home, which whatever replaces or clears the
+// computer's ID takes too, so the owner is the same to the effect's end. It
+// needs nobody selected, and selects nobody. The caller finishes its network
+// work first.
 func (o machineOwner) whileStanding(effect func() error) error {
-	if err := o.standing(); err != nil {
+	root, err := machineHomePath()
+	if err != nil {
 		return err
 	}
-	return effect()
+	return withHomeLock(standinghome.Home{Root: root}, func() error {
+		if err := o.standing(); err != nil {
+			return err
+		}
+		return effect()
+	})
 }

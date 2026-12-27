@@ -113,6 +113,9 @@ test("session start --continue: continues a stopped pi home while --resume still
   assert.equal(lines.length, 2);
   assert.match(lines[1], new RegExp(`--session ${sid}`));
   assert.match(lines[1], /OATS continued this session/);
+  // The stop's text offers --continue only here, where a start takes it (aweb-aeld.144).
+  const stopSaid = spawnSync(process.execPath, [CLI, "stop", "seat"], { cwd: fx.dep, env: fx.env, encoding: "utf8" });
+  assert.match(stopSaid.stdout, /in a new conversation, or with --continue in its last one$/m, stopSaid.stderr);
 });
 
 test("session start --continue: works for claude-stream wrapper launch and passes --resume <id> through", async (t) => {

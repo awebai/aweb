@@ -407,9 +407,9 @@ export function writeFileSyncAtomic(path, value) {
  *  is not `ok` while no failed row has anything still running is a stop that stopped its targets
  *  and could not complete its record (a write into the home refused: a full disk), and the text
  *  must not say that something still runs (awebai/oats#963). Fixed sentences; the JSON receipt
- *  is not made from this. */
-export function stopClosingLine(receipt) {
-  if (receipt.ok) return `stopped${receipt.replayed ? " (replayed receipt)" : ""}; home, work, transcript and launch configuration retained — start it again with \`${clientCommand()} start\`, in a new conversation, or with --continue in its last one`;
+ *  is not made from this. `continues`: whether each target can go on with its last conversation. */
+export function stopClosingLine(receipt, continues = false) {
+  if (receipt.ok) return `stopped${receipt.replayed ? " (replayed receipt)" : ""}; home, work, transcript and launch configuration retained — start it again with \`${clientCommand()} start\`, in a new conversation${continues ? ", or with --continue in its last one" : ""}`;
   const mayRun = receipt.results.some((r) => !r.ok && !(Array.isArray(r.stillRunning) && r.stillRunning.length === 0));
   return mayRun ? "some targets are still running; nothing was escalated" : "the stop did not complete its record; nothing is still running";
 }

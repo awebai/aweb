@@ -8365,6 +8365,11 @@ export function resumeConversation(home, meta) {
   catch (e) { const unread = `the last conversation of ${meta.instance} could not be looked up (${e?.message ?? e})`; return { harness, reason: FRESH_REASON.NO_CONVERSATION, unread, warning: `${unread}: it starts a fresh conversation on TASK.md` }; }
   return found?.sessionId ? { harness, sessionId: found.sessionId } : { harness, reason: found?.none === "no-receipts" ? FRESH_REASON.NO_RECEIPTS : FRESH_REASON.NO_CONVERSATION };
 }
+/** Whether `start --continue` would go on with the last conversation of the home (its instance.json `meta`), which
+ *  does not run: no session provider supports it, and else there has to be one (resumeConversation). */
+export function canContinue(home, meta) {
+  try { return !providerHomeOf(instanceSessionTarget(home)) && !!resumeConversation(home, meta).sessionId; } catch { return false; }
+}
 /** The `resume` object of a `session start --resume` answer (its one producer): what it continued
  *  (resumeConversation's `resume`), and `waiting` when the start succeeded and waits for its human. */
 export function resumeAnswer(resume, waiting = null) {

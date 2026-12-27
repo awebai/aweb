@@ -18,6 +18,14 @@ export function offeredSouls(teams) {
 /** The spawn command for `soul` in `team`, each a shell word. */
 export function spawnCommand({ soul, team }) { return `aweb spawn ${shellWord(soul)} --team ${shellWord(team)}`; }
 
+/** How a person messages `agent`, started in `team`: the command, or, where the service at `writesAt` holds their key
+ *  and nothing on this computer sends as them, the browser. */
+export function firstMessageStep({ agent, team, writesAt }) {
+  if (writesAt) return `To message it, sign in at ${writesAt} in your browser. The service there holds your key, so aweb can't send mail as you from this computer.`;
+  return `To message it from here, run:\n\n  aweb mail send ${typeof team === "string" && team ? `--team ${teamWord(team)} ` : ""}--to ${shellWord(agent)} --subject Hello --body "What can you do?"`;
+}
+const teamWord = (team) => (/^[A-Za-z0-9._:@-]+$/.test(team) ? team : shellWord(team));
+
 /**
  * The step for the organization whose definition is at `orgPath`: the first soul a team other than admin
  * offers, started in that team; or, when no team offers one, what to add before a spawn can start

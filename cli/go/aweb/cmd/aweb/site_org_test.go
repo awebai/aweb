@@ -295,7 +295,7 @@ func TestAHeldPersonStartsAnAgentThroughTheirService(t *testing.T) {
 
 	// Their certificate of the team, as a start that names nobody asks.
 	certificateID, named, err := selectedExport(ctx, noKeychain(t, "", "", &bytes.Buffer{}), m.domain, orgcreate.MainTeam, "")
-	if err != nil || certificateID != "" || named == nil || named.ID != selection.ID || !named.HostedTeam {
+	if err != nil || certificateID != "" || named == nil || named.ID != selection.ID || !named.HostedTeam || named.WritesAt != selection.Origin {
 		t.Fatalf("the person a start reads as: %q, %+v, %v", certificateID, named, err)
 	}
 	membership := filepath.Join(kept, "membership.json")

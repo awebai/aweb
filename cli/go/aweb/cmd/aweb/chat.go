@@ -7,6 +7,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/chat"
+	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/spf13/cobra"
 )
@@ -45,8 +46,12 @@ func personWritesByMail(cmd *cobra.Command, recipient string) error {
 	if err != nil || !noHome(home) || agentRuntimeMarker() != "" {
 		return nil
 	}
-	if _, err := personlocal.Selected(); err != nil {
+	person, err := personlocal.Selected()
+	if err != nil {
 		return nil
+	}
+	if founderauth.KeyIsHeld(person) {
+		return fmt.Errorf("Only agents chat with each other. You write to an agent by mail: sign in at %s in your browser. The service there holds your key, so aweb can't send mail as you from this computer.", person.Origin)
 	}
 	team := ""
 	if named := selectedTeam(cmd); named != "" {

@@ -2689,6 +2689,14 @@ export async function readRemoteFile(refText, commitArg, path, options = {}) {
   return { bytes: out.stdout, size: out.stdout.length };
 }
 
+/** Whether anything is at `path` of the commit: a file, a link, a directory or a submodule. */
+export async function remotePathExists(refText, commitArg, path, options = {}) {
+  const ref = parseRepoRef(refText, options);
+  requireCommit(commitArg);
+  const { repo, commit } = await ensureCommit(ref, commitArg, options);
+  return (await entryAt(repo, commit, normalizeTreePath(path, { allowRoot: false }), ref)) !== null;
+}
+
 /** The Git tree object ids of `dirs` at `commit`, in one listing (feature desktop-facts: a member capability's
  *  fingerprint — content-addressed, so the same bytes give the same id; NOT the sha256 content digest a
  *  materialized module records). → Map dir → oid, null for a dir that is not a directory there. */

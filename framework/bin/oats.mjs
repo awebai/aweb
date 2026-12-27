@@ -64,7 +64,7 @@ const {
   LAYERS, OATS_VERSION, manifestOperations, upgradeHomeMeta,
   capabilityManifests, capabilityTrust, capabilityExecutablePath,
   officialPackageCatalog, officialCatalogFile, officialCapabilityAliases, resolvedFromHome, resolvedFromPrepared, teamEnv, isWorkspaceHome, preWorkspaceHome, isCapturedHome, capturedHomeRefusal, composeInstanceAgentsMd, parseYamlNested, withConfigFile,
-  findInstanceHome, findInstanceHomes, homeLaunchLayers, processScanInformation, enclosingInstanceHome, logicalCwd, readableInstanceHomes, workspaceOf, ensureRoot, findRoot, findAgent, findAgentAt, legacyLocalAgents, legacyCapturedHomes, listAgents, listInstances, servedIdentityLine, spawnInstanceAsync, suggestSpawnName, instanceSoulDir, stableSoulId, preparedSoulIdOf, recordedKernelBin, launchConfigsAt, machineLaunchConfigs, machineLaunchConfigsFile, launchStartNotices, launchReportFor, explicitInstanceName, MAX_INSTANCE_NAME, retireInstance, RETIRE_SELECTED_HOME, RETIRE_UNDER_CLAIM, inspectInstanceSession, inputInstanceSession, attachInstanceSession, startInstanceSession, upgradeHoldsClaim, writeHomeRecord, defaultRepo, RELATIONS, validateLaunchConfig, validateLaunchConfigDefaults, renderLaunchRecipe, describeLaunchCommand, redactLaunchRecipe, withSafeTaskPrompt, defaultHarness, planLaunch, redactLaunchCommand, restartInstanceSession,
+  canContinue, findInstanceHome, findInstanceHomes, homeLaunchLayers, processScanInformation, enclosingInstanceHome, logicalCwd, readableInstanceHomes, workspaceOf, ensureRoot, findRoot, findAgent, findAgentAt, legacyLocalAgents, legacyCapturedHomes, listAgents, listInstances, servedIdentityLine, spawnInstanceAsync, suggestSpawnName, instanceSoulDir, stableSoulId, preparedSoulIdOf, recordedKernelBin, launchConfigsAt, machineLaunchConfigs, machineLaunchConfigsFile, launchStartNotices, launchReportFor, explicitInstanceName, MAX_INSTANCE_NAME, retireInstance, RETIRE_SELECTED_HOME, RETIRE_UNDER_CLAIM, inspectInstanceSession, inputInstanceSession, attachInstanceSession, startInstanceSession, upgradeHoldsClaim, writeHomeRecord, defaultRepo, RELATIONS, validateLaunchConfig, validateLaunchConfigDefaults, renderLaunchRecipe, describeLaunchCommand, redactLaunchRecipe, withSafeTaskPrompt, defaultHarness, planLaunch, redactLaunchCommand, restartInstanceSession,
   FAILED_SPAWN_BRANCH_LEFT, STANDING_CHANNEL_STATEMENT,
 } = await kernelImport("core", () => import("../lib/core.mjs"));
 const {
@@ -119,7 +119,7 @@ const { forThreadOfFlags } = await kernelImport("thread-tie", () => import("../l
 const { inheritedContextRefusal } = await kernelImport("captured-context", () => import("../lib/captured-context.mjs"));
 const { callSession, parseMaxAge, readBudget } = await kernelImport("read-call", () => import("../lib/read-call.mjs"));
 const { cachedWorkspace, legacyLayoutProblems, statusAnswer, statusView } = await kernelImport("roster-read", () => import("../lib/roster-read.mjs"));
-const { firstAgentStep, offeredSouls, spawnCommand } = await kernelImport("first-agent", () => import("../lib/first-agent.mjs"));
+const { firstAgentStep, firstMessageStep, offeredSouls, spawnCommand } = await kernelImport("first-agent", () => import("../lib/first-agent.mjs"));
 const { memberLabel, memberRows, packageRows, workspaceName, workspaceStatusAnswer, workspaceStatusView } = await kernelImport("workspace-read", () => import("../lib/workspace-read.mjs"));
 const { expandInlineValues, flagValue, harnessOfFlags } = await kernelImport("argv", () => import("../lib/argv.mjs"));
 const { launchChoicesOfFlags } = await kernelImport("launch-choices", () => import("../lib/launch-choices.mjs"));
@@ -3156,7 +3156,8 @@ async function spawnCmd() {
   // the per-commit cache, or fetches it to a temporary copy (reported as soulFetched).
   const providerPairs = [];
   for (let i = 0; i < args.length; i++) if (args[i] === "--provider") { if (!args[i + 1] || !args[i + 2]) bail("E_BAD_ARGS", "--provider needs <capability> <key>=<value>"); providerPairs.push([args[i + 1], args[i + 2]]); i += 2; }
-  let wsPrepared, soulFetched = false, wsDiscovery, teamNames;
+  // `writesAt`: where a person whose key their service holds writes their mail.
+  let wsPrepared, soulFetched = false, wsDiscovery, teamNames, writesAt;
   {
     let discovery = null;
     try {
@@ -3198,6 +3199,7 @@ async function spawnCmd() {
         // --answers-to <owner> (internal, for an organisation's automations): the owner its file declares.
         const seat = seatSettings(wsPrepared.resolution, member, ownerAct === undefined ? undefined : String(ownerAct), valueFlag("answers-to"));
         if (seat) {
+          writesAt = seat.person.writes_at;
           spawnChoices.apps = startApps(wsPrepared.resolution, wsPrepared.resolution.defaultTeam.team, { person: seat.person, ownerAct: ownerAct === undefined ? undefined : String(ownerAct) });
           wsPrepared = await prepareInstance(dirname(localPath), name, { spawn: spawnChoices, remoteOptions, discovery, local: { ...local, settings: { ...local.settings, [MESSAGING]: seat.settings } } });
           // An agent is named in its team as it is here: the name chosen for it is one the team has had nobody by.
@@ -3242,8 +3244,8 @@ async function spawnCmd() {
         let teams, offered;
         try { teams = readOrganisation(readFileSync(found.path), found.path).teams; offered = offeredSouls(teams); } catch (read) { bail(read.code, read.message, read.details); }
         // One that a team lists: what is wrong is where its files are, or what is in them, and never the name.
-        const { listedSouls, namesListed, outOfPlace, outOfPlaceRefusal, spawnAgain } = await import("../lib/missing-souls.mjs");
-        for (const listed of listedSouls(discovery, teams).filter((l) => namesListed(name, l) && (teamFlag === undefined || l.team === String(teamFlag)))) {
+        const { listedSouls, outOfPlace, outOfPlaceRefusal, spawnAgain } = await import("../lib/missing-souls.mjs");
+        for (const listed of listedSouls(discovery, teams, name).filter((l) => teamFlag === undefined || l.team === String(teamFlag))) {
           const at = await outOfPlace(listed, discovery, { remoteOptions: remoteOptionsFromEnv() });
           if (at) bail(e.code, outOfPlaceRefusal(at, flag("owner-act") === undefined ? spawnAgain(args) : spawnCommand({ soul: listed.reference, team: listed.team })), e.details);
         }
@@ -3482,8 +3484,7 @@ async function spawnCmd() {
     // (aweb-expert-reviewer's return of PR 565, item 3).
     let team;
     try { team = JSON.parse(readFileSync(join(r.home, "instance.json"), "utf8")).defaultTeam?.team; } catch { team = undefined; }
-    const to = `${typeof team === "string" && team ? `--team ${/^[A-Za-z0-9._:@-]+$/.test(team) ? team : shellQuote(team)} ` : ""}--to ${shellQuote(r.instance)}`;
-    const message = `To message it from here, run:\n\n  aweb mail send ${to} --subject Hello --body "What can you do?"`;
+    const message = firstMessageStep({ agent: r.instance, team, writesAt: writesAt && terminalText(writesAt) });
     if (r.launched) console.log(`${r.instance} is running. To talk to it, run:\n\n  ${r.attach}\n\n(To leave it running, press Ctrl-b, then d.)\n${message}\n\nIf it does not answer, aweb status says why.`);
     else console.log(`${r.instance} is ready but not running. To start it, run:\n\n  aweb start ${r.instance}`);
     return;
@@ -4218,7 +4219,8 @@ function stopAnswer(receipt) {
   };
   for (const r of receipt.results) console.log(`  ${timedOut(r) ? late(r) : `${r.instance}${r.ok ? (r.stopped ? " has stopped." : idle(r)) : `: ${r.code} — ${r.message}`}`}`);
   // A row that ran into its limit has said what is so; the closing line is for the others.
-  if (!receipt.results.some(timedOut)) console.log(stopClosingLine(receipt));
+  const continues = (r) => { const record = readHomeRecord(r.home); return record.state === "record" && canContinue(r.home, record.meta); };
+  if (!receipt.results.some(timedOut)) console.log(stopClosingLine(receipt, receipt.results.every(continues)));
   if (!receipt.ok) process.exit(1);
 }
 

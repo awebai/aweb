@@ -11,7 +11,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { gitRead } from "./instance-git.mjs";
 import { soulNameMatches } from "./instance-resolution.mjs";
 import { ADMIN } from "./organisation.mjs";
-import { listRemoteTree, readRemoteFile } from "./remote.mjs";
+import { readRemoteFile, remotePathExists } from "./remote.mjs";
 import { shellWord } from "./shell-word.mjs";
 import { memberNameOf } from "./teams.mjs";
 import { readDeclaration } from "./workspace.mjs";
@@ -20,8 +20,9 @@ const lastOf = (reference) => reference.slice(reference.lastIndexOf("/") + 1);
 
 /** Each soul that a team but ADMIN lists in `teams` (lib/organisation.mjs readOrganisation), in the file's order:
  *  `{ team, reference, soul, pointer, places }`, the reference as written, and the places that may hold it, as
- *  lib/organisation.mjs organisationWorkspace offers them. */
-export function listedSouls(discovery, teams) {
+ *  lib/organisation.mjs organisationWorkspace offers them. With `name`, only those that a start's `name` names, by the
+ *  rule that finds a soul (soulNameMatches), and of their places only the ones it names. */
+export function listedSouls(discovery, teams, name = undefined) {
   const workspace = discovery.workspace, members = new Map((discovery.members ?? []).map((m) => [memberNameOf(m.key), m]));
   const shipped = new Set(workspace.shipped ?? []);
   return teams.filter((t) => t.name !== ADMIN).flatMap((t) => t.souls.map((reference, i) => {
@@ -30,12 +31,11 @@ export function listedSouls(discovery, teams) {
       : Object.keys(workspace.souls ?? {}).filter((key) => lastOf(key) === soul && workspace.souls[key].teams.includes(t.name));
     const places = keys.map((key) => key.slice(0, key.lastIndexOf("/"))).flatMap((from) => (members.has(from) ? [{ member: members.get(from) }]
       : reference !== soul || shipped.has(from) ? [{ package: from, shipped: shipped.has(from) }] : []));
-    return { team: t.name, reference, soul, pointer: `/teams/${t.name}/souls/${i}`, places };
-  }));
+    const named = name === undefined ? places
+      : places.filter((p) => soulNameMatches(name, p.member ? { name: soul, repoKey: p.member.key } : { name: soul, package: p.package }));
+    return { team: t.name, reference, soul, pointer: `/teams/${t.name}/souls/${i}`, places: named };
+  })).filter((l) => name === undefined || l.places.length);
 }
-
-/** Whether a start's `name` names the listed soul, by the rule that finds a soul (soulNameMatches). */
-export const namesListed = (name, { soul, places }) => places.some((p) => soulNameMatches(name, p.member ? { name: soul, repoKey: p.member.key } : { name: soul, package: p.package }));
 
 /** The listed soul with its `state`, or null when it is in place and valid:
  *  `missing`; `uncommitted`, its files are in the repository's own folder, and not in its last commit; `invalid`, with
@@ -83,27 +83,38 @@ function localPlace({ ref: repository }, soul) {
   if (!top.ok || inside !== "true" || under) return undefined;
   const path = `souls/${soul}/soul.yaml`, folder = join(repository, "souls", soul), expected = join(folder, "soul.yaml"), near = join(repository, soul);
   const unread = { state: "unread", repository, expected };
-  const listing = gitRead(repository, ["ls-tree", "HEAD", "--", path]);
+  // Of HEAD: everything under souls/, a submodule too. A soul is taken by its declared name, from a folder of any name.
+  const listing = gitRead(repository, ["ls-tree", "-r", "-t", "-z", "HEAD", "--", "souls"]);
+  const entries = listing.out.split("\0").filter(Boolean).map((line) => { const [head, name] = line.split("\t"); return { file: /^100\d{3} blob /.test(head), name }; });
+  const declaration = (name) => gitRead(repository, ["cat-file", "blob", `HEAD:${name}`]);
   if (!listing.ok) {
     // Without a commit yet there is nothing in HEAD; any other failure says nothing of what it holds.
     const state = gitRead(repository, ["status", "--porcelain=v2", "--branch", "--untracked-files=no"]);
     if (!state.ok || !state.out.startsWith("# branch.oid (initial)\n")) return unread;
-  } else if (/^100\d{3} blob /.test(listing.out)) {
-    const blob = gitRead(repository, ["cat-file", "blob", `HEAD:${path}`]);
+  } else if (entries.some((e) => e.file && e.name === path)) {
+    const blob = declaration(path);
     if (!blob.ok) return unread;
     const problem = problemOf(Buffer.from(blob.out), expected, soul);
     return problem ? { state: "invalid", repository, expected, problem } : null;
+  } else {
+    for (const { name } of entries.filter((e) => e.file && /^souls\/[^/]+\/soul\.yaml$/.test(e.name))) {
+      const blob = declaration(name);
+      if (!blob.ok) return unread;
+      if (!problemOf(Buffer.from(blob.out), name, soul)) return null;
+    }
   }
   try {
     if (at(expected)?.isFile()) return { state: "uncommitted", repository, expected };
-    const same = !at(folder) && at(join(near, "AGENTS.md"))?.isFile() && at(join(near, "soul.yaml"))?.isFile() && !problemOf(readFileSync(join(near, "soul.yaml")), near, soul);
+    const same = !at(folder) && !entries.some((e) => e.name === `souls/${soul}`) && at(join(near, "AGENTS.md"))?.isFile() && at(join(near, "soul.yaml"))?.isFile() && !problemOf(readFileSync(join(near, "soul.yaml")), near, soul);
     return { state: "missing", repository, expected, found: same ? near : null };
   } catch { return unread; }
 }
 
-async function onlinePlace({ ref: repository, commit, confirmed }, soul, remoteOptions) {
+async function onlinePlace({ ref: repository, commit, confirmed, souls = [] }, soul, remoteOptions) {
   const expected = `souls/${soul}/soul.yaml`, unread = { state: "unread", repository, expected };
   if (!confirmed || !commit) return unread;
+  // The discovery takes a soul by its declared name, from a folder of any name.
+  if (souls.some((s) => s.name === soul)) return null;
   // The file's bytes; null when no regular file is there; else it could not be read.
   const file = async (path) => {
     try { return (await readRemoteFile(repository, commit, path, remoteOptions)).bytes; }
@@ -112,8 +123,7 @@ async function onlinePlace({ ref: repository, commit, confirmed }, soul, remoteO
   try {
     const bytes = await file(expected);
     if (bytes) { const problem = problemOf(bytes, expected, soul); return problem ? { state: "invalid", repository, expected, problem } : null; }
-    const taken = (await listRemoteTree(repository, commit, "souls", { depth: 1, ...remoteOptions })).some((e) => e.path === soul);
-    const near = taken ? null : await file(`${soul}/soul.yaml`);
+    const near = await remotePathExists(repository, commit, `souls/${soul}`, remoteOptions) ? null : await file(`${soul}/soul.yaml`);
     const same = near && await file(`${soul}/AGENTS.md`) && !problemOf(near, `${soul}/soul.yaml`, soul);
     return { state: "missing", repository, expected, found: same ? soul : null };
   } catch (e) {

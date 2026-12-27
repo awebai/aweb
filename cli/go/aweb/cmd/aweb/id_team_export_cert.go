@@ -44,6 +44,9 @@ type exportedPerson struct {
 	RegistryURL string `json:"registry_url"`
 	FounderHome string `json:"founder_home,omitempty"`
 	HostedTeam  bool   `json:"hosted_team,omitempty"`
+	// WritesAt is their service, where a person whose key it holds writes
+	// mail in their browser: nothing on this computer sends as them.
+	WritesAt string `json:"writes_at,omitempty"`
 }
 
 func bindPersonExportSelection(p *personSelection) (*exportedPerson, error) {
@@ -95,6 +98,7 @@ func selectedExport(ctx context.Context, p *personSelection, domain, team, certi
 		return "", nil, err
 	} else if held != nil {
 		held.Close()
+		person.WritesAt = selection.Origin
 		return "", person, nil
 	}
 	selected, err := loadHumanParent(awconfig.NormalizeDomain(selection.Domain), selection.ID)
