@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -425,15 +426,18 @@ func TestLinesAreNotMessages(t *testing.T) {
 	if r := h.person("threads"); r.exit != 0 || json.Unmarshal(r.stdout, &plain) != nil {
 		t.Fatalf("threads: exit %d: %s", r.exit, r.stdout)
 	}
+	// The plain list is the service's: a line without the typed field counts
+	// there as a mail, and the last one, which has the field, does not.
+	unread := 2 + len(lines) - 1
 	for _, it := range plain.Conversations {
-		if it.ConversationID == thread && (it.UnreadCount != 2 || it.LastMessagePreview != "The second message.") {
-			t.Fatalf("threads: unread %d, last %q; want 2, %q", it.UnreadCount, it.LastMessagePreview, "The second message.")
+		if it.ConversationID == thread && (it.UnreadCount != unread || it.LastMessagePreview != "The second message.") {
+			t.Fatalf("threads: unread %d, last %q; want %d, %q", it.UnreadCount, it.LastMessagePreview, unread, "The second message.")
 		}
 	}
 	threadsText := h.personText("threads").ok(t)
 	hidden(threadsText)
-	if !strings.Contains(threadsText, "2 unread") {
-		t.Fatalf("the threads text does not count 2 unread:\n%s", threadsText)
+	if !strings.Contains(threadsText, fmt.Sprintf("%d unread", unread)) {
+		t.Fatalf("the threads text does not count %d unread:\n%s", unread, threadsText)
 	}
 	if got := h.person("show", "--conversation-id", thread).thread(t).Messages; len(got) != 2+len(lines) {
 		t.Fatalf("show --json keeps %d mails; want every one, %d", len(got), 2+len(lines))
