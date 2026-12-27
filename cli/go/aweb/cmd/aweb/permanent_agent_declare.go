@@ -43,13 +43,13 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 	if err != nil {
 		return err
 	}
-	inBrowser := false
+	person, inBrowser := (*personSelection)(nil), false
 	if _, err := os.Lstat(founder); errors.Is(err, os.ErrNotExist) {
 		record, err := readOrgRecord(ctx, m.resolver, definition.Organization)
 		if err != nil || !record.hosted {
 			return byHand("the organization's key, which applies the file, isn't on this computer")
 		}
-		held, _, err := heldSignIn(ctx, *agent.Owner, "", m.resolver)
+		held, selection, err := heldSignIn(ctx, *agent.Owner, "", m.resolver)
 		if err != nil {
 			return heldRefusal(err)
 		}
@@ -57,11 +57,15 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 			return refuse("permanent_agent_not_declared", "aweb-org.yaml doesn't name %s yet. Nothing was changed. You hold your own key, and aweb holds the key of %s: a permanent agent can't be made that way yet. An ordinary agent works: aweb spawn %s --team %s", agent.Name, definition.Organization, agent.Soul, team.Name)
 		}
 		held.Close()
-		inBrowser = true // aweb holds the person's key, and they say yes there.
+		// aweb holds the person's key, and they say yes in their browser: so
+		// nothing is asked here, and no terminal is needed.
+		person, inBrowser = &personSelection{ID: selection.ID, Domain: selection.Domain, Address: selection.Address}, true
 	} else if err != nil {
 		return err
 	}
-	person := m.person()
+	if !inBrowser {
+		person = m.person()
+	}
 	if person == nil {
 		return byHand("only you can say yes to that, at your own terminal")
 	}
