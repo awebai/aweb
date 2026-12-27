@@ -348,5 +348,9 @@ test("the options of the removed capture service are refused, and nothing is cap
     const result = f.cli([option, "--owner", "fixture"]);
     assert.equal(result.status, 2, option); assert.match(result.stderr, new RegExp(`unknown flag ${option}`));
   }
+  for (const args of [["--owner", "--hook"], ["--owner", "--watch"], ["--owner", "--quiet"], ["--root", "--hook"], ["--owner"]]) {
+    const result = f.cli(args);
+    assert.equal(result.status, 2, args.join(" ")); assert.match(result.stderr, new RegExp(`${args[0]} needs a value`));
+  }
   assert.equal(readCaptureStatus(f.root), null); assert.equal(f.store.listStreams().length, 0);
 });

@@ -427,18 +427,43 @@ another heading (0.49.0's oats.okf 5.0 cutover, for one).
 --hook`, `--watch` and `--install-hint`: nothing captures by itself any more.
 `oats capture` and `oats recall` stay, and read the record as it is
 (`~/.turn-record`, or `$TURN_RECORD_ROOT`). What an earlier `oats setup`
-installed calls programs that are no longer there, so remove it from the
-account that ran it:
+installed stays in the account that ran it until you remove it. Hooks and the
+periodic service of the last releases call programs that are gone; an older
+hook that runs `capture.mjs` still captures.
 
-- in each `~/.claude*/settings.json`, the entries under `Stop` and `SessionEnd`
-  whose command runs `capture-hook.mjs` or `capture.mjs` with both `--owner`
-  and `--quiet`. A command of your own that only shares the file's name isn't
-  one of them;
-- on macOS, `launchctl bootout gui/$(id -u)/ai.aweb.turn-record-capture`, then
-  delete `~/Library/LaunchAgents/ai.aweb.turn-record-capture.plist`;
-- on Linux, `systemctl --user disable --now turn-record-capture.timer
-  turn-record-capture.service`, then delete the two files of those names in
-  `~/.config/systemd/user/` and run `systemctl --user daemon-reload`.
+**Hooks.** In each `~/.claude*/settings.json`, under `Stop` and `SessionEnd`,
+remove a command of one of these forms, and leave every other command alone,
+one of your own that only shares the file's name included:
+
+- written by `oats setup`: `<node> <path>/capture-hook.mjs` or
+  `<node> <path>/capture.mjs`, with both `--owner <name>` and `--quiet`;
+- copied from `oats capture --install-hint`: `node <path>/capture-hook.mjs
+  --sessions-only --no-index --quiet`, without `--owner`.
+
+**The service.** Something else can be registered under the same name, so read
+what is registered before you stop or delete anything:
+
+- on macOS, `launchctl print gui/$(id -u)/ai.aweb.turn-record-capture`: its
+  `path` (the plist it was loaded from) and its `arguments`;
+- on Linux, `systemctl --user cat turn-record-capture.service` and
+  `systemctl --user cat turn-record-capture.timer`: each file's path and the
+  service's `ExecStart`. The older form has no timer.
+
+It is the one `oats setup` installed only when the arguments are one of these:
+
+- the periodic service: `<node> <path>/lib/capture-service-runner.mjs` and one
+  JSON argument with `root`, `owner` and `plan`;
+- the older watcher: `<node> <path>/bin/capture.mjs --watch --owner <name>`.
+
+Anything else, or a `path` other than
+`~/Library/LaunchAgents/ai.aweb.turn-record-capture.plist` or
+`~/.config/systemd/user/`, is not OATS's: leave it. If nothing is registered,
+read the file at that path in the same way before you delete it. Then:
+
+- on macOS, `launchctl bootout gui/$(id -u)/ai.aweb.turn-record-capture` if it is
+  registered, and delete that plist;
+- on Linux, `systemctl --user disable --now` with the names that exist, delete
+  their files, and run `systemctl --user daemon-reload`.
 
 ## Which pi folders
 

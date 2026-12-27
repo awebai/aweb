@@ -309,7 +309,7 @@ its registered worker too:
 ## Upgrading
 
 The derived index self-heals across schema changes by wiping and
-rebuilding (it is cache; there is no in-place migration). 
+rebuilding (it is cache; there is no in-place migration).
 ## Memory
 
 Content processing uses fixed read chunks, bounded batches and SQLite caches,

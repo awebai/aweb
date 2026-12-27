@@ -1187,7 +1187,7 @@ Even an empty or fully visited append-only sweep remains pending/partial, or
 failed for a current-pass failure: it supplies no fresh index/all-stage proof.
 Prior success/failure history and confirmed counts remain distinct from that
 decision. The ordinary CLI uses this mode without changing public synchronous
-APIs or protected exact-home/file receipts. 
+APIs or protected exact-home/file receipts.
 ### Fixed private command entry and issue preparation
 
 `runCaptureCommand(root, options)` fixes the package worker entry and existing

@@ -168,7 +168,8 @@ function parseArgs(argv) {
     const name = a.slice(2);
     if (VALUE_FLAGS.has(name)) {
       const value = argv[++i];
-      if (value === undefined) throw new UsageError(`${a} needs a value`);
+      // An option where the value belongs is a missing value: taken as one, it would name an owner or a root.
+      if (value === undefined || value.startsWith("--")) throw new UsageError(`${a} needs a value`);
       if (name === "file" && args.file !== undefined) throw new UsageError("one --file per call");
       args[name] = value;
     } else if (BOOL_FLAGS.has(name)) {
