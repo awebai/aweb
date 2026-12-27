@@ -12,7 +12,8 @@ import (
 )
 
 // A 501-message thread crosses the real service's 500-message page boundary.
-// The new window reuses the reads that compute thread state.
+// Either window reuses the reads that compute thread state, and who the thread
+// is with is read by its ID, not looked for in the list of threads.
 func TestMailShowNewestReadsTheWholeThreadOnce(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -57,7 +58,8 @@ func TestMailShowNewestReadsTheWholeThreadOnce(t *testing.T) {
 	}{
 		{"newest 3", []string{"--newest", "3"}, 498, 501, true, false, "NEWEST 3 of 501 messages", 2},
 		{"newest 502", []string{"--newest", "502"}, 0, 501, false, false, "", 2},
-		{"limit 500", []string{"--limit", "500"}, 0, 500, true, true, "OLDEST 500; newer messages exist", 3},
+		{"limit 500", []string{"--limit", "500"}, 0, 500, true, true, "OLDEST 500; newer messages exist", 2},
+		{"limit 1", []string{"--limit", "1"}, 0, 1, true, true, "OLDEST 1; newer messages exist", 2},
 		// Reading on: the three before the oldest one shown, and then the start.
 		{"before", []string{"--newest", "3", "--before", ids[498]}, 495, 498, true, false, "495 older messages of 501", 2},
 		{"before to the start", []string{"--newest", "5", "--before", ids[2]}, 0, 2, false, false, "", 2},
@@ -81,18 +83,21 @@ func TestMailShowNewestReadsTheWholeThreadOnce(t *testing.T) {
 				}
 			}
 			path := "/v1/messages/conversations/" + conversation + "?"
-			var reads int
+			var reads, lists int
 			var notice string
 			for _, line := range strings.Split(string(r.stderr), "\n") {
 				if strings.HasPrefix(line, "AW TRACE request: GET ") && strings.Contains(line, path) {
 					reads++
 				}
+				if strings.HasPrefix(line, "AW TRACE request: GET ") && strings.Contains(line, "/v1/conversations?") {
+					lists++
+				}
 				if strings.HasPrefix(line, "NOTE:") {
 					notice = line
 				}
 			}
-			if reads != tc.requests {
-				t.Fatalf("got %d conversation reads; want %d", reads, tc.requests)
+			if reads != tc.requests || lists != 0 {
+				t.Fatalf("got %d conversation reads and %d reads of the list; want %d and none", reads, lists, tc.requests)
 			}
 			if (notice == "") != (tc.notice == "") || !strings.Contains(notice, tc.notice) {
 				t.Fatalf("notice %q; want %q", notice, tc.notice)
