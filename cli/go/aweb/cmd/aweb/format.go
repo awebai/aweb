@@ -59,10 +59,11 @@ func messageText(body, decryptError string) string {
 	return termtext.Block(body)
 }
 
+// preferredIdentityDisplayLabel is the first of these that is there, safe to print on one line.
 func preferredIdentityDisplayLabel(alias string, address string, stableID string, did string, fallback string) string {
 	for _, label := range []string{address, stableID, alias, did, fallback} {
 		if label = strings.TrimSpace(label); label != "" {
-			return label
+			return termtext.Line(label)
 		}
 	}
 	return ""
@@ -78,7 +79,7 @@ func senderLabel(name, address, stableID, did string) string {
 	if name = strings.TrimSpace(name); name == "" || label != strings.TrimSpace(stableID) {
 		return label
 	}
-	return name + " (" + label + ")"
+	return termtext.Line(name) + " (" + label + ")"
 }
 
 // writeMailReplyHint says once how to reply when any listed message has an
@@ -223,7 +224,7 @@ func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) s
 			subj = " — " + subj
 		}
 		tags := formatVerificationTag(msg.VerificationStatus, msg.Responsibility) + formatContactTag(msg.IsContact)
-		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(senderLabel(msg.SenderName(), msg.FromAddress, msg.FromStableID, msg.FromDID)), subj, tags, messageText(msg.Body, msg.DecryptError)))
+		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", senderLabel(msg.SenderName(), msg.FromAddress, msg.FromStableID, msg.FromDID), subj, tags, messageText(msg.Body, msg.DecryptError)))
 		for _, attachment := range msg.Attachments {
 			sb.WriteString(fmt.Sprintf("  Attachment %s: %s (%s, %d bytes, expires %s)\n", termtext.Line(attachment.ID), termtext.Line(attachment.Filename), termtext.Line(attachment.MediaType), attachment.Size, termtext.Line(attachment.ExpiresAt)))
 		}
@@ -296,7 +297,7 @@ func formatMailShowResponse(resp *awid.InboxResponse, notice string, selection m
 			subj = " — " + subj
 		}
 		tags := formatVerificationTag(msg.VerificationStatus, msg.Responsibility) + formatContactTag(msg.IsContact)
-		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(senderLabel(msg.SenderName(), msg.FromAddress, msg.FromStableID, msg.FromDID)), subj, tags, messageText(msg.Body, msg.DecryptError)))
+		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", senderLabel(msg.SenderName(), msg.FromAddress, msg.FromStableID, msg.FromDID), subj, tags, messageText(msg.Body, msg.DecryptError)))
 		for _, attachment := range msg.Attachments {
 			sb.WriteString(fmt.Sprintf("  Attachment %s: %s (%s, %d bytes, expires %s)\n", termtext.Line(attachment.ID), termtext.Line(attachment.Filename), termtext.Line(attachment.MediaType), attachment.Size, termtext.Line(attachment.ExpiresAt)))
 		}
@@ -324,9 +325,9 @@ func formatChatEventLine(m chat.Event) string {
 		}
 	}
 	if ts != "" {
-		return fmt.Sprintf("[%s] %s%s: %s\n", ts, termtext.Line(from), tags, messageText(m.Body, m.DecryptError))
+		return fmt.Sprintf("[%s] %s%s: %s\n", ts, from, tags, messageText(m.Body, m.DecryptError))
 	}
-	return fmt.Sprintf("%s%s: %s\n", termtext.Line(from), tags, messageText(m.Body, m.DecryptError))
+	return fmt.Sprintf("%s%s: %s\n", from, tags, messageText(m.Body, m.DecryptError))
 }
 
 func formatChatHistory(v any) string {

@@ -21,7 +21,7 @@ spec.loader.exec_module(render_env)
 
 
 def app(name: str) -> dict:
-    return {
+    section = {
         "image": f"ghcr.io/awebai/aweb-{name}@sha256:" + "3" * 64,
         "appId": f"{name}-devteam",
         "publicOrigin": f"https://{name}.example.com",
@@ -30,6 +30,9 @@ def app(name: str) -> dict:
         "emailFrom": f"{name}@example.com",
         "egressDeniedNetworks": ["169.254.0.0/16"],
     }
+    if name == "secrets":
+        section["maxBackupAgeSeconds"] = 604800
+    return section
 
 
 def with_front(**front) -> dict:

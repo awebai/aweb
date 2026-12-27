@@ -1,0 +1,1 @@
+- A person's registry that answers with something unreadable no longer ends their agent's admission request in a 500: the server answers `registry_unavailable` (503), and the computer asks again.
