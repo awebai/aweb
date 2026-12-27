@@ -262,7 +262,7 @@ func (t *connectionsTurn) says(team, name string, updates bool) string {
 	b.WriteString(t.turnsOn(team, name))
 	if updates {
 		if t.recording != nil {
-			fmt.Fprintf(&b, "Recording in %s's %s will pause for about a minute or two. During that time, no agent in %s can use %s.\n", teamName(team), t.recording.recorder, teamName(team), t.recording.stopped())
+			fmt.Fprintf(&b, "Recording in %s's %s will pause for about a minute or two. During that time, no agent in %s can use %s.\n", shortTeamName(team), t.recording.recorder, shortTeamName(team), t.recording.stopped())
 		} else {
 			fmt.Fprintf(&b, "%s's connections with other apps will pause for about a minute or two. During that time, features that need them are unavailable.\n", name)
 		}
@@ -278,7 +278,7 @@ func (t *connectionsTurn) turnsOn(team, name string) string {
 		b.WriteString(strings.Join(t.recording.says, "\n") + "\n")
 	} else {
 		if len(t.receives) > 0 {
-			fmt.Fprintf(&b, "%s will get a record of what agents in %s do with its other apps.\n", name, teamName(team))
+			fmt.Fprintf(&b, "%s will get a record of what agents in %s do with its other apps.\n", name, shortTeamName(team))
 		}
 		if len(t.sends) > 0 {
 			fmt.Fprintf(&b, "%s will send a record of what agents do with it to the team's apps that keep such records.\n", name)
@@ -330,7 +330,7 @@ func (t *connectionsTurn) confirmAgain(person *personSelection, team, name, orig
 func (t *connectionsTurn) off(team string) string { return recordingOff(t.recording, team) }
 
 func recordingOff(r *recording, team string) string {
-	return fmt.Sprintf("Recording is off. No agent in %s can use %s.", teamName(team), r.stopped())
+	return fmt.Sprintf("Recording is off. No agent in %s can use %s.", shortTeamName(team), r.stopped())
 }
 
 // on turns on what installed has pending: each binding is held against the
@@ -417,7 +417,7 @@ func (t *connectionsTurn) sign(ctx context.Context, team string, set map[string]
 }
 
 // shortTeamName is the name of teamID without its organization.
-func teamName(teamID string) string {
+func shortTeamName(teamID string) string {
 	_, name, err := awid.ParseTeamID(teamID)
 	if err != nil {
 		return teamID
@@ -450,7 +450,7 @@ func (out teamInstallOutput) connectionsReceipt(team, granted string) string {
 	}
 	stands, next := "Some connections are starting. Features that need them are available once they're active.", "To check again, run:"
 	if out.recording != nil {
-		stands = fmt.Sprintf("Recording is starting. Agents in %s can use %s once recording is on.", teamName(out.TeamID), out.recording.stopped())
+		stands = fmt.Sprintf("Recording is starting. Agents in %s can use %s once recording is on.", shortTeamName(out.TeamID), out.recording.stopped())
 	}
 	if out.connections == connectionsOff {
 		stands, next = "Some connections aren't active. Features that need those connections are unavailable.", "To turn them on, run:"
