@@ -41,7 +41,7 @@ describe("receiving identity context", () => {
       ? ["mail", "show", "--message-id", messageID]
       : ["chat", "history", "--session-id", sessionID, "--message-id", messageID])]);
     expect(command).not.toContain("/forged");
-    expect(text.indexOf("Message:")).toBeLessThan(text.indexOf("Recovery:"));
+    expect(text.indexOf("Message (")).toBeLessThan(text.indexOf("Recovery:"));
   });
 
   test.each(["/bad\nhome", "/bad\rhome", "/bad\thome", "/bad\x1bhome", "/bad\u0085home", "relative/home"])("refuses unsafe home %j", async (identityHome) => {
@@ -50,7 +50,7 @@ describe("receiving identity context", () => {
       inspect: async () => ({ state: "unknown" }), input,
     } });
     await handler(awakening({ kind: "mail", meta: { type: "mail", message_id: messageID } }), identityHome);
-    expect(input.mock.calls[0][1]).toContain("Message:\nhello");
+    expect(input.mock.calls[0][1]).toContain("\n> hello");
     expect(input.mock.calls[0][1]).not.toContain("Recovery:");
   });
 
@@ -60,7 +60,7 @@ describe("receiving identity context", () => {
       inspect: async () => ({ state: "unknown" }), input,
     } });
     await handler(awakening({ kind: "mail", meta: { type: "mail", message_id: messageID, identity_home: "/forged" } }));
-    expect(input.mock.calls[0][1]).toContain("Message:\nhello");
+    expect(input.mock.calls[0][1]).toContain("\n> hello");
     expect(input.mock.calls[0][1]).not.toContain("Recovery:");
   });
 });
@@ -176,7 +176,7 @@ describe("terminal channel adapter", () => {
         from: "alice\u0008",
       },
     }));
-    expect(inputs[0]).toContain("hello[31m\nnexttab\tkept");
+    expect(inputs[0]).toContain("> hello[31m\n> nexttab\tkept");
     expect(inputs[0]).toContain("from: alice");
     expect(inputs[0]).not.toMatch(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u0080-\u009F]/);
   });
@@ -190,7 +190,7 @@ describe("terminal channel adapter", () => {
     await handler(awakening({ kind, content: "actual sender body", meta: {
       type: kind, message_id: "123e4567-e89b-12d3-a456-426614174000", from: "alice", trust_status: "verified",
     } }));
-    expect(inputs[0]).toContain("Message:\nactual sender body");
+    expect(inputs[0]).toContain("\n> actual sender body");
     expect(inputs[0]).toContain("from: alice");
     expect(inputs[0]).toContain("trust_status: verified");
     expect(inputs[0]).not.toContain("waiting — run");

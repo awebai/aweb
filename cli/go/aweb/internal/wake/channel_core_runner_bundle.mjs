@@ -12796,8 +12796,10 @@ function formatAwakeningForAgent(awakening, cliName = "aw") {
     if (summary) lines.push("", "App event:", summary);
   } else if (withheld) {
     lines.push("", awakening.content);
-  } else if (awakening.content) {
+  } else if (awakening.kind === "room") {
     lines.push("", "Message:", awakening.content);
+  } else if (awakening.content) {
+    lines.push("", 'Message (each of its lines begins with ">"):', markedLines(awakening.content));
   }
   if (!withheld) lines.push("", awakeningClosingLine(awakening.kind, cliName));
   return lines.join("\n");
@@ -12847,6 +12849,9 @@ function formatPayloadSummaryValue(value) {
   }
   const json2 = JSON.stringify(value);
   return truncateText(sanitizeSummaryComponent(json2 || String(value)), MAX_APP_EVENT_VALUE_LENGTH);
+}
+function markedLines(text2) {
+  return text2.split(/\r\n|[\n\r\u000B\u000C\u0085\u2028\u2029]/).map((line) => `> ${line}`).join("\n");
 }
 function sanitizeSummaryComponent(value) {
   return value.replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]+/g, " ").trim();

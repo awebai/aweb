@@ -199,6 +199,10 @@ inbox or pending-chat check. The Go `aw notify` hook has only pending-chat
 metadata and follows the same sender label rule. Explicit read commands can
 show the original content and its verification status.
 
+In the text that an agent is given, each metadata value is one line, and each
+line of a mail's or a chat's body begins with `> `: a line without it is from
+aweb. The command to read the message gives the body as it was sent.
+
 An undecryptable message uses the same identifier projection. Its
 `decrypt_error` is the fixed code `decryption_failed` and the notice contains
 no provider diagnostic text.
