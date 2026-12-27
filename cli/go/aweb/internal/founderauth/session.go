@@ -850,7 +850,11 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 			// allow that the person should read.
 			Permissions *[]string `json:"permissions"`
 		}
-		if err := p.do(ctx, http.MethodPost, "/api/v1/cli/sign-in/start", map[string]any{"address": p.state.Address, "scopes": p.state.Scopes}, false, &start); err != nil {
+		body := map[string]any{"address": p.state.Address, "scopes": p.state.Scopes}
+		if err := nameComputer(p.options.Show, body); err != nil {
+			return err
+		}
+		if err := p.do(ctx, http.MethodPost, "/api/v1/cli/sign-in/start", body, false, &start); err != nil {
 			return err
 		}
 		expires, err := time.Parse(time.RFC3339Nano, start.ExpiresAt)
