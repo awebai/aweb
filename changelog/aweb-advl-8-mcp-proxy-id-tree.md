@@ -1,1 +1,0 @@
-- The hosted MCP proxy lane now checks the ID-tree status of the stable ID it adopts from the forwarded actor's row, as the team and identity lanes already do: a revoked or root-replaced enrolled ID is refused with `403` and the shared reason instead of acting through the proxy (aweb-advl.8).

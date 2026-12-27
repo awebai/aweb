@@ -4,17 +4,17 @@ import json
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
+from request_signing import identity_auth
 import pytest
 from nacl.signing import SigningKey
 from awid.signing import canonical_json_bytes, sign_message
 
 from messaging_actor_support import (
-    messaging_actor_headers,
+    messaging_actor_auth,
     remove_messaging_agent_from_sessions,
 )
 from test_mcp_chat_send_parity import chat_server as chat_server
 from test_mcp_mail_conversation_parity import mail_server as mail_server
-from test_messages_http import _signed_identity_headers
 
 __all__ = ["chat_server", "mail_server"]
 
@@ -52,10 +52,8 @@ async def test_named_plaintext_replay_without_timestamp_is_a_request_refusal(
         return await env.client.post(
             "/v1/chat/sessions",
             content=raw,
-            headers={
-                **_signed_identity_headers(sk, did, env.dids["pilot"], raw),
-                "Content-Type": "application/json",
-            },
+            auth=identity_auth(sk, did, env.dids["pilot"]),
+            headers={"Content-Type": "application/json"},
         )
 
     refused = await post(payload)
@@ -111,10 +109,8 @@ async def test_chat_cleanup_preserves_history_but_rejects_a_changed_live_replay(
         return await env.client.post(
             "/v1/chat/sessions",
             content=raw,
-            headers={
-                **messaging_actor_headers(pilot, body=raw, team=False),
-                "X-Team-ID": pilot.team_id,
-            },
+            auth=messaging_actor_auth(pilot, team=False),
+            headers={"X-Team-ID": pilot.team_id, "Content-Type": "application/json"},
         )
 
     mail_body = json.dumps(
@@ -127,7 +123,8 @@ async def test_chat_cleanup_preserves_history_but_rejects_a_changed_live_replay(
     mail = await env.client.post(
         "/v1/messages",
         content=mail_body,
-        headers=messaging_actor_headers(pilot, body=mail_body, team=False),
+        auth=messaging_actor_auth(pilot, team=False),
+        headers={"Content-Type": "application/json"},
     )
     assert mail.status_code == 200, mail.text
 
@@ -135,7 +132,7 @@ async def test_chat_cleanup_preserves_history_but_rejects_a_changed_live_replay(
         response = await env.client.get(
             "/v1/conversations",
             params=params,
-            headers=messaging_actor_headers(pilot, team=False),
+            auth=messaging_actor_auth(pilot, team=False),
         )
         assert response.status_code == 200, response.text
         return {
@@ -191,7 +188,7 @@ async def test_chat_cleanup_preserves_history_but_rejects_a_changed_live_replay(
     departed = await env.client.get(
         "/v1/conversations",
         params={"conversation_type": "chat"},
-        headers=messaging_actor_headers(bob, team=False),
+        auth=messaging_actor_auth(bob, team=False),
     )
     assert departed.status_code == 200, departed.text
     assert departed.json()["conversations"] == []
@@ -233,12 +230,8 @@ async def test_changed_continued_chat_proof_verifies_before_the_age_only_refusal
         return await env.client.post(
             f"/v1/chat/sessions/{session_id}/messages",
             content=raw,
-            headers={
-                **_signed_identity_headers(
-                    sender_key, sender_did, env.dids["pilot"], raw
-                ),
-                "Content-Type": "application/json",
-            },
+            auth=identity_auth(sender_key, sender_did, env.dids["pilot"]),
+            headers={"Content-Type": "application/json"},
         )
 
     refused = await post(changed)
@@ -310,13 +303,8 @@ async def test_named_exact_retry_retains_local_party_after_current_key_gains_glo
     repeated = await env.client.post(
         "/v1/chat/sessions",
         content=raw,
-        headers={
-            **_signed_identity_headers(
-                env.pilot_key, env.pilot_did, env.pilot_stable, raw
-            ),
-            "X-Team-ID": "ops:acme.com",
-            "Content-Type": "application/json",
-        },
+        auth=identity_auth(env.pilot_key, env.pilot_did, env.pilot_stable),
+        headers={"X-Team-ID": "ops:acme.com", "Content-Type": "application/json"},
     )
     assert repeated.status_code == 200, repeated.text
     assert repeated.json()["message_id"] == message_id

@@ -8,6 +8,7 @@ import hashlib
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from request_signing import identity_auth, team_auth
 import pytest
 import pytest_asyncio
 
@@ -28,8 +29,6 @@ from test_messages_http import (
     _encode_certificate,
     _make_certificate,
     _make_keypair,
-    _signed_identity_headers,
-    _signed_team_headers,
 )
 from member_rows import member_name_prefix
 
@@ -41,16 +40,15 @@ async def request(
 ):
     body = json.dumps(payload).encode() if payload is not None else b""
     if did_aw is not None:
-        headers = _signed_identity_headers(actor.sk, actor.did, did_aw, body)
+        auth = identity_auth(actor.sk, actor.did, did_aw)
     else:
-        headers = _signed_team_headers(
-            actor.sk, actor.did, TEAM, certificate or actor.certificate, body
-        )
+        auth = team_auth(actor.sk, actor.did, TEAM, certificate or actor.certificate)
     return await env.client.request(
         method,
         path,
         content=body,
-        headers={**headers, "Content-Type": "application/json"},
+        auth=auth,
+        headers={"Content-Type": "application/json"},
     )
 
 
@@ -238,11 +236,12 @@ async def test_rotation_requires_current_key_and_preserves_multi_team_identity(
             )
         )
         body = b"{}"
-        headers = _signed_team_headers(bob.sk, bob.did, second_team, cert, body)
+        auth = team_auth(bob.sk, bob.did, second_team, cert)
         second = await env.client.post(
             "/v1/connect",
             content=body,
-            headers={**headers, "Content-Type": "application/json"},
+            auth=auth,
+            headers={"Content-Type": "application/json"},
         )
         assert second.status_code == 200, second.text
         rows = await env.db.fetch_all(
@@ -790,14 +789,13 @@ async def test_stored_mail_and_chat_routes_keep_recipient_policy(
 
         async def signed(actor, method, path, payload=None):
             body = json.dumps(payload).encode() if payload is not None else b""
-            headers = _signed_team_headers(
-                actor.sk, actor.did, actor.team_id, actor.certificate, body
-            )
+            auth = team_auth(actor.sk, actor.did, actor.team_id, actor.certificate)
             return await env.client.request(
                 method,
                 path,
                 content=body,
-                headers={**headers, "Content-Type": "application/json"},
+                auth=auth,
+                headers={"Content-Type": "application/json"},
             )
 
         # Auth establishes the current bindings before any stable-DID routing.
@@ -916,18 +914,13 @@ async def test_retired_group_member_does_not_relax_live_member_policy(
 
         async def signed(actor, method, path, payload=None):
             body = json.dumps(payload).encode() if payload is not None else b""
-            headers = _signed_team_headers(
-                actor.sk,
-                actor.did,
-                actor.team_id,
-                actor.certificate,
-                body,
-            )
+            auth = team_auth(actor.sk, actor.did, actor.team_id, actor.certificate)
             return await env.client.request(
                 method,
                 path,
                 content=body,
-                headers={**headers, "Content-Type": "application/json"},
+                auth=auth,
+                headers={"Content-Type": "application/json"},
             )
 
         for actor in (sender, bob, retired):
@@ -1403,7 +1396,7 @@ async def test_http_connect_cannot_supply_binding_observation(privacy_app, carri
         )
         payload = {"identity_binding": evidence} if carrier == "body" else {}
         body = json.dumps(payload).encode()
-        headers = _signed_team_headers(bob.sk, bob.did, TEAM, forged, body)
+        headers = {"Content-Type": "application/json"}
         if carrier == "header":
             headers["X-AWEB-Identity-Binding"] = json.dumps(evidence)
         before = await env.db.fetch_all(
@@ -1412,7 +1405,8 @@ async def test_http_connect_cannot_supply_binding_observation(privacy_app, carri
         result = await env.client.post(
             "/v1/connect",
             content=body,
-            headers={**headers, "Content-Type": "application/json"},
+            auth=team_auth(bob.sk, bob.did, TEAM, forged),
+            headers=headers,
         )
         assert result.status_code == 403, result.text
         assert result.json()["detail"] == "identity_binding_mismatch"

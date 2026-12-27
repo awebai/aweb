@@ -26,7 +26,9 @@ printf '{"messages":[{"message_id":"mail-1","subject":"hello","body":"decrypted 
       conversation_id: "thread-1", from_did: "did:key:sender", from_stable_id: "did:aw:sender",
       encrypted_envelope: { signature: "proof" },
     });
-    expect(await provider.mailMessage?.("mail-1")).not.toHaveProperty("verification_status");
+    // The row's status says whether the client opened it; the channel never
+    // takes it as proof of a sender (encrypted_dispatch.test.ts).
+    expect(await provider.mailMessage?.("mail-1")).toHaveProperty("verification_status", "verified");
   });
 
   test("reads decrypted chat from exact aw chat history JSON", async () => {

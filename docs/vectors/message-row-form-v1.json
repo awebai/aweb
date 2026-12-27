@@ -1,0 +1,66 @@
+{
+  "description": "What a received mail or chat row is. A message has one form: plaintext, signed over its displayed fields, or encrypted, signed by its envelope. A row with any encrypted marker (the encrypted_v2 content mode, message version 2, or an envelope) is encrypted only if its content mode is encrypted_v2 and it carries neither a signed payload nor a signature of its own. Any other row with an encrypted marker carries both forms and is refused: a reader reports it failed, opens no envelope, reads no signed payload and shows no content.",
+  "forms": ["plaintext", "encrypted", "refused"],
+  "cases": [
+    {
+      "name": "signed plaintext",
+      "row": {"content_mode": "legacy_plaintext_v1", "message_version": 1, "envelope": false, "signed_payload": true, "signature": true},
+      "form": "plaintext"
+    },
+    {
+      "name": "plaintext with no content mode and no version",
+      "row": {"content_mode": "", "message_version": 0, "envelope": false, "signed_payload": true, "signature": true},
+      "form": "plaintext"
+    },
+    {
+      "name": "plaintext with a bare signature",
+      "row": {"content_mode": "", "message_version": 1, "envelope": false, "signed_payload": false, "signature": true},
+      "form": "plaintext"
+    },
+    {
+      "name": "unsigned plaintext",
+      "row": {"content_mode": "legacy_plaintext_v1", "message_version": 1, "envelope": false, "signed_payload": false, "signature": false},
+      "form": "plaintext"
+    },
+    {
+      "name": "encrypted",
+      "row": {"content_mode": "encrypted_v2", "message_version": 2, "envelope": true, "signed_payload": false, "signature": false},
+      "form": "encrypted"
+    },
+    {
+      "name": "encrypted whose envelope the service left out",
+      "row": {"content_mode": "encrypted_v2", "message_version": 2, "envelope": false, "signed_payload": false, "signature": false},
+      "form": "encrypted"
+    },
+    {
+      "name": "an envelope beside a signed payload, under no content mode",
+      "row": {"content_mode": "", "message_version": 0, "envelope": true, "signed_payload": true, "signature": true},
+      "form": "refused"
+    },
+    {
+      "name": "an envelope beside a signed payload, under the plaintext content mode",
+      "row": {"content_mode": "legacy_plaintext_v1", "message_version": 1, "envelope": true, "signed_payload": true, "signature": true},
+      "form": "refused"
+    },
+    {
+      "name": "an envelope under a content mode that is not the encrypted one",
+      "row": {"content_mode": "legacy_plaintext_v1", "message_version": 1, "envelope": true, "signed_payload": false, "signature": false},
+      "form": "refused"
+    },
+    {
+      "name": "message version 2 under the plaintext content mode",
+      "row": {"content_mode": "legacy_plaintext_v1", "message_version": 2, "envelope": false, "signed_payload": true, "signature": true},
+      "form": "refused"
+    },
+    {
+      "name": "encrypted that also carries a signed payload",
+      "row": {"content_mode": "encrypted_v2", "message_version": 2, "envelope": true, "signed_payload": true, "signature": true},
+      "form": "refused"
+    },
+    {
+      "name": "encrypted that also carries a signature of its own",
+      "row": {"content_mode": "encrypted_v2", "message_version": 2, "envelope": true, "signed_payload": false, "signature": true},
+      "form": "refused"
+    }
+  ]
+}

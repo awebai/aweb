@@ -919,7 +919,9 @@ test("live tmux (#1569): a split window's viewer opens on the agent's pane, wher
   const server = privateTmuxServer(t);
   if (!server) return;
   const src = `oatssplit${process.pid}`;
-  const T = (args) => execFileSync("tmux", [...server, ...args], { encoding: "utf8", timeout: 5000 }).trim();
+  // -u, as the app's own io gives it (local-tmux-io.mjs tmuxSocketArgs): without a UTF-8 locale tmux
+  // prints a format's tab as "_", and the pane rows would not parse.
+  const T = (args) => execFileSync("tmux", ["-u", ...server, ...args], { encoding: "utf8", timeout: 5000 }).trim();
   const io = { preflight: (target) => T(["list-panes", "-t", target]), tmux: (args) => T(args), tmuxOut: (args) => T(args), spawnPty: (target) => ({ target }) };
   let viewer = null;
   try {

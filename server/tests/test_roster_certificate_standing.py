@@ -9,13 +9,13 @@ verifies a same-team sender against the reader's roster
 import base64
 import json
 
+from request_signing import team_auth
 import pytest
 from aweb.application_state import application_registry_client
 
 from test_cli_human_reply import _cli
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 from test_e2ee_local_sender_read_trust import _local_sender_mail
-from test_messages_http import _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -65,7 +65,7 @@ async def test_a_teammate_revoked_at_the_registry_is_not_verified(
         bob = env.actors["bob"]
         roster = await env.client.get(
             "/v1/agents",
-            headers=_signed_team_headers(bob.sk, bob.did, TEAM, bob.certificate),
+            auth=team_auth(bob.sk, bob.did, TEAM, bob.certificate),
         )
         assert roster.status_code == 200, roster.text
         listed = {agent["alias"] for agent in roster.json()["agents"]}

@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, renameSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { admissionSettings } from "../lib/seat-settings.mjs";
 import { ACCEPT_TIMEOUT_MS, AFTER_RUN_MS, FINISH_TIMEOUT_MS, KEY_HOLDER_TIMEOUT_MS, EFFECT_TIMEOUT_MS, HOOK_BUDGET_MS, ANSWER_POLL_MS, INVITE_EXPIRES_SECONDS, NATIVE_TIMEOUT_MS, PENDING_RETRY_MS, startSeat } from "../oats-package/capabilities/aweb-messaging/lib/seat-start.mjs";
 
@@ -31,7 +31,7 @@ const EFFECT_STEPS = ["create", "invite", "request", "receive", "approve", "impo
 const OPERATION = { certificate: "fetch" };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-function world(t, { hosted = false, handoff = false, founder = false, keyHolder = false, personRead = false, organisationFounder = false } = {}) {
+function world(t, { hosted = false, handoff = false, founder = false, keyHolder = false, personRead = false, organisationFounder = false, ownerAct = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "aweb-seat-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, "agents", "dev", "instances", "dev-1");
@@ -54,6 +54,8 @@ function world(t, { hosted = false, handoff = false, founder = false, keyHolder 
     delete settings.team_admission_home;
     settings.hosted_invitation_file = join(root, "invitation");
   }
+  // A start a machine runs on its owner's act, with nobody signed in: the act's file.
+  if (ownerAct) settings.owner_act_file = join(root, "act.json");
   // A team whose key is held elsewhere admits by hand-off: a private directory in place of the owner's home.
   if (handoff) {
     delete settings.team_admission_home;
@@ -137,17 +139,6 @@ const subcommand = (argv) => { const at = argv.findIndex((a) => ["id", "team", "
 const ORDER = ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id team add-member", "id team fetch-cert", "team connect --team", "wake register --registration-json"];
 // A start that ran every step: the answer has nothing to report.
 const completed = (answer, what = "the start completes") => assert.equal(answer.ok, true, `${what}: ${answer.message}`);
-
-// The broker types a wake only where something says the agent waits for a message (agy's screen):
-// on any other harness that the broker serves, whoever spawns is told that its mail waits unread.
-for (const harness of ["codex", "pi", undefined, "antigravity"]) test(`a start on ${harness ?? "no named harness"} ${harness === "antigravity" ? "warns of nothing" : "says that mail does not wake the agent"}`, (t) => {
-  const w = world(t);
-  const answer = startSeat({ env: { ...w.env, ...(harness ? { OATS_HARNESS: harness } : {}) }, run: w.run, publish: w.publish });
-  completed(answer);
-  assert.equal(w.calls.at(-1).includes("register"), true, "the wake is registered all the same");
-  assert.equal(answer.warning, harness === "antigravity" ? undefined
-    : `mail does not wake ${basename(w.home)}: ${harness ? `its harness, ${harness},` : "its harness"} does not say when it waits for a message, and a typed Enter could answer a prompt it shows. Its mail waits unread: ask it in its terminal to read its mail.`);
-});
 
 test("the reads pass, frame 1 binds the seat, each guarded effect runs in order for its published attempt, and the start completes", (t) => {
   const w = world(t);
@@ -844,6 +835,32 @@ test("with no reader home the team is read as the bound person, and the binding 
   assert.equal(w.frames[0].binding.team.reader_home, null);
 });
 
+test("on an owner's act a hosted team's seat takes the invitation the act came with: nobody mints, and the accept names the act", (t) => {
+  const w = world(t, { hosted: true, ownerAct: true });
+  const c = clocked();
+  completed(startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep }));
+  assert.deepEqual(w.calls.map(subcommand), HOSTED_ORDER);
+  const act = w.settings.owner_act_file;
+  // In place of the person's mint: the client writes the act's invitation. No person, request or response is named.
+  assert.deepEqual(w.calls[ACCEPT_AT - 1], [w.client.path, "team", "invite-agent", "--service", "https://app.acme.com/api", "--team", "crew:acme.com", "--out", w.settings.hosted_invitation_file, "--owner-act", act, "--json"]);
+  // The accept is the same effect, for the same arguments: the act's file is not part of its intent.
+  const { binding } = w.frames[0];
+  const path = join(w.home, ".aweb-seat-binding-v1", "07-intent.json");
+  assert.deepEqual(JSON.parse(readFileSync(path)).call.arguments, { team: "crew", namespace: "acme.com", name: "dev-1", api_base: "https://app.acme.com/api", invitation_file: w.settings.hosted_invitation_file });
+  assert.deepEqual(w.calls[ACCEPT_AT], [w.client.path, "--identity-home", binding.seat_home, "id", "team", "accept-invitation", "--team", "crew", "--namespace", "acme.com", "--name", "dev-1", "--service", "https://app.acme.com/api", "--invitation-file", w.settings.hosted_invitation_file, "--expected-binding-file", path, "--owner-act", act, "--json"]);
+  assert.ok(!existsSync(w.settings.hosted_invitation_file), "the spent invitation is removed");
+  assert.equal(w.frames.at(-1).steps.admit.state, "done");
+});
+
+test("an act's file that is not an absolute, clean path is refused before any call", (t) => {
+  const w = world(t, { hosted: true, ownerAct: true });
+  const settings = JSON.parse(w.env.OATS_SETTINGS);
+  settings.owner_act_file = "act.json";
+  const answer = startSeat({ env: { ...w.env, OATS_SETTINGS: JSON.stringify(settings) }, run: w.run, publish: w.publish });
+  assert.equal(answer.code, "seat_settings_invalid");
+  assert.deepEqual(w.calls, []);
+});
+
 test("a hosted team's seat accepts the service's invitation from its own home, as admit with operation accept, and the start completes", (t) => {
   const w = world(t, { hosted: true });
   const c = clocked();
@@ -852,7 +869,7 @@ test("a hosted team's seat accepts the service's invitation from its own home, a
   assert.deepEqual(c.sleeps, [], "nothing waited");
   // The person mints the invitation, for the agent its request and response name, and the seat's accept spends it.
   const refs = join(w.home, ".aweb-seat-binding-v1");
-  assert.deepEqual(w.calls[ACCEPT_AT - 1], [w.client.path, "team", "invite-agent", "--service", "https://app.acme.com/api", "--team", "crew:acme.com", "--request", join(refs, "03-request.json"), "--response", join(refs, "05-result.json"), "--out", w.settings.hosted_invitation_file, "--human", "did:aw:person", "--human-domain", "acme.com", "--json"]);
+  assert.deepEqual(w.calls[ACCEPT_AT - 1], [w.client.path, "team", "invite-agent", "--service", "https://app.acme.com/api", "--team", "crew:acme.com", "--request", join(refs, "03-request.json"), "--response", join(refs, "05-result.json"), "--out", w.settings.hosted_invitation_file, "--name", "dev-1", "--human", "did:aw:person", "--human-domain", "acme.com", "--json"]);
   assert.ok(!existsSync(w.settings.hosted_invitation_file), "the spent invitation is removed");
 
   const { binding } = w.frames[0];

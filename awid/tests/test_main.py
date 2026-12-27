@@ -1,24 +1,25 @@
 from __future__ import annotations
 
+import base64
 import itertools
-from datetime import datetime, timezone
 import logging
 import os
 import sys
+import traceback
+from datetime import datetime, timezone
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
 import awid.ratelimit as ratelimit_module
 from awid.did import did_from_public_key, generate_keypair, stable_id_from_did_key
-from awid.signing import canonical_json_bytes
-from awid.signing import sign_message
-from awid.ratelimit import MemoryFixedWindowRateLimiter, normalize_service_token
-from awid.log import identity_state_hash
 from awid.e2ee_keys import build_encryption_key_assertion
-
+from awid.log import identity_state_hash
+from awid.ratelimit import MemoryFixedWindowRateLimiter, normalize_service_token
+from awid.signing import canonical_json_bytes, sign_message
 from awid_service.deps import get_domain_verifier
 from awid_service.main import create_app
+from conftest import controller_auth
 
 
 def test_service_token_requires_at_least_32_bytes():
@@ -295,29 +296,12 @@ async def test_awid_rate_limit_disabled_uses_noop_limiter(
 async def test_namespace_mutation_routes_use_overridden_domain_verifier(
     client, controller_identity
 ):
-    signing_key, controller_did = controller_identity
-    timestamp = (
-        datetime.now(timezone.utc)
-        .replace(microsecond=0)
-        .isoformat()
-        .replace("+00:00", "Z")
-    )
-    payload = canonical_json_bytes(
-        {
-            "domain": "example.com",
-            "operation": "register",
-            "timestamp": timestamp,
-        }
-    )
-    signature = sign_message(signing_key, payload)
+    signing_key, _ = controller_identity
 
     response = await client.post(
         "/v1/namespaces",
         json={"domain": "example.com"},
-        headers={
-            "Authorization": f"DIDKey {controller_did} {signature}",
-            "X-AWEB-Timestamp": timestamp,
-        },
+        auth=controller_auth(signing_key, domain="example.com", operation="register"),
     )
 
     assert response.status_code == 200, response.text
@@ -532,7 +516,7 @@ def _new_registration():
         "prev_entry_hash": None,
         "state_hash": identity_state_hash(did_aw=did_aw, current_did_key=did_key),
         "authorized_by": did_key,
-        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     body["proof"] = sign_message(signing_key, canonical_json_bytes(body))
     return signing_key, body
@@ -586,33 +570,21 @@ async def test_service_provisioning_keeps_public_hourly_limits(
 
     for attempt in range(limit + 1):
         request_headers = dict(headers)
+        auth = None
         if operation == "did_register":
             _, body = _new_registration()
             path = "/v1/did"
         elif operation == "namespace_register":
-            controller_key, controller_did = controller_identity
             body = {"domain": f"customer-{attempt}.example.com"}
-            timestamp = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-            signature = sign_message(
-                controller_key,
-                canonical_json_bytes(
-                    {
-                        "domain": body["domain"],
-                        "operation": "register",
-                        "timestamp": timestamp,
-                    }
-                ),
-            )
-            request_headers.update(
-                {
-                    "Authorization": f"DIDKey {controller_did} {signature}",
-                    "X-AWEB-Timestamp": timestamp,
-                }
+            auth = controller_auth(
+                controller_identity[0], domain=body["domain"], operation="register"
             )
             path = "/v1/namespaces"
         else:
             body = new_key_assertion()
-        response = await client.post(path, json=body, headers=request_headers)
+        response = await client.post(
+            path, json=body, headers=request_headers, auth=auth
+        )
         if credential == "valid" or attempt < limit:
             assert response.status_code == 200, response.text
             if credential == "valid" and attempt == limit:
@@ -632,7 +604,7 @@ async def test_service_provisioning_keeps_public_hourly_limits(
     async def post_again(headers):
         # A key already stored is its sender's to count, not its signer's.
         again = new_key_assertion() if limit == 30 else body
-        return await client.post(path, json=again, headers=headers)
+        return await client.post(path, json=again, headers=headers, auth=auth)
 
     monkeypatch.setattr(app.state, "awid_service_token", token)
     if credential == "valid":
@@ -660,7 +632,7 @@ async def test_service_provisioning_token_does_not_authorize_writes(
     monkeypatch.setattr(client._transport.app.state, "awid_service_token", token)
     headers = {"X-AWID-Service-Token": token}
     _, registration = _new_registration()
-    invalid = {**registration, "proof": "invalid"}
+    invalid = {**registration, "proof": "A" * 86}
     response = await client.post("/v1/did", json=invalid, headers=headers)
     assert response.status_code == 401
     assert response.json()["detail"] == "invalid proof"
@@ -727,3 +699,93 @@ async def test_service_exemption_telemetry_is_aggregated_per_bucket(
                 for event in events
             )
     assert fake_redis.eval_calls == []
+
+
+@pytest.mark.parametrize(
+    "origins, message",
+    [
+        (None, "AWID_PUBLIC_ORIGINS is not set.*https://registry.example.com"),
+        (" , ", "AWID_PUBLIC_ORIGINS is not set"),
+        (
+            "https://registry.example.com,https://registry.example.com/path",
+            "Entry 2 of AWID_PUBLIC_ORIGINS is not an origin",
+        ),
+        ("registry.example.com", "Entry 1 of AWID_PUBLIC_ORIGINS is not an origin"),
+    ],
+    ids=["unset", "blank", "with-a-path", "without-a-scheme"],
+)
+@pytest.mark.parametrize("mode", ["standalone", "library"])
+@pytest.mark.asyncio
+async def test_a_registry_that_knows_no_public_origin_does_not_start(
+    awid_db_infra, fake_redis, monkeypatch, mode, origins, message
+):
+    if origins is None:
+        monkeypatch.delenv("AWID_PUBLIC_ORIGINS")
+    else:
+        monkeypatch.setenv("AWID_PUBLIC_ORIGINS", origins)
+
+    with pytest.raises(RuntimeError, match=message):
+        app = (
+            create_app()
+            if mode == "standalone"
+            else create_app(db_infra=awid_db_infra, redis=fake_redis)
+        )
+        async with app.router.lifespan_context(app):
+            pass
+
+
+@pytest.mark.parametrize(
+    "origins",
+    [
+        "https://a.example.com,https://b.example.com",
+        "http://registry.example.com",
+        "https://Registry.example.com",
+        "https://registry.example.com:443",
+    ],
+    ids=["two", "not-https", "uppercase", "default-port"],
+)
+def test_a_registry_with_a_signing_key_takes_one_https_origin(
+    monkeypatch, tmp_path, origins
+):
+    key_file = tmp_path / "standing.pem"
+    seed = base64.b64encode(bytes(range(32))).decode()
+    key_file.write_text(
+        "-----BEGIN ED25519 PRIVATE KEY-----\n"
+        f"{seed}\n"
+        "-----END ED25519 PRIVATE KEY-----\n"
+    )
+    monkeypatch.setenv("AWID_STANDING_SIGNING_KEY_FILE", str(key_file))
+    for issuer in ("https://registry.example.com", "https://registry.example.com:8443"):
+        monkeypatch.setenv("AWID_PUBLIC_ORIGINS", issuer)
+        assert create_app().state.standing_signer.issuer == issuer
+
+    monkeypatch.setenv("AWID_PUBLIC_ORIGINS", origins)
+    with pytest.raises(ValueError, match="exactly one origin in AWID_PUBLIC_ORIGINS"):
+        create_app()
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://operator:hunter2@registry.example.com",
+        "https://operator:hunter2",
+        "https://registry.example.com/?token=hunter2",
+    ],
+    ids=["userinfo", "read-as-a-port", "query"],
+)
+@pytest.mark.parametrize("signing", [False, True], ids=["no-key", "with-a-key"])
+@pytest.mark.asyncio
+async def test_a_secret_in_a_public_origin_is_not_printed(
+    monkeypatch, caplog, tmp_path, origin, signing
+):
+    monkeypatch.setenv("AWID_PUBLIC_ORIGINS", origin)
+    if signing:
+        monkeypatch.setenv("AWID_STANDING_SIGNING_KEY_FILE", str(tmp_path / "key.pem"))
+
+    with pytest.raises(RuntimeError, match="Entry 1 of AWID_PUBLIC_ORIGINS") as refused:
+        app = create_app()
+        async with app.router.lifespan_context(app):
+            pass
+
+    printed = "".join(traceback.format_exception(refused.value)) + caplog.text
+    assert "hunter2" not in printed

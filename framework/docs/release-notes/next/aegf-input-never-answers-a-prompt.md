@@ -13,7 +13,6 @@
 
 - **Mail to a working agent waits until its turn ends.** It was typed during
   the turn before.
-- **An agent on pi or Codex gets no wake and no `oats session input` on tmux:**
-  only Claude Code says when it waits for a message, and agy's screen is read.
-  The input is refused at once, saying why, and an aweb seat spawned on such a
-  harness warns that its mail waits unread until it is asked to read it.
+- **An agent on Codex or pi takes an input between two of its turns,** which it
+  records itself. Before the first turn of a start nothing is typed: Codex may
+  be asking whether to trust the folder.

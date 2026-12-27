@@ -38,6 +38,7 @@ if (command === process.env.FAIL_COMMAND) process.exit(7);
 // The harness: it takes the line at the Enter (unless IGNORED), unless it opens a prompt then: PROMPT_ON_ENTER, and is ON_PASTE from a paste.
 const says = (more) => fs.writeFileSync(${JSON.stringify(status)}, JSON.stringify({ ...JSON.parse(fs.readFileSync(${JSON.stringify(status)}, 'utf8')), ...more, statusUpdatedAt: Date.now() }));
 if (command === 'send-keys' && !process.env.IGNORED) says(process.env.PROMPT_ON_ENTER ? { status: 'waiting', waitingFor: 'permission prompt' } : { status: 'busy' });
+if (command === 'send-keys' && process.env.TURN_FILE) fs.writeFileSync(process.env.TURN_FILE, JSON.stringify({ event: 'turn-start', at: new Date().toISOString() }));
 if (command === 'paste-buffer' && process.env.ON_PASTE) says({ status: process.env.ON_PASTE, waitingFor: 'permission prompt' });
 if (command === 'list-panes') process.stdout.write(process.env.PANE_ROW || '%12\\t0\\tcodex\\t123\\n');
 if (args.includes('capture-pane')) {
@@ -136,15 +137,35 @@ test("session input types nothing where it cannot tell whether a prompt is open"
   writeClaudeStatus(fx.claude, 123);
 });
 
-// Only Claude Code says when it waits for a message (and agy's screen, its own test's): a home on any
-// other harness is refused before tmux is asked anything, and is told why and what to do.
-for (const harness of ["codex", "pi", undefined]) test(`session input types nothing into an agent on ${harness ?? "no named harness"}`, (t) => {
+// Codex and pi say when a turn starts and ends (lib/turn-activity.mjs; Codex's own record of it is
+// status-activity.test.mjs's): between two turns since the current start they wait for a message.
+const recorded = (fx, more) => writeFileSync(join(fx.home, "instance.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(fx.home, "instance.json"), "utf8")), ...more }));
+const turn = (fx, event, at) => { mkdirSync(join(fx.home, ".oats"), { recursive: true }); writeFileSync(join(fx.home, ".oats", "turn.json"), JSON.stringify({ event, at })); };
+test("session input reaches pi between its turns, and nothing is typed during one, before the first or after a restart that has had none", (t) => {
+  const fx = fixture(t), at = "2026-12-27T08:00:00.000Z", types = () => {
+    const before = fx.calls().filter((r) => r.command !== "list-panes").length, { result, error } = JSON.parse(fx.run("wake", { TURN_FILE: join(fx.home, ".oats", "turn.json") }).stdout);
+    if (error) assert.deepEqual([error.code, fx.calls().filter((r) => r.command !== "list-panes").length], [FAILED, before], error.message);
+    return result?.verified === true;
+  };
+  recorded(fx, { harness: "pi", createdAt: at });
+  assert.equal(types(), false, "no turn yet");
+  turn(fx, "turn-start", "2026-12-27T08:01:00.000Z");
+  assert.equal(types(), false, "a turn is open");
+  turn(fx, "turn-end", "2026-12-27T08:02:00.000Z");
+  assert.equal(types(), true, "it waits for a message");
+  assert.equal(types(), false, "that one started a turn");
+  turn(fx, "turn-end", "2026-12-27T08:03:00.000Z");
+  recorded(fx, { restarts: [{ startedAt: "2026-12-27T09:00:00.000Z" }] });
+  assert.equal(types(), false, "the turn before the restart says nothing of this session");
+});
+
+// A home that names no harness is refused before tmux is asked anything, and is told why and what to do.
+test("session input types nothing into an agent on no named harness", (t) => {
   const fx = fixture(t);
-  writeFileSync(join(fx.home, "instance.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(fx.home, "instance.json"), "utf8")), harness }));
+  recorded(fx, { harness: undefined });
   const { error } = JSON.parse(fx.run("y").stdout);
   assert.equal(error?.code, FAILED);
-  assert.match(error.message, /does not say when it waits for a message, and an Enter would answer any prompt it shows\. Type in its terminal yourself \(oats session attach --home .+\); nothing was sent$/);
-  if (harness) assert.match(error.message, new RegExp(`its harness, ${harness},`));
+  assert.match(error.message, /its harness does not say when it waits for a message, and an Enter would answer any prompt it shows\. Type in its terminal yourself \(oats session attach --home .+\); nothing was sent$/);
   assert.deepEqual(fx.calls(), []);
 });
 

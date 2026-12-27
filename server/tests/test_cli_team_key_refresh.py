@@ -14,7 +14,6 @@ import asyncio
 import base64
 import json
 import os
-from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -24,6 +23,7 @@ import yaml
 from awid.signing import canonical_json_bytes, sign_message
 from test_cli_human_reply import _pem
 from test_cli_never_grants import registry_listener
+from controller_requests import rotate_team_key_at_registry
 from test_dashboard_privacy import TEAM, TEAM_NAME, privacy_app  # noqa: F401
 from test_messages_http import _make_certificate, _make_keypair
 from test_team_key_pinning import pinning, register_namespace_controller  # noqa: F401
@@ -51,37 +51,18 @@ def _encoded(cert):
     return base64.b64encode(json.dumps(cert).encode()).decode()
 
 
-def _controller_headers(sk, did, payload):
-    timestamp = datetime.now(timezone.utc).isoformat()
-    signature = sign_message(
-        sk, canonical_json_bytes({**payload, "timestamp": timestamp})
-    )
-    return {"Authorization": f"DIDKey {did} {signature}", "X-AWEB-Timestamp": timestamp}
-
-
 async def _change_key_with_member(registry_origin, env, old_id, new_cert, new_did):
-    body = {
-        "expected_team_did_key": env.team_did,
-        "new_team_did_key": new_did,
-        "member_certificates": [
-            {"old_certificate_id": old_id, "certificate": _encoded(new_cert)}
-        ],
-    }
     async with httpx.AsyncClient(base_url=registry_origin) as registry_http:
-        rotated = await registry_http.post(
-            f"/v1/namespaces/example.test/teams/{TEAM_NAME}/rotate",
-            json=body,
-            headers=_controller_headers(
-                env.namespace_sk,
-                env.namespace_did,
-                {
-                    "domain": "example.test",
-                    "operation": "rotate_team_key",
-                    "name": TEAM_NAME,
-                    "expected_team_did_key": env.team_did,
-                    "new_team_did_key": new_did,
-                },
-            ),
+        rotated = await rotate_team_key_at_registry(
+            registry_http,
+            env.namespace_sk,
+            domain="example.test",
+            name=TEAM_NAME,
+            expected=env.team_did,
+            new=new_did,
+            member_certificates=[
+                {"old_certificate_id": old_id, "certificate": _encoded(new_cert)}
+            ],
         )
     assert rotated.status_code == 200, rotated.text
 

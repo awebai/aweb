@@ -32,6 +32,7 @@ import { harnessPrompt } from "./harness-prompt.mjs";
 import { INSPECT_MANY_MAX, sessionProviderTimeout, harnessAlive, homeSessionProvider, outsideOatsOf, recordsSessionProvider, inspectManyGroup, inspectProviderSession, inspectProviderSessions, rowSession, unsettledLaunchSaid } from "./session-providers.mjs";
 import { moduleCopyReport, providerHomeTrust } from "./home-integrity.mjs";
 import { SESSION_END } from "./session-resume-contract.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 
 /** OATS 0.25 and earlier homed local souls and capability-defined agents at
  *  <scope>/local-agents/ (and <root>/local-agents|tmp-agents). The kernel never reads,
@@ -42,6 +43,10 @@ const LEGACY_LOCAL_AGENTS_DIR = "local-agents";
 function subdirs(d) {
   try { return readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".")).map((e) => e.name); } catch { return []; }
 }
+/** The instant of an instance's last session start or restart, or null for one never launched. */
+export const lastStartOf = (meta) => (Array.isArray(meta?.restarts) && meta.restarts.length ? meta.restarts[meta.restarts.length - 1]?.startedAt : null)
+  ?? (meta?.launched ? meta.createdAt ?? null : null);
+
 /** What OATS 0.25 left under <scope>/local-agents/ (and the nested <root>/local-agents|
  *  tmp-agents) for the agents root `root`: one `legacy-local-agents` problem naming the
  *  instance homes there, or null. Names only — nothing there is read, spawned into or
@@ -82,7 +87,7 @@ export function legacyCapturedHomes(root, { records } = {}) {
   homes.sort((a, b) => a.instance.localeCompare(b.instance));
   const one = homes.length === 1;
   return { code: "legacy-captured-home", instances: homes.map((h) => h.instance), homes: homes.map((h) => h.home),
-    message: `${homes.length} captured home${one ? "" : "s"} (0.24–0.25; the captured/portable path was removed in 0.26) ${one ? "has" : "have"} no 0.26 runtime: start, inspect and in-home commands refuse ${one ? "it" : "them"}; inspect and clean up external state; a captured home without proof that no spawn hook ran needs \`oats retire <instance> --force\`; then re-spawn from the deployment (${homes.map((h) => h.instance).join(", ")})` };
+    message: `${homes.length} captured home${one ? "" : "s"} (0.24–0.25; the captured/portable path was removed in 0.26) ${one ? "has" : "have"} no 0.26 runtime: start, inspect and in-home commands refuse ${one ? "it" : "them"}; inspect and clean up external state; a captured home without proof that no spawn hook ran needs \`${clientCommand()} retire <instance> --force\`; then re-spawn from the deployment (${homes.map((h) => h.instance).join(", ")})` };
 }
 // The tmux session a new tmux instance opens its window in, when oats-local.yaml session.tmuxSession
 // names none (0.31). PI_AGENTS_TMUX_SESSION is the pre-0.31 variable, still honoured. The Desktop keeps
@@ -512,8 +517,7 @@ export function listInstances(root, tmuxSession = DEFAULT_TMUX_SESSION, io, { re
         // else the spawn's own launch (createdAt), else null (never launched); `identityAddress` — the
         // messaging identity's address (or alias) its capability recorded, null otherwise; `modelFrom` — null
         // for a home spawned before it was recorded.
-        const lastStart = Array.isArray(meta.restarts) && meta.restarts.length ? meta.restarts[meta.restarts.length - 1]?.startedAt ?? null : null;
-        const facts = { startedAt: lastStart ?? (meta.launched ? meta.createdAt ?? null : null), identityAddress: identity ? identity.address ?? identity.alias ?? null : null, modelFrom: meta.modelFrom ?? null, attributedHuman: attributedHumanOf(meta) };
+        const facts = { startedAt: lastStartOf(meta), identityAddress: identity ? identity.address ?? identity.alias ?? null : null, modelFrom: meta.modelFrom ?? null, attributedHuman: attributedHumanOf(meta) };
         // The home IS the directory enumerated here, and the instance its name:
         // a file inside it cannot relocate or rename itself in the roster (every
         // consumer acting on `home` — retire, inspect --home, the Desktop's file
@@ -544,8 +548,9 @@ export function listInstances(root, tmuxSession = DEFAULT_TMUX_SESSION, io, { re
         // which is only ever this listing's own read (below). `topLevelThreads` (feature top-level-threads)
         // is the record's boolean, and absent from the row of a home that records none (not known, never false).
         // `forThread` (feature thread-tie) is the record's tie as lib/thread-tie.mjs reads it, null when it is
-        // none, and `liveState` only ever this listing's own (below).
-        const { outsideOats: _recordedOutsideOats, activity: _recordedActivity, retire: _recordedRetire, background: _recordedBackground, pinned: _recordedPinned, relatedWork: _recordedRelatedWork, sameWork: _recordedSameWork, board: _recordedBoard, topLevelThreads: _recordedTopLevelThreads, forThread: _recordedForThread, liveState: _recordedLiveState, ...recorded } = meta;
+        // none, and `liveState` only ever this listing's own (below); `teamTopLevelThreads` is the aweb
+        // client's, read from the home itself, and not on the row.
+        const { outsideOats: _recordedOutsideOats, activity: _recordedActivity, retire: _recordedRetire, background: _recordedBackground, pinned: _recordedPinned, relatedWork: _recordedRelatedWork, sameWork: _recordedSameWork, board: _recordedBoard, topLevelThreads: _recordedTopLevelThreads, forThread: _recordedForThread, liveState: _recordedLiveState, teamTopLevelThreads: _recordedTeamTopLevelThreads, ...recorded } = meta;
         // `spawnedBy` (feature spawn-attribution) is the record's own, read in place by its rule (lib/spawned-by.mjs):
         // a malformed one is null, and a home spawned before the feature has no key.
         if (Object.hasOwn(recorded, "spawnedBy")) recorded.spawnedBy = readSpawnedBy(recorded.spawnedBy);

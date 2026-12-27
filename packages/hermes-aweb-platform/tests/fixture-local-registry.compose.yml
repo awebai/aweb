@@ -5,7 +5,7 @@ services:
     environment:
       APP_ENV: development
       AWEB_FEDERATION_TEST: "1"
-      AWEB_FEDERATION_TEST_DEFAULT_REGISTRY: "1"
+      AWEB_REGISTRY_DISCOVERY: own
   awid:
     environment:
       APP_ENV: test

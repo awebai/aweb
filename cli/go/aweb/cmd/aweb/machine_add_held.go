@@ -54,23 +54,9 @@ func executeHeldMachineAdd(ctx context.Context, selection personlocal.Selection,
 	}
 	invitation, err := held.MachinePrepare(ctx, machineID, machineKey)
 	if err != nil {
-		return machineAddOutput{}, err
+		return machineAddOutput{}, machineApprovalEnded(err)
 	}
-	// The same invitation's outstanding request is kept, so a rerun presents
-	// the same bytes and the service answers the same request.
-	keep := func(store awconfig.IDRequestFileStore, made *awconfig.IDOutgoingRequest) (*awconfig.IDOutgoingRequest, error) {
-		requests, err := store.Requests()
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range requests {
-			if r.InvitationID == made.InvitationID && r.State == awconfig.IDRequestOutstanding {
-				return r, nil
-			}
-		}
-		return nil, nil
-	}
-	_, request, err := executeIDParentRequest(machine, idParentRequestInput{InvitationID: invitation.ID, Parent: selection.ID, Domain: selection.Domain, Retain: keep})
+	_, request, err := executeIDParentRequest(machine, idParentRequestInput{InvitationID: invitation.ID, Parent: selection.ID, Domain: selection.Domain, Retain: keptMachineRequest})
 	if err != nil {
 		return machineAddOutput{}, err
 	}
@@ -80,7 +66,7 @@ func executeHeldMachineAdd(ctx context.Context, selection personlocal.Selection,
 	}
 	issue, err := held.MachineRequest(ctx, request)
 	if err != nil {
-		return machineAddOutput{}, err
+		return machineAddOutput{}, machineApprovalEnded(err)
 	}
 	if issue.State == "pending" {
 		// The fingerprint shown is the machine's own; the service's must be
@@ -91,7 +77,7 @@ func executeHeldMachineAdd(ctx context.Context, selection personlocal.Selection,
 		fmt.Fprintf(show, "To add this machine, approve it in your browser:\n  %s\nCheck that the page shows this key: %s\nWaiting for your approval…\n", issue.ApproveURL, fingerprint)
 		for issue.State == "pending" {
 			if !time.Now().Before(issue.ExpiresAt) {
-				return machineAddOutput{}, refuse("request_expired", "The approval was not given in time. Run aweb machine add again for a new one.")
+				return machineAddOutput{}, refuse("request_expired", "%s", machineApprovalEnds["request_expired"])
 			}
 			timer := time.NewTimer(poll)
 			select {
@@ -101,7 +87,7 @@ func executeHeldMachineAdd(ctx context.Context, selection personlocal.Selection,
 			case <-timer.C:
 			}
 			if issue, err = held.MachineIssued(ctx); err != nil {
-				return machineAddOutput{}, err
+				return machineAddOutput{}, machineApprovalEnded(err)
 			}
 		}
 	}
@@ -109,4 +95,38 @@ func executeHeldMachineAdd(ctx context.Context, selection personlocal.Selection,
 		return machineAddOutput{}, err
 	}
 	return machineAddOutput{Status: "added", ID: machineID, HumanID: selection.ID}, nil
+}
+
+// machineApprovalEnds says how a request to add a computer ended without
+// adding it. The next add asks anew.
+var machineApprovalEnds = map[string]string{
+	"approval_refused":  "This computer was refused in the browser, so it was not added. If that was not meant, run aweb machine add again.",
+	"request_expired":   "The approval was not given in time. Run aweb machine add again for a new one.",
+	"not_added":         "The service did not add this computer. Run aweb machine add again.",
+	"too_many_requests": "Too many of your computers wait for your approval in the browser. Approve or refuse one there, then run aweb machine add again.",
+}
+
+// machineApprovalEnded is err in those words, where they say it.
+func machineApprovalEnded(err error) error {
+	var refused *founderauth.Error
+	if errors.As(err, &refused) && machineApprovalEnds[refused.Code] != "" {
+		return refuse(refused.Code, "%s", machineApprovalEnds[refused.Code])
+	}
+	return err
+}
+
+// keptMachineRequest answers the outstanding request the machine already
+// keeps for the same invitation, so a rerun presents the same bytes and the
+// service answers the same request.
+func keptMachineRequest(store awconfig.IDRequestFileStore, made *awconfig.IDOutgoingRequest) (*awconfig.IDOutgoingRequest, error) {
+	requests, err := store.Requests()
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range requests {
+		if r.InvitationID == made.InvitationID && r.State == awconfig.IDRequestOutstanding {
+			return r, nil
+		}
+	}
+	return nil, nil
 }

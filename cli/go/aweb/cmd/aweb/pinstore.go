@@ -77,13 +77,9 @@ func decodePinStoreCASRequest(input io.Reader) (*pinStoreCASRequest, error) {
 // Both snapshots are parsed before acquiring the lock; only the shared pin store
 // is state whose read must be serialized with the mutation.
 func compareAndSetPinStore(path string, expectedYAML, desiredYAML []byte) error {
-	expected, err := awid.ParsePinStore(expectedYAML)
+	change, err := parsePinStoreChange(expectedYAML, desiredYAML)
 	if err != nil {
-		return fmt.Errorf("invalid pin-store precondition: %w", err)
-	}
-	desired, err := awid.ParsePinStore(desiredYAML)
-	if err != nil {
-		return fmt.Errorf("invalid desired pin store: %w", err)
+		return err
 	}
 
 	lock, err := awconfig.LockExclusive(path + ".lock")
@@ -96,20 +92,45 @@ func compareAndSetPinStore(path string, expectedYAML, desiredYAML []byte) error 
 	if err != nil {
 		return err
 	}
-	if !current.SemanticallyEqual(expected) {
-		// Another writer committed since this one read the store. Keep its
-		// change and apply this writer's on top; refuse only when both
-		// changed the same key to different values.
-		merged, err := awid.MergePinStoreChanges(expected, desired, current)
-		if err != nil {
-			return fmt.Errorf("trust pin store changed since it was read; refusing stale mutation: %w", err)
-		}
-		desired = merged
+	desired, err := change.on(current)
+	if err != nil {
+		return err
 	}
 	if err := desired.Save(path); err != nil {
 		return fmt.Errorf("commit trust pin store: %w", err)
 	}
 	return nil
+}
+
+// pinStoreChange is one writer's change of a pin store: what it read, and what
+// it wants.
+type pinStoreChange struct{ expected, desired *awid.PinStore }
+
+func parsePinStoreChange(expectedYAML, desiredYAML []byte) (pinStoreChange, error) {
+	expected, err := awid.ParsePinStore(expectedYAML)
+	if err != nil {
+		return pinStoreChange{}, fmt.Errorf("invalid pin-store precondition: %w", err)
+	}
+	desired, err := awid.ParsePinStore(desiredYAML)
+	if err != nil {
+		return pinStoreChange{}, fmt.Errorf("invalid desired pin store: %w", err)
+	}
+	return pinStoreChange{expected: expected, desired: desired}, nil
+}
+
+// on is the store after the change, on top of current.
+func (c pinStoreChange) on(current *awid.PinStore) (*awid.PinStore, error) {
+	if current.SemanticallyEqual(c.expected) {
+		return c.desired, nil
+	}
+	// Another writer committed since this one read the store. Keep its
+	// change and apply this writer's on top; refuse only when both changed
+	// the same key to different values.
+	merged, err := awid.MergePinStoreChanges(c.expected, c.desired, current)
+	if err != nil {
+		return nil, fmt.Errorf("trust pin store changed since it was read; refusing stale mutation: %w", err)
+	}
+	return merged, nil
 }
 
 // defaultKnownAgentsPath is the standing client's own trust store: aw's

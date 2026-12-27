@@ -7,9 +7,11 @@
  *  The kernel records the soul's value in the home's instance.json, `topLevelThreads: true | false`, and
  *  only when the soul's file has the key: at spawn, from the soul it spawned. An `oats status --json`
  *  instance row says the record's value, and leaves the field out for a home without a record: not known,
- *  which a client must not read as false (lib/instance-listing.mjs). It is a fact for the apps that show
- *  threads, never a permission: no client enforces it, and like the colour it is a record in the agent's
- *  own home. A leaf: status loads it. */
+ *  which a client must not read as false (lib/instance-listing.mjs). The kernel enforces nothing by it:
+ *  like the colour it is a record in the agent's own home. The aweb client reads it there beside
+ *  `teamTopLevelThreads` (lib/team-souls.mjs), and refuses a new thread with the person that names no
+ *  parent (`thread_needs_parent`) for an agent whose soul says false while its team has a soul that says
+ *  true. A leaf: status loads it. */
 export const TOP_LEVEL_THREADS_FEATURE = "top-level-threads";
 
 /** Whether a soul definition (a soul.yaml value) says its agents may hold top-level threads. */

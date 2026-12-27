@@ -30,20 +30,48 @@ type whoAnswer struct {
 	MachineMoved bool `json:"-"`
 }
 
-// whoPerson is the person signed in on this machine.
+// whoPerson is the person signed in on this machine, with the addresses their
+// registry binds to their ID: one in each organisation that gave them one
+// (docs/awid-sot.md, an ID holds zero, one or many addresses). The address
+// they signed in with is a mailbox, not one of these.
 type whoPerson struct {
-	ID      string `json:"id"`
-	Domain  string `json:"domain"`
-	Address string `json:"address,omitempty"`
+	ID        string   `json:"id"`
+	Domain    string   `json:"domain"`
+	Addresses []string `json:"addresses,omitempty"`
 }
 
 func formatWhoPerson(v any) string {
 	p := v.(whoPerson)
-	you := p.Address
-	if you == "" {
-		you = "signed in"
+	you := "You have no address yet."
+	switch len(p.Addresses) {
+	case 0:
+	case 1:
+		you = "Your address is " + p.Addresses[0] + "."
+	default:
+		you = "Your addresses are " + strings.Join(p.Addresses, ", ") + "."
 	}
-	return fmt.Sprintf("You are %s.\nYour ID is %s, at %s.\n\nTo be invited into a team on somebody's own domain, send them this:\n\n  %s --human-domain %s\n", you, p.ID, p.Domain, p.ID, p.Domain)
+	return fmt.Sprintf("%s\nYour ID is %s, at %s.\n\nTo be invited into a team on somebody's own domain, send them this:\n\n  %s --human-domain %s\n", you, p.ID, p.Domain, p.ID, p.Domain)
+}
+
+// executeWhoPerson is who the selected person is: their ID, and the addresses
+// read for it at their recorded registry, never a discovered one
+// (docs/design/aweb-cli.md §1.2).
+func executeWhoPerson(ctx context.Context, person personlocal.Selection) (whoPerson, error) {
+	registry, err := registrysel.Client(&awid.NetTXTResolver{}, person.Registry)
+	if err != nil {
+		return whoPerson{}, err
+	}
+	listed, err := registry.ListDIDAddressesAt(ctx, person.Registry, person.ID)
+	if err != nil {
+		return whoPerson{}, fmt.Errorf("read your addresses at %s: %w", person.Registry, err)
+	}
+	answer := whoPerson{ID: person.ID, Domain: person.Domain}
+	for _, address := range listed {
+		if address.DIDAW == person.ID {
+			answer.Addresses = append(answer.Addresses, address.Domain+"/"+address.Name)
+		}
+	}
+	return answer, nil
 }
 
 func newWhoCmd() *cobra.Command {
@@ -65,7 +93,11 @@ func newWhoCmd() *cobra.Command {
 			}
 			if none, err := resolveHome(cmd); err == nil && noHome(none) && registry == "" {
 				if person, err := personlocal.Selected(); err == nil {
-					return printOutput(cmd, whoPerson{ID: person.ID, Domain: person.Domain, Address: person.Address}, formatWhoPerson)
+					answer, err := executeWhoPerson(cmd.Context(), person)
+					if err != nil {
+						return err
+					}
+					return printOutput(cmd, answer, formatWhoPerson)
 				}
 			}
 			home, err := selectedHome(cmd)
@@ -99,16 +131,12 @@ type ownStatus func(registry, domain string, authority awid.DomainAuthority) (id
 // status, when it is not nil: a command's parent checks share their reads
 // (mail_parent.go). With nil, the check has a status client of its own.
 func executeWhoReading(ctx context.Context, home standinghome.Home, registry string, resolver awid.TXTResolver, status ownStatus) (whoAnswer, error) {
-	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+	identity, bundle, err := ownIdentity(home)
 	if err != nil {
 		return whoAnswer{}, err
 	}
 	if registry != "" && !awid.SameRegistryOrigin(registry, identity.RegistryURL) {
 		return whoAnswer{}, fmt.Errorf("--registry %s is not this home's pinned registry %q", registry, identity.RegistryURL)
-	}
-	bundle, err := standinghome.LoadInstalledChain(home.Root)
-	if err != nil {
-		return whoAnswer{}, err
 	}
 	result, err := verifyOwnIdentityReading(ctx, identity, bundle, resolver, status)
 	if err != nil {
@@ -119,6 +147,39 @@ func executeWhoReading(ctx context.Context, home standinghome.Home, registry str
 		answer.MachineMoved = machineMovedSince(bundle)
 	}
 	return answer, nil
+}
+
+// codeRunWithoutCertificate is a permanent agent's session that an aweb
+// started which gave it no copy of the agent's certificate.
+const codeRunWithoutCertificate = "run_without_certificate"
+
+// ownIdentity is the identity that home speaks as, with its ID chain: its own
+// records, or, in the session of a permanent agent, what the run's grant
+// names, as the mint copied it. Both are only a presentation, which the
+// registry's current status confirms or refuses.
+func ownIdentity(home standinghome.Home) (*awconfig.WorktreeIdentity, map[string]any, error) {
+	if home.State == standinghome.StateGrantSeat {
+		seat, err := standinghome.LoadGrantSeat(home, "")
+		if err != nil {
+			return nil, nil, err
+		}
+		chain, err := standinghome.LoadSeatChain(home.Root)
+		if err != nil {
+			return nil, nil, err
+		}
+		if chain == nil {
+			return nil, nil, refuse(codeRunWithoutCertificate, "This session has no copy of its agent's certificate, so it can't tell which person the agent answers to. An earlier aweb started it: stop and start the agent once.")
+		}
+		subject := seat.Grant.Subject
+		return &awconfig.WorktreeIdentity{DID: strings.TrimSpace(subject.DIDKey), StableID: strings.TrimSpace(subject.DIDAW),
+			RegistryURL: seat.Service.IdentityRegistry}, chain, nil
+	}
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+	if err != nil {
+		return nil, nil, err
+	}
+	bundle, err := standinghome.LoadInstalledChain(home.Root)
+	return identity, bundle, err
 }
 
 // machineMovedSince reports whether bundle, a local agent's carried chain,

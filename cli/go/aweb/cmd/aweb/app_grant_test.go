@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/internal/appmanifest"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 )
 
 const testTeam = "pilot:example.test"
@@ -36,7 +37,7 @@ func installForTest(t *testing.T, home string, manifest []byte, approveTeam, ins
 		t.Fatal(err)
 	}
 	name := resolved.Manifest.App.ID
-	origin, err := canonicalAppOrigin(resolved.Manifest.App.Origin)
+	origin, err := grantapps.CanonicalOrigin(resolved.Manifest.App.Origin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +67,7 @@ func folioAgentTools(t *testing.T) []string {
 	return tools
 }
 
-func toolNames(app grantAppSnapshot) []string {
+func toolNames(app grantapps.App) []string {
 	var names []string
 	for _, tool := range app.Tools {
 		names = append(names, tool.Name)
@@ -161,11 +162,11 @@ func TestASnapshotIsNotWrittenWhenTheApprovalChangedDuringTheMint(t *testing.T) 
 		t.Fatal(err)
 	}
 	const grant = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
-	snap := &grantAppToolsSnapshot{Version: grantAppToolsSnapshotVersion, GrantID: grant, TeamID: g.w.teamID, Apps: apps}
+	snap := &grantapps.Snapshot{Version: grantapps.SnapshotVersion, GrantID: grant, TeamID: g.w.teamID, Apps: apps}
 	if err := writeGrantAppSnapshot(home, signed, snap); refusalCode(err) != "app_installation_changed" {
 		t.Fatalf("got %v, want app_installation_changed", err)
 	}
-	path, _ := grantAppToolsPath(home.Root, grant)
+	path, _ := grantapps.Path(home.Root, grant)
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("a snapshot was written for a changed approval: %v", err)
 	}
@@ -180,10 +181,10 @@ func TestASnapshotIsWrittenForAnUnchangedApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	const grant = "2c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
-	if err := writeGrantAppSnapshot(home, signed, &grantAppToolsSnapshot{Version: grantAppToolsSnapshotVersion, GrantID: grant, TeamID: g.w.teamID, Apps: apps}); err != nil {
+	if err := writeGrantAppSnapshot(home, signed, &grantapps.Snapshot{Version: grantapps.SnapshotVersion, GrantID: grant, TeamID: g.w.teamID, Apps: apps}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := loadGrantAppToolsSnapshot(home.Root, grant)
+	got, err := grantapps.Load(home.Root, grant)
 	if err != nil || got.Apps["folio"].InstallationID != "inst-folio" {
 		t.Fatalf("snapshot = %+v, %v", got, err)
 	}

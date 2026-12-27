@@ -99,7 +99,8 @@ func TestMachineRemoveStopsTheAgentsHere(t *testing.T) {
 	for _, want := range []string{
 		"This machine is removed.\n",
 		"Stopped here: aweb-agent-1.\n",
-		"Agents started on it in other directories are refused by their team's service within a minute; to stop one now, run aweb stop NAME in its organisation's directory.\n",
+		"Agents started on it in other directories may still run: to stop one, run aweb stop NAME in its organisation's directory.\n",
+		"The agents started on it stay members of their teams: to remove one, run aweb retire NAME in its organisation's directory.\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("remove says\n%s\nwithout %q", text, want)

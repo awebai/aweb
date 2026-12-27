@@ -5,12 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pgdbm import AsyncDatabaseManager
+from pgdbm import AsyncDatabaseManager, DatabaseConfig
 from pgdbm.testing import AsyncTestDatabase, DatabaseTestConfig
 
 from awid.db_config import build_database_config
@@ -55,6 +56,20 @@ async def _pool(database: AsyncTestDatabase):
         yield pool
     finally:
         await pool.close()
+
+
+@asynccontextmanager
+async def fresh_test_database_pool(
+    suffix: str,
+) -> AsyncIterator[tuple[DatabaseConfig, Pool]]:
+    """Create an empty test database and open its one shared data pool."""
+    database = AsyncTestDatabase(selected_test_database_config())
+    try:
+        await database.create_test_database(suffix=suffix)
+        async with _pool(database) as pool:
+            yield database.get_test_db_config(), pool
+    finally:
+        await database.drop_test_database()
 
 
 @dataclass(frozen=True)

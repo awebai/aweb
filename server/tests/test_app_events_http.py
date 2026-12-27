@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID
@@ -25,6 +26,7 @@ from aweb.app_registry import (
     get_installed_app_event_type,
     list_installed_apps,
 )
+from aweb.installations import uninstall_installation_on
 from aweb.internal_auth import build_internal_auth_header_value
 from aweb.routes.events import router as events_router
 from aweb.service_errors import ConflictError
@@ -99,7 +101,13 @@ async def _fake_team_identity(request, db_infra) -> TeamIdentity:
     )
 
 
-async def _seed_team_and_agent(aweb_db, *, team_id: str = TEAM_ID) -> None:
+async def _seed_team_and_agent(
+    aweb_db,
+    *,
+    team_id: str = TEAM_ID,
+    agent_id: UUID = AGENT_ID,
+    alias: str = "alice",
+) -> None:
     team_name, namespace = team_id.split(":", 1)
     await aweb_db.execute(
         """
@@ -116,12 +124,13 @@ async def _seed_team_and_agent(aweb_db, *, team_id: str = TEAM_ID) -> None:
         INSERT INTO {{tables.agents}} (
             agent_id, team_id, did_key, alias, human_name, status, identity_scope, inbound_mode, name_prefix
         )
-        VALUES ($1, $2, 'did:key:z6Mkalice', 'alice', 'Alice', 'active', 'global', 'open', $3)
+        VALUES ($1, $2, 'did:key:z6Mk' || $3, $3, initcap($3), 'active', 'global', 'open', $4)
         ON CONFLICT DO NOTHING
         """,
-        AGENT_ID,
+        agent_id,
         team_id,
-        member_name_prefix("alice"),
+        alias,
+        member_name_prefix(alias),
     )
 
 
@@ -579,6 +588,67 @@ async def test_subscription_get_refuses_a_forwarded_actor_that_is_not_an_active_
         )
 
     assert listed.status_code == 403, listed.text
+
+
+@pytest.mark.asyncio
+async def test_an_agent_takes_back_only_its_own_subscription(
+    aweb_cloud_db, monkeypatch
+):
+    db = aweb_cloud_db.aweb_db
+    bob = UUID("00000000-0000-0000-0000-000000000778")
+    asks = AGENT_ID
+
+    async def identity(request, db_infra):
+        return replace(await _fake_team_identity(request, db_infra), agent_id=str(asks))
+
+    monkeypatch.setattr(events_routes, "get_team_identity", identity)
+    _, did_key = _make_app_keypair()
+    app = _build_events_app(db)
+    await _seed_team_and_agent(db)
+    await _seed_team_and_agent(db, agent_id=bob, alias="bob")
+    await _install_folio(db, did_key=did_key)
+    path = "/v1/events/subscriptions"
+    kind = {"type": "folio/doc.changed"}
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+
+        async def subscribe(**resource):
+            made = await client.post(path, json=kind | resource)
+            assert made.status_code == 200, made.text
+
+        async def take_back(**resource):
+            answer = await client.delete(path, params=kind | resource)
+            return answer.status_code, answer.json()
+
+        async def resources():
+            listed = await client.get(path)
+            return [s["resource_ref"] for s in listed.json()["subscriptions"]]
+
+        await subscribe()
+        await subscribe(resource_ref="pitch")
+        asks = bob
+        await subscribe(resource_ref="his")
+        asks = AGENT_ID
+
+        absent = (404, {"detail": "subscription_not_found"})
+        assert await take_back(resource_ref="his") == absent
+        assert await take_back(resource_ref="nowhere") == absent
+        status, gone = await take_back()
+        assert (status, gone["resource_ref"]) == (200, None), gone
+        assert await take_back() == absent
+        assert await resources() == ["pitch"]
+        # The team's uninstall of the app leaves none that can't be taken back.
+        async with db.transaction() as tx:
+            await uninstall_installation_on(
+                tx, team_id=TEAM_ID, app_id="folio", expected_generation=1
+            )
+        status, gone = await take_back(resource_ref="pitch")
+        assert (status, gone["resource_ref"]) == (200, "pitch"), gone
+        assert await resources() == []
+        asks = bob
+        assert await resources() == ["his"]
 
 
 async def _emit_doc_changed(

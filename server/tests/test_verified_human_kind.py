@@ -7,6 +7,7 @@ Only DNS is fixture authority. Both cases deliberately send the same human claim
 import json
 from uuid import UUID, uuid4
 
+from request_signing import team_auth
 import pytest
 
 from awid.dns_verify import DomainAuthority
@@ -25,7 +26,6 @@ from test_id_chain_request_auth import (
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
-    _signed_team_headers,
 )
 from member_rows import member_name_prefix
 
@@ -124,16 +124,10 @@ async def test_connect_own_verified_kind_controls_chat_mail_and_roster(
             response = await env.client.post(
                 "/v1/connect",
                 content=body,
-                headers={
-                    **_signed_team_headers(
-                        bytes.fromhex(subject["seed_hex"]),
-                        subject["did_key"],
-                        TEAM,
-                        cert,
-                        body,
-                    ),
-                    "Content-Type": "application/json",
-                },
+                auth=team_auth(
+                    bytes.fromhex(subject["seed_hex"]), subject["did_key"], TEAM, cert
+                ),
+                headers={"Content-Type": "application/json"},
             )
             assert response.status_code == 200, response.text
             row = await env.db.fetch_one(
@@ -150,10 +144,8 @@ async def test_connect_own_verified_kind_controls_chat_mail_and_roster(
                 subject["did_key"] if kind == "human" else None
             )
             sender = env.actors["bob"]
-            headers = _signed_team_headers(
-                sender.sk, sender.did, TEAM, sender.certificate
-            )
-            roster = await env.client.get("/v1/agents", headers=headers)
+            auth = team_auth(sender.sk, sender.did, TEAM, sender.certificate)
+            roster = await env.client.get("/v1/agents", auth=auth)
             assert roster.status_code == 200, roster.text
             assert ("subject" in {r["alias"] for r in roster.json()["agents"]}) == (
                 kind != "human"
@@ -174,12 +166,8 @@ async def test_connect_own_verified_kind_controls_chat_mail_and_roster(
                 response = await env.client.post(
                     path,
                     content=body,
-                    headers={
-                        **_signed_team_headers(
-                            sender.sk, sender.did, TEAM, sender.certificate, body
-                        ),
-                        "Content-Type": "application/json",
-                    },
+                    auth=team_auth(sender.sk, sender.did, TEAM, sender.certificate),
+                    headers={"Content-Type": "application/json"},
                 )
                 assert response.status_code == expected, response.text
             # The deployment command uses the same public verifier. Default is
@@ -292,8 +280,8 @@ async def test_legacy_label_needs_exact_key_marker_on_every_current_surface(
         key,
     )
     human = marker == "verified"
-    headers = _signed_team_headers(sender.sk, sender.did, TEAM, sender.certificate)
-    response = await env.client.get("/v1/agents", headers=headers)
+    auth = team_auth(sender.sk, sender.did, TEAM, sender.certificate)
+    response = await env.client.get("/v1/agents", auth=auth)
     assert response.status_code == 200, response.text
     rows = {row["alias"]: row for row in response.json()["agents"]}
     # Display exclusion is deliberately raw-label based and grants no capability.
@@ -309,7 +297,11 @@ async def test_legacy_label_needs_exact_key_marker_on_every_current_surface(
     assert detail.status_code == 404, detail.text
     mcp = await call_mcp(env, name="list_agents")
     assert "bob" not in {r["alias"] for r in mcp["agents"]}
-    looked_up = await get_agent_by_id(env.infra, agent_id=str(bob.id))
+    looked_up = await get_agent_by_id(
+        env.infra,
+        agent_id=str(bob.id),
+        registry_client=env.app.state.awid_registry_client,
+    )
     assert looked_up["agent_type"] == ("human" if human else "unknown")
     for path, payload, expected in [
         (
@@ -323,12 +315,8 @@ async def test_legacy_label_needs_exact_key_marker_on_every_current_surface(
         response = await env.client.post(
             path,
             content=body,
-            headers={
-                **_signed_team_headers(
-                    sender.sk, sender.did, TEAM, sender.certificate, body
-                ),
-                "Content-Type": "application/json",
-            },
+            auth=team_auth(sender.sk, sender.did, TEAM, sender.certificate),
+            headers={"Content-Type": "application/json"},
         )
         assert response.status_code == expected, response.text
     await env.db.execute(
@@ -417,16 +405,10 @@ async def test_self_derived_binding_does_not_establish_human_kind(
             response = await env.client.post(
                 "/v1/connect",
                 content=body,
-                headers={
-                    **_signed_team_headers(
-                        bytes.fromhex(ALICE["seed_hex"]),
-                        ALICE["did_key"],
-                        TEAM,
-                        cert,
-                        body,
-                    ),
-                    "Content-Type": "application/json",
-                },
+                auth=team_auth(
+                    bytes.fromhex(ALICE["seed_hex"]), ALICE["did_key"], TEAM, cert
+                ),
+                headers={"Content-Type": "application/json"},
             )
             assert response.status_code == 200, response.text
             row = await env.db.fetch_one(

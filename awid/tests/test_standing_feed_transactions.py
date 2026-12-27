@@ -8,19 +8,10 @@ import pytest
 from pgdbm import QueryError
 
 from conftest import controller_keypair, send_controller_request
-from rotation_race_harness import _blocked_backend
-from test_attestation_record_routes import (
-    BASE,
-    _team_key,
-    _team_with_records,
-    register_certificate,
-)
+from rotation_race_harness import blocked_backend
 from test_certificates import _signed_certificate_blob
-from test_rotation_member_certificates import (
-    _old_certificate,
-    _replacement,
-    _rotate_with,
-)
+from test_rotation_member_certificates import _old_certificate, _replacement
+from test_team_server_rotation import BASE, _rotate, _team_key, register_certificate
 
 
 _APPEND_ABORT = "standing feed test aborted the first append"
@@ -262,19 +253,18 @@ async def test_replacement_revokes_the_exact_handle_and_allocates_its_successor(
     controller_app, abort
 ):
     env = controller_app
-    custodian, custody, person = await _team_with_records(env)
     old = await _old_certificate(env)
     old_id = old["certificate_id"]
     old_handle = await _standing_handle(env.db, old_id)
     new = controller_keypair()
-    member = _replacement(old, new)
-    successor = member["custody"]["record"]["certificate_id"]
+    successor = str(uuid4())
+    member = _replacement(old, new, certificate_id=successor)
     initial = await _entries(env.db)
 
     if abort:
         await _install_append_pause(env.db, first_id=old_id, abort_first=True)
         with pytest.raises(asyncpg.RaiseError, match=_APPEND_ABORT):
-            await _rotate_with(env, new, custodian, custody, person, [member])
+            await _rotate(env, new[1], member_certificates=[member])
         assert await _entries(env.db) == initial
         assert await _is_revoked(env.db, old_id) is False
         assert await _team_key(env) == env.team[1]
@@ -287,7 +277,7 @@ async def test_replacement_revokes_the_exact_handle_and_allocates_its_successor(
         )
         return
 
-    rotated = await _rotate_with(env, new, custodian, custody, person, [member])
+    rotated = await _rotate(env, new[1], member_certificates=[member])
     assert rotated.status_code == 200, rotated.text
     assert await _is_revoked(env.db, old_id) is True
     assert await _is_revoked(env.db, successor) is False
@@ -324,7 +314,7 @@ async def test_signed_revokes_share_a_commit_safe_prefix(controller_app, abort_f
             )
             gate_pid = await gate.fetch_value("SELECT pg_backend_pid()")
             first = tasks.create_task(_revoke_first(env, first_id))
-            first_pid = await _blocked_backend(
+            first_pid = await blocked_backend(
                 env.db, blocked_by=gate_pid, request=first
             )
             second = tasks.create_task(
@@ -416,7 +406,7 @@ async def test_postgresql_wait_witness_discriminates_the_head_path(
                     env.db, certificate_id=first_id, position=1, lock_head=True
                 )
             )
-            first_pid = await _blocked_backend(
+            first_pid = await blocked_backend(
                 env.db, blocked_by=gate_pid, request=first
             )
             second = tasks.create_task(

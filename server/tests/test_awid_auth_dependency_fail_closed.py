@@ -15,7 +15,15 @@ from awid.registry import (
 )
 from fastapi import HTTPException
 from starlette.requests import Request
+from nacl.signing import SigningKey
+from request_signing import signed_request_headers
 from tests.awid_stall_support import stalled_registry_url
+
+from awid.did import did_from_public_key
+
+_ALICE = SigningKey.generate()
+ALICE_KEY = bytes(_ALICE)
+ALICE_DID_KEY = did_from_public_key(bytes(_ALICE.verify_key))
 
 
 class _FailingTeamRegistry(RegistryClient):
@@ -78,7 +86,9 @@ class _FailingIdentityRegistry(RegistryClient):
 
 
 def _request_with_registry(registry_client):
-    # Authentication metrics use the real HTTP route/method context.
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
     return Request(
         {
             "type": "http",
@@ -87,14 +97,23 @@ def _request_with_registry(registry_client):
             "path": "/v1/messages/inbox",
             "query_string": b"",
             "app": SimpleNamespace(
-                state=SimpleNamespace(awid_registry_client=registry_client)
+                state=SimpleNamespace(
+                    awid_registry_client=registry_client,
+                    public_origin="https://aweb.test",
+                )
             ),
             "headers": [
-                (b"authorization", b"DIDKey did:key:alice sig"),
-                (b"x-aweb-timestamp", b"2026-06-22T00:00:00Z"),
-                (b"x-aweb-did-aw", b"did:aw:alice"),
+                (name.lower().encode(), value.encode())
+                for name, value in signed_request_headers(
+                    ALICE_KEY,
+                    ALICE_DID_KEY,
+                    audience="https://aweb.test",
+                    path="/v1/messages/inbox",
+                    did_aw="did:aw:alice",
+                ).items()
             ],
-        }
+        },
+        receive,
     )
 
 
@@ -142,11 +161,9 @@ async def test_team_revocation_check_upstream_failure_is_retryable_503_and_still
 
 
 @pytest.mark.asyncio
-async def test_identity_auth_warmed_key_and_address_cache_makes_zero_upstream_calls(
-    monkeypatch,
-):
+async def test_identity_auth_warmed_key_and_address_cache_makes_zero_upstream_calls():
     did_aw = "did:aw:alice"
-    did_key = "did:key:alice"
+    did_key = ALICE_DID_KEY
     request_counts = {"key": 0, "addresses": 0}
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -170,18 +187,6 @@ async def test_identity_auth_warmed_key_and_address_cache_makes_zero_upstream_ca
         registry_url="https://api.awid.ai",
         redis_client=_CacheRedis(),
         transport=httpx.MockTransport(handler),
-    )
-    monkeypatch.setattr(
-        identity_auth_deps, "parse_didkey_auth", lambda header: (did_key, "sig")
-    )
-    monkeypatch.setattr(
-        identity_auth_deps, "require_timestamp", lambda request: "2026-06-22T00:00:00Z"
-    )
-    monkeypatch.setattr(
-        identity_auth_deps, "enforce_timestamp_skew", lambda timestamp: None
-    )
-    monkeypatch.setattr(
-        identity_auth_deps, "verify_did_key_signature", lambda **kwargs: None
     )
     request = _request_with_registry(registry)
 
@@ -209,20 +214,8 @@ async def test_identity_auth_warmed_key_and_address_cache_makes_zero_upstream_ca
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fresh_status,expected_status", [(200, 401), (429, 503)])
 async def test_identity_did_aw_stale_cache_never_accepts_without_a_current_binding(
-    monkeypatch, fresh_status, expected_status
+    fresh_status, expected_status
 ):
-    monkeypatch.setattr(
-        identity_auth_deps, "parse_didkey_auth", lambda header: ("did:key:new", "sig")
-    )
-    monkeypatch.setattr(
-        identity_auth_deps, "require_timestamp", lambda request: "2026-06-22T00:00:00Z"
-    )
-    monkeypatch.setattr(
-        identity_auth_deps, "enforce_timestamp_skew", lambda timestamp: None
-    )
-    monkeypatch.setattr(
-        identity_auth_deps, "verify_did_key_signature", lambda **kwargs: None
-    )
     request = _request_with_registry(_RateLimitedFreshIdentityRegistry(fresh_status))
 
     with pytest.raises(
@@ -239,19 +232,7 @@ async def test_identity_did_aw_stale_cache_never_accepts_without_a_current_bindi
 
 
 @pytest.mark.asyncio
-async def test_identity_did_aw_resolution_error_fails_closed(monkeypatch):
-    monkeypatch.setattr(
-        identity_auth_deps, "parse_didkey_auth", lambda header: ("did:key:alice", "sig")
-    )
-    monkeypatch.setattr(
-        identity_auth_deps, "require_timestamp", lambda request: "2026-06-22T00:00:00Z"
-    )
-    monkeypatch.setattr(
-        identity_auth_deps, "enforce_timestamp_skew", lambda timestamp: None
-    )
-    monkeypatch.setattr(
-        identity_auth_deps, "verify_did_key_signature", lambda **kwargs: None
-    )
+async def test_identity_did_aw_resolution_error_fails_closed():
     request = _request_with_registry(
         _FailingIdentityRegistry(RuntimeError("resolver bug"))
     )
@@ -264,21 +245,7 @@ async def test_identity_did_aw_resolution_error_fails_closed(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_identity_did_aw_resolution_upstream_failure_is_retryable_503_and_still_denies(
-    monkeypatch,
-):
-    monkeypatch.setattr(
-        identity_auth_deps, "parse_didkey_auth", lambda header: ("did:key:alice", "sig")
-    )
-    monkeypatch.setattr(
-        identity_auth_deps, "require_timestamp", lambda request: "2026-06-22T00:00:00Z"
-    )
-    monkeypatch.setattr(
-        identity_auth_deps, "enforce_timestamp_skew", lambda timestamp: None
-    )
-    monkeypatch.setattr(
-        identity_auth_deps, "verify_did_key_signature", lambda **kwargs: None
-    )
+async def test_identity_did_aw_resolution_upstream_failure_is_retryable_503_and_still_denies():
     request = _request_with_registry(
         _FailingIdentityRegistry(httpx.ReadTimeout("read timed out"))
     )
@@ -329,21 +296,7 @@ async def test_a_stalled_registry_revocation_check_is_retryable_503_and_still_de
 
 
 @pytest.mark.asyncio
-async def test_a_stalled_registry_did_aw_resolution_is_retryable_503_and_still_denies(
-    monkeypatch,
-):
-    monkeypatch.setattr(
-        identity_auth_deps, "parse_didkey_auth", lambda header: ("did:key:alice", "sig")
-    )
-    monkeypatch.setattr(
-        identity_auth_deps, "require_timestamp", lambda request: "2026-06-22T00:00:00Z"
-    )
-    monkeypatch.setattr(
-        identity_auth_deps, "enforce_timestamp_skew", lambda timestamp: None
-    )
-    monkeypatch.setattr(
-        identity_auth_deps, "verify_did_key_signature", lambda **kwargs: None
-    )
+async def test_a_stalled_registry_did_aw_resolution_is_retryable_503_and_still_denies():
     async with stalled_registry_url() as url:
         registry = RegistryClient(registry_url=url, timeout_seconds=0.3)
         try:

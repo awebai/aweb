@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import httpx
+from request_signing import identity_auth, team_auth
 import pytest
 import pytest_asyncio
 
@@ -20,7 +21,6 @@ from aweb.mcp.server import create_mcp_app
 from aweb.mcp.signing import HostedMessageSigningResult, canonical_signed_payload
 from awid.signing import sign_message
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
-from test_messages_http import _signed_identity_headers, _signed_team_headers
 from test_same_origin_delivery import (
     foreign_receiver as foreign_receiver,
     same_origin as same_origin,
@@ -159,10 +159,8 @@ async def server(same_origin, foreign_receiver, monkeypatch):
         response = await env.client.post(
             "/v1/chat/sessions",
             content=data,
-            headers={
-                **_signed_team_headers(actor.sk, actor.did, TEAM, certificate, data),
-                "Content-Type": "application/json",
-            },
+            auth=team_auth(actor.sk, actor.did, TEAM, certificate),
+            headers={"Content-Type": "application/json"},
         )
         assert response.status_code == 200, response.text
         transport.deliveries.clear()
@@ -216,10 +214,8 @@ async def server(same_origin, foreign_receiver, monkeypatch):
         response = await env.client.post(
             path,
             content=data,
-            headers={
-                "Content-Type": "application/json",
-                **_signed_identity_headers(actor.sk, actor.did, sender_stable, data),
-            },
+            auth=identity_auth(actor.sk, actor.did, sender_stable),
+            headers={"Content-Type": "application/json"},
         )
         assert response.status_code == 200, response.text
         return response.json()

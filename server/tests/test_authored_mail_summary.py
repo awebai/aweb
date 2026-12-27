@@ -27,6 +27,7 @@ from aweb.messaging.participant_succession import succeed_local_human_participan
 from aweb_naapp_testing import Member
 from aweb_naapp_testing.human_members import HumanNamespace
 from test_dashboard_privacy import TEAM, privacy_app
+from test_participant_identity_migration import seed_historical_mail
 
 __all__ = ["privacy_app"]
 
@@ -162,22 +163,25 @@ async def test_incoming_unrelated_and_unthreaded_predecessor_are_not_authorship(
     await _succeed(env.db, old=old, old_id=old_id, viewer=viewer)
     await _mail(env.db, old.did_aw, other.did_aw, own_thread)
     await _mail(env.db, old.did_key, foreign_other.did_aw, foreign_thread)
-    await _mail(env.db, old.did_aw, other.did_aw)
+    # A mail stored before every mail had a thread: the writer stores none
+    # such now, so it is seeded as the old row it is.
+    await seed_historical_mail(env.db, sender=old.did_aw, recipient=other.did_aw)
     await _mail(env.db, other.did_aw, viewer.did_aw, own_thread)
     await _mail(env.db, viewer.did_aw, foreign_other.did_aw, foreign_thread)
     assert not await has_authored_mail(db=env.db, auth=viewer)
-    await _mail(env.db, viewer.did_aw, other.did_aw)
+    await seed_historical_mail(env.db, sender=viewer.did_aw, recipient=other.did_aw)
     assert await has_authored_mail(db=env.db, auth=viewer)
 
 
 @pytest.mark.asyncio
 async def test_large_mailbox_summary_is_one_existence_read(aweb_cloud_db):
     db = aweb_cloud_db.aweb_db
-    viewer, other = _auth(), _auth()
+    viewer = _auth()
     async with db.transaction() as tx:
+        thread, other = await _thread(tx, viewer)
         for _ in range(2000):
-            await _mail(tx, other.did_aw, viewer.did_aw, body="mail" * 512)
-        await _mail(tx, viewer.did_aw, other.did_aw)
+            await _mail(tx, other.did_aw, viewer.did_aw, thread, body="mail" * 512)
+        await _mail(tx, viewer.did_aw, other.did_aw, thread)
     with patch.object(db, "fetch_value", wraps=db.fetch_value) as observed:
         assert await has_authored_mail(db=db, auth=viewer)
     observed.assert_awaited_once()

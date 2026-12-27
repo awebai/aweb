@@ -10610,7 +10610,7 @@
       "name": "status-rate-limit",
       "action": "status",
       "input": {
-        "requests_in_minute": 61
+        "requests_in_minute": 601
       },
       "expected": {
         "accepted": false,

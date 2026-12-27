@@ -31,7 +31,7 @@ request.state.operator_audit_request_id = server_generated_request_uuid
 Only trusted authentication code sets these state fields, after checking the
 session, key or certificate and database binding. Do not reconstruct them from
 caller-controlled proxy headers. Principal type is explicit `u/k/c/m/p`, never
-inferred from the actor's human/agent label. Auth mode is one of `team_auth_v1`,
+inferred from the actor's human/agent label. Auth mode is one of
 `team_auth_v2`, `session`, `api_key`, `identity_grant`, `internal`. At least one
 of `did_key` or `user_id` is required. `did_aw` and `user_id` are optional, as is
 `grant_id` except in `identity_grant` mode, where it is required. A grant records

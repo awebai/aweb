@@ -8,6 +8,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 from uuid import uuid4
 
 import httpx
+from request_signing import team_auth
 import pytest
 from redis.asyncio import Redis
 
@@ -21,7 +22,6 @@ from aweb.presence import update_agent_presence
 from tests.outbox_lease_clock import outbox_lease_clock
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app
-from test_messages_http import _signed_team_headers
 from test_workspace_liveness_http import (
     _connect_registered_member,
     _send_member_request,
@@ -216,9 +216,7 @@ async def test_workspace_delete_bounds_the_claim_wait_from_replay_entry(
             response = await asyncio.wait_for(
                 client.delete(
                     path,
-                    headers=_signed_team_headers(
-                        actor.sk, actor.did, TEAM, actor.certificate
-                    ),
+                    auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
                 ),
                 timeout=8,
             )
@@ -258,9 +256,7 @@ async def test_workspace_delete_bounds_the_claim_wait_from_replay_entry(
             assert replay.delivered_count == 1 and replay.pending_count == 0
             retry = await client.delete(
                 path,
-                headers=_signed_team_headers(
-                    actor.sk, actor.did, TEAM, actor.certificate
-                ),
+                auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
             )
             assert retry.status_code == 200 and retry.json()["identity_deleted"], (
                 retry.text
@@ -301,10 +297,8 @@ async def test_post_commit_redis_permission_failure_is_retried_against_real_serv
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url=str(env.client.base_url)
         ) as client:
-            headers = _signed_team_headers(bob.sk, bob.did, TEAM, bob.certificate)
-            failed = await client.delete(
-                f"/v1/workspaces/{alice.workspace}", headers=headers
-            )
+            auth = team_auth(bob.sk, bob.did, TEAM, bob.certificate)
+            failed = await client.delete(f"/v1/workspaces/{alice.workspace}", auth=auth)
             assert failed.status_code == 503, failed.text
             assert failed.json()["detail"]["code"] == "post_commit_cleanup_pending"
             operations = await env.db.fetch_all(
@@ -319,7 +313,7 @@ async def test_post_commit_redis_permission_failure_is_retried_against_real_serv
             app.state.redis = env.redis
             recovered = await client.delete(
                 f"/v1/workspaces/{alice.workspace}",
-                headers=_signed_team_headers(bob.sk, bob.did, TEAM, bob.certificate),
+                auth=team_auth(bob.sk, bob.did, TEAM, bob.certificate),
             )
             assert recovered.status_code == 200, recovered.text
             assert recovered.json()["identity_deleted"] is True

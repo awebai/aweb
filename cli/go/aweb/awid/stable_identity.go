@@ -79,16 +79,18 @@ type StableIdentityVerification struct {
 	Outcome       StableIdentityOutcome
 	CurrentDIDKey string
 	Error         string
+	// ReadError is the read that failed in this verification, as an error:
+	// Error is its text. It is a read of the registry, or of the DNS record
+	// that names it. It says nothing of the identity by itself. The registry
+	// may have answered, so a caller tells a 404 from a rate limit by
+	// HTTPStatusCode. Nil when no read failed in this verification.
+	ReadError error
 	// VerifiedHead is the log head this verification established, carried out so
 	// the caller can persist it as an anti-rollback checkpoint alongside the pin
 	// (default-aajc.8). Set only when Outcome is StableIdentityVerified.
 	VerifiedHead *VerifiedLogHead
 	// RegistryURL is the registry that answered; a checkpoint belongs to it.
 	RegistryURL string
-	// NewCheckpoint says the registry had no checkpoint for this identity
-	// before this verification: across it, only the pin's key binding
-	// protects (docs/trust-model.md).
-	NewCheckpoint bool
 }
 
 type VerifiedLogHead struct {

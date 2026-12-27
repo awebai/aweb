@@ -6,7 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestInboxSendsCursorAndPreservesPaginationMetadata(t *testing.T) {
@@ -185,12 +187,12 @@ func TestMailInboxTargetPrefersAddressForE2EE(t *testing.T) {
 		ToAddress:      "beta.test.local/bob",
 	}}
 
-	legacy := client.mailInboxTarget(messages, false)
+	legacy := client.mailInboxTarget(messages, false, nil)
 	if legacy.kind != "did" || legacy.value != "did:aw:other" {
 		t.Fatalf("legacy target=(%q,%q), want did/did:aw:other", legacy.kind, legacy.value)
 	}
 
-	encrypted := client.mailInboxTarget(messages, true)
+	encrypted := client.mailInboxTarget(messages, true, nil)
 	if encrypted.kind != "address" || encrypted.value != "beta.test.local/bob" {
 		t.Fatalf("encrypted target=(%q,%q), want address/beta.test.local/bob", encrypted.kind, encrypted.value)
 	}
@@ -213,13 +215,147 @@ func TestMailInboxTargetPrefersAliasBeforeDIDForE2EE(t *testing.T) {
 		ToDID:          "did:key:bob",
 	}}
 
-	legacy := client.mailInboxTarget(messages, false)
+	legacy := client.mailInboxTarget(messages, false, nil)
 	if legacy.kind != "did" || legacy.value != "did:key:bob" {
 		t.Fatalf("legacy target=(%q,%q), want did/did:key:bob", legacy.kind, legacy.value)
 	}
 
-	encrypted := client.mailInboxTarget(messages, true)
+	encrypted := client.mailInboxTarget(messages, true, nil)
 	if encrypted.kind != "alias" || encrypted.value != "bob" {
 		t.Fatalf("encrypted target=(%q,%q), want alias/bob", encrypted.kind, encrypted.value)
+	}
+}
+
+// A mail into a conversation that names no recipient reads the conversation
+// for its recipient once: at AddressMailConversation, when a caller made that
+// read ahead of the send, beside another read, and otherwise at the send.
+// The service gets the same recipient either way.
+func TestAddressMailConversationIsTheSendsOwnFirstRead(t *testing.T) {
+	t.Parallel()
+
+	const conversationID = "22222222-2222-4222-8222-222222222241"
+	self := newE2EETestLocalIdentity(t)
+	remote := newE2EETestLocalIdentity(t)
+	var lists atomic.Int32
+	var posted SendMessageRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveUnadvertisedHealth(w, r) {
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/conversations/" + conversationID:
+			lists.Add(1)
+			_ = json.NewEncoder(w).Encode(ConversationItem{
+				ConversationType: "mail",
+				ConversationID:   conversationID,
+				Participants:     []string{"self", "remote"},
+				ParticipantDIDs:  []string{self.did, remote.did},
+			})
+		case "/v1/messages":
+			posted = SendMessageRequest{}
+			if err := json.NewDecoder(r.Body).Decode(&posted); err != nil {
+				t.Error(err)
+			}
+			_ = json.NewEncoder(w).Encode(SendMessageResponse{MessageID: posted.MessageID, ConversationID: posted.ConversationID, Status: "delivered"})
+		default:
+			t.Errorf("unexpected path=%s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(server.Close)
+	c, err := NewWithIdentity(server.URL, self.priv, self.did)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetAddress("beta.test.local/self")
+
+	atSend := &SendMessageRequest{ConversationID: conversationID, Body: "reply body"}
+	if _, err := c.SendMessageByIdentity(context.Background(), atSend); err != nil {
+		t.Fatal(err)
+	}
+	if atSend.ToDID != "" || lists.Load() != 1 || posted.ToDID != remote.did {
+		t.Fatalf("a send that addresses itself: request to_did %q, %d conversation reads, posted to_did %q; want the caller's request untouched, one read, %q", atSend.ToDID, lists.Load(), posted.ToDID, remote.did)
+	}
+	want := posted
+
+	ahead := &SendMessageRequest{ConversationID: conversationID, Body: "reply body"}
+	if err := c.AddressMailConversation(context.Background(), ahead); err != nil {
+		t.Fatal(err)
+	}
+	if ahead.ToDID != remote.did || lists.Load() != 2 {
+		t.Fatalf("addressed ahead: to_did %q after %d conversation reads; want %q after one more", ahead.ToDID, lists.Load(), remote.did)
+	}
+	if _, err := c.SendMessageByIdentity(context.Background(), ahead); err != nil {
+		t.Fatal(err)
+	}
+	if lists.Load() != 2 {
+		t.Fatalf("the send read the conversation again: %d reads, want 2", lists.Load())
+	}
+	if posted.ToDID != want.ToDID || posted.ToAlias != want.ToAlias || posted.ToAddress != want.ToAddress || posted.ToStableID != want.ToStableID || posted.ToAgentID != want.ToAgentID || posted.ConversationID != want.ConversationID {
+		t.Fatalf("addressed ahead, the service got %+v; want the recipient of %+v", posted, want)
+	}
+}
+
+// A conversation that shows no recipient is read once too: the send does not
+// ask again what AddressMailConversation already asked.
+func TestAddressMailConversationWithNoRecipientIsNotAskedAgain(t *testing.T) {
+	t.Parallel()
+
+	const conversationID = "22222222-2222-4222-8222-222222222242"
+	self := newE2EETestLocalIdentity(t)
+	var reads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveUnadvertisedHealth(w, r) {
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/conversations/" + conversationID:
+			reads.Add(1)
+			http.Error(w, `{"detail":{"code":"conversation_not_found"}}`, http.StatusNotFound)
+		case "/v1/messages/conversations/" + conversationID:
+			reads.Add(1)
+			_ = json.NewEncoder(w).Encode(InboxResponse{})
+		case "/v1/messages":
+			var posted SendMessageRequest
+			_ = json.NewDecoder(r.Body).Decode(&posted)
+			_ = json.NewEncoder(w).Encode(SendMessageResponse{MessageID: posted.MessageID, ConversationID: posted.ConversationID, Status: "delivered"})
+		default:
+			t.Errorf("unexpected path=%s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(server.Close)
+	c, err := NewWithIdentity(server.URL, self.priv, self.did)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &SendMessageRequest{ConversationID: conversationID, Body: "reply body"}
+	if err := c.AddressMailConversation(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	before := reads.Load()
+	// Whatever the send then does with a mail that has no recipient, it
+	// reads the conversation no second time.
+	_, _ = c.SendMessageByIdentity(context.Background(), req)
+	if before != 2 || reads.Load() != before {
+		t.Fatalf("%d conversation reads at the address, %d after the send; want 2 and no more", before, reads.Load())
+	}
+}
+
+// The search for a participant's key ends when the service gives the same page
+// again.
+func TestTheSearchForAKeyEndsAtARepeatedCursor(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	reads := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reads++
+		_, _ = w.Write([]byte(`{"messages":[],"has_more":true,"next_cursor":"again"}`))
+	}))
+	defer server.Close()
+	client, err := New(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.targetInMails(ctx, "c", true, []string{"did:key:other"}); err != nil || reads != 2 {
+		t.Errorf("%d reads, %v; want 2", reads, err)
 	}
 }

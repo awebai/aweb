@@ -85,6 +85,11 @@ Fast repository checks use it on the proposed `one-organisation` merge and set
 checker for its `cli/go/cmd/aw` comparison against synchronized main, matching
 the command tree that its ledger records for reuse.
 
+A change to a frozen path that Juan ordered by name is recorded in
+[frozen-aw-ordered-changes.txt](frozen-aw-ordered-changes.txt) with his words:
+the path and either its mode and blob id or `deleted`. The checker accepts a listed path
+only in exactly that state, so a later edit to it fails again.
+
 The three pattern groups live in [landing-patterns.txt](landing-patterns.txt).
 Change them through a reviewed tooling change.
 
@@ -437,11 +442,19 @@ host keeps an eighth of its memory (at least 2 GiB), and each running QEMU
 reserves another 4 GiB beyond its guest memory. Whole-host runs, including
 the scale harness, hold the existing exclusive lock.
 
-For package or attended branch commands, `vm-gate run --target merak
---merak-slot 1 ...` selects an optional bounded slot. The operator's
-`merak.slots` object defines the available slots (positive integer keys written
-as strings) and their limits. For example, a three-slot package profile for
-the 12-CPU, 62.1 GiB Merak host is:
+Package branch runs can select a bounded slot with `vm-gate run --target merak
+--merak-slot 1 --merak-memory-class package ...`. The operator's
+`merak.memory_classes` object maps workload classes to `bounded` or
+`whole-host`, for example `{"package": "bounded", "image-journey": "whole-host"}`.
+Launchers declare their workload class, including when they call `Runtime`
+directly. A slot request needs an explicit `bounded` class. Use the exclusive
+whole-host path for jobs that build a candidate image and drive a journey.
+With no slot requested, whole-host admission works without a class. An
+explicit class is recorded in the controller summary.
+
+The operator's `merak.slots` object defines the available slots (positive
+integer keys written as strings) and their limits. For example, a three-slot
+package profile for the 12-CPU, 62.1 GiB Merak host is:
 
 ```json
 {

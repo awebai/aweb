@@ -56,6 +56,9 @@ func errorEnvelope(err error, message string) cliErrorEnvelope {
 	return cliErrorEnvelope{Error: body}
 }
 
+// registryUnavailable is awid.RegistryUnavailable.
+func registryUnavailable(err error) bool { return awid.RegistryUnavailable(err) }
+
 // plainRefusal is aw's (cli/go/cmd/aw/errors.go:97-109): a refusal by an
 // aweb server or AWID registry told in a sentence for people. It wraps the
 // refusal, so --json keeps its code, status and detail.

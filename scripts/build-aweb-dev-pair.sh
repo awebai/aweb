@@ -60,14 +60,16 @@ git archive "$TREE" | tar -x -C "$SRC"
 (cd "$SRC" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund >/dev/null)
 (cd "$SRC" && npm pack --dry-run --json --ignore-scripts 2>/dev/null) > "$OUT/source/pack.json"
 # The pair's permanent foreground runs the bundled aweb.messaging hook
-# (framework/lib/permanent-run-foreground.mjs), never a resolved copy, so the
-# bundle carries that capability beside the npm files. The npm package does not.
+# (framework/lib/permanent-run-foreground.mjs), and so does each later start of
+# a permanent agent (framework/lib/pair-hook.mjs), never a resolved copy. The
+# hook names other files of its capability, so the bundle carries all of it
+# beside the npm files. The npm package does not.
 node -e '
 const fs = require("fs"), path = require("path");
 const [packJson, src] = process.argv.slice(1);
 const pack = JSON.parse(fs.readFileSync(packJson, "utf8"));
 const cap = "oats-package/capabilities/aweb-messaging";
-const add = [`${cap}/bin/aweb-messaging.mjs`, ...fs.readdirSync(path.join(src, cap, "lib")).filter((f) => f.endsWith(".mjs")).sort().map((f) => `${cap}/lib/${f}`)];
+const add = fs.readdirSync(path.join(src, cap), { recursive: true }).filter((f) => !fs.statSync(path.join(src, cap, f)).isDirectory()).sort().map((f) => `${cap}/${f}`);
 const have = new Set(pack[0].files.map((f) => f.path));
 for (const p of add) {
   if (have.has(p)) throw new Error(`${p} is already in the npm files`);

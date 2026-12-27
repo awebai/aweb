@@ -27,7 +27,7 @@ type TeamInviteLifetime struct {
 
 // ErrTeamInviteLifetime refuses invalid or unreadable lifetime evidence without
 // including any of the private invitation's contents in a diagnostic.
-var ErrTeamInviteLifetime = errors.New("local invitation lifetime is invalid; issue a new invite with aw id team invite")
+var ErrTeamInviteLifetime = errors.New("local invitation lifetime is invalid; issue a new invite with aweb team invite")
 
 // ResolveTeamInviteLifetime applies the one local lifetime policy documented in
 // docs/identity.md:24-hour default, no more than 30 days. A token never supplies

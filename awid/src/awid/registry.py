@@ -19,7 +19,7 @@ from enum import StrEnum
 from functools import partial
 from json import loads as json_loads
 from types import MappingProxyType
-from typing import Any, Awaitable, Callable, Literal, TypedDict, cast
+from typing import Any, Awaitable, Callable, ClassVar, Literal, TypedDict, cast
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
@@ -43,14 +43,20 @@ from awid.controller_signing import (
 )
 from awid.did import did_key_from_signing_key, validate_did
 from awid.dns_verify import (
-    DEFAULT_AWID_REGISTRY_URL,
-    DnsLookupError,
     DnsVerificationError,
     DomainAuthority,
     DomainVerifier,
 )
 from awid.dns_verify import verify_domain as dns_verify_domain
-from awid.external_authority import OriginContext
+from awid.external_authority import (
+    FROZEN_REGISTRY_ORIGIN,
+    OriginContext,
+    RegistryLookupFailed,
+    SystemTXTOutcomeResolver,
+    canonical_protocol_domain,
+    discover_registry_authority,
+)
+from awid.federation_errors import FederationAuthorityError
 from awid.id_certificates import (
     IDCertificateError,
     IDChainEvidence,
@@ -90,7 +96,7 @@ from awid.organisation_record import (
 from awid.ratelimit import normalize_service_token
 from awid.registry_auth import (
     RegistryRequestAuth,
-    covering_read_headers,
+    covering_request_headers,
     path_signature_headers,
 )
 from awid.registry_paths import address_segment
@@ -141,6 +147,11 @@ MAX_REGISTRY_ERROR_BYTES = 64 * 1024
 # make this process hold.
 MAX_NAMED_REGISTRY_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_REGISTRY_PAGES = 500
+# A registry that allows fewer rows a page answers with fewer.
+_REVOCATION_PAGE_ROWS = 1000
+_LOST_REVOCATIONS_A_LINE = 20
+_LOST_REVOCATIONS_NAMED = 1000
+_LOGGED_ID_CHARACTERS = 100
 
 
 # One original timeout covers network reads and waits. Keep these aliases
@@ -257,6 +268,9 @@ return ttl + 1
 # grace decision is made on the stored fetch timestamp (data age), not on Redis
 # expiry; Redis merely retains the entries long enough for the grace to
 # be decidable.
+# How long the registry that DNS selected for a domain is kept, as federation
+# keeps its evidence (docs/aweb-sot.md, "Which registry answers").
+_SELECTED_REGISTRY_SECONDS = 60
 _TEAM_REVOCATIONS_OUTAGE_GRACE_SECONDS = 15 * 60
 _TEAM_CERTIFICATES_CACHE_TTL_SECONDS = 10 * 60  # 10 minutes
 # Keep stale entries for one additional TTL window so callers can get
@@ -310,12 +324,48 @@ class _RevocationScan:
     """What one page-through of the revocations route actually read."""
 
     certificate_ids: set[str]
-    # Newest revoked_at seen in this scan, or None if the scan read no usable
-    # timestamps. This is the high-water mark's raw material.
-    newest_revoked_at: datetime | None
-    # False if any entry arrived without a parseable revoked_at. Such a scan
-    # cannot produce a trustworthy mark, so it must not be used to advance one.
-    entries_all_timestamped: bool
+    # Where the list stood when the read began, to go on from next time. None
+    # from a registry without positions, and for a list that never had one.
+    position: str | None
+
+
+def _log_lost_revocations(domain: str, name: str, lost: set[str]) -> None:
+    """Name them, for whoever has to revoke them again.
+
+    The registry can be somebody else's, and an ID any text: each one is quoted
+    and cut, and their number is bounded.
+    """
+    ids = sorted(lost)
+    for start in range(
+        0, min(len(ids), _LOST_REVOCATIONS_NAMED), _LOST_REVOCATIONS_A_LINE
+    ):
+        line = ids[start : start + _LOST_REVOCATIONS_A_LINE]
+        logger.warning(
+            "AWID has lost revocations of team %s/%s that this server read before "
+            "(%d to %d of %d). It goes on refusing these certificates; revoke them "
+            "again: %s",
+            domain,
+            name,
+            start + 1,
+            start + len(line),
+            len(ids),
+            ", ".join(ascii(i[:_LOGGED_ID_CHARACTERS]) for i in line),
+        )
+    if len(ids) > _LOST_REVOCATIONS_NAMED:
+        logger.warning(
+            "AWID has lost %d more revocations of team %s/%s, not named here",
+            len(ids) - _LOST_REVOCATIONS_NAMED,
+            domain,
+            name,
+        )
+
+
+def _revocation_ids_to_json(scan: _RevocationScan) -> list[str]:
+    return sorted(scan.certificate_ids)
+
+
+def _revocation_position_to_json(scan: _RevocationScan) -> dict[str, Any]:
+    return {} if scan.position is None else {"position": scan.position}
 
 
 def _revocation_page_entries(data: object, *, team_id: str) -> list[dict[str, Any]]:
@@ -423,6 +473,8 @@ class Address:
     did_aw: str
     current_did_key: str
     created_at: str
+    # Who holds the identity's signing key: "self" or "hosted_custodial".
+    identity_custody: str = "self"
     # Released address inputs remain accepted: callers may construct or
     # read these fields from older AWID services. Current AWID responses omit
     # them and routing must not consult them.
@@ -662,6 +714,26 @@ def _team_certificate_standing_from_status(
     )
 
 
+def _canonical_domain(domain: str) -> str:
+    """``domain``, or the refusal that a registry has for a name that is none.
+
+    It is for good: no later look-up can answer.
+    """
+    try:
+        return canonical_protocol_domain(domain)
+    except FederationAuthorityError as exc:
+        raise RegistryError(f"{domain!r} is not a domain", status_code=400) from exc
+
+
+class RegistryDiscovery(StrEnum):
+    """Which registry answers for a domain (AWEB_REGISTRY_DISCOVERY)."""
+
+    # The one that the domain's record names, else this client's own.
+    DNS = "dns"
+    # This client's own for every domain: a closed world, with no look-up.
+    OWN = "own"
+
+
 @dataclass(frozen=True)
 class RegistryClient:
     """One registry client with a bounded original budget for each request.
@@ -681,6 +753,8 @@ class RegistryClient:
     # DNS-selected routes stay public-only unless a caller explicitly supplies
     # the federation contract's isolated-development context. Never read env.
     registry_origin_context: OriginContext | None = field(default=None, kw_only=True)
+    # A closed world is said, never guessed from the URL or the transport.
+    discovery: RegistryDiscovery = field(default=RegistryDiscovery.DNS, kw_only=True)
     _domain_verifier: DomainVerifier | None = field(
         init=False, repr=False, compare=False
     )
@@ -692,8 +766,12 @@ class RegistryClient:
     _override_http_client: httpx.AsyncClient | None = field(
         init=False, repr=False, compare=False
     )
-    _named_registry_reads: NamedRegistryReads = field(
-        default_factory=NamedRegistryReads, init=False, repr=False, compare=False
+    # The largest answer of a registry that a domain names.
+    named_registry_response_bytes: ClassVar[int] = MAX_NAMED_REGISTRY_RESPONSE_BYTES
+    # The reads at registries that domains name. Clients that live for one page
+    # count theirs with the client that lives as long as the process.
+    named_registry_reads: NamedRegistryReads = field(
+        default_factory=NamedRegistryReads, repr=False, compare=False, kw_only=True
     )
 
     def __post_init__(self, domain_verifier: DomainVerifier | None = None) -> None:
@@ -755,15 +833,20 @@ class RegistryClient:
         return canonical_server_origin(target_registry_url)
 
     async def revocation_feed_range(
-        self, *, registry_url: str, after: int
+        self, *, registry_url: str, after: int | None, mark: str | None
     ) -> dict[str, Any]:
-        """Read one signed revocation feed range after ``after``, uncached.
+        """Read one signed revocation feed range from a place, uncached.
 
-        The caller verifies the range against the registry key it trusts
+        Without ``after`` the registry begins with the recent ends. A registry
+        that knows no marks answers in the form without them, from position 0
+        then. The caller verifies the range against the registry key it trusts
         (docs/awid-sot.md, "Registry revocation feed").
         """
+        query = f"mark={quote(mark or '', safe='')}"
+        if after is not None:
+            query = f"after={int(after)}&{query}"
         return await self._request_json(
-            "GET", f"/v1/revocation-feed?after={int(after)}", registry_url=registry_url
+            "GET", f"/v1/revocation-feed?{query}", registry_url=registry_url
         )
 
     async def registry_signing_key(self, *, registry_url: str) -> str:
@@ -829,7 +912,7 @@ class RegistryClient:
         Both come from the domain's one ``_awid`` record
         (docs/team-auth-envelope-v2.md, "Ordinary member standing"): the
         registry it names, or the configured one when it names none. A client
-        given a transport or a resolver reads where its host says. A record
+        given a resolver, or told to ask its own, reads there. A record
         that names the frozen registry is refused, except by a client
         configured with it.
         """
@@ -840,13 +923,13 @@ class RegistryClient:
         configured = canonical_server_origin(self.registry_url)
         if self.domain_registry_resolver is not None:
             selected = await self.domain_registry_resolver(domain)
-        elif self.transport is not None or not authority.registry_explicit:
+        elif self.discovery is RegistryDiscovery.OWN or not authority.registry_explicit:
             selected = configured
         else:
             selected = authority.registry_url
             if (
-                canonical_server_origin(selected) == DEFAULT_AWID_REGISTRY_URL
-                and configured != DEFAULT_AWID_REGISTRY_URL
+                canonical_server_origin(selected) == FROZEN_REGISTRY_ORIGIN
+                and configured != FROZEN_REGISTRY_ORIGIN
             ):
                 raise DnsVerificationError(
                     f"{authority.dns_name} names the frozen registry {selected}"
@@ -882,41 +965,43 @@ class RegistryClient:
             },
         }
 
-    def _uses_dns_registry_discovery(self) -> bool:
-        return (
-            self.domain_registry_resolver is None
-            and self.transport is None
-            and canonical_server_origin(self.registry_url) == DEFAULT_AWID_REGISTRY_URL
-        )
-
     async def _registry_url_for_domain(self, domain: str) -> str:
+        """The registry that answers for ``domain``.
+
+        The one its nearest ``_awid`` record names, else this client's own. A
+        failed look-up is no answer and selects nothing.
+        """
         if self.domain_registry_resolver is not None:
             return canonical_server_origin(await self.domain_registry_resolver(domain))
-        default_registry_url = canonical_server_origin(self.registry_url)
-        if not self._uses_dns_registry_discovery():
-            return default_registry_url
-        from awid.dns_verify import discover_registry_override
+        if self.discovery is RegistryDiscovery.OWN:
+            return canonical_server_origin(self.registry_url)
+        return await self._selected_registry(_canonical_domain(domain))
 
+    async def _selected_registry(self, domain: str) -> str:
+        """The registry that DNS says for the canonical ``domain``, looked up now."""
+        own = canonical_server_origin(self.registry_url)
         try:
-            registry_override = await discover_registry_override(domain)
-        except DnsLookupError as exc:
-            # A lookup error is no answer: only a DNS answer without an
-            # override selects the configured registry (aweb-adhc).
+            authority = await discover_registry_authority(
+                domain,
+                SystemTXTOutcomeResolver(),
+                origin_context=replace(
+                    self.registry_origin_context or OriginContext(), own_registry=own
+                ),
+            )
+        except RegistryLookupFailed as exc:
             raise RegistryError(
                 "AWID registry discovery is unavailable",
                 status_code=503,
                 code="unavailable",
             ) from exc
-        except DnsVerificationError as exc:
+        except FederationAuthorityError as exc:
             logger.warning("AWID registry discovery refused for %s: %r", domain, exc)
             raise RegistryError(
                 f"AWID registry discovery is invalid for {domain}. "
                 "Correct the domain's _awid TXT record and retry.",
                 status_code=502,
             ) from exc
-        if registry_override is None:
-            return default_registry_url
-        return canonical_server_origin(registry_override)
+        return authority.registry_origin
 
     async def _request_all_pages(
         self,
@@ -1032,7 +1117,7 @@ class RegistryClient:
                     with (
                         nullcontext()
                         if home_registry
-                        else self._named_registry_reads.one(origin)
+                        else self.named_registry_reads.one(origin)
                     ):
                         response = await _stream_registry_request(
                             client=http_client,
@@ -1044,7 +1129,7 @@ class RegistryClient:
                             request_kind=request_kind,
                             max_response_bytes=MAX_REGISTRY_RESPONSE_BYTES
                             if home_registry
-                            else MAX_NAMED_REGISTRY_RESPONSE_BYTES,
+                            else self.named_registry_response_bytes,
                         )
                     response_content = response.content
                     if response.status_code != 429 or not read_request:
@@ -1946,11 +2031,17 @@ class RegistryClient:
         did_aw: str,
         controller_signing_key: bytes,
         current_did_key: str | None = None,
+        *,
+        identity_custody: str = "self",
     ) -> Address:
+        """Register ``domain/name`` for ``did_aw``, stating who holds its key."""
         registry_url = canonical_server_origin(self.registry_url)
         if current_did_key is None:
             key_resolution = await self.resolve_key(did_aw)
             current_did_key = key_resolution.current_did_key
+        body = {"name": name, "did_aw": did_aw, "current_did_key": current_did_key}
+        if identity_custody != "self":
+            body["identity_custody"] = identity_custody
         return _address_from_json(
             await self._controller_write(
                 "POST",
@@ -1960,13 +2051,29 @@ class RegistryClient:
                 operation="register_address",
                 signing_key=controller_signing_key,
                 claims={"name": name},
-                body={
-                    "name": name,
-                    "did_aw": did_aw,
-                    "current_did_key": current_did_key,
-                },
+                body=body,
             )
         )
+
+    async def address_holders(
+        self, domain: str, name: str, controller_signing_key: bytes
+    ) -> list[Address]:
+        """Every live address in ``domain`` whose name key is ``name``'s.
+
+        The namespace controller's read: persons are included, which the
+        public list and occupancy leave out. GET
+        /v1/namespaces/{domain}/addresses/{name}/holders.
+        """
+        data = await self._controller_write(
+            "GET",
+            f"/v1/namespaces/{domain}/addresses/{address_segment(name)}/holders",
+            registry_url=canonical_server_origin(self.registry_url),
+            domain=domain,
+            operation="read_addresses",
+            signing_key=controller_signing_key,
+            claims={"name": name},
+        )
+        return [_address_from_json(item) for item in data["addresses"]]
 
     async def resolve_address(
         self,
@@ -2203,29 +2310,37 @@ class RegistryClient:
         domain: str,
         name: str,
         *,
-        since: str | None = None,
+        base: _RevocationScan | None = None,
         registry_url: str | None = None,
     ) -> _RevocationScan:
-        """Page through the revocations route and report what was read.
+        """Page through the revocations route and report the complete set.
 
-        With ``since`` this reads only the tail of the list; without it, the
-        whole list. The exact released first-page missing-team answer returns
-        an empty set; every other failure propagates, so a caller never observes a partial page-through and
-        can never mistake one for current data.
+        With ``base``, an earlier scan of the same list at the same registry,
+        this reads what changed after its position and adds it. A registry
+        that knows no positions, or not this one, answers with the whole list
+        instead and does not name ``after``. A revocation is one-way, so what
+        ``base`` has stays, also when the registry has lost it.
+
+        The exact released first-page missing-team answer adds nothing; every
+        other failure propagates, so a caller never observes a partial
+        page-through and can never mistake one for current data.
         """
         registry_url = registry_url or await self._registry_url_for_domain(domain)
         base_path = f"/v1/namespaces/{domain}/teams/{name}/revocations"
+        after = None if base is None else base.position
+        known = set() if base is None else base.certificate_ids
         revoked: set[str] = set()
-        newest: datetime | None = None
-        all_timestamped = True
+        position: str | None = None
         cursor: str | None = None
-        timestamp_cursor: str | None = since
-        for _page in range(MAX_REGISTRY_PAGES):
-            query = "limit=200"
+        since: str | None = None
+        for page in range(MAX_REGISTRY_PAGES):
+            query = f"limit={_REVOCATION_PAGE_ROWS}"
+            if after is not None:
+                query += f"&after={quote(after, safe='')}"
             if cursor is not None:
                 query += f"&cursor={quote(cursor, safe='')}"
-            elif timestamp_cursor is not None:
-                query += f"&since={quote(timestamp_cursor, safe='')}"
+            elif since is not None:
+                query += f"&since={quote(since, safe='')}"
             try:
                 data = await self._request_json(
                     "GET",
@@ -2233,42 +2348,62 @@ class RegistryClient:
                     registry_url=registry_url,
                 )
             except RegistryError as exc:
-                if _page == 0 and is_team_not_found(exc.status_code, exc.body):
+                if page == 0 and is_team_not_found(exc.status_code, exc.body):
                     # Released SDK/Cloud callers interpret this as no team;
                     # their independent key read must still establish authority.
-                    return _RevocationScan(set(), None, True)
+                    if known and base.position is not None:
+                        # Once: what is kept from here has no position.
+                        logger.warning(
+                            "AWID no longer knows team %s/%s. This server goes on "
+                            "refusing the %d certificates that it read as revoked",
+                            domain,
+                            name,
+                            len(known),
+                        )
+                    return _RevocationScan(known, None)
                 raise
             entries = _revocation_page_entries(
                 data, team_id=build_team_id(domain, name)
             )
+            if page == 0:
+                given = data.get("position")
+                position = given if isinstance(given, str) and given else None
+                if after is not None and data.get("after") == after:
+                    revoked |= known
+                elif after is not None:
+                    logger.warning(
+                        "AWID answered with the whole revocation list of team "
+                        "%s/%s: it does not know the position read before",
+                        domain,
+                        name,
+                    )
+                    after = None
             before = len(revoked)
             revoked |= {r["certificate_id"] for r in entries}
-            page_newest: datetime | None = None
-            for entry in entries:
-                parsed = _parse_revoked_at(entry.get("revoked_at"))
-                if parsed is None:
-                    all_timestamped = False
-                elif page_newest is None or parsed > page_newest:
-                    page_newest = parsed
-            if page_newest is not None and (newest is None or page_newest > newest):
-                newest = page_newest
             if "has_more" in data:
                 if not data.get("has_more") or not data.get("next_cursor"):
-                    return _RevocationScan(revoked, newest, all_timestamped)
+                    break
                 cursor = data["next_cursor"]
                 continue
             # A server without a truncation signal has a 1000-row hard limit
             # oldest-first rows; a shorter page, or a page that added nothing
             # new, is the end. So is a page whose rows carry no usable
             # revoked_at, because there is then nothing to page forward from.
-            if len(entries) < 1000 or len(revoked) == before or page_newest is None:
-                return _RevocationScan(revoked, newest, all_timestamped)
-            timestamp_cursor = page_newest.isoformat()
-            cursor = None
-        raise RegistryError(
-            f"AWID revocations pagination exceeded {MAX_REGISTRY_PAGES} pages",
-            status_code=502,
-        )
+            times = [
+                parsed
+                for entry in entries
+                if (parsed := _parse_revoked_at(entry.get("revoked_at"))) is not None
+            ]
+            if len(entries) < 1000 or len(revoked) == before or not times:
+                break
+            since = max(times).isoformat()
+        else:
+            raise RegistryError(
+                f"AWID revocations pagination exceeded {MAX_REGISTRY_PAGES} pages",
+                status_code=502,
+            )
+        _log_lost_revocations(domain, name, known - revoked)
+        return _RevocationScan(revoked | known, position)
 
     async def get_team_certificate_status_fresh(
         self,
@@ -2377,12 +2512,15 @@ class RegistryClient:
         # The covering read binds each page's query (aweb-adsc).
         page_headers = (
             (
-                lambda page_path: covering_read_headers(
-                    canonical_server_origin(registry_url),
-                    page_path,
+                lambda page_path: covering_request_headers(
+                    signing_key,
+                    registry_url=registry_url,
+                    method="GET",
+                    path=page_path,
+                    body=b"",
                     domain=domain,
-                    name=name,
-                    signing_key=signing_key,
+                    operation="read_team",
+                    claims={"name": name},
                 )
             )
             if signing_key is not None
@@ -2613,9 +2751,18 @@ class RegistryClient:
         name: str,
         new_did_aw: str,
         controller_signing_key: bytes,
+        *,
+        identity_custody: str = "self",
     ) -> Address:
+        """Move ``domain/name`` to ``new_did_aw``, stating who holds its key."""
         registry_url = canonical_server_origin(self.registry_url)
         key_resolution = await self.resolve_key(new_did_aw)
+        body = {
+            "did_aw": new_did_aw,
+            "current_did_key": key_resolution.current_did_key,
+        }
+        if identity_custody != "self":
+            body["identity_custody"] = identity_custody
         return _address_from_json(
             await self._controller_write(
                 "POST",
@@ -2625,51 +2772,9 @@ class RegistryClient:
                 operation="reassign_address",
                 signing_key=controller_signing_key,
                 claims={"name": name},
-                body={
-                    "did_aw": new_did_aw,
-                    "current_did_key": key_resolution.current_did_key,
-                },
+                body=body,
             )
         )
-
-    def _controller_headers(
-        self,
-        signing_key: bytes,
-        *,
-        registry_url: str,
-        method: str,
-        path: str,
-        body: bytes,
-        domain: str,
-        operation: str,
-        claims: dict[str, Any] | None = None,
-        parent: bool = False,
-    ) -> dict[str, str]:
-        """The covering-v2 signature of one controller write: it covers the
-        destination registry, the method, the path and ``body``, the exact
-        bytes sent. A parent's signature authorizes a child namespace's
-        controller over the same request, in the parent headers."""
-        timestamp = _utc_timestamp()
-        payload = covering_payload(
-            aud=canonical_server_origin(registry_url),
-            method=method,
-            path=path,
-            domain=domain,
-            operation=operation,
-            body=body,
-            timestamp=timestamp,
-            claims=claims,
-        )
-        prefix = "X-AWEB-Parent-" if parent else "X-AWEB-"
-        return {
-            "X-AWEB-Parent-Authorization" if parent else "Authorization": (
-                f"DIDKey {did_key_from_signing_key(signing_key)} {sign_message(signing_key, payload)}"
-            ),
-            f"{prefix}Timestamp": timestamp,
-            f"{prefix}Signed-Payload": base64.urlsafe_b64encode(payload)
-            .rstrip(b"=")
-            .decode(),
-        }
 
     async def _controller_write(
         self,
@@ -2695,13 +2800,13 @@ class RegistryClient:
             "body": content,
             "domain": domain,
         }
-        headers = self._controller_headers(
+        headers = covering_request_headers(
             signing_key, operation=operation, claims=claims, **signed
         )
         if parent is not None:
             parent_key, parent_operation, parent_claims = parent
             headers.update(
-                self._controller_headers(
+                covering_request_headers(
                     parent_key,
                     operation=parent_operation,
                     claims=parent_claims,
@@ -2816,6 +2921,8 @@ class CachedRegistryClient(RegistryClient):
         member_signing_keys: dict[str, bytes] | None = None,
         domain_verifier: DomainVerifier | None = None,
         registry_origin_context: OriginContext | None = None,
+        discovery: RegistryDiscovery = RegistryDiscovery.DNS,
+        named_registry_reads: NamedRegistryReads | None = None,
     ) -> None:
         super().__init__(
             registry_url=registry_url,
@@ -2826,6 +2933,8 @@ class CachedRegistryClient(RegistryClient):
             service_token=service_token,
             domain_verifier=domain_verifier,
             registry_origin_context=registry_origin_context,
+            discovery=discovery,
+            named_registry_reads=named_registry_reads or NamedRegistryReads(),
             member_signing_keys=dict(member_signing_keys or {}),
         )
         object.__setattr__(self, "redis_client", redis_client)
@@ -3108,6 +3217,16 @@ class CachedRegistryClient(RegistryClient):
             logger.debug("AWID registry route update unavailable", exc_info=True)
             return False
 
+    async def _selected_registry(self, domain: str) -> str:
+        """As DNS said at most _SELECTED_REGISTRY_SECONDS ago, for every process
+        on this Redis. A look-up that failed is not kept."""
+        key = self._registry_route_key("domain", domain)
+        kept = await self._redis_get(key)
+        if kept is None:
+            kept = await super()._selected_registry(domain)
+            await self._redis_set(key, kept, ex=_SELECTED_REGISTRY_SECONDS)
+        return kept
+
     async def _team_read_origin(
         self,
         domain: str,
@@ -3121,11 +3240,11 @@ class CachedRegistryClient(RegistryClient):
         DNS recovery may change the origin. A lookup outage can point the key
         and CRL readers back to the last origin only to check their own grace;
         without eligible evidence they fail closed.
-        Explicit resolver/transport policies keep their original selection.
+        A resolver, and a client told to ask its own, keep their selection.
         """
         if (
-            not self._uses_dns_registry_discovery()
-            or self.registry_origin_context is not None
+            self.domain_registry_resolver is not None
+            or self.discovery is RegistryDiscovery.OWN
         ):
             registry_url = await self._registry_url_for_domain(domain)
             return _TeamReadOrigin(registry_url=registry_url)
@@ -3137,9 +3256,10 @@ class CachedRegistryClient(RegistryClient):
             return _TeamReadOrigin(registry_url=route.registry_url)
 
         try:
-            origin = await self._registry_url_for_domain(domain)
+            # This route is kept by itself, so it starts from a look-up of now.
+            origin = await super()._selected_registry(_canonical_domain(domain))
         except RegistryError as exc:
-            if not isinstance(exc.__cause__, DnsLookupError):
+            if not isinstance(exc.__cause__, RegistryLookupFailed):
                 raise
             if not outage_grace_seconds:
                 raise
@@ -3553,6 +3673,47 @@ class CachedRegistryClient(RegistryClient):
         """Read the complete revocation set under the documented freshness and outage-grace bounds."""
         return await self._cached_team_revocations(domain, name)
 
+    async def get_team_revocations_fresh(self, domain: str, name: str) -> set[str]:
+        """Read the complete live revocation set; propagate any registry failure.
+
+        The completed read also becomes the cached set, as get_team_fresh's
+        does, so a cached read that follows it asks the registry nothing.
+        """
+        registry_url = await self._registry_url_for_domain(domain)
+        scan_started = _cache_now()
+        scan = await self._renewed_team_revocations(
+            domain, name, registry_url=registry_url
+        )
+        await self._write_cache_entry(
+            self._team_revocations_cache_key(domain, name, registry_url=registry_url),
+            value=scan,
+            ttl_seconds=_TEAM_REVOCATIONS_CACHE_TTL_SECONDS,
+            encode=_revocation_ids_to_json,
+            extra_from_value=_revocation_position_to_json,
+            retention_seconds=_TEAM_REVOCATIONS_CACHE_TTL_SECONDS
+            + _TEAM_REVOCATIONS_OUTAGE_GRACE_SECONDS,
+            fetched_at=scan_started,
+        )
+        return scan.certificate_ids
+
+    async def _renewed_team_revocations(
+        self, domain: str, name: str, *, registry_url: str
+    ) -> _RevocationScan:
+        """The live revocation list, read on from the cached one's position."""
+        cached = await self._read_cache_entry(
+            self._team_revocations_cache_key(domain, name, registry_url=registry_url),
+            decode=set,
+        )
+        base = None
+        if cached is not None:
+            position = cached["payload"].get("position")
+            base = _RevocationScan(
+                cached["value"], position if isinstance(position, str) else None
+            )
+        return await self._scan_team_revocations(
+            domain, name, base=base, registry_url=registry_url
+        )
+
     async def get_team_revocations_for_certificates(
         self,
         domain: str,
@@ -3629,19 +3790,14 @@ class CachedRegistryClient(RegistryClient):
                 else value.intersection(certificate_ids)
             )
 
-        # Refresh the complete paginated set. A timestamp-only high-water mark
-        # cannot safely order commits: PostgreSQL NOW() is transaction-start
-        # time, so a revocation that waited on a row lock can commit after our
-        # read with an older timestamp and be missed by an incremental `since`.
-        async def fetch_revocations() -> set[str]:
-            return (
-                await self._scan_team_revocations(
-                    domain, name, registry_url=registry_url
-                )
-            ).certificate_ids
-
-        def encode_revocations(value: set[str]) -> list[str]:
-            return sorted(value)
+        # A timestamp cannot stand in for the position: PostgreSQL NOW() is
+        # transaction-start time, so a revocation that waited on a row lock can
+        # commit after our read with an older timestamp and be missed by an
+        # incremental `since`.
+        async def fetch_revocations() -> _RevocationScan:
+            return await self._renewed_team_revocations(
+                domain, name, registry_url=registry_url
+            )
 
         cached_age: int | None = None
         if cached is not None:
@@ -3669,7 +3825,8 @@ class CachedRegistryClient(RegistryClient):
                     cache_key=cache_key,
                     ttl_seconds=ttl_seconds,
                     fetcher=fetch_revocations,
-                    encode=encode_revocations,
+                    encode=_revocation_ids_to_json,
+                    extra_from_value=_revocation_position_to_json,
                     retention_seconds=retention_seconds,
                     on_failure=_on_refresh_failure,
                 ):
@@ -3716,12 +3873,13 @@ class CachedRegistryClient(RegistryClient):
             cache_key,
             value=fresh_value,
             ttl_seconds=ttl_seconds,
-            encode=encode_revocations,
+            encode=_revocation_ids_to_json,
+            extra_from_value=_revocation_position_to_json,
             retention_seconds=retention_seconds,
             fetched_at=scan_started,
         )
         await self._remember_team_read_origin(domain, name, origin)
-        return project(set(fresh_value))
+        return project(fresh_value.certificate_ids)
 
     async def refresh_team_certificates_after_miss(
         self,
@@ -4413,6 +4571,8 @@ class CachedRegistryClient(RegistryClient):
         did_aw: str,
         controller_signing_key: bytes,
         current_did_key: str | None = None,
+        *,
+        identity_custody: str = "self",
     ) -> Address:
         """Invalidate identity and address evidence around registration, including uncertain failures."""
         await self._invalidate_keys(self._did_key_cache_key(did_aw))
@@ -4425,6 +4585,7 @@ class CachedRegistryClient(RegistryClient):
                 did_aw,
                 controller_signing_key,
                 current_did_key,
+                identity_custody=identity_custody,
             )
         finally:
             await self._invalidate_address_cache(
@@ -4492,6 +4653,8 @@ class CachedRegistryClient(RegistryClient):
         name: str,
         new_did_aw: str,
         controller_signing_key: bytes,
+        *,
+        identity_custody: str = "self",
     ) -> Address:
         """Invalidate both identities' address evidence around reassignment, including uncertain failures."""
         await self._invalidate_keys(self._did_key_cache_key(new_did_aw))
@@ -4506,7 +4669,11 @@ class CachedRegistryClient(RegistryClient):
         await self._invalidate_address_cache(domain=domain, name=name, did_aws=did_aws)
         try:
             return await super().reassign_address(
-                domain, name, new_did_aw, controller_signing_key
+                domain,
+                name,
+                new_did_aw,
+                controller_signing_key,
+                identity_custody=identity_custody,
             )
         finally:
             await self._invalidate_address_cache(
@@ -5196,6 +5363,15 @@ def _address_delivery_from_json(data: dict[str, Any] | None) -> AddressDelivery:
     )
 
 
+def _identity_custody(value: Any) -> str:
+    """A released registry that records no custody omits the field: its
+    addresses were written without a statement and read as self, as this
+    registry reads its own (migration 004). Another value is refused."""
+    if value not in ("self", "hosted_custodial"):
+        raise ValueError("AWID address carries an unknown identity_custody")
+    return value
+
+
 def _address_from_json(data: dict[str, Any]) -> Address:
     return Address(
         address_id=data["address_id"],
@@ -5204,6 +5380,7 @@ def _address_from_json(data: dict[str, Any]) -> Address:
         did_aw=data["did_aw"],
         current_did_key=data["current_did_key"],
         created_at=data["created_at"],
+        identity_custody=_identity_custody(data.get("identity_custody", "self")),
         reachability=data.get("reachability", ""),
         visible_to_team_id=data.get("visible_to_team_id"),
         delivery=_address_delivery_from_json(data.get("delivery")),

@@ -13,7 +13,7 @@ import logging
 from uuid import UUID
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Request, HTTPException
+from fastapi import APIRouter, Depends, Request, Security, HTTPException
 from starlette.responses import Response
 from awid.signing import canonical_json_bytes
 from aweb.db import TransactionInfra
@@ -370,7 +370,7 @@ async def fetch_mail_attachment(
     message_id: UUID,
     attachment_id: UUID,
     db=Depends(get_db),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=["mail.read"]),
 ):
     return await read_attachment(request, "mail", message_id, attachment_id, db, auth)
 
@@ -381,7 +381,7 @@ async def fetch_chat_attachment(
     message_id: UUID,
     attachment_id: UUID,
     db=Depends(get_db),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=["chat.read"]),
 ):
     return await read_attachment(request, "chat", message_id, attachment_id, db, auth)
 

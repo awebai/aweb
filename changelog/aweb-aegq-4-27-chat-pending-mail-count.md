@@ -1,1 +1,0 @@
-- `GET /v1/chat/pending`'s `messages_waiting` is now the inbox's unread count: incoming mail only, read from the maintained unread total that `GET /v1/messages/unread-count` reads. Before, it counted every unread row addressed to the reader, including your own self-mail and thread resolve/reopen notices, by a count over the mailbox (aweb-aegq.4.27).

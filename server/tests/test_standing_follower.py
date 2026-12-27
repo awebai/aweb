@@ -23,6 +23,7 @@ from awid_service.standing_feed import StandingSigner
 from nacl.signing import SigningKey
 from test_awid_transport import awid as awid, db_infra as db_infra
 from test_cli_never_grants import registry_listener
+from registry_without_marks import WithoutMarks
 from test_dashboard_privacy import privacy_app as privacy_app
 from test_messages_http import _encode_certificate, _make_certificate, _make_keypair
 
@@ -162,11 +163,13 @@ class _RecordingTransport(httpx.ASGITransport):
         return response
 
 
-def _feed_client(env, reads: list[str], on_response=None) -> RegistryClient:
+def _feed_client(
+    env, reads: list[str], on_response=None, *, marks=True
+) -> RegistryClient:
     """A real registry client reading the feed from the real registry app."""
+    transport = _RecordingTransport(env.registry_app, reads, on_response)
     return RegistryClient(
-        registry_url=ISSUER,
-        transport=_RecordingTransport(env.registry_app, reads, on_response),
+        registry_url=ISSUER, transport=transport if marks else WithoutMarks(transport)
     )
 
 
@@ -182,16 +185,14 @@ async def test_follower_anchors_on_a_statement_and_applies_a_real_removal(
         registry = await _team(env, writer, origin)
         certificate_id, member, handle = await registry.member()
         reads: list[str] = []
-        async with aclosing(_feed_client(env, reads)) as http:
+        async with aclosing(_feed_client(env, reads, marks=False)) as http:
             follower = FeedFollower(
                 issuer=ISSUER,
                 reader=RegistryFeedReader(http, ISSUER),
                 clock=_qualified_now,
             )
-            await follower.sync_once()
-            assert [
-                read for read in reads if read.startswith("/v1/revocation-feed")
-            ] == []
+            assert await follower.sync_once() is False
+            assert follower.view.resume_after() is None, "position 0 is no start"
 
             raw = _statement(
                 signer_seed, cut=await registry.head(), handle=handle, member=member
@@ -297,7 +298,7 @@ async def test_a_cold_follower_learns_a_new_key_when_a_request_signals_it(
         ISSUER, signer_seed, did_key_from_signing_key(signer_seed)
     )
     reads: list[str] = []
-    async with aclosing(_feed_client(env, reads)) as http:
+    async with aclosing(_feed_client(env, reads, marks=False)) as http:
         follower = FeedFollower(
             issuer=ISSUER,
             reader=RegistryFeedReader(http, ISSUER),

@@ -5,7 +5,7 @@
 // approve and import (docs/design/aweb-cli.md, the guarded rows); the check before admission;
 // admit; the check before activation; the certificate step, the seat's fetch of its admitted
 // certificate; connect, the seat's connect to the bound service; and wake, the seat's
-// registration with the standing wake broker, unless Claude's channel delivers the seat's mail. Each effect is published
+// registration with the standing wake broker, unless the harness loads aweb's channel (NATIVE). Each effect is published
 // intended with its attempt and intent before it runs, and done with its answer after; a start
 // that runs them all is complete. A hosted team, whose key stays with the service, admits the seat
 // by the seat's own accept of the invitation the service minted for its key (coordinator dc08bf04,
@@ -18,16 +18,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { basename, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { NATIVE, agentEnvOf, channelAnswer } from "./delivery.mjs";
 import { UnsafeArtifacts, ensureArtifactDir, writeDurable } from "./artifacts.mjs";
 import { SEAT_HOME, artifactRefs, initialReceipt, receiptFits, withStep } from "./receipt.mjs";
 import { readHostSettings } from "./settings.mjs";
 
-// aweb's Claude Code plugin (packages/channel-standing), built into this capability, and so in every
-// home that has it. Claude names a plugin loaded from a directory `@inline`.
-const CHANNEL_PLUGIN = fileURLToPath(new URL("../plugin", import.meta.url));
-const shellQuoted = (word) => `'${word.replaceAll("'", `'\\''`)}'`;
-const CHANNEL_LAUNCH = { claude: `--plugin-dir ${shellQuoted(CHANNEL_PLUGIN)} --dangerously-load-development-channels plugin:aweb-channel-standing@inline` };
 const SURFACE = { name: "standing-seat-binding", version: 1 };
 
 /** The time limit of one native run. */
@@ -269,7 +264,7 @@ function regularBytes(path) {
 }
 
 /** Block this thread for `ms` milliseconds. */
-function sleepFor(ms) {
+export function sleepFor(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
@@ -278,9 +273,6 @@ function sleepFor(ms) {
  * `publish(receipt)` sends one receipt frame and returns once the kernel acknowledged it; `now()`
  * reads a monotonic clock in milliseconds, and `sleep(ms)` waits.
  */
-/** What the person who spawns an agent on `harness` is told: mail does not wake it. */
-export const unwokenMail = (name, harness) => `mail does not wake ${name}: ${harness ? `its harness, ${harness},` : "its harness"} does not say when it waits for a message, and a typed Enter could answer a prompt it shows. Its mail waits unread: ask it in its terminal to read its mail.`;
-
 export function startSeat({ env, run, publish, now = () => performance.now(), sleep = sleepFor }) {
   const started = now();
   // Whether `ms`, and the time after a run, are still left of the hook's budget.
@@ -317,7 +309,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
   try { origin = new URL(shown.json.server_url).origin; } catch { return refuse("seat_team_mismatch", `the team's server record names no valid service (${shown.json.server_url})`); }
 
   const seatHome = join(home, SEAT_HOME);
-  const channel = env.OATS_HARNESS === "claude";
+  const harness = env.OATS_HARNESS, channel = NATIVE[harness];
   const hosted = s.hosted_invitation_file !== undefined;
   const handoff = s.team_admission_handoff, founder = s.team_founder_home, keyHolder = s.team_key_holder;
   const candidate = {
@@ -333,7 +325,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       reader_home: s.team_reader_home ?? null,
       ...(hosted ? { admission: "hosted", admission_home: null } : handoff || founder || keyHolder ? { admission: "handoff", admission_home: null } : { admission_home: s.team_admission_home }),
       service_origin: origin, api_base: shown.json.server_url,
-      delivery: { ...(channel ? { mode: "native-channel", runtime_owner: "native-channel" } : { mode: "session", runtime_owner: "external-session" }), primary_identity_home: seatHome },
+      delivery: { ...(channel ? { mode: channel.delivery, runtime_owner: channel.delivery } : { mode: "session", runtime_owner: "external-session" }), primary_identity_home: seatHome },
     },
     soul: { id: env.OATS_SOUL_ID, resolution_revision: revision },
   };
@@ -462,18 +454,25 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     let admitted;
     if (hosted) {
       // The service mints the seat's invitation, for the key create answered, to the person as a
-      // member of the team. The client alone writes and reads it: it is a bearer token.
+      // member of the team, under the instance's name: a service that signs for a person whose key
+      // it holds signs only an invitation that names the agent. The client alone writes and reads
+      // it: it is a bearer token.
       const invitation = s.hosted_invitation_file;
       const late = outOfTime("before its invitation", NATIVE_TIMEOUT_MS + ACCEPT_TIMEOUT_MS, ISSUED_PARTIAL);
       if (late) return late;
-      const minted = native("the invitation", ["team", "invite-agent", "--service", binding.team.api_base, "--team", binding.team.id, "--request", q, "--response", approved.result.path, "--out", invitation, "--human", binding.person, "--human-domain", binding.issuer.domain, "--json"]);
+      // On an owner's act nobody is signed in to mint: the service gave the invitation with the act,
+      // and the client, proving the act again, writes that one. The machine then states the seat at the accept.
+      const act = s.owner_act_file;
+      const minted = act !== undefined
+        ? native("the invitation", ["team", "invite-agent", "--service", binding.team.api_base, "--team", binding.team.id, "--out", invitation, "--owner-act", act, "--json"])
+        : native("the invitation", ["team", "invite-agent", "--service", binding.team.api_base, "--team", binding.team.id, "--request", q, "--response", approved.result.path, "--out", invitation, "--name", alias, "--human", binding.person, "--human-domain", binding.issuer.domain, "--json"]);
       if (!minted.ok) return refuse(minted.code, `${minted.message}: admit was not started. ${ISSUED_PARTIAL}`);
       // admit, as the seat's accept of that invitation from its own home, to the bound team at the
       // bound service, under the instance's name. A pending accept runs again with the same intent.
       const acceptArgs = { team: binding.team.name, namespace: binding.team.namespace, name: alias, api_base: binding.team.api_base, invitation_file: invitation };
       admitted = effect("admit", {
         operation: "accept", seat, args: acceptArgs, withMembership: true, limitMs: ACCEPT_TIMEOUT_MS, replays: true, read: acceptedSeat(binding, seat),
-        argv: (f) => ["--identity-home", seatHome, "id", "team", "accept-invitation", "--team", acceptArgs.team, "--namespace", acceptArgs.namespace, "--name", acceptArgs.name, "--service", acceptArgs.api_base, "--invitation-file", invitation, "--expected-binding-file", f, "--json"],
+        argv: (f) => ["--identity-home", seatHome, "id", "team", "accept-invitation", "--team", acceptArgs.team, "--namespace", acceptArgs.namespace, "--name", acceptArgs.name, "--service", acceptArgs.api_base, "--invitation-file", invitation, "--expected-binding-file", f, ...(act !== undefined ? ["--owner-act", act] : []), "--json"],
       });
     } else if (handoff || founder || keyHolder) {
       // admit, by the key's holder elsewhere: the request is the admit effect's input, handed off
@@ -547,10 +546,8 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     });
     if (!connected.ok) return connected;
 
-    const agentEnv = { AWEB_STANDING_CLIENT: s.client_path, AWEB_STANDING_IDENTITY_HOME: seatHome };
-    // Claude's channel holds the seat's own stream, so the broker has nothing to register: two
-    // would deliver each message twice. (AWEB_DELIVERY: never another program's session setting.)
-    if (channel) return { ok: true, env: { ...agentEnv, AWEB_DELIVERY: "channel" }, launch: CHANNEL_LAUNCH };
+    const channelled = channelAnswer(env, s.client_path, seatHome);
+    if (channelled) return channelled;
 
     // wake: W names the instance home, the seat as its primary and receiving identity, and the
     // bound delivery; the guarded register registers it with the standing wake broker
@@ -564,10 +561,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       argv: (f) => ["wake", "register", "--registration-json", W, "--expected-binding-file", f, "--json"],
     });
     if (!registered.ok) return registered;
-    // The broker types a wake into the agent's terminal only where something says that it waits for
-    // a message (agy's screen), as `oats session input` does: anywhere else its mail waits unread.
-    if (env.OATS_HARNESS === "antigravity") return { ok: true, env: agentEnv };
-    return { ok: true, env: agentEnv, warning: unwokenMail(basename(home), env.OATS_HARNESS) };
+    return { ok: true, env: agentEnvOf(s.client_path, seatHome) };
   } catch (e) {
     if (e instanceof UnsafeArtifacts) return refuse("seat_artifacts_unsafe", e.message);
     throw e;

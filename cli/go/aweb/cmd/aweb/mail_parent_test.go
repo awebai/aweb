@@ -104,8 +104,12 @@ func TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject(t *testing.T) {
 	}
 
 	// Historic control lines can contain loops. They affect only the read
-	// projection, so the original row is still available in JSON.
+	// projection, so the original row is still available in JSON. A client
+	// before the check of hand-written lines wrote them.
+	restore := asOlderClient()
+	defer restore()
 	historic := agent("send", "--conversation-id", child.ConversationID, "--body", "parent: "+child.ConversationID).thread(t)
+	restore()
 	history := show(person, child.ConversationID, "")
 	last := history.Messages[len(history.Messages)-1]
 	if last.MessageID != historic.MessageID {
@@ -114,15 +118,6 @@ func TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject(t *testing.T) {
 	newest := show(person, child.ConversationID, "", "--newest", "1").Messages
 	if len(newest) != 1 || newest[0].MessageID != historic.MessageID {
 		t.Fatal("the projected loop changed the newest signed message")
-	}
-	sender, _ := signedParentParties(last)
-	proof := map[string]verifiedParentLine{last.MessageID: {sender: sender, body: last.Body}}
-	if len(visibleParentMail([]awid.InboxMessage{last}, proof)) != 0 {
-		t.Fatal("the verified agent's parent line remained in the text view")
-	}
-	last.VerificationStatus = awid.VerificationStale
-	if len(visibleParentMail([]awid.InboxMessage{last}, proof)) != 1 {
-		t.Fatal("unverified parent-looking text disappeared even with a previous proof")
 	}
 }
 

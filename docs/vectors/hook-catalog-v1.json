@@ -1,6 +1,6 @@
 {
   "name": "hook-catalog-v1",
-  "status": "frozen (aweb-acgh.16.1); from the first deployment any payload change is a new catalog version (decision 93). Amended in place before any deployment (aweb-aeir): refusal codes run_expired, run_withdrawn and member_removed. From this amendment on, Logs is upgraded with or before Secrets.",
+  "status": "frozen (aweb-acgh.16.1); from the first deployment any payload change is a new catalog version (decision 93). Amended in place before any deployment (aweb-aeir): refusal codes run_expired, run_withdrawn and member_removed. From this amendment on, Logs is upgraded with or before Secrets. Amended in place again (aweb-aeka): the optional field answering_person on post-secret-use-hook and post-governance-hook.",
   "catalog": {
     "id": "aweb.hooks",
     "version": 1
@@ -153,6 +153,10 @@
       "kind": "integer",
       "min": 1,
       "max": 36500
+    },
+    "answering_person": {
+      "kind": "string",
+      "pattern": "^(did:aw:[1-9A-HJ-NP-Za-km-z]{20,32}|no_person|not_known|could_not_check)$"
     }
   },
   "hooks": {
@@ -384,6 +388,10 @@
         },
         "use_ref": {
           "type": "ref",
+          "required": false
+        },
+        "answering_person": {
+          "type": "answering_person",
           "required": false
         }
       },
@@ -775,6 +783,10 @@
         },
         "session_ref": {
           "type": "ref",
+          "required": false
+        },
+        "answering_person": {
+          "type": "answering_person",
           "required": false
         }
       },
@@ -3116,6 +3128,110 @@
         "subject_ref": "approver-1",
         "session_ref": "session:4f1c9a2e"
       }
+    },
+    {
+      "name": "secret_use_answering_person_named",
+      "hook": "post-secret-use-hook",
+      "payload": {
+        "action": "completed",
+        "op_kind": "broker",
+        "secret_id": "sec_01",
+        "secret_version": 3,
+        "disposition": "returned",
+        "returned_hmac": "n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg",
+        "undeclared_credential": false,
+        "upstream_status_code": 200,
+        "upstream_bytes": 512,
+        "upstream_truncated": false,
+        "redaction_count": 0,
+        "dispatch_id": "dsp_01",
+        "request_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "answering_person": "did:aw:jPUMBAvNeJo8USHNtJ81Wm7cqnk"
+      }
+    },
+    {
+      "name": "secret_use_answering_person_no_person",
+      "hook": "post-secret-use-hook",
+      "payload": {
+        "action": "completed",
+        "op_kind": "broker",
+        "secret_id": "sec_01",
+        "secret_version": 3,
+        "disposition": "returned",
+        "returned_hmac": "n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg",
+        "undeclared_credential": false,
+        "upstream_status_code": 200,
+        "upstream_bytes": 512,
+        "upstream_truncated": false,
+        "redaction_count": 0,
+        "dispatch_id": "dsp_01",
+        "request_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "answering_person": "no_person"
+      }
+    },
+    {
+      "name": "secret_use_answering_person_not_known",
+      "hook": "post-secret-use-hook",
+      "payload": {
+        "action": "completed",
+        "op_kind": "broker",
+        "secret_id": "sec_01",
+        "secret_version": 3,
+        "disposition": "returned",
+        "returned_hmac": "n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg",
+        "undeclared_credential": false,
+        "upstream_status_code": 200,
+        "upstream_bytes": 512,
+        "upstream_truncated": false,
+        "redaction_count": 0,
+        "dispatch_id": "dsp_01",
+        "request_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "answering_person": "not_known"
+      }
+    },
+    {
+      "name": "secret_use_answering_person_could_not_check",
+      "hook": "post-secret-use-hook",
+      "payload": {
+        "action": "completed",
+        "op_kind": "broker",
+        "secret_id": "sec_01",
+        "secret_version": 3,
+        "disposition": "returned",
+        "returned_hmac": "n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg",
+        "undeclared_credential": false,
+        "upstream_status_code": 200,
+        "upstream_bytes": 512,
+        "upstream_truncated": false,
+        "redaction_count": 0,
+        "dispatch_id": "dsp_01",
+        "request_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "answering_person": "could_not_check"
+      }
+    },
+    {
+      "name": "governance_answering_person_named",
+      "hook": "post-governance-hook",
+      "payload": {
+        "act": "grant.revoked",
+        "direction": "narrowing",
+        "authority": "team_cert",
+        "resource_type": "grant",
+        "resource_ref": "grant:g_12",
+        "answering_person": "did:aw:jPUMBAvNeJo8USHNtJ81Wm7cqnk"
+      }
+    },
+    {
+      "name": "governance_answering_person_not_known",
+      "hook": "post-governance-hook",
+      "payload": {
+        "act": "grant.revoked",
+        "direction": "narrowing",
+        "authority": "team_cert",
+        "resource_type": "grant",
+        "resource_ref": "grant:g_12",
+        "answering_person": "not_known"
+      }
     }
   ],
   "negative_cases": [
@@ -4886,6 +5002,104 @@
       },
       "error": "rule_violation",
       "field": "session_ref"
+    },
+    {
+      "name": "answering_person_unknown_word",
+      "hook": "post-secret-use-hook",
+      "payload": {
+        "action": "completed",
+        "op_kind": "broker",
+        "secret_id": "sec_01",
+        "secret_version": 3,
+        "disposition": "returned",
+        "returned_hmac": "n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg",
+        "undeclared_credential": false,
+        "upstream_status_code": 200,
+        "upstream_bytes": 512,
+        "upstream_truncated": false,
+        "redaction_count": 0,
+        "dispatch_id": "dsp_01",
+        "request_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "answering_person": "unattributed"
+      },
+      "error": "invalid_value",
+      "field": "answering_person"
+    },
+    {
+      "name": "answering_person_empty",
+      "hook": "post-secret-use-hook",
+      "payload": {
+        "action": "completed",
+        "op_kind": "broker",
+        "secret_id": "sec_01",
+        "secret_version": 3,
+        "disposition": "returned",
+        "returned_hmac": "n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg",
+        "undeclared_credential": false,
+        "upstream_status_code": 200,
+        "upstream_bytes": 512,
+        "upstream_truncated": false,
+        "redaction_count": 0,
+        "dispatch_id": "dsp_01",
+        "request_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "answering_person": ""
+      },
+      "error": "invalid_value",
+      "field": "answering_person"
+    },
+    {
+      "name": "answering_person_a_key_not_a_person",
+      "hook": "post-secret-use-hook",
+      "payload": {
+        "action": "completed",
+        "op_kind": "broker",
+        "secret_id": "sec_01",
+        "secret_version": 3,
+        "disposition": "returned",
+        "returned_hmac": "n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg",
+        "undeclared_credential": false,
+        "upstream_status_code": 200,
+        "upstream_bytes": 512,
+        "upstream_truncated": false,
+        "redaction_count": 0,
+        "dispatch_id": "dsp_01",
+        "request_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "answering_person": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"
+      },
+      "error": "invalid_value",
+      "field": "answering_person"
+    },
+    {
+      "name": "answering_person_a_member_reference",
+      "hook": "post-governance-hook",
+      "payload": {
+        "act": "grant.revoked",
+        "direction": "narrowing",
+        "authority": "team_cert",
+        "resource_type": "grant",
+        "resource_ref": "grant:g_12",
+        "answering_person": "member:did:aw:jPUMBAvNeJo8USHNtJ81Wm7cqnk"
+      },
+      "error": "invalid_value",
+      "field": "answering_person"
+    },
+    {
+      "name": "answering_person_on_a_mutation",
+      "hook": "post-mutation-hook",
+      "payload": {
+        "mutation_type": "task.updated",
+        "target_ref": "task:0192f0c4-6f1e-7c3a-9a51-3d2b8e0f4c11",
+        "task_ref": "aweb-acgh.16.1",
+        "changes": [
+          "status",
+          "title"
+        ],
+        "old_status": "open",
+        "new_status": "in_progress",
+        "answering_person": "did:aw:jPUMBAvNeJo8USHNtJ81Wm7cqnk"
+      },
+      "error": "unknown_field",
+      "field": "answering_person"
     }
   ]
 }

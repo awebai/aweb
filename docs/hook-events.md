@@ -711,6 +711,47 @@ Narrowing actions remain ungated on audit target/delivery availability. The
 proof convention changes no containment authorization or audit gate.
 The conformance vector is [passkey evidence v1](vectors/passkey-evidence-v1.json).
 
+### The person who answers for a member actor
+
+A `post-secret-use-hook` or `post-governance-hook` event may carry
+`answering_person`: who answers for the acting identity when the event is
+made. A producer writes it only when `actor.authority_mode` is `team_cert`,
+and a consumer that sees it on any other actor ignores it. It is a string,
+and exactly one of:
+
+| Value | Meaning |
+| --- | --- |
+| a canonical `did:aw` | The person who answers for the acting identity. For a human member it is the member's own `did:aw`. |
+| `no_person` | The registry answers that no person stands behind this identity. |
+| `not_known` | Neither source below names a person, as for an ephemeral local agent that presented no ID chain. |
+| `could_not_check` | The registry could not be read when the event was made. |
+
+The three words are distinct on purpose: "no person", "not known" and "could
+not check" are never one blank. No other value validates: not a `did:key`,
+not a `member:` reference, not an empty string.
+
+The producer takes the value from a verified source, and never from an
+unverified value of the caller. The sources are:
+
+- its reading of the registry for the request's signer;
+- an ID chain presented with the request and verified with the request's
+  authenticated key as the leaf ([ID certificates](id-certificates.md)). A
+  presented chain that does not verify refuses the request, so it never
+  gives a value.
+
+The catalog checks the shape of a `did:aw` and cannot tell that it names a
+human: the producer writes a `did:aw` only for an identity its source says is
+a person.
+
+The field is optional, so an event made before it stays valid, and a consumer
+reads an event without it as one that says nothing about the person; it is
+not `not_known`. When present it is signed with the rest of the payload. The
+envelope and its `actor` do not change. No other hook carries the field.
+
+The field was added to v1 in place under decision 93's pre-deployment
+exception (aweb-aeka;
+[its conditions](hook-terminal-delivery.md#deliberate-catalog-re-freeze-and-implementation-evidence)).
+
 ### `post-manifest-command-hook`
 
 `app_id`, `tool`, `operation_kind` (`mutation`, `read` or `refusal`),
@@ -895,7 +936,8 @@ installation and its generation.
   signed by the team's current controller key ([owner act](owner-act.md)). An
   act signed by any other key, an admin's or a rotated-out team key, is refused
   with `owner_required`. The verifier proves the key, not the person holding
-  it; signing only for the organization owner after a fresh step-up is the
+  it; signing only for the organization owner, on that owner's own
+  confirmation of the act ([Who signs](owner-act.md#who-signs)), is the
   signing deployment's obligation. Activation
   compares the act's subject, including the manifest digest the owner's client
   fetched, with the stored pending row. `aw hooks activate` and

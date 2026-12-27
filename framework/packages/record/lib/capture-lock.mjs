@@ -71,11 +71,10 @@ export const readCaptureLockOwner = root => readOwner(captureLockPath(root));
 // external caller; an entry that is not known is left out. It never confers authority: identity, liveness and reclaim
 // read only pid, nonce, startedAt, host, bootId, processStart and worker.
 const COMMANDS = new Set(["pass", "home", "file", "reset-cursors", "retry"]);
-const ENTRIES = new Set(["oats", "turn-record", "hook-runner", "service-runner"]);
-const TRIGGERS = new Set(["manual", "watch", "hook", "setup", "service"]);
+const ENTRIES = new Set(["oats", "turn-record"]);
 export function captureLockAttribution({ command, caller, ppid = process.ppid } = {}) {
   if (command === undefined && caller === undefined) return {};
-  if (!COMMANDS.has(command) || caller?.entry !== undefined && !ENTRIES.has(caller.entry) || !TRIGGERS.has(caller?.trigger) ||
+  if (!COMMANDS.has(command) || caller?.entry !== undefined && !ENTRIES.has(caller.entry) || caller?.trigger !== "manual" ||
       Object.keys(caller).some(key => key !== "entry" && key !== "trigger")) throw new Error("invalid capture lock attribution");
   return { command, caller: { ...(caller.entry !== undefined ? { entry: caller.entry } : {}), trigger: caller.trigger },
     ...(validPid(ppid) ? { ppid } : {}) };

@@ -156,6 +156,15 @@ def validate_organisation_record(value: Any, *, domain: str) -> OrganisationReco
     return cast(OrganisationRecord, record)
 
 
+def team_holding(record: OrganisationRecord, operation: str) -> str:
+    """The team ``record`` gives ``operation``, such as ``people.issue`` or
+    ``teams.create``: the team that lists it, else the record's admin team."""
+    for team in record["teams"]:
+        if operation in team["operations"]:
+            return team["team_id"]
+    return record["admin_team_id"]
+
+
 def organisation_record_signing_bytes(value: Any, *, domain: str) -> bytes:
     record = validate_organisation_record(value, domain=domain)
     return _SIGNATURE_PREFIX + canonical_json_bytes(dict(record))

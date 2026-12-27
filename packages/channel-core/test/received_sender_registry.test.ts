@@ -82,7 +82,7 @@ describe("an addressless sender is checked at the registry their chain selects",
     vi.spyOn(console, "error").mockImplementation(() => {});
     const w = world(`awid=v1; controller=did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK; registry=${selectedRegistry};`);
     const verified = await w.registry.verifyReceivedIdentity(team, stableID, signingKey, undefined, chain);
-    expect(verified.registryURL).toBe("");
+    expect(verified.registryURL).toBeUndefined();
     expect((await w.receive()).status).toBe("verification_stale");
     expect(w.requests.some(r => r.endsWith("/key"))).toBe(false);
     expect(w.requests.some(r => r.includes(teamRegistry))).toBe(false);
@@ -93,7 +93,7 @@ describe("an addressless sender is checked at the registry their chain selects",
     const w = world(selects);
     const other = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
     const verified = await w.registry.verifyReceivedIdentity(team, stableID, other, undefined, chain);
-    expect(verified.registryURL).toBe("");
+    expect(verified.registryURL).toBeUndefined();
     expect(w.requests.some(r => r.endsWith("/key"))).toBe(false);
   });
 });
@@ -112,13 +112,23 @@ describe("an addressless sender with no selection is checked at the team's regis
   });
 });
 
-test("a chain does not move an ID the team's registry verified; without a chain the team's registry decides", async () => {
+test("a chain does not move an ID that has a home: the home is asked, with a chain and without", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const w = world(selects);
   w.store.advanceReceivedIdentityCheckpoint(teamRegistry, stableID, {
     seq: 1, entryHash: "a".repeat(64), currentDidKey: signingKey, stateHash: "", fetchedAt: 0 });
-  expect((await w.receive()).status).toBe("verification_stale");
-  expect(w.requests.some(r => r.endsWith("/key"))).toBe(false);
+  await w.receive();
   await w.receive(null);
-  expect(w.requests.at(-1)).toBe(keyRead(teamRegistry));
+  expect(w.requests).toEqual([keyRead(teamRegistry), keyRead(teamRegistry)]);
+});
+
+test("the key read begun at the mail's event is the team's registry's: a chain that selects another registry reads its key there anew", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const w = world(selects);
+  // The team's registry answers no key here, so the early read fails.
+  const early = w.registry.startReceivedKeyRead(team, stableID);
+  const verified = await w.registry.verifyReceivedIdentity(team, stableID, signingKey, undefined, chain, undefined, early);
+  expect(verified.registryURL).toBe(selectedRegistry);
+  expect(w.requests).toContain(keyRead(teamRegistry));
+  expect(w.requests.at(-1)).toBe(keyRead(selectedRegistry));
 });

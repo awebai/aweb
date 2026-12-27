@@ -1,1 +1,0 @@
-- release: every file of an aweb client release carries a GitHub build attestation from the release workflow (keyless, through Sigstore), and the install page says how to check one with `gh attestation verify`. The installer is unchanged and keeps its checksum check (aweb-aegn.12.8).

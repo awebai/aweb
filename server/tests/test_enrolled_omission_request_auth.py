@@ -11,6 +11,7 @@ import json
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
+from request_signing import identity_auth, team_auth
 import pytest
 
 from awid.did import stable_id_from_did_key
@@ -31,8 +32,6 @@ from test_id_chain_request_auth import (
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
-    _signed_identity_headers,
-    _signed_team_headers,
 )
 
 __all__ = ["privacy_app"]
@@ -58,10 +57,8 @@ async def _connect_global_member(env, *, sk, did_key: str, stable_did: str) -> N
     response = await env.client.post(
         "/v1/connect",
         content=body,
-        headers={
-            **_signed_team_headers(sk, did_key, TEAM, certificate, body),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(sk, did_key, TEAM, certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert response.status_code == 200, response.text
 
@@ -165,15 +162,16 @@ async def test_stored_did_aw_gets_the_tree_status_of_a_claimed_one(
                     certificate_id="claimless-" + uuid4().hex,
                 )
             )
-            auth = _signed_team_headers(sk, did_key, TEAM, certificate, body)
+            signer = team_auth(sk, did_key, TEAM, certificate)
         else:
             claim = stable if presentation == "claims-did-aw" else ""
-            auth = _signed_identity_headers(sk, did_key, claim, body)
+            signer = identity_auth(sk, did_key, claim)
         before = await env.db.fetch_val("SELECT count(*) FROM {{tables.messages}}")
         response = await env.client.post(
             "/v1/messages",
             content=body,
-            headers={**auth, "Content-Type": "application/json"},
+            auth=signer,
+            headers={"Content-Type": "application/json"},
         )
         if reason is None:
             assert response.status_code == 200, response.text

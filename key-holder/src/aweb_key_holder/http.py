@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from jsonschema import ValidationError
 
 from .auth import authenticate
+from .founding import serve
 from .keys import HOLDER_REFUSAL_MESSAGES, Refused
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,7 @@ def create_app(holder):
             "address_invalid",
             "request_binding_mismatch",
             "policy_requires_comparison",
+            "name_invalid",
         }:
             status = 400
         elif code in {
@@ -73,6 +75,14 @@ def create_app(holder):
             "invitation_consumed",
             "request_conflict",
             "policy_not_comparison",
+            "name_taken",
+            "id_not_registered",
+            "id_already_registered",
+            "id_is_an_agents",
+            "organisation_unpublished",
+            "organisation_already_founded",
+            "namespace_under_another_key",
+            "registry_refused",
         }:
             status = 409
         elif code in {"enrollment_unknown", "invitation_unknown"}:
@@ -90,6 +100,9 @@ def create_app(holder):
             "approval_not_configured",
             "human_approval_required",
             "not_the_inviter",
+            "not_the_subject",
+            "not_the_founder",
+            "issuing_team_required",
         }:
             status = 403
         else:
@@ -97,6 +110,8 @@ def create_app(holder):
         body = {"error": {"code": code}}
         if code in HOLDER_REFUSAL_MESSAGES:
             body["error"]["message"] = HOLDER_REFUSAL_MESSAGES[code]
+        if getattr(error, "registry", None) is not None:
+            body["error"]["registry"] = error.registry
         if code == "enrollment_replacement_unavailable":
             body["error"]["message"] = (
                 "Replacing a lost enrolled key is not implemented. Ask the operator "
@@ -190,11 +205,40 @@ def create_app(holder):
         result = await holder.activate(person, caller=caller, chain=chain)
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
+    @app.get("/v1/organisation")
+    async def organisation():
+        """Public: the domain and the namespace key its `_awid` record names."""
+        root = holder.store.descriptor()
+        return JSONResponse(
+            {
+                "domain": root.domain,
+                "controller": root.did_key,
+                "registry": holder.registry.registry_url,
+            }
+        )
+
+    @app.post("/v1/organisation/acts")
+    async def organisation_act(request: Request):
+        caller, value, chain = await input_for(request)
+        result = await serve(
+            holder,
+            caller,
+            value,
+            chain=chain,
+            certificate=request.headers.get("X-AWID-Team-Certificate", ""),
+        )
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
     @app.post("/v1/issuance-invitations")
     async def issuance_invitation(request: Request):
         caller, value, chain = await input_for(request)
         await holder.admit(caller, chain)
-        status, result = await holder.create_invitation(caller, value, chain=chain)
+        status, result = await holder.create_invitation(
+            caller,
+            value,
+            chain=chain,
+            certificate=request.headers.get("X-AWID-Team-Certificate", ""),
+        )
         return JSONResponse(
             result, status_code=status, headers={"Cache-Control": "no-store"}
         )
@@ -230,11 +274,26 @@ def create_app(holder):
             result, status_code=status, headers={"Cache-Control": "no-store"}
         )
 
+    @app.post("/v1/issuance-invitations/{invitation_id}/address")
+    async def issuance_address(invitation_id: str, request: Request):
+        # Signed by the issued person's own identity key. The holder admits no
+        # one here: it checks that the caller is the ID and key the
+        # invitation's request is bound to.
+        caller, value, _chain = await input_for(request)
+        result = await holder.register_address(caller, invitation_id, value)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
     @app.post("/v1/issuance-invitations/{invitation_id}/approve")
     async def issuance_approve(invitation_id: str, request: Request):
         caller, value, chain = await input_for(request)
         await holder.admit(caller, chain)
-        result = await holder.approve_request(caller, invitation_id, value, chain=chain)
+        result = await holder.approve_request(
+            caller,
+            invitation_id,
+            value,
+            chain=chain,
+            certificate=request.headers.get("X-AWID-Team-Certificate", ""),
+        )
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     return app

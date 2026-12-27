@@ -232,7 +232,7 @@ class Certificates(unittest.TestCase):
     def test_one_leaf_for_exactly_the_hosts_signed_by_the_run_ca_for_at_most_twelve_hours(
         self,
     ):
-        tls = Path(tempfile.mkdtemp())
+        tls = Path(self.enterContext(tempfile.TemporaryDirectory()))
         now = datetime.datetime(2026, 12, 8, tzinfo=datetime.timezone.utc)
         world.certificates(tls, ["api.awdid.org", "smtp.alice-org.test"], now)
         ca = x509.load_pem_x509_certificate((tls / "ca.pem").read_bytes())
@@ -257,7 +257,7 @@ class Certificates(unittest.TestCase):
         self.assertFalse((tls / "ca.key").exists())
 
     def test_the_standing_signer_is_an_ed25519_seed_pem_the_registry_reads(self):
-        private = Path(tempfile.mkdtemp())
+        private = Path(self.enterContext(tempfile.TemporaryDirectory()))
         path = world.standing_signer(private)
         lines = path.read_bytes().strip().splitlines()
         self.assertEqual(lines[0], b"-----BEGIN ED25519 PRIVATE KEY-----")
@@ -269,7 +269,7 @@ class Certificates(unittest.TestCase):
 
 class Lifecycle(unittest.TestCase):
     def setUp(self):
-        self.work = Path(tempfile.mkdtemp()) / "world-1"
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())) / "world-1"
 
     def up(self, docker, **kwargs):
         return world.up(
@@ -354,7 +354,9 @@ class Lifecycle(unittest.TestCase):
             json.dumps([json.loads(line) for line in self.SERVICES.splitlines()]),
         ):
             with self.subTest(shown=shown[:12]):
-                self.work = Path(tempfile.mkdtemp()) / "world-1"
+                self.work = (
+                    Path(self.enterContext(tempfile.TemporaryDirectory())) / "world-1"
+                )
                 docker = Docker(ready_after=10**6, services=shown)
                 error, kept = self.not_ready(docker)
                 self.assertIn("did not answer", str(error))
@@ -388,7 +390,9 @@ class Lifecycle(unittest.TestCase):
             Docker(ready_after=10**6, snapshot_hangs=True),
         ):
             with self.subTest():
-                self.work = Path(tempfile.mkdtemp()) / "world-1"
+                self.work = (
+                    Path(self.enterContext(tempfile.TemporaryDirectory())) / "world-1"
+                )
                 error, kept = self.not_ready(docker)
                 self.assertIn("did not answer", str(error))
                 self.assertEqual(sorted(kept), ["error", "state"])
@@ -403,7 +407,9 @@ class Lifecycle(unittest.TestCase):
             Docker(ready_after=10**6, services=f'{{"Service": "{marker}"'),
         ):
             with self.subTest():
-                self.work = Path(tempfile.mkdtemp()) / "world-1"
+                self.work = (
+                    Path(self.enterContext(tempfile.TemporaryDirectory())) / "world-1"
+                )
                 error, kept = self.not_ready(docker)
                 self.assertIn("did not answer", str(error))
                 self.assertEqual(kept["state"], "UNKNOWN")
@@ -449,7 +455,7 @@ class Lifecycle(unittest.TestCase):
     ):
         for kind in ("container", "volume", "network"):
             docker = Docker(left={kind: ["left-behind"]})
-            work = Path(tempfile.mkdtemp()) / "world"
+            work = Path(self.enterContext(tempfile.TemporaryDirectory())) / "world"
             with self.assertRaises(world.WorldFailed) as raised:
                 with world.held(
                     work, AWID, CLI, ORIGIN, NAMESPACES, run=docker, clock=Clock()
@@ -605,7 +611,7 @@ class Loss(unittest.TestCase):
     def test_a_lost_answer_world_routes_the_front_through_the_proxy_on_the_registry_image(
         self,
     ):
-        work = Path(tempfile.mkdtemp()) / "world"
+        work = Path(self.enterContext(tempfile.TemporaryDirectory())) / "world"
         docker = Docker()
         state = world.up(
             work,
@@ -654,7 +660,7 @@ class Loss(unittest.TestCase):
         self.assertEqual(docker.compose("up")[0][-1], "loss")
 
     def test_a_world_without_a_loss_has_no_proxy(self):
-        work = Path(tempfile.mkdtemp()) / "world"
+        work = Path(self.enterContext(tempfile.TemporaryDirectory())) / "world"
         world.up(work, AWID, CLI, ORIGIN, NAMESPACES, run=Docker(), clock=Clock())
         self.assertNotIn(
             "loss", json.loads((work / "compose-overlay.json").read_text())["services"]
@@ -685,7 +691,7 @@ SERVER = "sha256:" + "5" * 64
 
 class Server(unittest.TestCase):
     def setUp(self):
-        self.work = Path(tempfile.mkdtemp()) / "world"
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())) / "world"
         self.docker = Docker()
         self.state = world.up(
             self.work,
@@ -777,7 +783,7 @@ class Server(unittest.TestCase):
     def test_a_server_needs_its_host_s_namespace_served(self):
         with self.assertRaises(world.Refused):
             world.claim(
-                Path(tempfile.mkdtemp()) / "w",
+                Path(self.enterContext(tempfile.TemporaryDirectory())) / "w",
                 AWID,
                 CLI,
                 ORIGIN,
@@ -808,7 +814,7 @@ class OwnServersWorld(unittest.TestCase):
     def test_the_server_reads_the_organisation_s_own_registry_with_member_standing_off(
         self,
     ):
-        work = Path(tempfile.mkdtemp()) / "world"
+        work = Path(self.enterContext(tempfile.TemporaryDirectory())) / "world"
         world.up(
             work,
             AWID,
@@ -841,7 +847,7 @@ class MemberStanding(unittest.TestCase):
     the server logged that its standing clock is trusted."""
 
     def up(self, docker, **shape):
-        work = Path(tempfile.mkdtemp()) / "w"
+        work = Path(self.enterContext(tempfile.TemporaryDirectory())) / "w"
         state = world.up(
             work,
             AWID,
@@ -897,7 +903,7 @@ class MemberStanding(unittest.TestCase):
         self.assertEqual(docker.compose("logs"), [])
 
     def test_standing_needs_a_server(self):
-        work = Path(tempfile.mkdtemp()) / "w"
+        work = Path(self.enterContext(tempfile.TemporaryDirectory())) / "w"
         with self.assertRaises(world.Refused):
             world.claim(
                 work, AWID, CLI, SELF_HOSTED, OWN_NAMESPACES, member_standing=True
@@ -913,7 +919,7 @@ class ForwardingDNS(unittest.TestCase):
         return (work / "world" / "dns" / "Corefile").read_text()
 
     def test_a_forwarding_world_forwards_after_its_own_zones(self):
-        work = Path(tempfile.mkdtemp()) / "w"
+        work = Path(self.enterContext(tempfile.TemporaryDirectory())) / "w"
         state = world.up(
             work,
             AWID,
@@ -935,7 +941,7 @@ class ForwardingDNS(unittest.TestCase):
             self.assertLess(corefile.index(f"{zone} {{"), corefile.index(". {"))
 
     def test_the_default_world_forwards_nothing(self):
-        work = Path(tempfile.mkdtemp()) / "w"
+        work = Path(self.enterContext(tempfile.TemporaryDirectory())) / "w"
         state = world.up(
             work, AWID, CLI, SELF_HOSTED, ["awebai.org"], run=Docker(), clock=Clock()
         )
@@ -949,19 +955,25 @@ class ForwardingDNS(unittest.TestCase):
             (SELF_HOSTED, ["awebai.org", "aweb.ai"]),
             (SELF_HOSTED, ["awebai.org", "ai"]),
         ):
-            work = Path(tempfile.mkdtemp()) / "w"
+            work = Path(self.enterContext(tempfile.TemporaryDirectory())) / "w"
             with self.assertRaises(world.Refused, msg=(origin, namespaces)):
                 world.claim(work, AWID, CLI, origin, namespaces, forward_dns=True)
             self.assertFalse(work.exists())
         # The same zones without forwarding are the world's own.
-        world.claim(Path(tempfile.mkdtemp()) / "w", AWID, CLI, ORIGIN, ["awebai.org"])
+        world.claim(
+            Path(self.enterContext(tempfile.TemporaryDirectory())) / "w",
+            AWID,
+            CLI,
+            ORIGIN,
+            ["awebai.org"],
+        )
 
 
 class MailboxServices(unittest.TestCase):
     D = "alice-org.test"
 
     def setUp(self):
-        self.work = Path(tempfile.mkdtemp()) / "world"
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())) / "world"
         self.docker = Docker()
         self.state = world.up(
             self.work,
@@ -1026,7 +1038,7 @@ class MailboxServices(unittest.TestCase):
         for domain in ("awebai.org", "other.test"):
             with self.assertRaises(world.Refused):
                 world.claim(
-                    Path(tempfile.mkdtemp()) / "w",
+                    Path(self.enterContext(tempfile.TemporaryDirectory())) / "w",
                     AWID,
                     CLI,
                     ORIGIN,
@@ -1040,7 +1052,7 @@ class CleanupOutcome(unittest.TestCase):
     did and whether or not the receipt could be written."""
 
     def setUp(self):
-        self.work = Path(tempfile.mkdtemp()) / "world"
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())) / "world"
 
     def held(self, docker, outcome):
         return world.held(
@@ -1064,7 +1076,7 @@ class CleanupOutcome(unittest.TestCase):
         self,
     ):
         for fails in (False, True):
-            work = Path(tempfile.mkdtemp()) / "world"
+            work = Path(self.enterContext(tempfile.TemporaryDirectory())) / "world"
             outcome = {}
             with self.assertRaises((world.WorldFailed, KeyError)):
                 with world.held(
@@ -1094,7 +1106,7 @@ class CleanupOutcome(unittest.TestCase):
 
 class Owned(unittest.TestCase):
     def setUp(self):
-        self.work = Path(tempfile.mkdtemp()) / "world"
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())) / "world"
 
     def test_the_state_tells_a_case_how_to_reach_the_world(self):
         state = world.up(
@@ -1140,7 +1152,7 @@ class Roster(unittest.TestCase):
     )
 
     def test_the_admin_team_s_unrevoked_certificates_are_read_by_column(self):
-        work = Path(tempfile.mkdtemp()) / "world"
+        work = Path(self.enterContext(tempfile.TemporaryDirectory())) / "world"
         docker = Docker(roster=self.ROWS)
         world.up(work, AWID, CLI, ORIGIN, NAMESPACES, run=docker, clock=Clock())
         rows = world.roster(work, "awebai.org", "admin", run=docker)
@@ -1180,7 +1192,7 @@ class CommandLine(unittest.TestCase):
     """The journey reaches a held world through this file's command line, as one recorded call per change."""
 
     def setUp(self):
-        self.work = Path(tempfile.mkdtemp()) / "world"
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())) / "world"
         self.docker = Docker(roster=Roster.ROWS)
         world.up(
             self.work, AWID, CLI, ORIGIN, NAMESPACES, run=self.docker, clock=Clock()

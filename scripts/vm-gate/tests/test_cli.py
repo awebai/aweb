@@ -64,6 +64,41 @@ class CliFixture(GitFixture):
 
 
 class CliTests(CliFixture, unittest.TestCase):
+    def test_merak_slot_admission_precedes_the_merak_manifest(self):
+        config = json.loads(self.config.read_text())
+        config["merak"] = {
+            "manifest": str(self.root / "absent-merak-manifest.json"),
+            "memory_classes": {"package": "bounded"},
+            "slots": {"1": {"cpus": 4, "memory_mib": 14336}},
+        }
+        self.config.write_text(json.dumps(config))
+        for args, reason in (
+            (["--command", "make test-unit"], "requires a Merak memory class"),
+            (
+                ["--merak-memory-class", "package", "--command", "make test-unit"],
+                "snapshot manifest is unavailable",
+            ),
+            (["--merak-memory-class", "package"], "requires the whole host"),
+            (
+                ["--merak-memory-class", "package", "--stages", "integration"],
+                "stages require the whole host",
+            ),
+            (
+                ["--merak-memory-class", "package", "--stages", "installed-journeys"],
+                "stages require the whole host",
+            ),
+        ):
+            with self.subTest(args=args):
+                output = io.StringIO()
+                self.assertEqual(
+                    self.invoke(
+                        "--target", "merak", "--merak-slot", "1", *args, out=output
+                    ),
+                    Refused.exit_code,
+                )
+                self.assertIn(reason, json.loads(output.getvalue())["error"])
+        self.assertEqual(self.calls, [])
+
     def test_dirty_admission_precedes_provider_or_credential_read(self):
         (self.repo / "dirty").write_text("dirty")
         self.assertEqual(self.invoke(), 78)

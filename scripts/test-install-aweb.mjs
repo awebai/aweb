@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -379,11 +379,71 @@ test('a Node.js another user could change is refused, naming every path, before 
   mkdirSync(shared, { mode: 0o700 });
   writeFileSync(join(shared, 'node'), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, { mode: 0o700 });
   chmodSync(shared, 0o770);
-  const own = install({ url: 'https://127.0.0.1:9/never', env: { PATH: `${shared}:${process.env.PATH}` } });
+  // Not on Linux, where a group proven private is excused, as a CI runner's own is: the next test.
+  const elsewhere = join(root, 'not-linux.mjs');
+  writeFileSync(elsewhere, "Object.defineProperty(process, 'platform', { value: 'darwin' });\n");
+  const own = install({ url: 'https://127.0.0.1:9/never', env: { PATH: `${shared}:${process.env.PATH}`, NODE_OPTIONS: `--import=${pathToFileURL(elsewhere)}` } });
   refused(own, /other users may be able to change your Node\.js/);
   says(own, `\n  chmod g-w ${shared}\n`);
   assert.doesNotMatch(own.stderr, /sudo|go-w/);
   assert.doesNotMatch(own.stdout + own.stderr, /Downloading/);
+});
+
+// On Linux, nvm under Ubuntu's umask 002 leaves every directory above Node
+// group-writable by the operator's private group. The installer excuses that
+// group's write once the name service proves it holds no member but the
+// operator, and otherwise refuses as before, saying why. A preloaded shim
+// plays Linux: process.platform, /etc/nsswitch.conf and getent's answers.
+test('on Linux, a proven private group may write above Node; an unproven one is refused with the reason', () => {
+  const shared = join(root, 'private-group-bin');
+  mkdirSync(shared, { mode: 0o700 });
+  writeFileSync(join(shared, 'node'), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, { mode: 0o700 });
+  chmodSync(shared, 0o770);
+  const gid = statSync(shared).gid, uid = process.geteuid();
+  const shim = join(root, 'linux-name-service.mjs');
+  writeFileSync(shim, `import fs from 'node:fs';
+import cp from 'node:child_process';
+const fake = JSON.parse(fs.readFileSync(process.env.AWEB_TEST_NAME_SERVICE, 'utf8'));
+Object.defineProperty(process, 'platform', { value: 'linux' });
+const readFileSync = fs.readFileSync, statSync = fs.statSync, readdirSync = fs.readdirSync, execFileSync = cp.execFileSync;
+fs.readdirSync = (p, ...rest) => p === '/etc/userdb' ? (fake.userdb || []) : readdirSync(p, ...rest);
+fs.readFileSync = (p, ...rest) => p === '/etc/nsswitch.conf' ? fake.nsswitch : readFileSync(p, ...rest);
+fs.statSync = (p, ...rest) => p === '/usr/bin/getent' ? { isFile: () => true } : statSync(p, ...rest);
+cp.execFileSync = (bin, args, ...rest) => {
+  if (bin !== '/usr/bin/getent') return execFileSync(bin, args, ...rest);
+  if (fake.timeout) { const e = new Error('spawnSync /usr/bin/getent ETIMEDOUT'); e.code = 'ETIMEDOUT'; throw e; }
+  return fake[args[0]];
+};
+`);
+  const nss = 'passwd: files systemd\ngroup: files systemd\nhosts: files dns\n';
+  const passwd = `root:x:0:0:root:/root:/bin/bash\npat:x:${uid}:${gid}::/home/pat:/bin/bash\n`;
+  const run = (fake) => {
+    const file = join(root, `name-service-${Math.random().toString(36).slice(2)}.json`);
+    writeFileSync(file, JSON.stringify(fake));
+    return install({ url: 'https://127.0.0.1:9/never', env: { PATH: `${shared}:${process.env.PATH}`, NODE_OPTIONS: `--import=${pathToFileURL(shim)}`, AWEB_TEST_NAME_SERVICE: file } });
+  };
+  const notOwnership = (r) => assert.doesNotMatch(r.stderr, /other users may be able to change your Node\.js/, r.stderr);
+  const says = (r, said) => {
+    refused(r, /other users may be able to change your Node\.js/);
+    assert.ok(r.stderr.includes(said), `the refusal does not say ${JSON.stringify(said)}:\n${r.stderr}`);
+    assert.ok(r.stderr.includes(`\n  chmod g-w ${shared}\n`), r.stderr);
+    assert.doesNotMatch(r.stdout + r.stderr, /Downloading/);
+  };
+  const why = `${shared} is writable by another user: its group (gid ${gid}) is not one only you are in: `;
+
+  notOwnership(run({ nsswitch: nss, passwd, group: `root:x:0:\npat:x:${gid}:\n` }));
+  // A second name for the operator's uid, listed in the group, is the operator.
+  notOwnership(run({ nsswitch: 'passwd: files\ngroup: files\n', passwd: passwd + `pat2:x:${uid}:${gid}::/home/pat:/bin/sh\n`, group: `pat:x:${gid}:pat2\n` }));
+  says(run({ nsswitch: nss, passwd, group: `pat:x:${gid}:\npatdup:x:${gid}:mallory\n` }), `${why}the group patdup (gid ${gid}) also lists mallory as a member`);
+  says(run({ nsswitch: nss, passwd: passwd + `mallory:x:${uid + 7}:${gid}::/home/m:/bin/sh\n`, group: `pat:x:${gid}:\n` }), `${why}the account mallory (uid ${uid + 7}) also has group ${gid} as its primary group`);
+  says(run({ nsswitch: 'passwd: files systemd sss\ngroup: files systemd sss\n', passwd, group: `pat:x:${gid}:\n` }), `${why}the name service reads passwd from "files systemd sss", not only files and systemd`);
+  says(run({ nsswitch: 'passwd: files [NOTFOUND=return] systemd\ngroup: files systemd\n', passwd, group: `pat:x:${gid}:\n` }), `${why}the name service reads passwd from "files [NOTFOUND=return] systemd"`);
+  says(run({ nsswitch: nss + 'initgroups: files sss\n', passwd, group: `pat:x:${gid}:\n` }), `${why}the name service reads initgroups from "files sss", not only files and systemd`);
+  notOwnership(run({ nsswitch: nss + 'initgroups: files\n', passwd, group: `pat:x:${gid}:\n` }));
+  says(run({ nsswitch: nss, passwd, group: `pat:x:${gid}:\n`, timeout: true }), `${why}the accounts cannot be listed: spawnSync /usr/bin/getent ETIMEDOUT`);
+  says(run({ nsswitch: nss, passwd: `pat:x:${uid}:${gid + 1}::/home/pat:/bin/bash\n`, group: `pat:x:${gid}:\n` }), `${why}group ${gid} is not your primary group`);
+  says(run({ nsswitch: nss, passwd, group: `pat:x:${gid}:\n`, userdb: ['quinn:pat.membership'] }), `${why}the systemd userdb drop-in /etc/userdb/quinn:pat.membership names group ${gid}`);
+  notOwnership(run({ nsswitch: nss, passwd, group: `pat:x:${gid}:\nusers:x:100:pat\n`, userdb: ['quinn:users.membership', 'quinn.user'] }));
 });
 
 // A Node.js older than 16 gets the floor message before anything else runs

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -33,6 +34,10 @@ type hostedInviteOutput struct {
 	Service    string `json:"service"`
 	// Replaced is whether an earlier invitation of theirs stopped working.
 	Replaced bool `json:"replaced,omitempty"`
+	// IssuesIDs is whether the invitation gives an ID to somebody who has
+	// none, when the service says: an inviter may admit people and not be one
+	// who gives out IDs.
+	IssuesIDs *bool `json:"issues_ids,omitempty"`
 }
 
 // hostedInviteClaim is the part of the service's claim the CLI checks and
@@ -45,6 +50,7 @@ type hostedInviteClaim struct {
 	AliasHint     *string `json:"alias_hint"`
 	ExpiresAt     string  `json:"expires_at"`
 	Token         string  `json:"token"`
+	IssuesIDs     *bool   `json:"issues_ids"`
 }
 
 // executeHostedInvite mints req's invitation at the team's hosted service as
@@ -52,8 +58,9 @@ type hostedInviteClaim struct {
 // membership of the admission team (its certificate and p's chain), after
 // finding the service the membership's team server record names. An
 // invitation already outstanding is replaced, once: the service keeps only
-// its token's digest, so nobody can be given it again.
-func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInviteRequest, resolver awid.TXTResolver) (hostedInviteOutput, error) {
+// its token's digest, so nobody can be given it again. show is where the
+// inviter reads that the organisation gives an ID, before they sign.
+func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInviteRequest, resolver awid.TXTResolver, show io.Writer) (hostedInviteOutput, error) {
 	var none hostedInviteOutput
 	personDomain := awconfig.NormalizeDomain(p.Domain)
 	if !strings.Contains(req.Team, ":") {
@@ -65,7 +72,11 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 			return none, err
 		}
 	}
-	mint, err := agentinvitation.BuildMemberInvitation(req.Team, req.Address, req.Name, nil, false)
+	told, err := agentinvitation.TellIDIssue(show, req.Team)
+	if err != nil {
+		return none, usage("%v", err)
+	}
+	mint, err := agentinvitation.BuildMemberInvitation(req.Team, req.Address, req.Name, nil, false, told)
 	if err != nil {
 		return none, usage("%v", err)
 	}
@@ -141,7 +152,7 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 	}
 	replaced := code == "invitation_already_outstanding"
 	if replaced {
-		replacement, err := agentinvitation.BuildMemberInvitation(req.Team, req.Address, req.Name, nil, true)
+		replacement, err := agentinvitation.BuildMemberInvitation(req.Team, req.Address, req.Name, nil, true, told)
 		if err != nil {
 			return none, err
 		}
@@ -155,8 +166,11 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 			return none, refuse(code, "they have already accepted an invitation to %s", teamID)
 		case replaced && code == "invitation_already_outstanding":
 			return none, refuse(code, "another admin already invited them to %s, and only that admin can send it again; ask them to, or wait until it expires", teamID)
-		case replaced && status == http.StatusBadRequest && code == "malformed":
-			return none, refuse("invitation_already_outstanding", "they already have an invitation to %s, and this service cannot replace it yet; send them the one you have", teamID)
+		case status == http.StatusBadRequest && code == "malformed":
+			// A service up to the release of 0.1.10 takes no request that says
+			// that the inviter agreed to the ID. The request is not sent again
+			// without it: the inviter was told that an ID is given.
+			return none, refuse("service_older_than_client", "no invitation was made: the service is older than this aweb. Invite them in your browser, on the page of %s at %s", teamDomain, strings.TrimSuffix(base, "/api"))
 		case status == http.StatusForbidden && foundedHere(teamDomain):
 			return none, refuse("invite_by_id", "people are invited into %s, which is on your own domain, by their ID. Ask them to run these and send you what the second shows:\n\n  aweb auth login %s\n  aweb who\n\nThen run this, with what they sent and the name they will have in the team:\n\n  aweb team invite ID --human-domain DOMAIN --name NAME --team %s", teamID, strings.TrimSpace(req.Address), teamID)
 		case code == "":
@@ -175,13 +189,13 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 	if err != nil || claim.TeamID != teamID || claim.SubjectKind != "person" || claim.IdentityScope != "global" || claim.InviteID == "" || !token.MatchesService(base) {
 		return none, refuse("invitation_answer_invalid", "the service's answer is not an invitation of a person to %s at %s; nothing was given to anyone", teamID, base)
 	}
-	// The name the inviter fixed is part of the invitation: the answer must
+	// The name the inviter proposes is part of the invitation: the answer must
 	// carry it, as the global name it becomes (lowercased), and must not add
-	// one the inviter did not fix.
-	if !sameFixedName(strings.TrimSpace(req.Name), claim.AliasHint) {
-		return none, refuse("invitation_answer_invalid", "the service's invitation to %s does not carry the name you fixed; nothing was given to anyone", teamID)
+	// one the inviter did not propose.
+	if !sameProposedName(strings.TrimSpace(req.Name), claim.AliasHint) {
+		return none, refuse("invitation_answer_invalid", "the service's invitation to %s does not carry the name you gave; nothing was given to anyone", teamID)
 	}
-	out := hostedInviteOutput{Status: "invited", InviteID: claim.InviteID, TeamID: claim.TeamID, Address: strings.ToLower(strings.TrimSpace(req.Address)), ExpiresAt: claim.ExpiresAt, Invitation: token.Encoded(), Service: base, Replaced: replaced}
+	out := hostedInviteOutput{Status: "invited", InviteID: claim.InviteID, TeamID: claim.TeamID, Address: strings.ToLower(strings.TrimSpace(req.Address)), ExpiresAt: claim.ExpiresAt, Invitation: token.Encoded(), Service: base, Replaced: replaced, IssuesIDs: claim.IssuesIDs}
 	if claim.AliasHint != nil {
 		out.AliasHint = *claim.AliasHint
 	}
@@ -194,12 +208,11 @@ func inviteUncertain(err error) error {
 	return fmt.Errorf("the service's answer did not arrive, so the invitation may or may not have been made; run the same command again: %w", err)
 }
 
-// sameFixedName reports whether the service's alias hint is exactly the
-// name the inviter fixed: both must be valid global member names
+// sameProposedName reports whether the service's alias hint is exactly the
+// name the inviter proposes: both must be valid global member names
 // (agentinvitation.GlobalName) and equal as the lowercase name they become;
-// no requested name requires no hint at all, since the join takes any hint,
-// even an empty one, as a fixed name.
-func sameFixedName(requested string, hint *string) bool {
+// no requested name requires no hint at all.
+func sameProposedName(requested string, hint *string) bool {
 	if requested == "" {
 		return hint == nil
 	}
@@ -222,10 +235,14 @@ func formatHostedInvite(v any) string {
 	}
 	fmt.Fprintf(&b, "Invited %s to %s, until %s.\n", out.Address, out.TeamID, until)
 	if out.AliasHint != "" {
-		fmt.Fprintf(&b, "Their name in the team: %s\n", out.AliasHint)
+		fmt.Fprintf(&b, "Their name will be %s, unless they choose another when they accept.\n", out.AliasHint)
 	}
 	if out.Replaced {
 		b.WriteString("The invitation they had before no longer works.\n")
+	}
+	if out.IssuesIDs != nil && !*out.IssuesIDs {
+		domain, _, _ := awid.ParseTeamID(out.TeamID)
+		fmt.Fprintf(&b, "You can invite people who already use aweb. To invite someone new, ask an admin of %s.\n", domain)
 	}
 	fmt.Fprintf(&b, "Send them this, privately; the invitation works only for %s:\n\n", out.Address)
 	// Each command is shell-safe for the address (an address that starts

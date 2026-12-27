@@ -9,6 +9,8 @@ import {
   createLocalAWStandingSource,
   createRegistryResolver,
   createTerminalAwakeningHandler,
+  nameRequests,
+  quotedAbsolutePath,
   normalizeTerminalReadiness,
   DeliveryStore,
   loadPinStore,
@@ -26,6 +28,7 @@ interface InitLine {
   awCommand?: string;
   paused?: boolean;
   bindings: BindingConfig[];
+  userAgent?: string;
 }
 
 interface BindingConfig {
@@ -158,6 +161,7 @@ async function observeStartupPresence(observer: StartupPresenceObserver): Promis
 }
 
 async function start(init: InitLine): Promise<void> {
+  if (init.userAgent) nameRequests(init.userAgent);
   paused = Boolean(init.paused);
   // The broker proved the launcher and the interpreter before it started this
   // runner, and the runner runs no other.
@@ -240,6 +244,8 @@ async function start(init: InitLine): Promise<void> {
     const pinStore = await loadPinStore(binding.pin_store_path);
     const trust = new SenderTrustManager(client, createRegistryResolver({ ...config, defaultRegistryURL: null }), config.teamID, config.did, config.stableID);
     const deliveryStore = await DeliveryStore.load(binding.delivery_store_path);
+    const several = init.bindings.length > 1;
+    const command = [quotedAbsolutePath(awCommand), ...(several ? ["--identity-home", quotedAbsolutePath(binding.identity_home)] : [])].join(" ");
     consumers.push(consumeAgentEvents({
       client,
       pinStore,
@@ -255,9 +261,13 @@ async function start(init: InitLine): Promise<void> {
       workdir: init.home,
       awCommand,
       roomReader: "",
-      onAwakening: (awakening) => onAwakening(awakening, init.bindings.length > 1 ? binding.identity_home : undefined),
+      onAwakening: (awakening) => onAwakening(awakening, several ? binding.identity_home : undefined),
+      setAside: { command },
       mailAcknowledgment: config.authMode === "grant" && !grantScopes.has("mail.send") ? "manual" : "delivery",
       onTrace: (entry) => traceStatus(binding.binding_id, entry),
+      // A failed fetch is a failed receipt at once: the broker replays it
+      // from its cursor, so the lane does not hold it with fetches of its own.
+      fetchRetry: false,
     }, new Set<string>(), queue, (message) => {
       lastError = message;
       status({ binding_id: binding.binding_id, error: message });

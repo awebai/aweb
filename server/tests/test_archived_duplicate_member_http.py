@@ -10,7 +10,7 @@ from aweb.application_state import application_registry_client
 from messaging_actor_support import (
     admit_messaging_actor,
     archive_messaging_actor,
-    messaging_actor_headers,
+    messaging_actor_auth,
 )
 from test_certificate_preferred_identity_http import mount_policy
 from test_dashboard_privacy import TEAM, privacy_app
@@ -46,7 +46,8 @@ async def test_reconnected_member_is_admitted_beside_its_archived_row(
     connect = await env.client.post(
         "/v1/connect",
         content=b"{}",
-        headers=messaging_actor_headers(archived, body=b"{}"),
+        auth=messaging_actor_auth(archived),
+        headers={"Content-Type": "application/json"},
     )
     assert connect.status_code == 200, connect.text
     sender = replace(archived, agent_id=str(UUID(connect.json()["agent_id"])))
@@ -71,20 +72,23 @@ async def test_reconnected_member_is_admitted_beside_its_archived_row(
         {"to_did": receiver.did_key, "subject": "back again", "body": "hello"}
     ).encode()
     sent = await env.client.post(
-        "/v1/messages", content=body, headers=messaging_actor_headers(sender, body=body)
+        "/v1/messages",
+        content=body,
+        auth=messaging_actor_auth(sender),
+        headers={"Content-Type": "application/json"},
     )
     assert sent.status_code == 200, sent.text
     inbox = await env.client.get(
-        "/v1/messages/inbox", headers=messaging_actor_headers(sender)
+        "/v1/messages/inbox", auth=messaging_actor_auth(sender)
     )
     assert inbox.status_code == 200, inbox.text
     roster = await env.client.get(
-        "/v1/workspaces/team", headers=messaging_actor_headers(sender)
+        "/v1/workspaces/team", auth=messaging_actor_auth(sender)
     )
     assert roster.status_code == 200, roster.text
     received = await env.client.get(
         f"/v1/messages/{sent.json()['message_id']}",
-        headers=messaging_actor_headers(receiver),
+        auth=messaging_actor_auth(receiver),
     )
     assert received.status_code == 200, received.text
     assert received.json()["from_stable_id"] == sender.stable_id

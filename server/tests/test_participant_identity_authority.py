@@ -2,12 +2,12 @@
 
 from uuid import UUID, uuid4
 
+from request_signing import identity_auth
 import pytest
 
 from aweb.messaging.conversations import create_conversation
 from test_multi_membership_address import addressed_human  # noqa: F401
 from test_dashboard_privacy import privacy_app  # noqa: F401
-from test_messages_http import _signed_identity_headers
 from test_mcp_mail_conversation_parity import mail_server  # noqa: F401
 
 __all__ = ["addressed_human", "mail_server"]
@@ -57,7 +57,7 @@ async def test_global_signing_key_is_not_a_separate_participant_authority(
     # separate did:key participant reference. No alias/actor expansion joins them.
     response = await env.client.get(
         path,
-        headers=_signed_identity_headers(actor.sk, actor.did, env.stable["bob"], b""),
+        auth=identity_auth(actor.sk, actor.did, env.stable["bob"]),
     )
     assert response.status_code == 404, response.text
 

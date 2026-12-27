@@ -4,6 +4,7 @@ import json
 
 from aweb.identity_scope import normalize_identity_scope
 from aweb.mcp.auth import AuthContext, get_auth
+from aweb.messaging.sender_reading import SenderReading
 from aweb.team_auth_deps import TeamIdentity
 
 TEAM_CONTEXT_ERROR = json.dumps(
@@ -31,3 +32,30 @@ def team_identity(auth: AuthContext) -> TeamIdentity:
         certificate_id=auth.certificate_id or "",
         address_resolution=auth.address_resolution,
     )
+
+
+# The members of a shown message that hold its sender's words, or its signed
+# bytes, which hold them too.
+_TEXT_MEMBERS = {
+    "subject": "",
+    "body": "",
+    "last_message": "",
+    "last_message_preview": "",
+    "attachments": [],
+}
+_SIGNED_MEMBERS = ("signature", "signed_payload")
+
+
+def told_of_sender(message: dict, reading: SenderReading) -> dict:
+    """message with what it says of its sender beside its text, or in its place."""
+    shown = {k: v for k, v in message.items() if k not in _TEXT_MEMBERS}
+    text = {k: v for k, v in message.items() if k in _TEXT_MEMBERS}
+    if reading.withheld:
+        text = {name: _TEXT_MEMBERS[name] for name in text}
+        for name in _SIGNED_MEMBERS:
+            shown.pop(name, None)
+        if "attachments_available" in shown:
+            shown["attachments_available"] = False
+    if "from_address" in shown and not reading.has_permanent_id:
+        shown["from_address"] = ""
+    return {**shown, **reading.fields(), **text}

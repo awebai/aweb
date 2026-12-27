@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import time
 
+from .aweb import INSTALLED, invocation_stages
 from .config import child_environment
 from .errors import Infrastructure, Refused
 from .expiry import CompletionBudget
@@ -160,8 +161,9 @@ def judge_harness_closure(request, summary, closure):
 
 def run_guest(runtime, remote):
     cfg, run, directory = runtime.config, runtime.run_id, runtime.directory
+    slot = admit_slot(cfg, runtime.args, getattr(runtime, "command", None))
+    memory_class = getattr(runtime.args, "merak_memory_class", None)
     host, base, launcher = endpoint(cfg)
-    slot = requested_slot(cfg["merak"], getattr(runtime.args, "merak_slot", None))
     manifest_bytes = Path(cfg["execution_manifest"]).read_bytes()
     manifest_hash = hashlib.sha256(manifest_bytes).hexdigest()
     delta = Path(cfg["merak"]["package_delta"]).read_bytes()
@@ -260,6 +262,8 @@ def run_guest(runtime, remote):
     }
     if slot is not None:
         summary["requested_slot"] = slot
+    if memory_class is not None:
+        summary["memory_class"] = memory_class
     if request:
         summary.update(
             sha=request["sha"],
@@ -400,6 +404,47 @@ def run_guest(runtime, remote):
                 summary["total_seconds"] = summary["finished"] - summary["created"]
                 write_summary(directory, summary)
     return summary
+
+
+def admit_slot(config, args, command=None):
+    """Validate the shared-host request before reading the guest manifest."""
+    settings = config.get("merak") or {}
+    number = getattr(args, "merak_slot", None)
+    if number is not None:
+        if getattr(args, "project", None) or getattr(args, "receipt", None):
+            raise Refused("a Merak project gate requires the whole host")
+        stages = getattr(args, "stages", None)
+        invocation = command if command is not None else getattr(args, "command", None)
+        resolved_stages = invocation_stages(invocation)
+        if (
+            getattr(args, "intent", None) == "train"
+            or resolved_stages == ()
+            or (not stages and not invocation)
+        ):
+            raise Refused("the full candidate gate requires the whole host")
+        requested_stages = set((stages or "").split())
+        requested_stages.update(resolved_stages or ())
+        if {INSTALLED, "integration"} & requested_stages:
+            raise Refused("candidate journey stages require the whole host")
+    validate_memory_class(settings, getattr(args, "merak_memory_class", None), number)
+    return requested_slot(settings, number)
+
+
+def validate_memory_class(config, name, number):
+    if name is None:
+        if number is not None:
+            raise Refused("a bounded slot requires a Merak memory class")
+        return
+    classes = config.get("memory_classes")
+    mode = (
+        classes.get(name)
+        if isinstance(classes, dict) and isinstance(name, str)
+        else None
+    )
+    if mode not in ("bounded", "whole-host"):
+        raise Refused("unknown Merak memory class or invalid memory policy")
+    if number is not None and mode == "whole-host":
+        raise Refused("this Merak memory class requires the whole host")
 
 
 def requested_slot(config, number):

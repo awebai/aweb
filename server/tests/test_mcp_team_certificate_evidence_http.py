@@ -12,13 +12,13 @@ from __future__ import annotations
 import json
 from uuid import UUID, uuid4
 
+from request_signing import identity_auth, team_auth
 import pytest
 
 from aweb.config import require_registered_certificates
 from aweb.internal_auth import build_internal_auth_header_value
 from aweb.mcp.server import create_mcp_app
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
-from test_messages_http import _signed_identity_headers, _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -79,21 +79,15 @@ async def test_identity_only_mcp_cannot_use_projection_as_team_evidence(
                 }
             ).encode()
             auth = (
-                _signed_team_headers(
-                    alice.sk,
-                    alice.did,
-                    TEAM,
-                    alice.certificate,
-                    body,
-                )
+                team_auth(alice.sk, alice.did, TEAM, alice.certificate)
                 if certificate
-                else _signed_identity_headers(alice.sk, alice.did, "", body)
+                else identity_auth(alice.sk, alice.did, "")
             )
             response = await env.client.post(
                 "/certificate-evidence-mcp/",
                 content=body,
+                auth=auth,
                 headers={
-                    **auth,
                     "Content-Type": "application/json",
                     "Accept": "application/json, text/event-stream",
                 },
@@ -108,18 +102,13 @@ async def test_identity_only_mcp_cannot_use_projection_as_team_evidence(
         # The matching HTTP team route already refuses the bare identity.
         http_identity = await env.client.get(
             "/v1/agents",
-            headers=_signed_identity_headers(alice.sk, alice.did, ""),
+            auth=identity_auth(alice.sk, alice.did, ""),
         )
         assert http_identity.status_code == 401, http_identity.text
 
         http_certificate = await env.client.get(
             "/v1/agents",
-            headers=_signed_team_headers(
-                alice.sk,
-                alice.did,
-                TEAM,
-                alice.certificate,
-            ),
+            auth=team_auth(alice.sk, alice.did, TEAM, alice.certificate),
         )
         assert http_certificate.status_code == 200, http_certificate.text
         for tool in TEAM_TOOLS:

@@ -38,7 +38,7 @@ def test_each_input_becomes_the_setting_its_service_reads_with_defaults_filled()
         # aweb delivers federated mail and chat to no other server unless
         # the operator lists one.
         "AWEB_FEDERATION_OUTBOUND": "off",
-        "AWID_REGISTRY_URL": "https://api.awid.ai",
+        "AWID_REGISTRY_URL": "https://api.awdid.org",
         "COMPOSE_FILE": "compose.yaml",
         "COMPOSE_PROFILES": "postgres",
         "POSTGRES_BUNDLED": "true",
@@ -372,7 +372,7 @@ def test_an_app_section_refuses_plain_origins_plain_smtp_and_credentials(key, va
 
 def test_normalize_fills_every_default_and_leaves_absent_components_absent():
     normalized = render_env.normalize(EXAMPLE)
-    assert normalized["team"]["registryUrl"] == "https://api.awid.ai"
+    assert normalized["team"]["registryUrl"] == "https://api.awdid.org"
     assert normalized["postgres"] == {
         "bundled": True,
         "host": "postgres",

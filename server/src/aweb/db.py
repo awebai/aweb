@@ -6,7 +6,7 @@ from typing import Any, Optional, Protocol
 from fastapi import Request
 from pgdbm import AsyncDatabaseManager
 
-from .config import get_settings
+from .config import get_database_pool_sizes, get_settings
 from .connection_scope import DatabaseManager
 from .migrations import apply_native_migrations
 from awid.db_config import build_database_config
@@ -55,10 +55,15 @@ class DatabaseInfra:
             if shared_pool is None:
                 settings = get_settings()
                 ensure_lock_timeout = settings.database_uses_transaction_pooler
+                min_connections, max_connections = get_database_pool_sizes(
+                    uses_transaction_pooler=settings.database_uses_transaction_pooler
+                )
                 config = build_database_config(
                     connection_string=settings.database_url,
                     uses_transaction_pooler=settings.database_uses_transaction_pooler,
                     statement_cache_size=settings.database_statement_cache_size,
+                    min_connections=min_connections,
+                    max_connections=max_connections,
                 )
                 shared_pool = await AsyncDatabaseManager.create_shared_pool(config)
                 self._owns_pool = True

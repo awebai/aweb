@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
 
-from aweb.messaging.kinds import ContentMode
+from aweb.messaging.kinds import CONVERSATION_HOLDS_ENCRYPTED_MAIL_SQL, ContentMode
 
 from aweb.messaging.mail_models import SendMessageRequest as SendMessageRequest
 from aweb.client_address import request_client_address
@@ -40,7 +40,7 @@ from datetime import datetime, timezone
 from typing import Annotated, Literal, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Security
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -64,6 +64,7 @@ from aweb.messaging.kinds import MessagePriority
 from aweb.messaging.verification import (
     message_verification_status,
 )
+from aweb.person_grant import acts_under_a_persons_grant
 from aweb.service_errors import RESOURCE_NOT_FOUND_DETAIL
 
 from aweb.member_team_key import current_team_key_sql
@@ -124,6 +125,9 @@ class InboxResponse(BaseModel):
 
 class MailConversationResponse(InboxResponse):
     after_cursor: str | None = None
+    # Whether any mail of the conversation is end-to-end encrypted, read over
+    # all of it, not only the page returned.
+    encrypted: bool
 
 
 class AckResponse(BaseModel):
@@ -283,7 +287,7 @@ async def get_mail_conversation(
     order: Annotated[Literal["asc", "desc"], Query()] = "asc",
     cursor: Annotated[str | None, Query()] = None,
     after: Annotated[str | None, Query()] = None,
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=["mail.read"]),
 ) -> MailConversationResponse:
     aweb_db = db.get_manager("aweb")
     actor_dids = participant_dids(auth)
@@ -299,9 +303,12 @@ async def get_mail_conversation(
 
     conversation = await aweb_db.fetch_one(
         """
-        SELECT conversation_id, conversation_type
-        FROM {{tables.conversations}}
-        WHERE conversation_id = $1
+        SELECT c.conversation_id, c.conversation_type,
+               """
+        + CONVERSATION_HOLDS_ENCRYPTED_MAIL_SQL
+        + """ AS encrypted
+        FROM {{tables.conversations}} c
+        WHERE c.conversation_id = $1
         """,
         conv_uuid,
     )
@@ -373,6 +380,7 @@ async def get_mail_conversation(
             has_more=response.has_more,
             next_cursor=response.next_cursor,
             after_cursor=after_cursor,
+            encrypted=bool(conversation["encrypted"]),
         )
 
     legacy_rows = await aweb_db.fetch_all(
@@ -445,7 +453,7 @@ async def draft_message(
     payload: MessageDraftRequest,
     db=Depends(get_db),
     redis=Depends(get_redis),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=["mail.send"]),
 ) -> MessageDraftResponse:
     """Show the other participants a mail while its author writes it.
 
@@ -453,6 +461,16 @@ async def draft_message(
     streams that are open now, and the final mail replaces it. The sender
     fields of the event are the authenticated sender's, never the body's.
     """
+    if acts_under_a_persons_grant(auth):
+        # docs/identity.md: a draft carries no signature, so a person's session
+        # key would put words in the person's name.
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "person_grant_no_drafts",
+                "message": "A person's session grant sends no live drafts",
+            },
+        )
     actor_dids = participant_dids(auth)
     if not actor_dids:
         raise HTTPException(
@@ -521,7 +539,10 @@ async def draft_message(
                EXISTS (
                    SELECT 1 FROM {{tables.messages}} m
                    WHERE m.message_id = $3 AND m.conversation_id = c.conversation_id
-               ) AS sent
+               ) AS sent,
+               """
+        + CONVERSATION_HOLDS_ENCRYPTED_MAIL_SQL
+        + """ AS encrypted
         FROM {{tables.conversations}} c
         WHERE c.conversation_id = $1
         """,
@@ -541,14 +562,29 @@ async def draft_message(
         raise HTTPException(
             status_code=422, detail="in_reply_to is not a mail of this conversation"
         )
-    if conversation["answered_mode"] != ContentMode.PLAINTEXT:
-        # The server would read the text of a draft. An encrypted thread has none.
+    if conversation["encrypted"]:
+        # The server would read the text of a draft. A thread that holds an
+        # encrypted mail has none, whichever mail the draft answers; each draft
+        # checks, so a thread that turns encrypted while a reply is written
+        # stops the next draft. This keeps a draft from being forwarded to the
+        # readers; it cannot keep a client from sending the text, which arrives
+        # in the refused request (the client's own check does: aweb mail draft).
         raise HTTPException(
-            status_code=409, detail="An encrypted conversation has no live drafts"
+            status_code=409,
+            detail={
+                "code": "encrypted_conversation_no_drafts",
+                "message": "An encrypted conversation has no live drafts",
+            },
         )
     if conversation["sent"]:
+        # A program that streams drafts reads this refusal (a draft that left
+        # after its mail was sent), so it carries a code to match.
         raise HTTPException(
-            status_code=409, detail="This mail is sent: it has no more drafts"
+            status_code=409,
+            detail={
+                "code": "mail_already_sent",
+                "message": "This mail is sent: it has no more drafts",
+            },
         )
 
     own = set(auth_dids(auth))
@@ -584,7 +620,7 @@ async def send_message(
     request: Request,
     payload: SendMessageRequest,
     db=Depends(get_db),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=["mail.send"]),
 ) -> SendMessageResponse:
     attachment_context = prepare_attachment_send(
         getattr(request.app.state, "attachment_backend", None),
@@ -619,7 +655,7 @@ class UnreadMailCount(BaseModel):
 @router.get("/unread-count", response_model=UnreadMailCount)
 async def unread_mail_count(
     db=Depends(get_db),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=["mail.read"]),
 ) -> UnreadMailCount:
     """Distinct incoming unread mail for this participant; never acknowledges."""
     dids = participant_dids(auth)
@@ -640,7 +676,7 @@ async def _get_inbox_http(
     cursor: str | None = Query(default=None),
     unread_only: bool = Query(default=False),
     message_id: str | None = Query(default=None),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=["mail.read"]),
 ) -> InboxResponse:
     # FastAPI injects Request only for the concrete type, not Request | None.
     return await get_inbox(
@@ -661,7 +697,7 @@ async def get_inbox(
     cursor: str | None = Query(default=None),
     unread_only: bool = Query(default=False),
     message_id: str | None = Query(default=None),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=["mail.read"]),
 ) -> InboxResponse:
     aweb_db = db.get_manager("aweb")
     inbox_dids = participant_dids(auth)
@@ -821,7 +857,7 @@ async def get_inbox(
 async def get_message(
     message_id: str,
     db=Depends(get_db),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=["mail.read"]),
     request: Request = None,
 ) -> InboxMessage:
     try:
@@ -858,7 +894,9 @@ async def ack_message(
     request: Request,
     message_id: str,
     db=Depends(get_db),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(
+        get_messaging_auth, scopes=["mail.read", "mail.send"]
+    ),
 ) -> AckResponse:
 
     try:

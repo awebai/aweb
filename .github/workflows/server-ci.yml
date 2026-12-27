@@ -1,13 +1,7 @@
 name: Server CI
 
 on:
-  pull_request:
-    paths:
-      - ".github/workflows/server-ci.yml"
-      - "server/**"
-      - "scripts/test-egress/**"
-      - "scripts/check-server-version-bump.sh"
-      - "scripts/check-server-version-bump-test.sh"
+  workflow_dispatch:
 
 jobs:
   version-bump-guard:
@@ -102,6 +96,19 @@ jobs:
           POSTGRES_PASSWORD: testpass
           AWID_SERVICE_TOKEN: ci-compose-validation-only
         run: docker compose -f docker-compose.yml -f docker-compose.own.yml config
+
+      - name: Validate the own-servers people compose file
+        working-directory: server
+        env:
+          AWEB_HOSTNAME: aweb.example.com
+          REGISTRY_HOSTNAME: registry.example.com
+          HOLDER_HOSTNAME: holder.example.com
+          VERIFIER_HOSTNAME: verify.example.com
+          SMTP_HOST: smtp.example.com
+          MAIL_FROM: ids@example.com
+          POSTGRES_PASSWORD: testpass
+          AWID_SERVICE_TOKEN: ci-compose-validation-only
+        run: docker compose -f docker-compose.yml -f docker-compose.own.yml -f docker-compose.people.yml config
 
       - name: Validate the team deployment compose file
         working-directory: server

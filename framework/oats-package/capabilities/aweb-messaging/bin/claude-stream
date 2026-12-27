@@ -1,0 +1,19 @@
+#!/bin/sh
+# aweb.messaging:claude-stream-bridge:1
+# The launcher of the stream form (docs/aweb-messaging.md, "The stream form"). A machine keeps a
+# copy of this file at a fixed path, and a launch configuration names that copy as its
+# `executable`. It runs the bridge that the agent's own home holds (bin/claude-stream.mjs of the
+# home's aweb.messaging), so an agent runs the bridge of the capability that it was started with.
+# Outside a home, for a version check, it is Claude's own command. The second line is how the
+# seat's start knows a stream launch, and so passes Claude no channel: do not change it.
+bridge="${OATS_INSTANCE_HOME:-}/.oats/modules/aweb.messaging/bin/claude-stream.mjs"
+if [ -n "${OATS_INSTANCE_HOME:-}" ] && [ -f "$bridge" ]; then
+  exec node "$bridge" "$@"
+fi
+for arg in "$@"; do
+  if [ "$arg" = "--" ]; then
+    echo "aweb stream launcher: no stream bridge at $bridge: this agent's aweb.messaging has none; start the agent with an aweb whose aweb.messaging has the stream form" >&2
+    exit 2
+  fi
+done
+exec claude "$@"
