@@ -143,7 +143,25 @@ func TestAMachineMovesToThePersonSignedInHere(t *testing.T) {
 	if note := endedOwnerNote(ctx, resolver); note != "This computer's ID no longer stands, so permanent agents don't run here until the person who added it runs aweb machine add again." {
 		t.Fatalf("a superseded computer: %q", note)
 	}
-	writeFileMode(t, installed, string(latest), 0o600)
+	// aweb machine add gives it the certificate that it missed. Its ID stands,
+	// and its agents hang on that: nothing is made, and nobody is asked. For
+	// anybody but the person it answers to now, it says who that is.
+	asked = nil
+	var not *refusal
+	if out, err := executeMachineAdd(ctx, original, w.Stack.RegistryURL, resolver); !errors.As(err, &not) || not.code != "machine_not_yours" {
+		t.Fatalf("a superseded computer added by the person it was moved from: %+v, %v", out, err)
+	}
+	if now, err := os.ReadFile(installed); err != nil || !bytes.Equal(now, last) {
+		t.Fatalf("the refused add changed the chain: %v", err)
+	}
+	whole, err := executeMachineAdd(ctx, replacement(true), w.Stack.RegistryURL, resolver)
+	if err != nil || whole.Status != "already_added" || whole.ID != added.ID || whole.HumanID != replaced.Person.StableID || len(asked) != 0 {
+		t.Fatalf("a superseded computer added again: %+v, %v, asked %q", whole, err, asked)
+	}
+	if now, err := os.ReadFile(installed); err != nil || !bytes.Equal(now, latest) {
+		t.Fatalf("the chain put in place is not the one that the move registered: %v", err)
+	}
+	asked = []string{question, question}
 	// The agent running through the move still carries the machine's old
 	// certificate, so it does not verify, and what it is shown says why and
 	// what to do.

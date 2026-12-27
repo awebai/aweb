@@ -13,6 +13,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -154,12 +155,24 @@ func TestTheQuestionToAddAComputerAgainInWords(t *testing.T) {
 		removed = "This computer was removed from your account. Adding it again replaces its old ID with a new one.\n\n"
 		ask     = "Add this computer again? [y/N] "
 	)
+	me := personlocal.Selection{ID: "did:aw:me"}
+	own := whyAddedAgain(machineOwner{Selection: me, reason: awid.IDRefusalRevoked}, me.ID)
+	for reason, want := range map[awid.IDRefusal]string{
+		awid.IDRefusalUnregisteredIdentity: "The registry doesn't know this computer.",
+		awid.IDRefusalUnregisteredParent:   "The registry doesn't know this computer.",
+		awid.IDRefusalParentRevoked:        "The ID of the person who added this computer has ended.",
+		awid.IDRefusalRootReplaced:         "The ID of the person who added this computer has ended.",
+	} {
+		if got := whyAddedAgain(machineOwner{Selection: me, reason: reason}, me.ID); got != want {
+			t.Errorf("%s: %q, want %q", reason, got, want)
+		}
+	}
 	for want, got := range map[string]string{
 		removed + "You can't restart helper-1, which ran here. Its notes and files stay in its folder. You can start a new agent.\n\n" +
-			"You can restart librarian after you add this computer again.\n\nYou'll confirm in your browser next.\n\n" + ask: addAgainQuestion(true, ordinary, permanent, "", true),
+			"You can restart librarian after you add this computer again.\n\nYou'll confirm in your browser next.\n\n" + ask: addAgainQuestion(own, ordinary, permanent, "", true),
 		removed + "You can't restart ordinary agents that ran here. Their notes and files stay in their folders. You can start new agents.\n\n" +
-			"You can restart your permanent agents after you add this computer again.\n\n" + ask: addAgainQuestion(true, []string{"a", "b"}, []string{"c", "d"}, "", false),
-		"This computer was removed. Adding it again replaces its old ID with a new one.\n\n" + ask: addAgainQuestion(false, nil, nil, "", false),
+			"You can restart your permanent agents after you add this computer again.\n\n" + ask: addAgainQuestion(own, []string{"a", "b"}, []string{"c", "d"}, "", false),
+		"This computer was removed. Adding it again replaces its old ID with a new one.\n\n" + ask: addAgainQuestion(whyAddedAgain(machineOwner{Selection: me, reason: awid.IDRefusalRevoked}, "did:aw:you"), nil, nil, "", false),
 	} {
 		if got != want {
 			t.Errorf("asked %q, want %q", got, want)

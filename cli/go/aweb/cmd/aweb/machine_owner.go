@@ -21,10 +21,13 @@ type machineOwner struct {
 	// machine is the certificate that they signed for this computer. Added
 	// again, for them or for another person, it has another.
 	machine string
+	// computer is the ID that this computer has.
+	computer string
 	// ended is set where the registry answered that the computer's ID no
 	// longer stands (endedReasons): the service still changes, and serves none
-	// of its person's runs.
-	ended bool
+	// of its person's runs. reason is that answer.
+	ended  bool
+	reason awid.IDRefusal
 }
 
 // installedMachineOwner reads the owner from the computer's installed chain
@@ -50,7 +53,7 @@ func installedMachineOwner(ctx context.Context, resolver awid.TXTResolver) (mach
 	case who.Outcome == string(awid.IDChainOutcomeNearestHuman) && who.HumanID != nil && *who.HumanID == owner.ID:
 		return owner, nil
 	case slices.Contains(endedReasons, awid.IDRefusal(who.Reason)):
-		owner.ended = true
+		owner.ended, owner.reason = true, awid.IDRefusal(who.Reason)
 		return owner, nil
 	case slices.Contains(unansweredReasons, awid.IDRefusal(who.Reason)):
 		return machineOwner{}, refuse("machine_unverified", "%s: %s", ownerUnread, who.Reason)
@@ -107,7 +110,7 @@ func readMachineOwner(root string) (machineOwner, error) {
 		// A person whose key is on this computer has no sign-in to save.
 		person = personlocal.Selection{ID: id, Domain: leaf.Domain(), Registry: identity.RegistryURL}
 	}
-	return machineOwner{Selection: person, machine: certificate}, nil
+	return machineOwner{Selection: person, machine: certificate, computer: leaf.ID()}, nil
 }
 
 // standing refuses once this computer is another's, or was added again.

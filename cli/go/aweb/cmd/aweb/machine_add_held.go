@@ -44,9 +44,9 @@ func executeHeldMachineAdd(ctx context.Context, selection personlocal.Selection,
 		if err == nil {
 			return out, nil
 		}
-		again := addAgain{PersonID: selection.ID, At: removerHere(), InBrowser: true}
-		if err := clearRemovedMachine(ctx, root, again, resolver, err); err != nil {
-			return machineAddOutput{}, err
+		again := addAgain{Person: selection, At: removerHere(), InBrowser: true}
+		if out, added, err := addStandingAgain(ctx, root, again, resolver, err); err != nil || added {
+			return out, err
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return machineAddOutput{}, err

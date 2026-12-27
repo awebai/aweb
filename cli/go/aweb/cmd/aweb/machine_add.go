@@ -314,10 +314,10 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 		if err == nil {
 			return out, nil
 		}
-		again := addAgain{PersonID: person.ID, At: machineRemover{Terminal: person.Terminal, Confirm: person.Confirm},
+		again := addAgain{Person: personlocal.Selection{ID: person.ID, Domain: person.Domain, Registry: registry}, At: machineRemover{Terminal: person.Terminal, Confirm: person.Confirm},
 			Allows: fmt.Sprintf("Agents on it act for %s. aweb also runs in the background so mail reaches them, and Claude Code will trust their folders.", personAddress(person))}
-		if err := clearRemovedMachine(ctx, root, again, resolver, err); err != nil {
-			return machineAddOutput{}, err
+		if out, added, err := addStandingAgain(ctx, root, again, resolver, err); err != nil || added {
+			return out, err
 		}
 		// That yes was to the add too: it is not asked again.
 		confirmed := *person

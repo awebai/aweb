@@ -58,7 +58,8 @@ type statusPerson struct {
 
 // statusMachine is this machine's identity: not_added, unfinished (an add
 // that stopped before its chain was installed), added (by the person
-// signed in), removed (the same, and the person removed it since), unknown
+// signed in), removed (the same, and the person removed it since), ended (the
+// same, and its ID no longer stands for another reason), unknown
 // (the same, and the registry did not say) or other_person, with added_by
 // the person who added it.
 type statusMachine struct {
@@ -208,6 +209,8 @@ func readStatusAnywhere(cmd *cobra.Command) (statusAnywhere, error) {
 		s.lines = append(s.lines, "This machine is added, for "+selected.Name()+".")
 	case "removed":
 		s.lines = append(s.lines, "This computer was removed from your account.")
+	case "ended":
+		s.lines = append(s.lines, "This computer's ID no longer stands.")
 	case "unknown":
 		s.lines = append(s.lines, "This computer has a saved setup for "+selected.Name()+". We couldn't check whether it's still on your account. Try aweb status again in a moment.")
 	default:
@@ -257,7 +260,7 @@ func nextStep(s statusAnywhere) (string, string) {
 			return "To carry on as " + adder.Name() + ", run", adder.SelectCommand()
 		}
 		return "To remove it, so that you can add it, run", "aweb machine remove"
-	case s.Machine.State == "removed":
+	case s.Machine.State == "removed", s.Machine.State == "ended":
 		return "To add it again," + inOrg, "aweb machine add"
 	case s.Machine.State == "unknown":
 		return "To check again, run", "aweb status"
@@ -312,10 +315,13 @@ func thisMachine(ctx context.Context) (statusMachine, error) {
 		}
 		ctx, cancel := context.WithTimeout(ctx, removedMachineRead)
 		defer cancel()
-		if removed, _, _, err := thisMachineRemoved(ctx, root, agentMachineResolver); err != nil {
+		switch owner, err := installedMachineOwner(ctx, agentMachineResolver); {
+		case err != nil:
 			machine.State = "unknown"
-		} else if removed {
+		case owner.reason == awid.IDRefusalRevoked:
 			machine.State = "removed"
+		case owner.ended:
+			machine.State = "ended"
 		}
 	}
 	return machine, nil
