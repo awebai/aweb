@@ -2,6 +2,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +25,8 @@ import (
 func TestAMembersNameIsOneLineAndOneColumn(t *testing.T) {
 	// These are written to the terminal as they are; the others pass the
 	// terminal filter, as printOutput and the refusals write them.
-	unfiltered := map[string]bool{"the holder of an app's role": true, "signing as": true, "sending as": true, "the question of machine add": true}
+	unfiltered := map[string]bool{"the holder of an app's role": true, "signing as": true, "sending as": true, "the question of machine add": true,
+		"sending as the agent of the directory": true, "a permanent agent is created": true, "the question of a permanent agent": true}
 	printed := map[string]func(t *testing.T, name string) string{
 		"team members": func(_ *testing.T, name string) string {
 			return formatTeamMembers(teamMembersOutput{TeamID: "main:acme.com", Members: []teamMemberItem{
@@ -123,6 +128,47 @@ func TestAMembersNameIsOneLineAndOneColumn(t *testing.T) {
 			}
 			return out.String()
 		},
+		"sending as the agent of the directory": func(t *testing.T, name string) string {
+			var out bytes.Buffer
+			if err := writeActingAsAgentHere(&out, "Sending", standinghome.Service{Team: "main:acme.com", Alias: name}); err != nil {
+				t.Fatal(err)
+			}
+			return out.String()
+		},
+		"add-member, nobody signed for the agent": func(t *testing.T, name string) string {
+			address := registeredAddress(name)
+			registry := registryThatSays(t, map[string]any{"did_aw": address.DIDAW, "current_did_key": address.CurrentDIDKey})
+			err := checkSignedFor(t.Context(), nil, awid.NewAWIDRegistryClient(registry.Client(), nil), registry.URL, "acme.com", &address)
+			if refusalCode(err) != "agent_owner_missing" {
+				t.Fatal(err)
+			}
+			return err.Error()
+		},
+		"add-member, the address of another ID": func(t *testing.T, id string) string {
+			address := registeredAddress("bob")
+			return addressRefused(t, address, id, address.CurrentDIDKey, "belongs to")
+		},
+		"add-member, an address with another key": func(t *testing.T, key string) string {
+			address := registeredAddress("bob")
+			wanted := address.CurrentDIDKey
+			address.CurrentDIDKey = key
+			return addressRefused(t, address, address.DIDAW, wanted, "resolves to did:key")
+		},
+		"a permanent agent is created": func(_ *testing.T, name string) string {
+			return permanentAgentCreated(orgTeam{Name: name}, orgPermanentAgent{Address: "acme.com/" + name})
+		},
+		"the question of a permanent agent": func(_ *testing.T, name string) string {
+			return makePermanentQuestion(orgPermanentAgent{Address: "acme.com/" + name})
+		},
+		"a permanent agent of another owner": func(t *testing.T, name string) string {
+			owner, other := "did:aw:one", "did:aw:two"
+			declared := []orgTeam{{Name: "main", PermanentAgents: []orgPermanentAgent{{Name: name, Soul: "planner", Owner: &other}}}}
+			err := permanentAgentMaker{}.start(t.Context(), &orgDefinition{Teams: declared}, "main", orgPermanentAgent{Name: name, Soul: "planner", Owner: &owner})
+			if refusalCode(err) != "permanent_agent_other_owner" {
+				t.Fatal(err)
+			}
+			return err.Error()
+		},
 	}
 	for command, text := range printed {
 		t.Run(command, func(t *testing.T) {
@@ -134,6 +180,37 @@ func TestAMembersNameIsOneLineAndOneColumn(t *testing.T) {
 			})
 		})
 	}
+}
+
+// registeredAddress is a registry's record of acme.com/name, with an ID and a key
+// that are the same each time, so that two texts compare.
+func registeredAddress(name string) awid.RegistryAddress {
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize)).Public().(ed25519.PublicKey)
+	return awid.RegistryAddress{Domain: "acme.com", Name: name, DIDAW: awid.ComputeStableID(key), CurrentDIDKey: awid.ComputeDIDKey(key)}
+}
+
+// registryThatSays is a registry that gives answer to every question.
+func registryThatSays(t *testing.T, answer any) *httptest.Server {
+	t.Helper()
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(answer)
+	}))
+	t.Cleanup(registry.Close)
+	t.Setenv("AWID_REGISTRY_URL", registry.URL)
+	return registry
+}
+
+// addressRefused is the refusal, for the reason why, of a member with the ID id
+// and the key key when the registry's record of their address is address.
+func addressRefused(t *testing.T, address awid.RegistryAddress, id, key, why string) string {
+	t.Helper()
+	registry := registryThatSays(t, address)
+	_, err := validateMemberAddressForCertificate(t.Context(), awid.NewAWIDRegistryClient(registry.Client(), nil), registry.URL, address.Domain+"/"+address.Name, id, key, nil)
+	if err == nil || !strings.Contains(err.Error(), why) {
+		t.Fatalf("%v, want a refusal with %q", err, why)
+	}
+	return err.Error()
 }
 
 // printsOneLine checks that text shows a value with a line break, a tab or

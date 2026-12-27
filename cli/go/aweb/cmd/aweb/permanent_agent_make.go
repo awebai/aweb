@@ -18,6 +18,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -112,7 +113,7 @@ func (m permanentAgentMaker) start(ctx context.Context, definition *orgDefinitio
 		return nil // The framework says what the file has.
 	}
 	if *agent.Owner != *wanted.Owner {
-		return refuse("permanent_agent_other_owner", "In aweb-org.yaml %s answers to %s, and you are %s. Only its owner can start it.", agent.Name, *agent.Owner, *wanted.Owner)
+		return refuse("permanent_agent_other_owner", "In aweb-org.yaml %s answers to %s, and you are %s. Only its owner can start it.", termtext.Line(agent.Name), termtext.Line(*agent.Owner), *wanted.Owner)
 	}
 	if m.agreed == nil && definitionCommit(ctx, definition.source) == nil {
 		before, err := beforeEntry(ctx, definition, team, agent)
@@ -156,7 +157,7 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 			return m.personRuns(marker)
 		}
 		if person == nil {
-			return refuse("permanent_agent_not_made", "%s is not made yet, and only you can say yes to that. Run this at your own terminal.", agent.Address)
+			return refuse("permanent_agent_not_made", "%s is not made yet, and only you can say yes to that. Run this at your own terminal.", termtext.Line(agent.Address))
 		}
 		if m.agreed == nil {
 			if err := m.checkComputer(ctx, address == nil); err != nil {
@@ -165,9 +166,9 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 		}
 		// Asked before anything is made, so that a no leaves nothing behind.
 		yes, err := m.agreed != nil, error(nil)
-		question := asWhom(person.ID) + fmt.Sprintf("Make %s your permanent agent? You are responsible for what it does. [y/N] ", agent.Address)
+		question := asWhom(person.ID) + makePermanentQuestion(agent)
 		if address != nil {
-			question = takeResponsibility(agent.Address, person.ID)
+			question = takeResponsibility(termtext.Line(agent.Address), person.ID)
 		}
 		if !yes {
 			if yes, err = person.Confirm(question); err != nil {
@@ -175,10 +176,10 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 			}
 		}
 		if !yes && address != nil {
-			return refuse("permanent_agent_not_signed", "Cancelled. An earlier run created %s, and that stays: nobody is responsible for it yet, and it hasn't started. Run the same command again to go on with it.", agent.Address)
+			return refuse("permanent_agent_not_signed", "Cancelled. An earlier run created %s, and that stays: nobody is responsible for it yet, and it hasn't started. Run the same command again to go on with it.", termtext.Line(agent.Address))
 		}
 		if !yes {
-			return refuse("permanent_agent_not_made", "Cancelled. %s wasn't created.", agent.Address)
+			return refuse("permanent_agent_not_made", "Cancelled. %s wasn't created.", termtext.Line(agent.Address))
 		}
 		agreed := *person
 		agreed.Confirm = func(string) (bool, error) { return true, nil }
@@ -199,9 +200,9 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 	// 2. Its membership of the team, and the team's service.
 	if _, err := standinghome.LoadSignedService(home, team.TeamID); err != nil {
 		if err := m.join(ctx, record, home, founder, team, agent); err != nil {
-			return stoppedAfter(fmt.Sprintf("%s is created, but hasn't joined %s", agent.Name, team.Name), err)
+			return stoppedAfter(fmt.Sprintf("%s is created, but hasn't joined %s", termtext.Line(agent.Name), termtext.Line(team.Name)), err)
 		}
-		fmt.Fprintf(m.out, "You created %s in team %s.\n", agent.Address, team.Name)
+		fmt.Fprint(m.out, permanentAgentCreated(team, agent))
 	}
 	if err := m.delivered(ctx, record, home, founder, team, agent); err != nil {
 		return err
@@ -211,6 +212,16 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 		return err
 	}
 	return m.apply(ctx, definition, founder, self.record.StableID, team, agent)
+}
+
+// makePermanentQuestion asks the person whether agent is made, as theirs.
+func makePermanentQuestion(agent orgPermanentAgent) string {
+	return fmt.Sprintf("Make %s your permanent agent? You are responsible for what it does. [y/N] ", termtext.Line(agent.Address))
+}
+
+// permanentAgentCreated says that agent is made and in team.
+func permanentAgentCreated(team orgTeam, agent orgPermanentAgent) string {
+	return fmt.Sprintf("You created %s in team %s.\n", termtext.Line(agent.Address), termtext.Line(team.Name))
 }
 
 // checkComputer refuses a computer on which the agent could not start, before
@@ -243,13 +254,13 @@ func (m permanentAgentMaker) place(ctx context.Context, record *orgPlan, team or
 	}
 	address, err = namespaceAddress(ctx, record.client, record.registryURL, domain, agent.Name, nil)
 	if err != nil && !registryHasNo(err) {
-		return "", home, nil, fmt.Errorf("look for %s: %w", agent.Address, err)
+		return "", home, nil, fmt.Errorf("look for %s: %w", termtext.Line(agent.Address), err)
 	}
 	if address != nil {
 		if kept, err := keptResidentHome(address.DIDAW); err == nil {
 			home = kept
 		} else if home.State == standinghome.StateFresh && !recordNames(record.current, team.TeamID, address.DIDAW) {
-			return "", home, nil, refuse("permanent_agent_name_taken", "%s exists already, and it isn't among the agents that this computer keeps. If you made it here in a folder of its own, name that folder: aweb --identity-home FOLDER spawn %s --team %s --permanent %s. If another computer made it, start it there. Otherwise give the new agent another name.", agent.Address, agent.Soul, team.Name, agent.Name)
+			return "", home, nil, refuse("permanent_agent_name_taken", "%s exists already, and it isn't among the agents that this computer keeps. If you made it here in a folder of its own, name that folder: aweb --identity-home FOLDER spawn %s --team %s --permanent %s. If another computer made it, start it there. Otherwise give the new agent another name.", termtext.Line(agent.Address), termtext.Line(agent.Soul), termtext.Line(team.Name), termtext.Line(agent.Name))
 		}
 	}
 	return root, home, address, nil
@@ -309,7 +320,7 @@ func (m permanentAgentMaker) delivered(ctx context.Context, record *orgPlan, hom
 		return err
 	}
 	if address.Delivery == nil || address.Delivery.Origin != origin {
-		return refuse("permanent_delivery_mismatch", "%s joined %s but hasn't started. Mail for the addresses of %s is not delivered to this team's service yet. Run aweb org set-delivery-origin --domain %s --origin %s --founder-home %s, then this again.", agent.Name, team.Name, domain, domain, origin, shellQuote(founder))
+		return refuse("permanent_delivery_mismatch", "%s joined %s but hasn't started. Mail for the addresses of %s is not delivered to this team's service yet. Run aweb org set-delivery-origin --domain %s --origin %s --founder-home %s, then this again.", termtext.Line(agent.Name), termtext.Line(team.Name), domain, domain, origin, shellQuote(founder))
 	}
 	return nil
 }
@@ -324,7 +335,7 @@ func certificateIn(ctx context.Context, source teamControllerSource, domain, tea
 	defer closeController()
 	certificates, err := controller.registry.ListCertificates(ctx, controller.pin, domain, team, true, controller.key)
 	if err != nil {
-		return "", fmt.Errorf("read the members of team %s: %w", team, err)
+		return "", fmt.Errorf("read the members of team %s: %w", termtext.Line(team), err)
 	}
 	for _, certificate := range certificates {
 		if certificate.MemberDIDAW == did {
@@ -348,7 +359,7 @@ func (m permanentAgentMaker) apply(ctx context.Context, definition *orgDefinitio
 	}
 	commit := definitionCommit(ctx, definition.source)
 	if commit == nil {
-		return refuse("definition_not_committed", "%s joined %s but hasn't started. Commit aweb-org.yaml, which names it, then run this again.", agent.Name, team.Name)
+		return refuse("definition_not_committed", "%s joined %s but hasn't started. Commit aweb-org.yaml, which names it, then run this again.", termtext.Line(agent.Name), termtext.Line(team.Name))
 	}
 	others := beyondAgent(slices.DeleteFunc(slices.Clone(plan.changes), func(change string) bool { return change == own }), team, agent)
 	if len(others)+len(plan.uncompared) > 0 && !(len(plan.uncompared) == 0 && bytes.Equal(definition.source, m.agreed) && slices.Equal(others, m.effects)) {
@@ -358,28 +369,28 @@ func (m permanentAgentMaker) apply(ctx context.Context, definition *orgDefinitio
 		}
 		person := m.person()
 		if person == nil {
-			return refuse("definition_not_applied", "%s joined %s but hasn't started. %sRun this at your own terminal to apply it, or run aweb org apply.", agent.Name, team.Name, more)
+			return refuse("definition_not_applied", "%s joined %s but hasn't started. %sRun this at your own terminal to apply it, or run aweb org apply.", termtext.Line(agent.Name), termtext.Line(team.Name), more)
 		}
 		yes, err := person.Confirm(more + "Apply aweb-org.yaml with these changes? [y/N] ")
 		if err != nil {
 			return err
 		}
 		if !yes {
-			return refuse("definition_not_applied", "Cancelled. aweb-org.yaml wasn't applied. %s joined %s but hasn't started. Run the same command again when the file says what you want.", agent.Name, team.Name)
+			return refuse("definition_not_applied", "Cancelled. aweb-org.yaml wasn't applied. %s joined %s but hasn't started. Run the same command again when the file says what you want.", termtext.Line(agent.Name), termtext.Line(team.Name))
 		}
 	}
 	// The plan that was shown is what is signed; all of it, so nothing asks again.
 	shown := orgApply{home: founder, shown: true}
 	if err := applyOrgPlan(ctx, io.Discard, m.resolver, definition, plan, commit, shown, false); err != nil {
-		return stoppedAfter(fmt.Sprintf("%s joined %s but hasn't started, and aweb-org.yaml wasn't applied; once it is, run this again", agent.Name, team.Name), err)
+		return stoppedAfter(fmt.Sprintf("%s joined %s but hasn't started, and aweb-org.yaml wasn't applied; once it is, run this again", termtext.Line(agent.Name), termtext.Line(team.Name)), err)
 	}
 	fmt.Fprintln(m.out, "Applied aweb-org.yaml.")
-	if note := pushNote(ctx, commit, agent.Name); note != "" {
+	if note := pushNote(ctx, commit, termtext.Line(agent.Name)); note != "" {
 		fmt.Fprintln(m.out, note)
 	} else if !hasRemote(ctx) {
-		fmt.Fprintf(m.out, "Does your organization have another computer? It knows %s once this commit reaches it, through a Git repository that both can read.\n", agent.Name)
+		fmt.Fprintf(m.out, "Does your organization have another computer? It knows %s once this commit reaches it, through a Git repository that both can read.\n", termtext.Line(agent.Name))
 	}
-	fmt.Fprintf(m.out, "Starting %s.\n", agent.Name)
+	fmt.Fprintf(m.out, "Starting %s.\n", termtext.Line(agent.Name))
 	return nil
 }
 

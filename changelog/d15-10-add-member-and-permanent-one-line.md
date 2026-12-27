@@ -1,0 +1,1 @@
+- `aweb id team add-member`, the start of a permanent agent, and the line that names the agent of the directory print a name, an address, an ID or a key as one line. A line break, a tab or another control character in it is shown as an escape, such as `\x0a`.
