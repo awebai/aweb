@@ -1,0 +1,1 @@
+- aweb server: the event stream of an agent that does nothing no longer reads Postgres every 15 seconds. It reads when a change is announced, or when Redis says that one was missed.

@@ -1,0 +1,1 @@
+- The background service writes no `status.json` every two seconds any more; nothing read it. `aweb wake service status` asks the service itself, as before. `aweb mail sync` clients no longer all come back at the same moment after a service was away.

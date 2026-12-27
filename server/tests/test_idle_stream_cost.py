@@ -45,7 +45,7 @@ def statements(monkeypatch):
 
 
 @asynccontextmanager
-async def _connected(env, alias, after):
+async def connected(env, alias, after):
     """alias's stream after a cursor, once it has said its position."""
     actor = env.actors[alias]
     async with env.client.stream(
@@ -90,18 +90,18 @@ async def test_an_idle_agent_costs_less_than_a_statement_a_minute(
         monkeypatch.setattr(
             module, "STREAM_AUTHORITY_RECHECK_SECONDS", 30 / 60 * MINUTE
         )
-    async with _connected(env, "bob", "") as (_, cursor):
+    async with connected(env, "bob", "") as (_, cursor):
         pass
     # What a reopened stream asks, its request's own checks included.
     statements.clear()
-    async with _connected(env, "bob", cursor):
+    async with connected(env, "bob", cursor):
         await asyncio.sleep(0.1)
         opening = Counter(statements)
 
     async with contextlib.AsyncExitStack() as streams:
         opened = await asyncio.gather(
             *(
-                streams.enter_async_context(_connected(env, "bob", cursor))
+                streams.enter_async_context(connected(env, "bob", cursor))
                 for _ in range(AGENTS)
             )
         )
