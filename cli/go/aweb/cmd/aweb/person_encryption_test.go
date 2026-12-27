@@ -515,7 +515,7 @@ func TestAPersonsOwnKeyIsNeverOneThatAServiceHas(t *testing.T) {
 	if mail := message(t, w.agentRun(t, "mail", "inbox").inbox(t), sent); mail.Body != "Hello" {
 		t.Fatalf("the person's plaintext mail reached the agent as %+v", mail)
 	}
-	reply, _ := w.agentRun(t, "mail", "reply", sent, "--body", "Hello back").answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
+	reply, _ := w.agentRun(t, "mail", "reply", sent, "--body", "Hello back").answer(t, "conversation_id", "delivered_at", "message_id", "recipient_stable_id", "status")["message_id"].(string)
 	if mail := message(t, w.personRun(t, &prompts, "mail", "inbox").inbox(t), reply); mail.Body != "Hello back" {
 		t.Fatalf("the agent's answer reached the person as %+v", mail)
 	}
