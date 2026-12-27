@@ -22,6 +22,8 @@ class TransportEventType(StrEnum):
 
     AGENT_ONLINE = "agent.online"
     AGENT_OFFLINE = "agent.offline"
+    AGENT_STATES_CHANGED = "agent.states_changed"
+    AUTOMATION_RUNS_CHANGED = "automation.runs_changed"
     MAIL_DELIVERED = "message.delivered"
     MAIL_ACKNOWLEDGED = "message.acknowledged"
     CHAT_MESSAGE_SENT = "chat.message_sent"

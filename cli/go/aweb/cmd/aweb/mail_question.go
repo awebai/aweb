@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
@@ -553,15 +555,15 @@ type threadActAnswer struct {
 // sendThreadAct sends req, which carries an act, and answers with the thread
 // as it is then.
 func sendThreadAct(ctx context.Context, c messaging, req *awid.SendMessageRequest) (threadActAnswer, error) {
-	return sendThreadActWithLines(ctx, c, req, "", "")
+	return sendThreadActWithLines(ctx, c, req, "", "", sendAgain{})
 }
 
 // sendThreadActWithLines is sendThreadAct with the act's parent and task
 // lines (sendMailWithLines).
-func sendThreadActWithLines(ctx context.Context, c messaging, req *awid.SendMessageRequest, parent, task string) (threadActAnswer, error) {
-	resp, linesSent, err := sendMailWithLines(func(req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
+func sendThreadActWithLines(ctx context.Context, c messaging, req *awid.SendMessageRequest, parent, task string, again sendAgain) (threadActAnswer, error) {
+	resp, linesSent, err := sendMailWithLines(c, func(req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
 		return c.SendMessageByIdentity(ctx, req)
-	}, req, parent, task, false)
+	}, req, parent, task, false, again)
 	if err != nil {
 		if isChosenSendOutcome(err) {
 			return threadActAnswer{}, err
@@ -615,6 +617,43 @@ func numberedChoices(choices []string) string {
 		fmt.Fprintf(&sb, "%d. %s\n", i+1, choice)
 	}
 	return sb.String()
+}
+
+// refuseActInARun refuses a command whose mail carries an act, in the session
+// of a permanent agent whose custody doesn't sign one, before anything is read
+// or sent: an earlier aweb still runs it. what is what the agent can't do;
+// instead gives the way that works.
+func refuseActInARun(ctx context.Context, c messaging, what string, instead func() string) error {
+	if c.Home.State != standinghome.StateGrantSeat {
+		return nil
+	}
+	if c.readsAsPerson() {
+		return errReadingSeat // A person's own seat sends no mail at all.
+	}
+	if signs, err := c.SignsThreadActs(ctx); err != nil || signs {
+		return err
+	}
+	return refuse("act_not_signed_in_a_run", "aweb's background service on this computer is an earlier version, and with it a permanent agent can't %s. %s", what, instead())
+}
+
+// toOwnPerson is the flag that names the person whom c's agent answers to, by
+// their address, and by no name when it isn't known now.
+func toOwnPerson(ctx context.Context, c messaging) string {
+	person := c.threadPersonID(ctx)
+	if person == "" {
+		return "--to NAME"
+	}
+	pin := c.Service.IdentityRegistry
+	if registry, err := registrysel.Client(teamServiceResolver, pin); err == nil {
+		if listed, err := registry.ListDIDAddressesAt(ctx, pin, person); err == nil {
+			for _, address := range listed {
+				if address.DIDAW == person {
+					return "--to " + address.Domain + "/" + address.Name
+				}
+			}
+		}
+	}
+	return "--to NAME" // A run can't read a private team's list by the ID.
 }
 
 // newMailAskCmd asks the person the home's identity answers to.
@@ -673,6 +712,11 @@ func newMailAskCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
+			if err := refuseActInARun(ctx, c, "send a question with choices", func() string {
+				return "Ask in an ordinary mail: aweb mail send " + toOwnPerson(ctx, c) + ` --subject "..." --body "..."`
+			}); err != nil {
+				return err
+			}
 			if parentID != "" {
 				// The parent's check of the agent comes first, so that a
 				// check that could not be made now refuses as that
@@ -739,7 +783,7 @@ func newMailAskCmd() *cobra.Command {
 					return err
 				}
 			}
-			answer, err := sendThreadActWithLines(ctx, c, req, parentID, taskID)
+			answer, err := sendThreadActWithLines(ctx, c, req, parentID, taskID, sendAgain{mailbox: mailSelectionOf(cmd).flags()})
 			if err != nil {
 				return err
 			}
@@ -792,8 +836,22 @@ func inThread(messages []awid.InboxMessage, messageID string) bool {
 }
 
 // personKey is the current key of the person id, as the registry's list of
-// c's team names them.
+// c's team names them. The session of a permanent agent has no key that a
+// private team's list is read with, so there it is the person's own record at
+// the registry, which anybody reads.
 func personKey(ctx context.Context, c messaging, id string) (string, error) {
+	if c.Home.State == standinghome.StateGrantSeat {
+		pin := c.Service.IdentityRegistry
+		registry, err := registrysel.Client(teamServiceResolver, pin)
+		if err != nil {
+			return "", err
+		}
+		current, err := registry.ResolveKeyAt(ctx, pin, id)
+		if err != nil {
+			return "", fmt.Errorf("read the current key of the person you answer to: %w", err)
+		}
+		return current.CurrentDIDKey, nil
+	}
 	listed, err := executeTeamMembers(ctx, c.Home, c.Service.Team, "", false, teamServiceResolver)
 	if err != nil {
 		return "", err
@@ -878,6 +936,9 @@ func newMailAnswerCmd() *cobra.Command {
 				return err
 			}
 			if !question.person.is(c.identity()) {
+				if c.Home.Source == standinghome.SourceAgentDirectory {
+					return agentSelectedHere(cmd, c.Home)
+				}
 				return refuse("not_asked", "this question is to %s", question.person.stableID)
 			}
 			choice, err := strconv.Atoi(args[1])
@@ -894,9 +955,10 @@ func newMailAnswerCmd() *cobra.Command {
 				return closedRefusal(question)
 			}
 			text := question.Choices[choice-1]
-			body := fmt.Sprintf("%d. %s", choice, text)
+			act := awid.ThreadAct{Act: awid.ThreadAnswer, Question: questionID, Choice: choice, Text: text}
+			body := act.Words()
 			c.describeMail("question "+questionID, "answer", body)
-			req, err := threadMail(conversationID, messages, awid.ThreadAct{Act: awid.ThreadAnswer, Question: questionID, Choice: choice, Text: text}, body)
+			req, err := threadMail(conversationID, messages, act, body)
 			if err != nil {
 				return err
 			}
@@ -937,6 +999,11 @@ func newMailWithdrawCmd() *cobra.Command {
 			}
 			defer c.Close()
 			questionID := strings.TrimSpace(args[0])
+			if err := refuseActInARun(ctx, c, "withdraw a question", func() string {
+				return "Say in an ordinary mail that you no longer need the answer: aweb mail reply " + questionID + ` --body "..."`
+			}); err != nil {
+				return err
+			}
 			conversationID, messages, state, question, err := questionThread(ctx, c, questionID)
 			if err != nil {
 				return err
@@ -1002,6 +1069,11 @@ func newMailAnsweredCmd() *cobra.Command {
 			}
 			defer c.Close()
 			questionID := strings.TrimSpace(args[0])
+			if err := refuseActInARun(ctx, c, "close a question", func() string {
+				return "Say in an ordinary mail that the person's words answer it: aweb mail reply " + by + ` --body "..."`
+			}); err != nil {
+				return err
+			}
 			conversationID, messages, state, question, err := questionThread(ctx, c, questionID)
 			if err != nil {
 				return err
@@ -1108,7 +1180,7 @@ func mailTime(message awid.InboxMessage) string {
 // newMailResolveCmd marks a thread resolved, or, with reopen, no longer.
 func newMailResolveCmd(reopen bool) *cobra.Command {
 	var human, humanDomain, dropped string
-	use, short, act, body := "resolve", "Mark a thread resolved", awid.ThreadResolve, "Resolved."
+	use, short, act := "resolve", "Mark a thread resolved", awid.ThreadAct{Act: awid.ThreadResolve}
 	long := "Mark a thread resolved.\n\n" +
 		"An agent's open question keeps the agent from it: the agent withdraws the\n" +
 		"question first, or closes it with the person's words (aweb mail answered).\n" +
@@ -1125,8 +1197,9 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 		"On a thread that is resolved already, --dropped sends the line and no resolve,\n" +
 		"and nothing when the thread's newest dropped line has the same reason."
 	if reopen {
-		use, short, long, act, body = "reopen", "Reopen a resolved thread", "", awid.ThreadReopen, "Reopened."
+		use, short, long, act = "reopen", "Reopen a resolved thread", "", awid.ThreadAct{Act: awid.ThreadReopen}
 	}
+	body := act.Words()
 	cmd := &cobra.Command{
 		Use:   use + " <conversation-id>",
 		Short: short,
@@ -1150,12 +1223,21 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 				return err
 			}
 			defer c.Close()
+			conversationID := strings.TrimSpace(args[0])
+			if err := refuseActInARun(ctx, c, use+" a thread", func() string {
+				instead := "Say in an ordinary mail that the matter is finished"
+				if reopen {
+					instead = "Go on in an ordinary mail"
+				}
+				return instead + ": aweb mail send --conversation-id " + conversationID + ` --body "..."`
+			}); err != nil {
+				return err
+			}
 			if droppedSet {
 				if err := checkDroppedSender(c); err != nil {
 					return err
 				}
 			}
-			conversationID := strings.TrimSpace(args[0])
 			c.describeMail("conversation "+conversationID, use, body)
 			messages, state, err := readThread(ctx, c, conversationID, nil)
 			if err != nil {
@@ -1169,7 +1251,7 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 			if open := state.open(); open != nil && !open.person.is(c.identity()) {
 				return refuse("question_open", "this thread has an open question: %s", open.MessageID)
 			}
-			req, err := threadMail(conversationID, messages, awid.ThreadAct{Act: act}, body)
+			req, err := threadMail(conversationID, messages, act, body)
 			if err != nil {
 				return err
 			}

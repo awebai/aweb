@@ -322,6 +322,14 @@ export function readSeat(env) {
   return { client, identityHome };
 }
 
+/** The team that the agent was started in, as its home records it; "" when it does not say. */
+function seatTeam(env) {
+  try {
+    const team = JSON.parse(readFileSync(join(env.OATS_INSTANCE_HOME, "instance.json"), "utf8")).defaultTeam?.team;
+    return typeof team === "string" ? team : "";
+  } catch { return ""; }
+}
+
 /** Whether Claude is asked for its model's thinking text: AWEB_STREAM_MODEL_THINKING. `on`: the
  *  model's service writes a summary of the thinking into the stream, and the bridge shows it as
  *  `model_thinking` drafts. It costs time: the service holds the answer's first words until that
@@ -1162,7 +1170,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       }
       if (message) {
         record.unread = 0;
-        return enqueue(turnOf(awakeningAgain(record.awakening, message, { humanId, verdict, client: CLIENT }), null, record, "waited across a stop: "));
+        return enqueue(turnOf(awakeningAgain(record.awakening, message, { humanId, verdict, client: CLIENT, team: seatTeam(env) }), null, record, "waited across a stop: "));
       }
       if (now() - record.unread > ACK_GIVE_UP_MS) {
         say(`${kind} ${id} could not be read again for ${Math.round(ACK_GIVE_UP_MS / 86_400_000)} days; it is not tried again`);

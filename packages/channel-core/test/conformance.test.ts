@@ -175,66 +175,45 @@ describe("trust conformance vectors", () => {
     }
   });
 
+  // Both files are also the frozen aw's. The cases that the rule of one home
+  // registry replaces are named once, for Go and channel-core.
+  const replaced = (file: string) => new Map((JSON.parse(readFileSync(
+    join(testDir, "..", "..", "..", "test-vectors", "trust", "identity-home-v1.json"), "utf-8")) as { replaces: Array<{ file: string; name: string; status: string }> })
+    .replaces.filter((row) => row.file === file).map(({ name, status }) => [name, status]));
   test("sender registry checks match the shared contract", async () => {
     const vectorFile = loadRegistryVectors();
     expect(vectorFile.schema).toBe("aweb.trust.registry.v1");
+    const exceptions = replaced("registry-v1.json");
+    expect(vectorFile.vectors.filter(({ name }) => exceptions.has(name))).toHaveLength(exceptions.size);
 
     for (const vector of vectorFile.vectors) {
+      const address = vector.trust_address;
       const trust = new SenderTrustManager(
         { get: async () => ({}) } as never,
         {
+          resolveIdentity: async () => ({ did: "", stableID: vector.from_stable_id, address, custody: "self", identityScope: "global" }),
           verifyStableIdentity: async (_address: string, stableID: string) => {
-            const entry = vector.registry_state[stableID];
-            if (!entry) return { outcome: "HARD_ERROR" };
-            switch (entry.outcome) {
-              case "verified":
-                return { outcome: "OK_VERIFIED", currentDidKey: entry.current_did_key };
-              case "hard_error":
-                return { outcome: "HARD_ERROR" };
-              case "ok_degraded":
-                return { outcome: "OK_DEGRADED" };
-            }
+            const entry = vector.registry_state[stableID], registryURL = "https://registry.example";
+            if (!entry || entry.outcome === "hard_error") return { outcome: "HARD_ERROR", registryURL };
+            if (entry.outcome === "ok_degraded" || !entry.current_did_key) return { outcome: "OK_DEGRADED", registryURL };
+            const currentDidKey = entry.current_did_key;
+            return { outcome: "OK_VERIFIED", currentDidKey, registryURL, verifiedHead: { seq: 1, entryHash: "a".repeat(64), stateHash: "", currentDidKey, fetchedAt: 1 } };
           },
         } as never,
         "",
         "",
-      ) as SenderTrustManager & {
-        // Access the split private methods directly for isolated Pass C testing;
-        // production prepares registry evidence outside the pin lock and applies it inside.
-        prepareStableIdentityRegistry(
-          store: PinStore,
-          status: VerificationStatus | undefined,
-          trustAddress: string,
-          fromDID: string | undefined,
-          fromStableID: string | undefined,
-        ): Promise<unknown>;
-        applyPreparedStableIdentityRegistry(
-          store: PinStore,
-          status: VerificationStatus | undefined,
-          fromDID: string | undefined,
-          fromStableID: string | undefined,
-          prepared: unknown,
-        ): { status: VerificationStatus | undefined; confirmedCurrentKey: boolean };
+      ) as unknown as {
+        requiresStableIdentityCheck(status: VerificationStatus | undefined, fromDID: string, fromStableID: string): boolean;
+        normalizeTrust: SenderTrustManager["normalizeTrust"];
       };
-
       const store = new PinStore();
-      const prepared = await trust.prepareStableIdentityRegistry(
-        store,
-        vector.initial_status,
-        vector.trust_address,
-        vector.from_did,
-        vector.from_stable_id,
-      );
-      const result = trust.applyPreparedStableIdentityRegistry(
-        store,
-        vector.initial_status,
-        vector.from_did,
-        vector.from_stable_id,
-        prepared,
-      );
-
-      expect(result.status, vector.name).toBe(vector.expected_status);
-      expect(result.confirmedCurrentKey, vector.name).toBe(vector.expected_confirmed_current_key);
+      if (!trust.requiresStableIdentityCheck(vector.initial_status, vector.from_did, vector.from_stable_id)) {
+        expect([vector.initial_status, false], vector.name).toEqual([vector.expected_status, vector.expected_confirmed_current_key]);
+        continue;
+      }
+      const result = await trust.normalizeTrust(store, vector.initial_status, address, vector.from_did, vector.from_stable_id, undefined, undefined);
+      expect(result.status, vector.name).toBe(exceptions.get(vector.name) ?? vector.expected_status);
+      expect(store.identityCheckpointRegistries(vector.from_stable_id).length > 0, vector.name).toBe(vector.expected_confirmed_current_key);
     }
   });
 
@@ -274,7 +253,7 @@ describe("trust conformance vectors", () => {
           rotationAnnouncement: RotationAnnouncement | undefined,
           replacementAnnouncement: ReplacementAnnouncement | undefined,
           meta: { did?: string; identityScope: "global" | "local"; custody: string; controllerDid?: string; resolved: boolean },
-          registry: { confirmedCurrentKey: boolean; movedRegistry: boolean },
+          registry: { confirmedCurrentKey: boolean },
         ): { status: VerificationStatus | undefined; stored: boolean };
       };
 
@@ -298,9 +277,15 @@ describe("trust conformance vectors", () => {
           resolved: true,
           did: vector.registry_names_key ? vector.from_did : undefined,
         },
-        { confirmedCurrentKey: vector.registry_confirmed_current_key, movedRegistry: false },
+        { confirmedCurrentKey: vector.registry_confirmed_current_key },
       ));
 
+      const exception = replaced("tofu-v2.json").get(vector.name);
+      if (exception) {
+        expect(result, vector.name).toEqual({ status: exception, stored: false });
+        expect(store.pins.get(vector.from_stable_id)?.did_key).toBe(vector.pin_store_before!.pins[vector.from_stable_id].did_key);
+        continue;
+      }
       expect(result.status, vector.name).toBe(vector.expected_status);
       assertPinStoreMatchesVector(
         store,

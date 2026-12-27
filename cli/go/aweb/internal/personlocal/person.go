@@ -32,6 +32,22 @@ type PersonSigner struct {
 // (the first-run analysis, J1): what is true, then the command to type.
 var ErrNoSelection = errors.New("You are not signed in on this machine. Run this, with your email address in place of EMAIL:\n\n  aweb auth login EMAIL")
 
+// NoIDError is Selected's answer for a person signed in by email who has no
+// ID yet: a sign-in makes an account only, and the ID comes with the
+// person's first organization. Its text says so, and the command that makes
+// one.
+type NoIDError struct{ Address string }
+
+func (e *NoIDError) Error() string {
+	return "You are signed in as " + e.Address + ", and you have no ID yet: it comes with your first organization. " + MakeFirstOrganization
+}
+
+// MakeFirstOrganization is how a person with no ID gets one, in every
+// message that tells them: the command that makes their first organization.
+const MakeFirstOrganization = "To make one, in a new, empty directory, run this with a short name such as acme in place of NAME:\n\n  aweb org create NAME"
+
+// Selection is who is signed in on this machine. A person signed in by email
+// who has no ID yet has neither ID nor Domain (account).
 type Selection struct {
 	Version  int    `json:"v"`
 	Kind     string `json:"kind"`
@@ -107,7 +123,13 @@ func selectionStore() (awconfig.RecoveryFile, error) {
 	return awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: dir, Source: awconfig.IdentityHomeFlag}, Name: "selected.json"}, nil
 }
 func (s Selection) valid() bool {
-	return s.Version == 1 && (s.Kind == "hosted" || s.Kind == "founder") && filepath.IsAbs(s.Home) && s.ID != "" && s.Domain != "" && s.Registry != ""
+	return s.Version == 1 && (s.Kind == "hosted" || s.Kind == "founder") && filepath.IsAbs(s.Home) && s.Registry != "" &&
+		((s.ID != "" && s.Domain != "") || s.account())
+}
+
+// account reports an email sign-in whose person has no ID yet.
+func (s Selection) account() bool {
+	return s.Kind == "hosted" && s.ID == "" && s.Domain == "" && s.Address != "" && s.Origin != ""
 }
 func Select(s Selection) error {
 	return selectPerson(context.Background(), s, false, nil)
@@ -161,7 +183,7 @@ func selectPerson(ctx context.Context, s Selection, replace bool, priorLogin *Se
 		return err
 	}
 	defer lock.Close()
-	current, err := Selected()
+	current, err := SignedIn()
 	switch {
 	case errors.Is(err, ErrNoSelection):
 		if priorLogin != nil {
@@ -180,7 +202,9 @@ func selectPerson(ctx context.Context, s Selection, replace bool, priorLogin *Se
 		return nil
 	default:
 		sameLogin := priorLogin != nil && current == *priorLogin && current.Kind == "hosted"
-		if !replace && !(s.Kind == "founder" && sameLogin) {
+		// A sign-in with no ID is replaced by the same sign-in once it has one.
+		gotID := current.account() && s.Kind == "hosted" && s.Home == current.Home
+		if !replace && !gotID && !(s.Kind == "founder" && sameLogin) {
 			message := retainedMessage(current, s)
 			return &SelectionError{Code: "selected_person_conflict", Message: message, Retained: &SelectionAdvisory{Status: "retained_other", ID: current.ID, Domain: current.Domain, Message: message}}
 		}
@@ -324,7 +348,19 @@ func shellQuoteIfNeeded(s string) string {
 	return s
 }
 
+// Selected is the person signed in on this machine, who has an ID. A
+// sign-in with no ID yet is a *NoIDError; SignedIn answers it.
 func Selected() (Selection, error) {
+	s, err := SignedIn()
+	if err == nil && s.account() {
+		return Selection{}, &NoIDError{Address: s.Address}
+	}
+	return s, err
+}
+
+// SignedIn is who is signed in on this machine, with an ID or, for an email
+// sign-in before its first organization, without one.
+func SignedIn() (Selection, error) {
 	var s Selection
 	store, err := selectionStore()
 	if err != nil {

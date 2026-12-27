@@ -8,7 +8,7 @@ from awid.did import did_from_public_key, generate_keypair
 from awid.ratelimit import MemoryFixedWindowRateLimiter, NoOpRateLimiter
 import awid.ratelimit as ratelimit_module
 
-from conftest import build_signed_headers as _sign
+from conftest import controller_auth
 from test_certificate_lifecycle import _register_cert, _setup_team
 
 TOKEN = "controller-service-token-with-at-least-32-bytes"
@@ -35,9 +35,8 @@ async def _controller_operation(client, controller_identity, operation):
     if operation == "team_delete":
         for attempt in range(targets):
             _, public = generate_keypair()
-            headers = _sign(
+            auth = controller_auth(
                 ns_key,
-                ns_did,
                 domain=DOMAIN,
                 operation="create_team",
                 team_did_key=did_from_public_key(public),
@@ -49,7 +48,7 @@ async def _controller_operation(client, controller_identity, operation):
                     "name": f"gone-{attempt}",
                     "team_did_key": did_from_public_key(public),
                 },
-                headers=headers,
+                auth=auth,
             )
             assert response.status_code == 200, response.text
     if operation == "certificate_revoke":
@@ -67,10 +66,9 @@ async def _controller_operation(client, controller_identity, operation):
         )
         if operation == "team_update":
             visibility = "private" if attempt % 2 == 0 else "public"
-            key, did = (ns_key, ns_did) if wrong_controller else (team_key, team_did)
-            headers = _sign(
+            key = ns_key if wrong_controller else team_key
+            auth = controller_auth(
                 key,
-                did,
                 domain=DOMAIN,
                 operation="set_team_visibility",
                 team_name="staff",
@@ -79,20 +77,19 @@ async def _controller_operation(client, controller_identity, operation):
             return (
                 f"/v1/namespaces/{DOMAIN}/teams/staff/visibility",
                 {"visibility": visibility},
-                headers,
+                auth,
             )
         if operation == "team_delete":
             name = f"gone-{index}"
-            key, did = (team_key, team_did) if wrong_controller else (ns_key, ns_did)
-            headers = _sign(
-                key, did, domain=DOMAIN, operation="delete_team", team_name=name
+            key = team_key if wrong_controller else ns_key
+            auth = controller_auth(
+                key, domain=DOMAIN, operation="delete_team", team_name=name
             )
-            return f"/v1/namespaces/{DOMAIN}/teams/{name}", None, headers
+            return f"/v1/namespaces/{DOMAIN}/teams/{name}", None, auth
         certificate_id = certificates[index]
-        key, did = (ns_key, ns_did) if wrong_controller else (team_key, team_did)
-        headers = _sign(
+        key = ns_key if wrong_controller else team_key
+        auth = controller_auth(
             key,
-            did,
             domain=DOMAIN,
             operation="revoke_certificate",
             team_name="staff",
@@ -101,7 +98,7 @@ async def _controller_operation(client, controller_identity, operation):
         return (
             f"/v1/namespaces/{DOMAIN}/teams/staff/certificates/revoke",
             {"certificate_id": certificate_id},
-            headers,
+            auth,
         )
 
     effect = {
@@ -113,11 +110,10 @@ async def _controller_operation(client, controller_identity, operation):
 
 
 async def _send(client, build, attempt, service_headers, **changes):
-    path, body, headers = build(attempt, **changes)
-    headers = {**headers, **service_headers}
+    path, body, auth = build(attempt, **changes)
     if body is None:
-        return await client.delete(path, headers=headers)
-    return await client.post(path, json=body, headers=headers)
+        return await client.delete(path, headers=service_headers, auth=auth)
+    return await client.post(path, json=body, headers=service_headers, auth=auth)
 
 
 def _limited(response, limit):

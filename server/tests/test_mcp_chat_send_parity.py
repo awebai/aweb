@@ -1271,6 +1271,7 @@ def test_a_chat_envelope_for_a_key_this_server_does_not_record_is_refused_as_a_c
     from aweb.mcp.tools.chat import _send_refusal
     from aweb.messaging.refusals import DeliveryRefusal
     from aweb.messaging.chat_send import validate_encrypted_chat_payload
+    from aweb.messaging.recipient import Recipient
     from aweb.routes.chat import SendMessageRequest
 
     pilot_key, _, pilot_did = _make_keypair()
@@ -1317,12 +1318,14 @@ def test_a_chat_envelope_for_a_key_this_server_does_not_record_is_refused_as_a_c
             actor_did="did:aw:pilot",
             session_id=session_id,
             recipient_rows=[
-                {
-                    "did": "did:aw:bob",
-                    "did_key": recorded_did,
-                    "did_aw": "did:aw:bob",
-                    "address": "acme.com/bob",
-                }
+                Recipient.from_local_projection(
+                    {
+                        "did": "did:aw:bob",
+                        "did_key": recorded_did,
+                        "did_aw": "did:aw:bob",
+                        "address": "acme.com/bob",
+                    }
+                )
             ],
         )
 

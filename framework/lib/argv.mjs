@@ -35,6 +35,15 @@ export function expandInlineValues(argv) {
   return { argv: out, problem, inline };
 }
 
+/** The harness that a command's words name: --harness, or --runtime, its name before 0.27. `get` reads one flag.
+ *  `{ harness, old }`, `old` whether the old name was read, or `{ problem }` when the two disagree. */
+export function harnessOfFlags(get) {
+  const harness = get("harness"), runtime = get("runtime");
+  if (runtime === undefined) return { harness, old: false };
+  if (harness !== undefined && harness !== runtime) return { problem: `--harness ${harness} and --runtime ${runtime} disagree; --runtime is the pre-0.27 name of --harness — give one` };
+  return { harness: runtime, old: true };
+}
+
 /** A flag's value in an expanded argv (`args`, `inline`: expandInlineValues's): its free text from `inline`, the word
  *  after it, `true` when it has none (the next word is absent, empty or another flag), undefined when it is not given.
  *  The first `--name` wins. */

@@ -14,12 +14,20 @@ import (
 // The mail text formatters are aw's (cli/go/cmd/aw/format.go:17-88,
 // 252-266, 307-343), with the reply hint naming this client.
 
-func formatVerificationTag(status awid.VerificationStatus) string {
+// formatVerificationTag is what stands beside a sender whom the client does not
+// confirm, and beside one whose identity ended after the message came.
+func formatVerificationTag(status awid.VerificationStatus, answers *awid.SenderAnswers) string {
 	if status.Trusted() {
+		if answers != nil && answers.EndedAt != "" {
+			return " [this identity has ended since]"
+		}
 		return ""
 	}
 	switch status {
 	case awid.Failed:
+		if answers != nil && answers.Ended() {
+			return " [VERIFICATION FAILED: this identity has ended]"
+		}
 		return " [VERIFICATION FAILED]"
 	case awid.IdentityMismatch:
 		return " [IDENTITY MISMATCH]"
@@ -79,6 +87,12 @@ func senderLabel(name, address, stableID, did string) string {
 // The command carries the mailbox selection the listing was read with
 // (aweb-expert-reviewer's return of PR 565, item 2).
 func writeMailReplyHint(sb *strings.Builder, messages []awid.InboxMessage, selection mailSelection) {
+	if selection.browser != "" {
+		if len(messages) > 0 {
+			sb.WriteString(answerInBrowser(selection.browser))
+		}
+		return
+	}
 	var ids []string
 	for _, msg := range messages {
 		if id := strings.TrimSpace(msg.MessageID); id != "" {
@@ -94,10 +108,43 @@ func writeMailReplyHint(sb *strings.Builder, messages []awid.InboxMessage, selec
 	}
 }
 
+// writeMailAnswerHint says how to answer the questions with choices among the
+// listed messages: by a choice's number. In words they are answered as any
+// other mail is (writeMailReplyHint).
+func writeMailAnswerHint(sb *strings.Builder, messages []awid.InboxMessage, selection mailSelection) {
+	if selection.browser != "" {
+		return
+	}
+	var ids []string
+	for _, msg := range messages {
+		if msg.VerificationStatus != awid.Verified && msg.VerificationStatus != awid.VerifiedCustodial {
+			continue
+		}
+		if act := msg.ThreadAct(); act != nil && act.Act == awid.ThreadAsk && len(act.Choices) > 0 {
+			ids = append(ids, strings.TrimSpace(msg.MessageID))
+		}
+	}
+	switch len(ids) {
+	case 0:
+	case 1:
+		sb.WriteString("\nTo answer the question, run this with the number of your choice in place of N:\n\n  aweb mail answer" + selection.flags() + " " + shellQuoteIfNeeded(termtext.Line(ids[0])) + " N\n")
+	default:
+		sb.WriteString("\nTo answer a question, run this with its Message ID in place of MESSAGE_ID and the number of your choice in place of N:\n\n  aweb mail answer" + selection.flags() + " MESSAGE_ID N\n")
+	}
+}
+
 // mailSelection is the mailbox a mail command read, as its flags gave it:
 // the commands a listing prints repeat them, so they act on the same mailbox.
 type mailSelection struct {
 	team, identityHome, human, humanDomain string
+	// browser is the origin of the service that holds the person's key: they
+	// answer and mark read there, and no command here does.
+	browser string
+}
+
+// answerInBrowser ends what a person whose key their service holds reads.
+func answerInBrowser(origin string) string {
+	return "\nYour key is at the service, so you answer in your browser, at " + termtext.Line(origin) + ". What you read here stays unread there.\n"
 }
 
 // mailSelectionOf is cmd's mailbox selection flags, as given.
@@ -147,6 +194,9 @@ func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) s
 		if continuation.showAll {
 			return "No messages.\n"
 		}
+		if continuation.browser != "" {
+			return "No new messages. Your threads, with the mail you have already read, are listed with:\n\n  aweb mail threads" + continuation.flags() + "\n"
+		}
 		// The unread inbox marks mail read as it shows it: say where read
 		// mail is (the first-run analysis, J36).
 		return "No new messages. Mail you have already read is listed with:\n\n  aweb mail inbox" + continuation.flags() + " --show-all\n"
@@ -172,7 +222,7 @@ func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) s
 		if subj != "" {
 			subj = " — " + subj
 		}
-		tags := formatVerificationTag(msg.VerificationStatus) + formatContactTag(msg.IsContact)
+		tags := formatVerificationTag(msg.VerificationStatus, msg.Responsibility) + formatContactTag(msg.IsContact)
 		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(senderLabel(msg.SenderName(), msg.FromAddress, msg.FromStableID, msg.FromDID)), subj, tags, messageText(msg.Body, msg.DecryptError)))
 		for _, attachment := range msg.Attachments {
 			sb.WriteString(fmt.Sprintf("  Attachment %s: %s (%s, %d bytes, expires %s)\n", termtext.Line(attachment.ID), termtext.Line(attachment.Filename), termtext.Line(attachment.MediaType), attachment.Size, termtext.Line(attachment.ExpiresAt)))
@@ -180,8 +230,12 @@ func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) s
 		if msg.ContentMode == awid.ContentModeEncryptedV2 && !msg.AttachmentsAvailable {
 			sb.WriteString("  Attachments unavailable.\n")
 		}
+		if lookup := msg.WaitsFor(); lookup != nil {
+			sb.WriteString("  Its sender cannot be checked now: " + termtext.Line(lookup.Error()) + "\n")
+		}
 		writeMailMessageID(&sb, msg.MessageID)
 	}
+	writeMailAnswerHint(&sb, resp.Messages, continuation.mailSelection)
 	writeMailReplyHint(&sb, resp.Messages, continuation.mailSelection)
 	if resp.HasMore {
 		sb.WriteString("\nMore messages are not shown on this page.\n")
@@ -241,13 +295,16 @@ func formatMailShowResponse(resp *awid.InboxResponse, notice string, selection m
 		if subj != "" {
 			subj = " — " + subj
 		}
-		tags := formatVerificationTag(msg.VerificationStatus) + formatContactTag(msg.IsContact)
+		tags := formatVerificationTag(msg.VerificationStatus, msg.Responsibility) + formatContactTag(msg.IsContact)
 		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(senderLabel(msg.SenderName(), msg.FromAddress, msg.FromStableID, msg.FromDID)), subj, tags, messageText(msg.Body, msg.DecryptError)))
 		for _, attachment := range msg.Attachments {
 			sb.WriteString(fmt.Sprintf("  Attachment %s: %s (%s, %d bytes, expires %s)\n", termtext.Line(attachment.ID), termtext.Line(attachment.Filename), termtext.Line(attachment.MediaType), attachment.Size, termtext.Line(attachment.ExpiresAt)))
 		}
 		if msg.ContentMode == awid.ContentModeEncryptedV2 && !msg.AttachmentsAvailable {
 			sb.WriteString("  Attachments unavailable.\n")
+		}
+		if lookup := msg.WaitsFor(); lookup != nil {
+			sb.WriteString("  Its sender cannot be checked now: " + termtext.Line(lookup.Error()) + "\n")
 		}
 		writeMailMessageID(&sb, msg.MessageID)
 	}
@@ -258,7 +315,7 @@ func formatMailShowResponse(resp *awid.InboxResponse, notice string, selection m
 // The chat history formatters are aw's (cli/go/cmd/aw/format.go:59-68, 744-758).
 
 func formatChatEventLine(m chat.Event) string {
-	tags := formatVerificationTag(m.VerificationStatus) + formatContactTag(m.IsContact)
+	tags := formatVerificationTag(m.VerificationStatus, m.Responsibility) + formatContactTag(m.IsContact)
 	from := senderLabel(firstNonEmpty(m.SenderName, m.FromAgent), m.FromAddress, m.FromStableID, m.FromDID)
 	ts := ""
 	if m.Timestamp != "" {

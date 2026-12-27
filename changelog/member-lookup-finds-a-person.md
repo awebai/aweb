@@ -1,1 +1,0 @@
-- The keyed member lookups (`GET /v1/agents/by-alias/{alias}`, `GET /v1/agents/by-did/{did}`) now find a verified human member, with `agent_type: "human"`, so a sender can tell that its recipient is a person. The roster still lists agents only.

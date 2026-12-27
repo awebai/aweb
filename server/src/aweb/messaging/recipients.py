@@ -10,6 +10,7 @@ from aweb.messaging.refusals import (
     DeliveryRefusal,
     RecipientAddressNotFound,
     RecipientRegistryUnavailable,
+    before_a_message_is_stored,
     refuse_removed_members,
     registry_dependency_refusal,
 )
@@ -82,7 +83,8 @@ async def _member_named(
     removed: list[Mapping] = []
     rows = await members_by_namespace_alias(db, namespace=domain, alias=name)
     for row in sorted(rows, key=lambda row: (bool(row["did_aw"]), row["team_id"])):
-        standing = await members_in_standing(registry, str(row["team_id"]), [row])
+        with before_a_message_is_stored():
+            standing = await members_in_standing(registry, str(row["team_id"]), [row])
         (current if standing else removed).append(row)
         if len({(row["did_aw"], row["did_key"]) for row in current}) > 1:
             break
@@ -225,6 +227,8 @@ async def _resolve_address_identity(
         if recipient is None:
             origin = resolved_recipient_delivery_origin(resolution)
             if not origin:
+                if authority is not None:
+                    await authority.forget_missing_route(address)
                 raise FederationAuthorityError(
                     RECIPIENT_ROUTE_MISSING.reason, did_aw=resolution.did_aw
                 )

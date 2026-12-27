@@ -33,21 +33,44 @@ func (r stubIdentityResolver) Resolve(ctx context.Context, identifier string) (*
 	return r.resolve(ctx, identifier)
 }
 
+// VerifyStableIdentity is that of a registry whose history of the identity
+// verifies up to the key that resolve gives, unless the test has its own.
 func (r stubIdentityResolver) VerifyStableIdentity(ctx context.Context, address, stableID string) *StableIdentityVerification {
-	if r.verify == nil {
-		return nil
+	if r.verify != nil {
+		return r.verify(ctx, address, stableID)
 	}
-	return r.verify(ctx, address, stableID)
+	return historyOf(r.Resolve(ctx, address))(stableID)
+}
+
+// historyOf is the answer of a registry that has the history of the identity it
+// resolves an address to, up to its key.
+func historyOf(identity *ResolvedIdentity, err error) func(stableID string) *StableIdentityVerification {
+	return func(stableID string) *StableIdentityVerification {
+		switch {
+		case err != nil:
+			return &StableIdentityVerification{Outcome: StableIdentityDegraded, ReadError: err}
+		case identity.StableID != "" && identity.StableID != stableID:
+			return &StableIdentityVerification{Outcome: StableIdentityHardError}
+		case identity.DID == "":
+			return nil
+		}
+		return &StableIdentityVerification{Outcome: StableIdentityVerified, CurrentDIDKey: identity.DID}
+	}
 }
 
 func testTeamCertificate(t *testing.T, memberKey ed25519.PrivateKey, alias string) *TeamCertificate {
+	t.Helper()
+	return testTeamCertificateFor(t, memberKey, alias, "backend:acme.com")
+}
+
+func testTeamCertificateFor(t *testing.T, memberKey ed25519.PrivateKey, alias, team string) *TeamCertificate {
 	t.Helper()
 	_, teamKey, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cert, err := SignTeamCertificate(teamKey, TeamCertificateFields{
-		Team:          "backend:acme.com",
+		Team:          team,
 		MemberDIDKey:  ComputeDIDKey(memberKey.Public().(ed25519.PublicKey)),
 		Alias:         alias,
 		IdentityScope: IdentityModeLocal,
@@ -896,7 +919,8 @@ func TestGrantEncryptedReadsUseCustodyMetadataAndGrantRosterContinuity(t *testin
 	}
 	client.SetGrantSubject(teamID, resident.stableID, resident.did, resident.address, "resident")
 	client.SetPlainMessageSigner(&fakeE2EECustody{})
-	client.SetResolver(&ChainResolver{Team: &TeamRosterResolver{Client: client, TeamID: teamID}})
+	registry, _ := registryWithHistory(t, sender.address, sender.priv)
+	client.SetResolver(&ChainResolver{Registry: registry, Team: &TeamRosterResolver{Client: client, TeamID: teamID}})
 
 	mail, err := client.Inbox(context.Background(), InboxParams{MessageID: mailEnvelope.MessageID})
 	if err != nil {
@@ -1223,7 +1247,8 @@ func TestChatE2EEContinuationLearnsLocalOnlySenderKey(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{"addressless", "alias_without_published_key", "wrong_history_DID", "expired_history", "invalid_roster_assertion", "reassigned_alias",
 		"absent_roster", "absent_roster_wrong_history_DID", "absent_roster_expired_history",
-		"absent_roster_foreign_history", "absent_roster_empty_history", "absent_roster_mismatched_projection", "lookup_forbidden"} {
+		"absent_roster_foreign_history", "absent_roster_empty_history", "absent_roster_mismatched_projection", "lookup_forbidden",
+		"absent_roster_unreadable_beside", "absent_roster_unreadable_alone"} {
 		t.Run(scenario, func(t *testing.T) {
 			testChatE2EEContinuationLearnsLocalOnlySenderKey(t, scenario)
 		})
@@ -1266,6 +1291,26 @@ func testChatE2EEContinuationLearnsLocalOnlySenderKey(t *testing.T, scenario str
 	})
 	if err != nil {
 		t.Fatalf("EncryptE2EEChat: %v", err)
+	}
+
+	// A message to a key that this client no longer has.
+	former := newE2EETestLocalIdentity(t)
+	formerRaw := former.xPriv.PublicKey().Bytes()
+	formerKey, err := BuildEncryptionKeyAssertion(self.priv, self.did, "", formerRaw, "", time.Date(2026, 5, 25, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	formerKey.ExpiresAt = e2eeTestAssertionExpiresAt
+	if err := SignEncryptionKeyAssertion(formerKey, self.priv); err != nil {
+		t.Fatal(err)
+	}
+	unreadable, err := EncryptE2EEChat(E2EEEncryptMessageParams{
+		Sender: E2EESenderKey{DID: remote.did, EncryptionKey: remote.assertion, SigningKey: remote.priv}, Recipients: []E2EERecipientKey{{DID: self.did, EncryptionKey: formerKey}},
+		Body: "to the former key", MessageID: "11111111-1111-4111-8111-111111111131", ConversationID: historySessionID,
+		CreatedAt: time.Date(2026, 5, 26, 12, 1, 0, 0, time.UTC), DeliveryOrigin: "https://alpha.example",
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	var posted ChatSendMessageRequest
@@ -1318,17 +1363,27 @@ func testChatE2EEContinuationLearnsLocalOnlySenderKey(t *testing.T, scenario str
 				if scenario == "absent_roster_mismatched_projection" {
 					projectedMessageID = "11111111-1111-4111-8111-111111111133"
 				}
-				_ = json.NewEncoder(w).Encode(ChatHistoryResponse{Messages: []ChatMessage{{
-					MessageID:        projectedMessageID,
-					ConversationID:   env.ConversationID,
-					FromAgent:        "remote",
-					FromDID:          historySender.did,
-					SenderMembership: memberRow("crew:test.local", "remote", historySender.did),
-					ContentMode:      ContentModeEncryptedV2,
-					MessageVersion:   E2EEMessageVersion,
-					Encrypted:        env,
-					Timestamp:        env.CreatedAt,
-				}}})
+				row := func(id string, envelope *E2EEMessageEnvelope) ChatMessage {
+					return ChatMessage{
+						MessageID:        id,
+						ConversationID:   envelope.ConversationID,
+						FromAgent:        "remote",
+						FromDID:          historySender.did,
+						SenderMembership: memberRow("crew:test.local", "remote", historySender.did),
+						ContentMode:      ContentModeEncryptedV2,
+						MessageVersion:   E2EEMessageVersion,
+						Encrypted:        envelope,
+						Timestamp:        envelope.CreatedAt,
+					}
+				}
+				rows := []ChatMessage{row(projectedMessageID, env)}
+				switch scenario {
+				case "absent_roster_unreadable_beside":
+					rows = []ChatMessage{row(unreadable.MessageID, unreadable), rows[0]}
+				case "absent_roster_unreadable_alone":
+					rows = []ChatMessage{row(unreadable.MessageID, unreadable)}
+				}
+				_ = json.NewEncoder(w).Encode(ChatHistoryResponse{Messages: rows})
 				return
 			}
 			if err := json.NewDecoder(r.Body).Decode(&posted); err != nil {
@@ -1356,7 +1411,13 @@ func testChatE2EEContinuationLearnsLocalOnlySenderKey(t *testing.T, scenario str
 		Body:        "reply chat",
 		EncryptE2EE: true,
 	})
-	if scenario != "addressless" && scenario != "alias_without_published_key" && scenario != "absent_roster" {
+	if scenario == "absent_roster_unreadable_alone" {
+		var undecryptable *DecryptionError
+		if !errors.As(err, &undecryptable) || !strings.Contains(err.Error(), "cannot open their message") {
+			t.Errorf("the refusal does not say why their key cannot be used: %v", err)
+		}
+	}
+	if scenario != "addressless" && scenario != "alias_without_published_key" && scenario != "absent_roster" && scenario != "absent_roster_unreadable_beside" {
 		if err == nil || posted.Encrypted != nil || posted.Body != "" {
 			t.Fatalf("invalid reply authority must refuse without POST: err=%v posted=%#v", err, posted)
 		}

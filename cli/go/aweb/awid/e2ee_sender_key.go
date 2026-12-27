@@ -87,6 +87,18 @@ func senderKey(checked VerificationStatus, envelope *E2EEMessageEnvelope, now ti
 	}, nil
 }
 
+// replyKey is senderKey for a reply to a message that reads status. One that is
+// theirs, and whose key is refused for good, is signed by a key that they have
+// replaced (keyRefused).
+func replyKey(status, checked VerificationStatus, envelope *E2EEMessageEnvelope) (E2EERecipientKey, error) {
+	recipient, err := senderKey(checked, envelope, time.Now())
+	var unconfirmed *SenderNotConfirmedError
+	if errors.As(err, &unconfirmed) && status.Trusted() && !unconfirmed.Unavailable {
+		unconfirmed.reason = "the sender has a new key since this message; nothing was sent. Ask them for a new message"
+	}
+	return recipient, err
+}
+
 // learnedKeys collects, from the messages of one conversation, the keys of the
 // participants that the conversation names by ID: of each, the newest one that
 // is valid. A message from anybody else teaches nothing.

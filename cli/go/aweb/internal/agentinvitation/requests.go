@@ -1,6 +1,6 @@
 // Package agentinvitation constructs the native fixed-subject profile's closed
 // requests. Construction is not a current-authority decision or a retained
-// admission attempt, and performs no I/O.
+// admission attempt, and performs no I/O but TellIDIssue's sentence.
 package agentinvitation
 
 import (
@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 
@@ -91,14 +92,38 @@ func BuildMint(prepared idexchange.AdmissionSubject, options MintOptions) (Reque
 	return snapshot(awid.AgentInvitationMint, fields)
 }
 
+// IDIssueTold is an inviter who has been told that accepting gives a person
+// with no ID one, which stays theirs when they leave the team. Only
+// TellIDIssue gives one, so no request says that they agreed unless it was
+// said.
+type IDIssueTold struct{ team string }
+
+// TellIDIssue says it on w, for an invitation into team.
+func TellIDIssue(w io.Writer, team string) (IDIssueTold, error) {
+	team = strings.TrimSpace(team)
+	domain, _, err := awid.ParseTeamID(team)
+	if err != nil {
+		return IDIssueTold{}, errors.New("--team must be a canonical team ID, name:domain")
+	}
+	if _, err := fmt.Fprintf(w, "If they have no ID yet, %s gives them one when they accept.\n", domain); err != nil {
+		return IDIssueTold{}, err
+	}
+	return IDIssueTold{team: team}, nil
+}
+
 // BuildMemberInvitation is a hosted team's address invitation: team is the
 // canonical ID of an ordinary (not admin) team, sent as its bare name in
 // the inviter's organisation; address is normalised as the hosted service
-// normalises it (trimmed, lowercased); aliasHint, when given, fixes the
+// normalises it (trimmed, lowercased); aliasHint, when given, proposes the
 // person's name in the team; expiresInSeconds is 60 through 2592000, or
 // the service default when nil. replace asks the service to revoke the
 // outstanding invitation of that address to that team and mint another.
-func BuildMemberInvitation(team, address, aliasHint string, expiresInSeconds *uint64, replace bool) (Request, error) {
+// told is what TellIDIssue gave for that team: the request says that the
+// inviter agrees to the ID their organisation gives.
+func BuildMemberInvitation(team, address, aliasHint string, expiresInSeconds *uint64, replace bool, told IDIssueTold) (Request, error) {
+	if told.team == "" || told.team != strings.TrimSpace(team) {
+		return Request{}, errors.New("the inviter was not told that the organisation gives an ID")
+	}
 	_, name, err := awid.ParseTeamID(strings.TrimSpace(team))
 	if err != nil {
 		return Request{}, errors.New("--team must be a canonical team ID, name:domain")
@@ -110,7 +135,7 @@ func BuildMemberInvitation(team, address, aliasHint string, expiresInSeconds *ui
 	if at := strings.LastIndex(address, "@"); at < 1 || at == len(address)-1 || strings.ContainsAny(address, " \t\r\n") {
 		return Request{}, errors.New("supply the person's email address")
 	}
-	fields := map[string]any{"team": name, "address": address}
+	fields := map[string]any{"team": name, "address": address, "issue_id": true}
 	if hint := strings.TrimSpace(aliasHint); hint != "" {
 		if !memberLabel.MatchString(hint) {
 			return Request{}, errors.New("--name must start with an ASCII letter or digit and contain at most 64 letters, digits, underscores or hyphens")

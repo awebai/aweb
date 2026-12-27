@@ -12,7 +12,7 @@ from aweb.member_team_key import (
     members_in_standing,
     messaging_identity_projection,
 )
-from aweb.messaging.refusals import refuse_removed_members
+from aweb.messaging.refusals import before_a_message_is_stored, refuse_removed_members
 
 
 async def messaging_participants_by_aliases(
@@ -44,7 +44,8 @@ async def messaging_participants_by_aliases(
         ):
             continue
         rows.append(row)
-    current = await members_in_standing(registry_client, team_id, rows)
+    with before_a_message_is_stored():
+        current = await members_in_standing(registry_client, team_id, rows)
     if len(current) < len(rows):
         removed = {row["alias"] for row in rows} - {row["alias"] for row in current}
         refuse_removed_members(

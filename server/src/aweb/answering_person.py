@@ -49,11 +49,15 @@ class AnsweringPerson:
 
     ``certificate_id`` is None when the person holds no certificate there.
     ``revoked`` marks a person whose only certificates in the team are revoked.
+    ``machine_id`` is their computer that the member came through, if it came
+    through one, and ``machine_domain`` the domain whose registry holds its ID.
     """
 
     did_aw: str
     certificate_id: str | None = None
     revoked: bool = False
+    machine_id: str | None = None
+    machine_domain: str | None = None
 
 
 def person_removed() -> HTTPException:
@@ -94,6 +98,23 @@ def nearest_human(id_chain_result: object, *, member_did_aw: str) -> str | None:
     return human
 
 
+def nearest_machine(
+    id_chain: object, *, human_did_aw: str | None
+) -> tuple[str, str] | None:
+    """The computer that a member came through, and its domain: the ID directly
+    under the person in the member's verified chain, at whatever depth below it
+    the member stands. None for a member that the person issued themselves, the
+    computer's own ID among them."""
+    if not isinstance(id_chain, Mapping):
+        return None
+    chain = [signed["certificate"] for signed in id_chain["certificates"]]
+    ids = [certificate["id"] for certificate in chain]
+    below = chain[ids.index(human_did_aw) + 1 :] if human_did_aw in ids else []
+    if len(below) < 2:
+        return None
+    return below[0]["id"], below[0]["domain"]
+
+
 async def resolve_answering_person(
     registry_client, *, team_id: str, did_aw: str
 ) -> AnsweringPerson:
@@ -103,7 +124,7 @@ async def resolve_answering_person(
     registration check has already read and cached, when the cached revocation
     list does not name it: no registry request of its own. Otherwise a fresh
     read of the team's certificates decides: the most recently issued active
-    certificate; with none active, the most recently issued revoked one; with
+    certificate that the revocation list does not name; with none active, the most recently issued revoked one; with
     none at all, no certificate.
     """
     domain, name = member_team_scope(team_id)
@@ -150,6 +171,15 @@ async def resolve_answering_person(
     )
     active = [c for c in theirs if c.revoked_at is None]
     if active:
+        # A registry that lost a revocation gives the certificate as active;
+        # this server goes on refusing one that it knew to be revoked.
+        known = await revoked_certificates(
+            registry_client,
+            team_id,
+            certificate_ids=[c.certificate_id for c in active],
+        )
+        active = [c for c in active if c.certificate_id not in known]
+    if active:
         return AnsweringPerson(did_aw, active[-1].certificate_id)
     if theirs:
         return AnsweringPerson(did_aw, theirs[-1].certificate_id, revoked=True)
@@ -177,6 +207,21 @@ async def require_answering_person(
         getattr(request.state, "id_chain_result", None), member_did_aw=member_did_aw
     )
     resolves = human is not None and human != row["answers_to_did_aw"]
+    machine_id, machine_domain = nearest_machine(
+        getattr(request.state, "id_chain", None), human_did_aw=human
+    ) or (None, None)
+    if human and not resolves and machine_id != row["answers_to_machine_id"]:
+        # Connected before the computer was recorded, or moved to another one.
+        await db.execute(
+            """
+            UPDATE {{tables.agents}}
+            SET answers_to_machine_id = $2, answers_to_machine_domain = $3
+            WHERE agent_id = $1
+            """,
+            row["agent_id"],
+            machine_id,
+            machine_domain,
+        )
     if not resolves and not depends_on:
         return
     registry_client = application_registry_client(request.app.state)
@@ -187,12 +232,15 @@ async def require_answering_person(
         await db.execute(
             """
             UPDATE {{tables.agents}}
-            SET answers_to_did_aw = $2, answers_to_certificate_id = $3
+            SET answers_to_did_aw = $2, answers_to_certificate_id = $3,
+                answers_to_machine_id = $4, answers_to_machine_domain = $5
             WHERE agent_id = $1
             """,
             row["agent_id"],
             person.did_aw,
             person.certificate_id,
+            machine_id,
+            machine_domain,
         )
         depends_on = person.certificate_id
     if not depends_on:

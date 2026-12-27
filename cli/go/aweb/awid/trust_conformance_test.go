@@ -225,10 +225,11 @@ func TestRegistryConformanceVectors(t *testing.T) {
 				vector.FromDID,
 				vector.FromStableID,
 				"",
+				nil,
 			)
 			gotStatus, gotConfirmed := evidence.status, evidence.currentKeyConfirmed
-			if gotStatus != VerificationStatus(vector.ExpectedStatus) {
-				t.Fatalf("status=%q, want %q", gotStatus, vector.ExpectedStatus)
+			if want := replacedRow(t, "registry-v1.json", vector.Name, VerificationStatus(vector.ExpectedStatus)); gotStatus != want {
+				t.Fatalf("status=%q, want %q", gotStatus, want)
 			}
 			if gotConfirmed != vector.ExpectedConfirmedCurrentKey {
 				t.Fatalf("confirmedCurrentKey=%v, want %v", gotConfirmed, vector.ExpectedConfirmedCurrentKey)
@@ -280,12 +281,13 @@ func TestTOFUConformanceVectors(t *testing.T) {
 					Registry: registryEvidence{status: status, currentKeyConfirmed: vector.RegistryConfirmedCurrentKey},
 				}), nil
 			})
-			if got != VerificationStatus(vector.ExpectedStatus) {
-				t.Fatalf("status=%q, want %q", got, vector.ExpectedStatus)
+			want := replacedRow(t, "tofu-v2.json", vector.Name, VerificationStatus(vector.ExpectedStatus))
+			if got != want {
+				t.Fatalf("status=%q, want %q", got, want)
 			}
 
 			expected := &vector.PinStoreBefore
-			if vector.ExpectedPinStoreAfter != nil {
+			if vector.ExpectedPinStoreAfter != nil && want == VerificationStatus(vector.ExpectedStatus) {
 				expected = vector.ExpectedPinStoreAfter
 			}
 			assertPinStoreMatchesVector(t, pins, *expected, vector.PinStoreBefore)

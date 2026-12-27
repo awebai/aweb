@@ -11,16 +11,18 @@ from enum import StrEnum
 
 import httpx
 import pytest
-
-from awid.did import did_from_public_key, generate_keypair
-from awid.registry import CachedRegistryClient, RegistryClient, RegistryError
-from test_registry_audience_dns import (
-    AuthorityAnswer,
-    registry_audience_dns as registry_audience_dns,
-)
 from test_id_status_client import BUNDLE, DOMAIN, SUBJECT, ClockedRedis
 from test_registry_client import FakeRedis
 from test_registry_evidence_boundaries import peer_factory as peer_factory
+
+from awid.did import did_from_public_key, generate_keypair
+from awid.registry import (
+    CachedRegistryClient,
+    RegistryClient,
+    RegistryDiscovery,
+    RegistryError,
+)
+from awid_service.testing_dns import FAILS, names
 
 
 class TeamRead(StrEnum):
@@ -148,8 +150,9 @@ async def test_team_evidence_is_partitioned_by_the_answering_registry(
 @pytest.mark.asyncio
 async def test_status_refresh_records_its_origin_and_fresh_hits_do_no_discovery(
     peer_factory,
-    registry_audience_dns,
+    zone,
 ):
+    zone.otherwise = names("https://override.example")
     first, fallback = peer_factory(), peer_factory()
     first.response, fallback.response = b'{"registry":"a"}', b'{"registry":"b"}'
     clock, micro = [1_000_000], [0]
@@ -183,12 +186,7 @@ async def test_status_refresh_records_its_origin_and_fresh_hits_do_no_discovery(
         assert evidence.status == {"registry": "a"}
         # The cached answer keeps the origin that answered it.
         assert evidence.registry_origin == first.origin
-        assert (
-            len(routes)
-            == len(registry_audience_dns.queries)
-            == len(first.requests)
-            == 1
-        )
+        assert len(routes) == len(zone.asked) == len(first.requests) == 1
         assert fallback.requests == []
         clock[0] += 1
         evidence = await client.id_chain_evidence(BUNDLE, SUBJECT, domain=DOMAIN)
@@ -198,7 +196,7 @@ async def test_status_refresh_records_its_origin_and_fresh_hits_do_no_discovery(
         assert any(
             fallback.origin in key for key in redis.values if ":registry_cache:" in key
         )
-        assert len(routes) == len(registry_audience_dns.queries) == 2
+        assert len(routes) == len(zone.asked) == 2
         assert len(first.requests) == len(fallback.requests) == 1
     finally:
         await client.aclose()
@@ -207,12 +205,13 @@ async def test_status_refresh_records_its_origin_and_fresh_hits_do_no_discovery(
 @pytest.mark.asyncio
 async def test_failed_txt_lookup_does_not_overwrite_the_other_registrys_evidence(
     peer_factory,
-    registry_audience_dns,
+    zone,
 ):
+    zone.otherwise = names("https://override.example")
     first, fallback = peer_factory(), peer_factory()
     first.response = response_for(TeamRead.REVOCATIONS, label="revoked-on-a")
     fallback.response = response_for(TeamRead.REVOCATIONS, label="revoked-on-b")
-    dns_reader = RegistryClient("https://api.awid.ai")
+    dns_reader = RegistryClient("https://own.example")
     redis = FakeRedis()
 
     async def selected_peer(domain):
@@ -232,19 +231,19 @@ async def test_failed_txt_lookup_does_not_overwrite_the_other_registrys_evidence
             "revoked-on-a"
         }
         a_entries = dict(redis.values)
-        registry_audience_dns.answer = AuthorityAnswer.UNAVAILABLE
+        zone.otherwise = FAILS
         # aweb-adhc: a failed lookup selects no registry, so the configured
         # one is never asked in its place.
         with pytest.raises(RegistryError) as unavailable:
             await client.get_team_revocations("example.com", "engineering")
         assert unavailable.value.status_code == 503
         assert all(redis.values[key] == value for key, value in a_entries.items())
-        registry_audience_dns.answer = AuthorityAnswer.OVERRIDE
+        zone.otherwise = names("https://override.example")
         assert await client.get_team_revocations("example.com", "engineering") == {
             "revoked-on-a"
         }
         assert len(first.requests) == 1 and fallback.requests == []
-        assert len(registry_audience_dns.queries) == 3
+        assert len(zone.asked) == 3
     finally:
         await client.aclose()
         await dns_reader.aclose()
@@ -262,7 +261,9 @@ async def test_team_metadata_write_invalidates_the_same_canonical_origin(
     )
     value["visibility"] = "private"
     first.response = json.dumps(value).encode()
-    client = CachedRegistryClient(first.origin + suffix, FakeRedis())
+    client = CachedRegistryClient(
+        first.origin + suffix, FakeRedis(), discovery=RegistryDiscovery.OWN
+    )
     try:
         assert (
             await client.get_team("example.com", "engineering")
@@ -286,11 +287,12 @@ async def test_team_metadata_write_invalidates_the_same_canonical_origin(
 @pytest.mark.parametrize("suffix", ["", "/"], ids=["canonical", "trailing-slash"])
 async def test_id_write_fences_other_clients_using_the_same_canonical_origin(
     peer_factory,
-    registry_audience_dns,
+    zone,
     suffix,
 ):
-    from awid.id_tree_requests import REGISTER_PATH
     from test_id_registry_client import EXAMPLE, _bundle, signer_for
+
+    from awid.id_tree_requests import REGISTER_PATH
 
     first = peer_factory()
     first.response = b'{"registry":"before-write"}'
@@ -298,7 +300,7 @@ async def test_id_write_fences_other_clients_using_the_same_canonical_origin(
         200,
         json.dumps(EXAMPLE["response"]).encode(),
     )
-    registry_audience_dns.answer = AuthorityAnswer.PUBLIC_DEFAULT
+    zone.otherwise = names(None)
     redis = ClockedRedis([1_000_000], [0])
     reader = CachedRegistryClient(first.origin, redis)
     writer = CachedRegistryClient(first.origin + suffix, redis)
@@ -316,7 +318,7 @@ async def test_id_write_fences_other_clients_using_the_same_canonical_origin(
         assert (
             await reader.id_chain_evidence(BUNDLE, SUBJECT, domain=DOMAIN)
         ).status == {"registry": "after-write"}
-        assert len(registry_audience_dns.queries) == 2
+        assert len(zone.asked) == 2
     finally:
         await reader.aclose()
         await writer.aclose()

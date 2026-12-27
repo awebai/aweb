@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -94,6 +95,20 @@ func (a ThreadAct) Valid() bool {
 	return ok
 }
 
+// Words is the body of an act that says no more than the act: an answer, a
+// resolve or a reopen. It is empty for an act whose sender writes the body.
+func (a ThreadAct) Words() string {
+	switch a.Act {
+	case ThreadAnswer:
+		return strconv.Itoa(a.Choice) + ". " + a.Text
+	case ThreadResolve:
+		return "Resolved."
+	case ThreadReopen:
+		return "Reopened."
+	}
+	return ""
+}
+
 // threadChoice reports whether text is one line of plain text.
 func threadChoice(text string) bool {
 	return text != "" && text == strings.TrimSpace(text) && utf8.ValidString(text) && utf8.RuneCountInString(text) <= maxThreadChoiceRunes &&
@@ -124,15 +139,24 @@ func (m InboxMessage) ThreadAct() *SignedThreadAct {
 		ToDID: fields.text("to_did"), ToStableID: fields.text("to_stable_id"),
 		Body: fields.text("body"),
 	}
-	if json.Unmarshal(fields["thread_act"], &signed.ThreadAct) != nil {
+	act, ok := ParseThreadAct(fields["thread_act"])
+	if !ok {
 		return nil
 	}
-	// The act is exactly what this client would sign: an unknown field, a
-	// repeated name or another spelling of a value makes it no act.
-	if act, ok := signed.fields(); !ok || canonicaljson.Object(act) != string(fields["thread_act"]) {
-		return nil
-	}
+	signed.ThreadAct = act
 	return signed
+}
+
+// ParseThreadAct is the act that raw is. It is exactly what this client would
+// sign: an unknown field, a repeated name or another spelling of a value makes
+// it no act.
+func ParseThreadAct(raw []byte) (ThreadAct, bool) {
+	var act ThreadAct
+	if json.Unmarshal(raw, &act) != nil {
+		return ThreadAct{}, false
+	}
+	fields, ok := act.fields()
+	return act, ok && canonicaljson.Object(fields) == string(raw)
 }
 
 // SignedMailParties returns the explicit sender and recipient identities a

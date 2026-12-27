@@ -14,19 +14,24 @@ import (
 // selection is in at their service: made by them or joined, on the site or
 // from any machine (founderauth.Organisations). It is the service's word
 // for which there are; a command that acts in one reads it at its registry.
-func servedOrganizations(ctx context.Context, selection personlocal.Selection) ([]founderauth.Organisation, error) {
+// Beside them, undirected is those that have no directory on this computer.
+func servedOrganizations(ctx context.Context, selection personlocal.Selection) (served []founderauth.Organisation, undirected []founderauth.Organisation, err error) {
 	p, err := openSignIn(selection)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer p.Close()
-	return p.Organisations(ctx)
+	if served, err = p.Organisations(ctx); err != nil {
+		return nil, nil, err
+	}
+	undirected, err = p.Undirected(served)
+	return served, undirected, err
 }
 
 // openSignIn opens the sign-in selection was made by.
 func openSignIn(selection personlocal.Selection) (*founderauth.Profile, error) {
 	return founderauth.OpenExisting(founderauth.Options{Origin: selection.Origin, Address: selection.Address, Home: selection.Home,
-		Registry: selection.Registry, IssuerDomain: selection.Domain, Resolver: teamServiceResolver})
+		Registry: selection.Registry, Domain: selection.Domain, Resolver: teamServiceResolver})
 }
 
 // connectServedOrganization is `aweb org create NAME` for an organization
@@ -41,7 +46,7 @@ func openSignIn(selection personlocal.Selection) (*founderauth.Profile, error) {
 // connect connects a person whose key is here to their first team's
 // service; the service connects one whose key it holds.
 func connectServedOrganization(cmd *cobra.Command, name string, connect func(ctx context.Context, id, domain, teamID string) bool) (bool, error) {
-	selection, err := personlocal.Selected()
+	selection, err := personlocal.SignedIn()
 	if err != nil || selection.Kind != "hosted" || founderauth.SessionStateOf(selection.Home) != "held" {
 		return false, nil
 	}
@@ -57,6 +62,18 @@ func connectServedOrganization(cmd *cobra.Command, name string, connect func(ctx
 		ctx, cancel = context.WithTimeout(ctx, budget)
 		defer cancel()
 	}
+	if selection.ID == "" {
+		// Somebody who had no ID when they signed in here may have begun in
+		// the browser since. A session that cannot be read is the
+		// creation's to report.
+		if _, err := p.Status(ctx); err != nil || p.Held() == nil {
+			return false, nil
+		}
+		selection = p.Selection()
+		if _, err := personlocal.SelectForCompletion(selection); err != nil {
+			return true, err
+		}
+	}
 	asJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
 	organizations, err := p.Organisations(ctx)
 	if err != nil {
@@ -66,7 +83,7 @@ func connectServedOrganization(cmd *cobra.Command, name string, connect func(ctx
 	}
 	var served *founderauth.Organisation
 	for i := range organizations {
-		if organizations[i].Slug(p.Domain()) == name {
+		if organizations[i].Name == name {
 			served = &organizations[i]
 		}
 	}

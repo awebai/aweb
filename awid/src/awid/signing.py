@@ -42,6 +42,8 @@ SIGNED_FIELDS = frozenset(
         "reply_to",
         "sender_leaving",
         "subject",
+        "thread_act",
+        "thread_line",
         "timestamp",
         "to",
         "to_did",

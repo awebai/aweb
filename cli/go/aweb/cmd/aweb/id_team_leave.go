@@ -96,6 +96,16 @@ func executeTeamLeave(ctx context.Context, home standinghome.Home, request teamL
 	if err != nil {
 		return none, fmt.Errorf("the team's service gave no answer to the leave, which may have reached it: run the same command again")
 	}
+	out.Status, err = endedMembership(response, "leave", out.TeamID, certificateID)
+	if err != nil {
+		return none, err
+	}
+	return out, nil
+}
+
+// endedMembership reads the service's answer to asked, a leave or a person's
+// removal of their own agent: left, pending, or its refusal.
+func endedMembership(response *awid.AgentInvitationHTTPResponse, asked, teamID, certificateID string) (string, error) {
 	var answer struct {
 		State         string `json:"state"`
 		CertificateID string `json:"certificate_id"`
@@ -104,16 +114,16 @@ func executeTeamLeave(ctx context.Context, home standinghome.Home, request teamL
 	decoder := json.NewDecoder(bytes.NewReader(response.Body()))
 	decoder.DisallowUnknownFields()
 	status := response.StatusCode()
+	unknown := fmt.Errorf("the team's service answered the %s with status %d and no answer this client knows", asked, status)
 	if decoder.Decode(&answer) != nil || decoder.Decode(&struct{}{}) != io.EOF {
-		return none, fmt.Errorf("the team's service answered the leave with status %d and no answer this client knows", status)
+		return "", unknown
 	}
 	switch {
 	case status == http.StatusOK && answer.State == "left" && answer.CertificateID == certificateID,
 		status == http.StatusAccepted && answer.State == "pending":
-		out.Status = answer.State
-		return out, nil
+		return answer.State, nil
 	case status >= 400 && serviceCodePattern.MatchString(answer.Code):
-		return none, refuse(answer.Code, "the team's service refused the leave of %s: %s", out.TeamID, answer.Code)
+		return "", refuse(answer.Code, "the team's service refused the %s of %s: %s", asked, teamID, answer.Code)
 	}
-	return none, fmt.Errorf("the team's service answered the leave with status %d and no answer this client knows", status)
+	return "", unknown
 }

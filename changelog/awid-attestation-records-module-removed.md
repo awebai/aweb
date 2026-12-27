@@ -1,1 +1,0 @@
-- awid-service 0.5.45 has no `awid.attestation_records`, which aweb-naapp 0.7.0 and aweb-naapp-testing 0.7.0 import: aweb-naapp 0.7.0 needs 0.9.0 with this release. Upgrade both in one step.

@@ -245,20 +245,31 @@ ADDED_WITHOUT_SERVICE = tuple(
     " your Node.js in place of NODE:\n\n  aweb wake run --framework-node NODE\n"
     for added in ("added", "already added")
 )
+# The last line of every answer of an add that added the machine.
+MACHINE_ID = re.compile(
+    r"\nDetail: this machine's ID is (did:aw:[1-9A-HJ-NP-Za-km-z]+)\n$"
+)
 
 
 def added_without_service(answer):
-    """Whether a terminal ANSWER is machine add's refusal on a machine
-    without a service manager, and nothing else: exit 1, no terminal error,
-    and the complete refusal as the output's last block, starting at a line
-    (what comes before it is the confirmation dialogue)."""
+    """The machine's ID, when a terminal ANSWER is machine add's refusal on a
+    machine without a service manager, and nothing else: exit 1, no terminal
+    error, and the complete refusal as the output's last block, starting at a
+    line (what comes before it is the confirmation dialogue), with the ID as
+    its last line. None for any other answer."""
     if answer["exit"] != 1 or answer["error"]:
-        return False
+        return None
     out = (answer.get("stdout") or "").replace("\r\n", "\n").rstrip() + "\n"
-    return any(
+    named = MACHINE_ID.search(out)
+    if not named:
+        return None
+    out = out[: named.start()]
+    if any(
         out == refusal or out.endswith("\n" + refusal)
         for refusal in ADDED_WITHOUT_SERVICE
-    )
+    ):
+        return named[1]
+    return None
 
 
 def label(argv):
@@ -335,6 +346,10 @@ def block(containing, guide="own-servers-install.md"):
 
 
 class Walk:
+    # What docker exec needs to run as the person, when their computer's own
+    # user is another.
+    AS_PERSON = ()
+
     def __init__(self, pair, out):
         self.pair, self.out = pair, out
         self.server = ROOT / "server"
@@ -422,7 +437,9 @@ class Walk:
             )
 
     def person(self, *argv, at="/home/person", check=True, who=PERSON, **kw):
-        return run("docker", "exec", "-w", at, who, *argv, check=check, **kw)
+        return run(
+            "docker", "exec", *self.AS_PERSON, "-w", at, who, *argv, check=check, **kw
+        )
 
     def at_terminal(self, command, at, who=PERSON, rules=(), quiet=None, step=None):
         """COMMAND at a real terminal; its output. With QUIET, a label, only
@@ -450,7 +467,18 @@ class Walk:
 
     def _terminal(self, command, at, who, rules):
         return terminal(
-            ["docker", "exec", "-it", "-w", at, who, "bash", "-lc", command],
+            [
+                "docker",
+                "exec",
+                "-it",
+                *self.AS_PERSON,
+                "-w",
+                at,
+                who,
+                "bash",
+                "-lc",
+                command,
+            ],
             [
                 *rules,
                 Rule(
@@ -493,6 +521,16 @@ class Walk:
         )
         run("docker", "exec", "-i", who, "gnome-keyring-daemon", "--unlock", "--components=secrets",
             input=secrets.token_hex(16))  # fmt: skip
+        self.install_aweb(who)
+
+    def stand_in(self, harness, script, who=PERSON):
+        """SCRIPT as HARNESS, where installing one for the whole computer puts
+        it: an agent's session has the PATH of a login, not of a terminal."""
+        run("docker", "exec", "-i", "-u", "root", who, "sh", "-c",
+            f"cat > /usr/local/bin/{harness} && chmod 755 /usr/local/bin/{harness}",
+            input=script, step=f"the stand-in for {harness}")  # fmt: skip
+
+    def install_aweb(self, who):
         receipt = json.loads((self.pair / "build-receipt.json").read_text())
         self.person("/pair/aweb-release-pair", "install", f"/pair/{receipt['archive']}", "/home/person/aweb",
                     receipt["framework"]["bundle_sha256"], who=who)  # fmt: skip
@@ -514,28 +552,49 @@ class Walk:
                     raise SystemExit(f"{url} is not healthy")
                 time.sleep(3)
 
+    def vouches(self):
+        """The guide's step 3, for members: the server trusts its clock, or
+        it refuses their mail (the machine that runs the walk needs time sync)."""
+        said = self.guide("Member standing's clock")
+        assert "clock is trusted" in said, said
+
     def founder(self, command, quiet=None):
         return self.at_terminal(
             f"export PATH=$HOME/aweb:$PATH; {command}", "/home/person/acme", quiet=quiet,
             step="founder: " + label(command.split()),
         )  # fmt: skip
 
-    def machine_add(self, command):
-        """The founder's machine add. The person's computer has no service
-        manager, so aweb adds it, says it cannot run in the background, and
-        exits 1: that refusal, and only it, is the step done."""
+    def own_organization(self, typed):
+        """The own-servers guide's step 4, "Make your organization", by the
+        person's own commands, which TYPED runs at their terminal."""
+        guide = "own-servers-install.md"
+        prepared = typed(
+            block(f"aweb org prepare {DOMAIN} --registry https://registry.{DOMAIN}", guide).strip()
+        )  # fmt: skip
+        value = re.search(r"awid=v1;[^\n\"]*", prepared)
+        assert value, prepared
+        self.names(f"--txt-record=_awid.{DOMAIN},{value[0].strip()}")
+        typed(
+            block(f"aweb org create --root-domain {DOMAIN} acme --service https://aweb.{DOMAIN}", guide).strip()
+        )  # fmt: skip
+
+    def machine_add(self, command, who=PERSON):
+        """The founder's machine add; the machine's ID. The person's computer
+        has no service manager, so aweb adds it, says it cannot run in the
+        background, and exits 1: that refusal, and only it, is the step done."""
         WHERE["step"] = "founder: " + label(command.split())
         say(f"$ {command}")
         answer = self._terminal(
-            f"export PATH=$HOME/aweb:$PATH; {command}", "/home/person/acme", PERSON, ()
+            f"export PATH=$HOME/aweb:$PATH; {command}", "/home/person/acme", who, ()
         )
         say(json.dumps(answer, indent=1).replace("\\n", "\n"))
-        if not added_without_service(answer):
+        machine = added_without_service(answer)
+        if not machine:
             WHERE["terminal"] = terminal_outcome(answer)
             raise SystemExit(f"{command}: exit {answer['exit']}, {answer['error']}")
-        return answer["stdout"]
+        return machine
 
-    def wake_running(self):
+    def wake_running(self, who=PERSON):
         """The founder's background service, which lets an invited person into
         the team. Her computer has no service manager, so it is the command
         that machine add told her to leave running."""
@@ -543,12 +602,12 @@ class Walk:
         WHERE["step"] = "founder: aweb wake run"
         say(f"$ {command}")
         run(
-            "docker", "exec", "-d", "-w", "/home/person", PERSON, "sh", "-c",
+            "docker", "exec", "-d", "-w", "/home/person", who, "sh", "-c",
             f"export PATH=$HOME/aweb:$PATH; exec {command} > wake.log 2>&1",
         )  # fmt: skip
         deadline = time.monotonic() + 60
         while True:
-            log = self.person("cat", "wake.log", check=False)
+            log = self.person("cat", "wake.log", check=False, who=who)
             if f"key holder: holds main:{DOMAIN}" in log:
                 return
             if time.monotonic() > deadline:
@@ -917,12 +976,12 @@ class Walk:
             )
 
 
-def main():
+def main(kind=Walk):
     pair, out = (Path(a).resolve() for a in sys.argv[1:])
     if (ROOT / "server" / ".env").exists():
         raise SystemExit("server/.env exists: the walk writes its own")
     out.mkdir()
-    walk = Walk(pair, out)
+    walk = kind(pair, out)
     try:
         walk.walk()
     except BaseException as failed:
