@@ -1,0 +1,1 @@
+- **Your own servers have a way back from a new version.** The guide installs the newest release instead of a branch, a copy of the server names the version that it belongs to, and "Later: a new version" says how to go back to it with your copy.

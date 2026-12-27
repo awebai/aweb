@@ -19,6 +19,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import time
@@ -842,17 +843,19 @@ class Walk:
         self.founder("aweb mail inbox")
         section("Keep a copy of the server")
         self.guide("pg_dump")
-        dump = (self.server / "aweb.sql").read_text()
+        [copy] = self.server.glob("copy-*")
+        dump = (copy / "aweb.sql").read_text()
         assert DOMAIN in dump and "CREATE SCHEMA awid" in dump, (
             "the dump lacks the organization"
         )
-        assert "PRIVATE KEY" in (self.server / "standing.pem").read_text()
+        assert "PRIVATE KEY" in (copy / "standing.pem").read_text()
         self.guide("tar key-holder -C /var/lib/aweb-key-holder -cf - state")
         assert (self.server / "key-holder.tar").stat().st_size > 0
         section("If you lose the server")
         self.own_mounts()
         self.compose("down", "-v")
-        self.guide("psql")
+        put_back = {"copy-20261227-101500": copy.name}
+        self.guide("psql", **put_back)
         # The key holder's copy back, and a new key for the mail check.
         self.guide("-xf - < key-holder.tar")
         self.guide('sed -i "s|^VERIFIER_KEY=')
@@ -862,6 +865,12 @@ class Walk:
             "exec", "-T", "awid", "sha256sum", "/run/registry-key/standing.pem"
         )
         assert restored == key, "the registry's key is not the one restored"
+        self.founder("aweb who")
+        self.founder("aweb mail inbox")
+        section("Later: a new version, and the way back")
+        self.guide("dropdb")
+        self.guide("psql", **put_back)
+        self.healthy()
         self.founder("aweb who")
         self.founder("aweb mail inbox")
         section("Invite someone")
@@ -901,9 +910,16 @@ class Walk:
         attempt(lambda: docker("rm", "-f", "-v", PERSON, BOB, MAIL, RESOLVER))
         attempt(lambda: docker("network", "rm", NAME))
         attempt(self.remove_owned_volumes)
-        for name in (".env", "aweb.sql", "standing.pem", "smtp-username", "smtp-password",
-                     "issued.json", "key-holder.tar"):  # fmt: skip
+        for name in (
+            ".env",
+            "smtp-username",
+            "smtp-password",
+            "issued.json",
+            "key-holder.tar",
+        ):
             attempt(lambda name=name: (self.server / name).unlink(missing_ok=True))
+        for copy in self.server.glob("copy[-.]*"):
+            attempt(lambda copy=copy: shutil.rmtree(copy))
         attempt(lambda: self.gone(bool(inventoried)))
         if failures:
             raise failures[0]
