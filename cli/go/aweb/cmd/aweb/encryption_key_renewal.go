@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"time"
 
@@ -34,22 +35,31 @@ func renewEncryptionKeyOf(home standinghome.Home, signing ed25519.PrivateKey, di
 	})
 }
 
-// withHomeLock runs write holding the home's lock exclusively, as every
-// writer of a standing home does (docs/design/aweb-cli.md section 3.1). A
-// writer holds it for moments, and an agent's keeper writes at any time, so it
-// waits for one as a reader does.
+// withHomeLock runs write holding the home's lock (lockHome).
 func withHomeLock(home standinghome.Home, write func() error) error {
+	lock, err := lockHome(home)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	return write()
+}
+
+// lockHome takes the home's lock exclusively, as every writer of a standing
+// home does (docs/design/aweb-cli.md section 3.1). A writer holds it for
+// moments, and an agent's keeper writes at any time, so it waits for one as a
+// reader does.
+func lockHome(home standinghome.Home) (io.Closer, error) {
 	for until := time.Now().Add(homeLockWait); ; time.Sleep(20 * time.Millisecond) {
 		lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, standinghome.MarkerFile))
 		if err == nil {
-			defer lock.Close()
-			return write()
+			return lock, nil
 		}
 		if !errors.Is(err, awconfig.ErrLockUnavailable) {
-			return fmt.Errorf("lock %s: %w", filepath.ToSlash(home.Root), err)
+			return nil, fmt.Errorf("lock %s: %w", filepath.ToSlash(home.Root), err)
 		}
 		if time.Now().After(until) {
-			return fmt.Errorf("another aweb command is writing to %s; run the same command again: %w", filepath.ToSlash(home.Root), err)
+			return nil, fmt.Errorf("another aweb command is writing to %s; run the same command again: %w", filepath.ToSlash(home.Root), err)
 		}
 	}
 }

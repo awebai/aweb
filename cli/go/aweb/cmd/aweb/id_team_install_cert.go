@@ -468,9 +468,9 @@ func commitExpectedTeamCertificate(home standinghome.Home, cert *awid.TeamCertif
 	sum := sha256.Sum256(encoded)
 	op := awconfig.CredentialOperation{Command: command, Intent: awconfig.CredentialIntent(map[string]any{
 		"team_id": cert.Team, "certificate_id": cert.CertificateID, "certificate_sha256": hex.EncodeToString(sum[:])})}
-	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, standinghome.MarkerFile))
+	lock, err := lockHome(home)
 	if err != nil {
-		return "", certificateTarget{}, fmt.Errorf("lock %s: %w", filepath.ToSlash(home.Root), err)
+		return "", certificateTarget{}, err
 	}
 	defer lock.Close()
 	var status certificateInstallStatus

@@ -354,9 +354,9 @@ func verifiedHomeService(ctx context.Context, home standinghome.Home, teamID str
 // lockedSelection reads the selection under the home's write lock and
 // releases the lock before any request.
 func lockedSelection(home standinghome.Home, teamID, base string, expect func(connectSelection) error) (connectSelection, ed25519.PrivateKey, error) {
-	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, standinghome.MarkerFile))
+	lock, err := lockHome(home)
 	if err != nil {
-		return connectSelection{}, nil, fmt.Errorf("lock %s: %w", filepath.ToSlash(home.Root), err)
+		return connectSelection{}, nil, err
 	}
 	defer lock.Close()
 	selection, key, err := selectConnect(home, teamID, base)
@@ -401,9 +401,9 @@ var saveConnectedWorkspace = awconfig.SaveWorktreeWorkspaceTo
 // began and was interrupted in is completed by running it again; until then
 // standinghome.LoadService refuses the home.
 func recordConnect(home standinghome.Home, selection connectSelection, base, hostname string, resp *connectResponse, expect func(connectSelection) error) error {
-	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, standinghome.MarkerFile))
+	lock, err := lockHome(home)
 	if err != nil {
-		return fmt.Errorf("lock %s: %w", filepath.ToSlash(home.Root), err)
+		return err
 	}
 	defer lock.Close()
 	op := awconfig.CredentialOperation{Command: "connect", Intent: awconfig.CredentialIntent(map[string]any{

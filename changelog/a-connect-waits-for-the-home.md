@@ -1,0 +1,1 @@
+- `aweb team connect`, and the install of a team's certificate, wait a moment for another command that writes in the same agent's home, as the other commands do. They failed at once.
