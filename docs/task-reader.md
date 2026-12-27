@@ -24,8 +24,10 @@ every call. The command is a name that is looked up on `PATH`, or an absolute
 path. A word has 1 to 200 letters, digits and `@ % + = : , . _ / -`, and the
 first one does not start with `-`. Any other shape is a problem of the file,
 which is refused as a whole. `aweb org check --json` gives the words as
-`task_reader` (`null`: the file names none), `aweb org plan` names the Task
-reader among what is not compared, and `aweb org apply` sends it nowhere.
+`task_reader` (`null`: the file names none), `aweb org plan` says when a
+committed file changes the Task reader beside the applied one (where it cannot
+compare the two, it names it among what is not compared), and `aweb org apply`
+sends it nowhere.
 
 It names a program that runs on each machine of the organisation, so whoever
 may change the file chooses it. An `aweb` before this key refuses the whole file
