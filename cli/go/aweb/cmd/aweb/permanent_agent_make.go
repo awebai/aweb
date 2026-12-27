@@ -192,7 +192,7 @@ func (m permanentAgentMaker) make(ctx context.Context, definition *orgDefinition
 			return err
 		}
 	}
-	if err := keepResidentPlace(home, m.resolver); err != nil {
+	if _, err := keepResidentPlace(home, m.resolver); err != nil {
 		return err
 	}
 

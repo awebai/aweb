@@ -10,6 +10,13 @@ import { PKG_ROOT } from "./version.mjs";
 /** Whether a home, given what its capabilities recorded, is a permanent agent's. */
 export const isPermanentRun = (capabilityMeta) => capabilityMeta?.[MESSAGING]?.kind === "permanent-run";
 
+/** The permanent agent of a home, `{ name, address, did_aw, … }` as its start was bound to it, given what its
+ *  capabilities recorded; null for any other home. */
+export function permanentAgentOf(capabilityMeta) {
+  const binding = isPermanentRun(capabilityMeta) ? capabilityMeta[MESSAGING].binding : null;
+  return ["name", "address", "did_aw"].every((key) => typeof binding?.[key] === "string" && binding[key]) ? binding : null;
+}
+
 /** Who runs in a home, given what its capabilities recorded, as its team's service knows it: `{ grant }` for a
  *  permanent agent's run, `{ agent }`, its key, for another; null when nothing says so. */
 export function serviceSubject(capabilityMeta) {

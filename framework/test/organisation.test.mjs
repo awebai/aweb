@@ -1344,3 +1344,37 @@ test("the key of a permanent agent's run is said as what it is", async (t) => {
   fx.git("add", "-f", "--", home);
   assert.match(trackedKeys(home), /^Git has the key of a run of helper-1: .*\/session\.key\. Take it out .* ended with this start\.$/);
 });
+
+// Card aweb-aeld.134: an agent that an earlier version started runs under a name that says nothing of it, and
+// `retire` ended whichever was named.
+test("retire with an agent's identity directory ends that agent and no other, and status says who each is", async (t) => {
+  const w = await beside(t);
+  const bound = (n, name) => {
+    const { result } = spawnHelper(w), file = join(result.home, "instance.json"), meta = JSON.parse(readFileSync(file, "utf8"));
+    assert.equal(result.instance, `helper-${n}`);
+    meta.capabilityMeta = { ...meta.capabilityMeta, "aweb.messaging": { kind: "permanent-run", v: 1, binding: { name, address: `acme.example/${name}`, did_aw: `did:aw:${name}` } } };
+    writeFileSync(file, JSON.stringify(meta));
+    return result.home;
+  };
+  const desk = bound(1, "desk"), other = bound(2, "other");
+  const { result: { home: ordinary } } = spawnHelper(w);
+  const status = spawnSync(process.execPath, [LAUNCHER, "status"], { cwd: w.dir, env: w.fx.env, encoding: "utf8" }).stdout;
+  assert.match(status, /• helper-1 .*\n {10}permanent agent acme\.example\/desk\n {6}• helper-2 .*\n {10}permanent agent acme\.example\/other\n {6}• helper-3 .*\n$/);
+
+  const as = (name, did, ...rest) => w.aweb(["retire", name, ...rest], { env: { AWEB_RETIRE_AGENT: did } });
+  const before = [desk, other, ordinary].map((home) => readFileSync(join(home, "instance.json"), "utf8"));
+  for (const [name, did, said] of [
+    ["helper-2", "did:aw:desk", "helper-2 is the permanent agent acme.example/other. The one whose identity directory you gave is helper-1 here."],
+    ["helper-3", "did:aw:desk", "helper-3 is no permanent agent. The one whose identity directory you gave is helper-1 here."],
+    ["helper-1", "did:aw:elsewhere", "helper-1 is the permanent agent acme.example/desk. The one whose identity directory you gave has no working home here."],
+  ]) {
+    const { error } = as(name, did);
+    assert.deepEqual([error?.code, error?.message], ["E_ANOTHER_AGENT", `Nothing was ended: ${said}`]);
+  }
+  // Nor by the path of its home.
+  assert.equal(as("helper-2", "did:aw:desk", "--home", other).error?.code, "E_ANOTHER_AGENT");
+  assert.deepEqual([desk, other, ordinary].map((home) => readFileSync(join(home, "instance.json"), "utf8")), before);
+
+  // Its own goes past this check: what its retirement needs of the client is not here.
+  assert.notEqual(as("helper-1", "did:aw:desk").error?.code, "E_ANOTHER_AGENT");
+});

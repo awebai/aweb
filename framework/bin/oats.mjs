@@ -82,6 +82,7 @@ const { LAUNCH_KEY_UNCHECKED, LAUNCH_PREFERENCE_UNMATCHED, LAUNCH_PROBLEM_TEXT_M
 const { ORG_FILE, canonicalDeploymentPath, deploymentAbove, isDeployment } = await kernelImport("deployment-path", () => import("../lib/deployment-path.mjs"));
 const { canonicalHomePath } = await kernelImport("real-path", () => import("../lib/real-path.mjs"));
 const { readHomeRecord, readRetireFacts } = await kernelImport("instance-listing", () => import("../lib/instance-listing.mjs"));
+const { permanentAgentOf } = await kernelImport("pair-hook", () => import("../lib/pair-hook.mjs"));
 const { sessionEndOf } = await kernelImport("session-end", () => import("../lib/session-end.mjs"));
 const { clientCommand, isFrameworkPair } = await kernelImport("framework-pair", () => import("../lib/framework-pair.mjs"));
 const { safeText, terminalText } = await kernelImport("refused-text", () => import("../lib/refused-text.mjs"));
@@ -2970,6 +2971,8 @@ function printStatus({ root, agents: data, ws, problems }, verbose) {
       if (i.rollbackIncomplete && !i.retirePending) { console.log(`      • ${i.instance}  ${statusWord(i)}  its start or its removal did not finish: run \`${clientCommand()} retire ${i.instance}\``); continue; }
       // Feature instance-background: the row is marked; it is listed like any other.
       console.log(`      • ${i.instance}${i.background === true ? " [background]" : ""}  ${statusWord(i)}${isFrameworkPair() ? "" : `  (${i.work === "directory" && !i.branch ? "" : `branch ${i.branch || "?"}, `}${i.work || "?"}${i.session ? `, on ${i.backend}` : ""})`}${i.runtimeError ? `  ${i.runtimeError}` : ""}`);
+      // One that an earlier version started is listed under its run's name, not its own.
+      { const its = isFrameworkPair() && i.home ? permanentAgentOf(readHomeRecord(i.home).meta?.capabilityMeta) : null; if (its && its.name !== i.instance) console.log(`          permanent agent ${terminalText(its.address)}`); }
       { const lost = wayBackLine(i); if (lost) console.log(`          ${lost}`); }
       // Feature provider-outside-oats: a harness runs in a provider home OATS recorded stopped.
       if (i.outsideOats) console.log(`          ! ${i.outsideOats.message}`);
@@ -3546,6 +3549,7 @@ function retireCmd() {
   outliveReader();
   const root = ensureRoot(dirFlag());
   refuseOthersAgents(root, name);
+  refuseAnotherAgent(root, name, homeFlag);
   // K3: a GUI-driven Remove carries the plan revision it showed and an
   // idempotency key. The revision is revalidated against a fresh plan
   // (E_PLAN_STALE with that plan attached — re-confirm, never act on the old
@@ -4086,6 +4090,23 @@ function namedInstance(name) {
 function refuseOthersAgents(root, name) {
   if (!existsSync(join(dirname(root), ORG_FILE))) return;
   for (const { home } of [...findInstanceHomes(root, name), ...descendantsOf(root, name)]) refuseOthersHome(home);
+}
+
+/** `aweb --identity-home HOME retire RUN` (cli/go/aweb/cmd/aweb/spawn.go) ends the agent of HOME and no other: a
+ *  RUN whose record names another, or none, is refused before anything is done, with the right one's name. */
+function refuseAnotherAgent(root, name, homeFlag) {
+  const did = process.env.AWEB_RETIRE_AGENT;
+  if (!isFrameworkPair() || !did) return;
+  const agentOf = (home) => permanentAgentOf(readHomeRecord(home).meta?.capabilityMeta);
+  const named = homeFlag === undefined ? findInstanceHomes(root, name).map(({ home }) => home) : [homeFlag];
+  const other = named.find((home) => agentOf(home)?.did_aw !== did);
+  if (!other) return;
+  const its = agentOf(other), right = [];
+  for (const a of listAgents(root)) {
+    const homes = join(a._dir, "instances");
+    for (const run of existsSync(homes) ? readdirSync(homes) : []) if (agentOf(join(homes, run))?.did_aw === did) right.push(run);
+  }
+  throw Object.assign(new Error(`Nothing was ended: ${name} is ${its ? `the permanent agent ${its.address}` : "no permanent agent"}. The one whose identity directory you gave ${right.length ? `is ${right.join(" and ")} here` : "has no working home here"}.`), { code: "E_ANOTHER_AGENT" });
 }
 
 /** Refuses `home`, a home in an organisation's directory, when it is not the organisation's (refuseOthersAgents). */
