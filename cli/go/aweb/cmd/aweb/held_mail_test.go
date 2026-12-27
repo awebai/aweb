@@ -313,6 +313,7 @@ func TestAPersonWhoseKeyTheServiceHoldsReadsTheirMailAndSendsNone(t *testing.T) 
 		t.Fatalf("a read that is not allowed: exit %d, %d requests, %s%s", exit, asked(), stdout, stderr)
 	}
 	// Whether he is connected asks him nothing.
+	allow(page)
 	if exit, stdout, stderr := read("team", "connect"); exit != 0 || !strings.Contains(stdout, "You are connected") {
 		t.Fatalf("team connect before he allows the reading: exit %d, %s%s", exit, stdout, stderr)
 	}
