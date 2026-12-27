@@ -37,13 +37,7 @@ func TestTheAppliedFileDecidesWhetherAgentsAreReported(t *testing.T) {
 			}
 		}
 	}
-	git := func(args ...string) {
-		t.Helper()
-		run := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
-		if out, err := run.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v %s", args, err, out)
-		}
-	}
+	git := func(args ...string) { t.Helper(); gitHere(t, args...) }
 	teams := "  admin: {}\n  main: {}\n"
 	apply := func(what string) {
 		t.Helper()
@@ -67,12 +61,7 @@ func TestTheAppliedFileDecidesWhetherAgentsAreReported(t *testing.T) {
 	git("commit", "-q", "-m", "the organization")
 	says := func(what string, output string, err error, want string) {
 		t.Helper()
-		if err != nil {
-			output += err.Error()
-		}
-		if !strings.Contains(output, want) {
-			t.Fatalf("%s: %q does not say %q", what, output, want)
-		}
+		saysThat(t, what, output, err, want)
 	}
 	planned, err := o.plan(t)
 	says("plan of a yes that is committed", planned, err, "let each team see whether its agents work, and when they ran (report-agents); it holds once")
@@ -103,31 +92,6 @@ func TestTheAppliedFileDecidesWhetherAgentsAreReported(t *testing.T) {
 	git("commit", "-qam", "yes")
 	apply("yes")
 	expect("a file that says yes", true)
-
-	// The automations have a line of their own, which counts only beside a yes to the agents.
-	o.define(t, teams+"rules:\n  report-agents: true\n  report-automations: true\n")
-	git("commit", "-qam", "automations")
-	planned, err = o.plan(t)
-	says("plan of a yes to the automations", planned, err, "the watched repositories by their full names")
-	says("plan of a yes to the automations", planned, err, "an aweb before 0.1.12 can't read a file with this line; it holds once")
-	apply("automations")
-	clock = clock.Add(reportsAsked)
-	if got := kept.allows(t.Context(), o.domain, []string{o.directory}); got != (reportsAllowed{agents: true, automations: true}) {
-		t.Fatalf("a yes to both: %+v; it said %q", got, logged)
-	}
-	o.define(t, teams+"rules:\n  report-agents: false\n  report-automations: true\n")
-	git("commit", "-qam", "quiet")
-	planned, err = o.plan(t)
-	says("plan of a no to the agents alone", planned, err, idleAutomationReports)
-	says("plan of a no to the agents alone", planned, err, stopsAutomationReportsChange)
-	apply("quiet")
-	expect("a no to the agents stops both", false)
-	o.define(t, teams+"rules:\n  report-agents: true\n")
-	git("commit", "-qam", "the agents alone")
-	planned, err = o.plan(t)
-	says("plan of a yes to the agents", planned, err, startsReportsChange)
-	apply("the agents alone")
-	expect("the line of 0.1.11 covers the agents alone", true)
 
 	// A machine without the organisation's directory cannot read the file.
 	if got := rule().allows(t.Context(), o.domain, nil); got != (reportsAllowed{unknown: true}) {
@@ -174,6 +138,58 @@ func TestTheAppliedFileDecidesWhetherAgentsAreReported(t *testing.T) {
 	if rule().allows(t.Context(), "nobody."+o.domain, nil).agents {
 		t.Error("a domain of no organisation counts as one that never applied a file")
 	}
+}
+
+// gitHere runs git in the working directory, as somebody.
+func gitHere(t *testing.T, args ...string) {
+	t.Helper()
+	run := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+	if out, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v %s", args, err, out)
+	}
+}
+
+func saysThat(t *testing.T, what, output string, err error, want string) {
+	t.Helper()
+	if err != nil {
+		output += err.Error()
+	}
+	if !strings.Contains(output, want) {
+		t.Fatalf("%s: %q does not say %q", what, output, want)
+	}
+}
+
+// The automations have a line of their own, which counts only beside a yes to
+// the agents; the plan says what each change of it does.
+func TestTheAppliedFileDecidesWhetherAutomationsAreReported(t *testing.T) {
+	o := foundOrg(t)
+	framework, err := foregroundFramework()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitHere(t, "init", "-q")
+	applied := func(rules string, want reportsAllowed, plans ...string) {
+		t.Helper()
+		o.define(t, "  admin: {}\n  main: {}\nrules:\n"+rules)
+		gitHere(t, "add", orgDefinitionFile)
+		gitHere(t, "commit", "-q", "-m", "rules")
+		planned, err := o.plan(t)
+		for _, plan := range plans {
+			saysThat(t, "the plan of "+rules, planned, err, plan)
+		}
+		if out, err := o.apply(t, ""); err != nil {
+			t.Fatalf("%s: %v %s", rules, err, out)
+		}
+		r := &agentReports{resolver: o.stack.TXTResolver(), framework: framework, now: time.Now, chosen: func() (bool, error) { return true, nil }, logf: t.Logf}
+		if got := r.allows(t.Context(), o.domain, []string{o.directory}); got != want {
+			t.Fatalf("%s: %+v, want %+v", rules, got, want)
+		}
+	}
+	applied("  report-agents: true\n  report-automations: true\n", reportsAllowed{agents: true, automations: true},
+		startsReportsChange, "the watched repositories by their full names", "an aweb before 0.1.12 can't read a file with this line; it holds once")
+	applied("  report-agents: false\n  report-automations: true\n", reportsAllowed{}, idleAutomationReports, stopsAutomationReportsChange, stopsReportsChange)
+	// The line of 0.1.11 covers the agents alone.
+	applied("  report-agents: true\n", reportsAllowed{agents: true}, startsReportsChange)
 }
 
 // A record without a commit that holds what only a file can say.
