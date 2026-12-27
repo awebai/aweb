@@ -69,8 +69,8 @@ func TestAnEmptyHomeSaysHowToSignIn(t *testing.T) {
 		signedIn(t, "pat@example.test")
 		atTerminal(t, errors.New("no terminal"))
 		for _, args := range commands {
-			if args[0] == "who" {
-				continue // who answers for the signed-in person
+			if args[0] == "who" || args[0] == "chat" {
+				continue // who answers for the signed-in person; chat sends them to mail (chat_person_test.go)
 			}
 			got := run(args...)
 			if !strings.Contains(got, "see your organizations with: aweb status; make one, or give one you already have a directory, with: aweb org create <name>") || !strings.Contains(got, "aweb machine add") ||

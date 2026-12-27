@@ -1,0 +1,1 @@
+- `aweb status` says `stopped` of an agent that was stopped and `not started yet` of one that never ran. Both read `idle`, as if they were waiting for work.
