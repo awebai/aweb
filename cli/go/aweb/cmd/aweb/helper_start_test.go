@@ -67,9 +67,9 @@ func (s helperStart) String() string {
 	return string(raw)
 }
 
-// helperWorld is a founder whose machine runs one seat, the starter, admitted
+// helperStartWorld is a founder whose machine runs one seat, the starter, admitted
 // through the team key's holder, which keeps answering.
-type helperWorld struct {
+type helperStartWorld struct {
 	founder   foundedWorld
 	selection personlocal.Selection
 	team      string
@@ -77,7 +77,7 @@ type helperWorld struct {
 	machine   string
 }
 
-func newHelperWorld(t *testing.T, ctx context.Context) helperWorld {
+func newHelperStartWorld(t *testing.T, ctx context.Context) helperStartWorld {
 	t.Helper()
 	t.Setenv(standinghome.EnvVar, "")
 	t.Setenv("AWEB_IDENTITY_HOME", "")
@@ -108,16 +108,18 @@ func newHelperWorld(t *testing.T, ctx context.Context) helperWorld {
 		t.Fatalf("the starter: %+v", starter)
 	}
 	home, _ := os.UserHomeDir()
-	return helperWorld{founder: founder, selection: selection, team: team, starter: starter, machine: filepath.Join(home, ".config", "aw", "machine")}
+	return helperStartWorld{founder: founder, selection: selection, team: team, starter: starter, machine: filepath.Join(home, ".config", "aw", "machine")}
 }
 
 // seatHome is the starter's seat: what its session's AWEB_STANDING_IDENTITY_HOME names.
-func (w helperWorld) seatHome() string { return filepath.Join(w.starter.Home, ".aweb-standing-seat") }
+func (w helperStartWorld) seatHome() string {
+	return filepath.Join(w.starter.Home, ".aweb-standing-seat")
+}
 
 // withoutThePersonsKeys runs f with every key of the person's own unreadable:
 // what a start needs of the person then, it cannot have. The team key's
 // holder keeps its own key.
-func (w helperWorld) withoutThePersonsKeys(t *testing.T, f func()) {
+func (w helperStartWorld) withoutThePersonsKeys(t *testing.T, f func()) {
 	t.Helper()
 	keys := []string{"founder.key", "admin.key", "controller.key"}
 	for _, k := range keys {
@@ -134,7 +136,7 @@ func (w helperWorld) withoutThePersonsKeys(t *testing.T, f func()) {
 }
 
 // start starts name from inside the session whose seat is session, with no terminal.
-func (w helperWorld) start(t *testing.T, ctx context.Context, session, name string) helperStart {
+func (w helperStartWorld) start(t *testing.T, ctx context.Context, session, name string) helperStart {
 	t.Helper()
 	framework := filepath.Join(fixtureFrameworkPair(t), "framework")
 	module, err := filepath.Abs("../../../../../framework/oats-package/capabilities/aweb-messaging/lib/seat-start.mjs")
@@ -180,7 +182,7 @@ func seatDIDKey(t *testing.T, seat string) string {
 func TestAnAgentsSessionStartsAHelperAsItsPersons(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	w := newHelperWorld(t, ctx)
+	w := newHelperStartWorld(t, ctx)
 	var helper helperStart
 	w.withoutThePersonsKeys(t, func() { helper = w.start(t, ctx, w.seatHome(), "helper") })
 	if helper.Thrown != nil || !helper.Result.OK || helper.Receipt.Steps["connect"].State != "done" {
@@ -216,7 +218,7 @@ func TestAnAgentsSessionStartsAHelperAsItsPersons(t *testing.T) {
 func TestAHelperIsRefusedOnceItsPersonsMembershipIsRevoked(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	w := newHelperWorld(t, ctx)
+	w := newHelperStartWorld(t, ctx)
 	var kept struct {
 		Membership struct{ Path string } `json:"membership"`
 	}
@@ -263,7 +265,7 @@ func TestAHelperIsRefusedOnceItsPersonsMembershipIsRevoked(t *testing.T) {
 func TestAHelperIsRefusedToASeatThisMachineDidNotIssue(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	w := newHelperWorld(t, ctx)
+	w := newHelperStartWorld(t, ctx)
 	// The person's own identity: registered, and no seat of any machine.
 	helper := w.start(t, ctx, w.selection.Home, "helper")
 	if helper.Thrown == nil || helper.Thrown.Code != "E_TEAM_MEMBERSHIP" || !strings.Contains(helper.Thrown.Message, "is not a seat of this machine") {
