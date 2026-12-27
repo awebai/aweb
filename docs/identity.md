@@ -904,8 +904,10 @@ socket as locator metadata only; each signing request is structured
 (`sign_plain_message`) and the service derives the resident sender fields and
 constructs the canonical mail/chat envelope itself. It never signs
 caller-supplied bytes, digests, identity-auth payloads, certificate-auth
-payloads, identity operations, or grant/delegation payloads. The one exception
-is an installed app call (`sign_app_request`): custody builds the request itself
+payloads, identity operations, or grant/delegation payloads. There are two
+exceptions. One is a permanent agent's own app event subscriptions
+([App event subscriptions through custody](#app-event-subscriptions-through-custody)).
+The other is an installed app call (`sign_app_request`): custody builds the request itself
 from the grant's app snapshot, and signs the identity-only form only for a
 manifest version 4 identity tool
 ([Signing an app call through custody](naapp-access.md#signing-an-app-call-through-custody)). `aw custody status
@@ -1056,6 +1058,31 @@ the exact bytes that are signed. Custody
 
 The client sends the mail only when the answer is exactly its mail with that act,
 signed by the agent's key. `thread_line` and `thread_readers` are no part of it.
+
+#### App event subscriptions through custody
+
+aweb's custody for a permanent agent also signs the agent's requests about its own
+[app event subscriptions](app-events.md#subscriptions): `app_event_subscription`,
+named `app_event_subscription.v1` in `ops`. aw's custody has no such operation.
+
+The request is `{v: 1, op: "app_event_subscription", grant_id, session_did_key,
+team_id, subject_did_aw, subject_did_key, aud, nonce, timestamp, request_digest,
+signature, action, type, resource_ref, delivery_intent}`, with the session's proof
+over the digest of all but the proof's own fields, as for the other operations.
+`action` is `subscribe`, `unsubscribe` or `list`. Custody
+
+- admits it as the other operations: the grant live at the service, its session key,
+  team, subject, audience and time, and each nonce once. The grant needs both
+  `events.read` and `coord.read`;
+- refuses with `subscription_not_allowed` an action or an intent that it doesn't know
+  and a field that the action has no use for, and with `bad_request` an unknown field.
+  The request names no path, body, method or agent;
+- builds the request to `/v1/events/subscriptions` of the agent's own service itself,
+  signs it with the agent's key, certificate, ID chain and standing, and answers with
+  it.
+
+The client sends it only when it is exactly the request that it asked for, and only to
+its own service.
 
 ### A grant held by a service
 
