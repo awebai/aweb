@@ -11,14 +11,14 @@ container through the built aweb (user_paths_hermes_world.py), outcomes are
 read from the stack's store with user_paths_aweb.server_row, and every case
 runs in a fresh process and Hermes home.
 
-The registry-outage case runs last: the run owner takes the stack's registry
-away, a gateway starts without it, and the registry is given back while that
-gateway runs. An agent that a person signed for can open no stream once the
-server's evidence for it is older than 60 seconds (docs/id-certificates.md);
-the case shows that nothing is lost by it and that the agent recovers alone.
+The registry-outage case runs last: the run owner stops the stack's
+registry, so no case may follow it. The server keeps a receiver's verified
+identity binding for _BINDING_TTL seconds (server/src/aweb/identity_binding.py),
+and only within that window does the receiver's own read survive the outage;
+the case starts its gateway within BINDING_WINDOW of the receiver's last use
+(the cases' last gateway), or fails.
 """
 
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shutil
@@ -70,9 +70,8 @@ CASES = [
     ("health", "test_live_delivery.LiveDeliveryTests.test_stream_health", 120),
 ]
 BUDGET = 1500
-# What the outage case writes beside the world once it has seen the outage
-# (live_delivery_probe.py OUTAGE_SEEN).
-OUTAGE_SEEN = "hermes-outage-seen"
+# Below the server's 60 s identity-binding cache, with margin for the gateway.
+BINDING_WINDOW = 40
 PROBE_ENV = [
     "AWEB_BIN=" + stack.AWEB_BINARY,
     "HERMES_AGENT_SOURCE=/opt/hermes",
@@ -197,53 +196,57 @@ def provenance():
         raise RuntimeError(f"Hermes is at {head}, not {HERMES_SOURCE_SHA}")
 
 
-def registry_outage():
-    """Two mails are queued while the registry is up and no gateway runs. The
-    registry is then paused, so that it answers nobody and comes back as the
-    same one, with its signing key; the case starts a gateway, says when it
-    has seen the outage, and is given the registry back."""
+def registry_outage(receiver_last_used):
+    """The unverified-sender case: the addressless sender's mail is queued
+    while the registry is up and no gateway runs, the run owner stops the
+    registry, and a gateway then starts on H2 within BINDING_WINDOW of the
+    receiver's last use (receiver_last_used, a monotonic time)."""
     queued = in_client(
-        "outage_send",
-        [PYTHON, f"{TESTS}/live_delivery_probe.py", "outage_send"],
+        "unverified_send",
+        [PYTHON, f"{TESTS}/live_delivery_probe.py", "unverified_send"],
         90,
     )
     if queued.returncode != 0:
         record("registry-outage", "FAILED", queued, step="queue")
         return
-    seen = stack.WORK / OUTAGE_SEEN
-    stack.compose("pause", "awid", timeout=30)
-    try:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            probing = pool.submit(
-                in_client,
-                "outage",
-                [PYTHON, f"{TESTS}/live_delivery_probe.py", "outage"],
-                300,
-            )
-            # The probe has its own limits: it says it, or it ends.
-            while not seen.exists() and not probing.done():
-                time.sleep(0.2)
-            outage_seen = seen.exists()
-            stack.compose("unpause", "awid", timeout=30)
-            observed = probing.result()
-    finally:
-        # The stack is taken down after this case, and logs are read first.
-        subprocess.run(
-            ["docker", "compose", "-p", stack.PROJECT, "-f", str(stack.COMPOSE)]
-            + ["unpause", "awid"],
-            capture_output=True,
-            timeout=30,
-            cwd=stack.REPO,
+    stopped = subprocess.run(
+        ["docker", "compose", "-p", stack.PROJECT, "-f", str(stack.COMPOSE)]
+        + ["stop", "awid"],
+        text=True,
+        capture_output=True,
+        timeout=60,
+        cwd=stack.REPO,
+    )
+    after = stack.compose(
+        "ps", "--all", "--format", "{{.Service}} {{.State}}", capture=True, timeout=15
+    ).stdout
+    window = round(time.monotonic() - receiver_last_used, 3)
+    if window > BINDING_WINDOW:
+        record(
+            "registry-outage",
+            "FAILED",
+            stopped,
+            step=f"the gateway would start {window}s after the receiver's last use",
         )
-    recovered = any(r.get("case") == "outage" for r in receipts(observed))
+        return
+    observed = in_client(
+        "unverified",
+        [PYTHON, f"{TESTS}/live_delivery_probe.py", "unverified"],
+        120,
+    )
+    text = (observed.stdout or "") + (observed.stderr or "")
+    delivered = any(r.get("case") == "unverified" for r in receipts(observed))
     record(
         "registry-outage",
         "PASSED"
-        if outage_seen and observed.returncode == 0 and recovered
+        if stopped.returncode == 0 and observed.returncode == 0 and delivered
         else "FAILED",
         observed,
+        window_seconds=window,
         queued=receipts(queued),
-        outage_seen=outage_seen,
+        registry_stop=dict(exit=stopped.returncode, stderr=stopped.stderr[-2000:]),
+        after_state=after.split("\n"),
+        receiver_refused="identity_binding_unavailable" in text,
     )
 
 
@@ -320,7 +323,7 @@ def main():
                 )
                 record(name, "PASSED" if result.returncode == 0 else "FAILED", result)
         with stack.phase("registry-outage"):
-            registry_outage()
+            registry_outage(time.monotonic())
         if all(o["status"] == "PASSED" for o in OUTCOMES):
             status = 0
     finally:

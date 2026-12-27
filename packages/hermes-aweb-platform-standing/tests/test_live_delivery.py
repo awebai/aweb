@@ -7,8 +7,8 @@ server, adapter, model or fabricated event payload is installed. Ordinary-turn
 entry observers forward to the real handler, and prompt checks use real Hermes
 primitives.
 
-The outage probe needs the run owner to take the registry away and to give it
-back while the gateway runs, so it runs from the stage's entry
+The unverified-sender probe has two phases with the run owner's registry
+stop between them, so it runs from the stage's entry
 (scripts/e2e/user_paths_hermes_stack.py), not from here.
 """
 
