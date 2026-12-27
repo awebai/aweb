@@ -16,7 +16,8 @@ var confirmRetire = confirmAtTerminal
 // the person has said yes: at their terminal, or with --yes, which is aweb's
 // own word and goes no further. A run that ends itself (--self), a plan, and
 // the carrying out of a plan that was shown (--plan-revision) are not asked
-// about, and neither is a name that the framework doesn't know: it says so.
+// about, and neither is a name that the framework doesn't know, or another
+// computer (--server), where it retires nothing: it says so.
 // before is what the person typed before `retire`, for the command that a
 // refusal names.
 func retireAnswered(ctx context.Context, before string, args []string) ([]string, error) {
@@ -24,7 +25,7 @@ func retireAnswered(ctx context.Context, before string, args []string) ([]string
 	args = slices.DeleteFunc(slices.Clone(args), func(arg string) bool { return arg == "--yes" })
 	if yes || len(args) == 0 || strings.HasPrefix(args[0], "-") || slices.ContainsFunc(args, func(arg string) bool {
 		flag, _, _ := strings.Cut(arg, "=")
-		return slices.Contains([]string{"--self", "--plan", "--plan-revision", "--help", "-h"}, flag)
+		return slices.Contains([]string{"--self", "--plan", "--plan-revision", "--server", "--help", "-h"}, flag)
 	}) {
 		return args, nil
 	}
@@ -67,7 +68,7 @@ func retireAnswered(ctx context.Context, before string, args []string) ([]string
 // placeWords is where args say that the agent is, for another command on it.
 func placeWords(args []string) string {
 	words := ""
-	for _, flag := range []string{"--dir", "--home", "--server"} {
+	for _, flag := range []string{"--dir", "--home"} {
 		if value := frameworkFlag(args, flag); value != "" {
 			words += " " + flag + " " + shellQuoteIfNeeded(value)
 		}
@@ -88,13 +89,9 @@ type retiredAgent struct {
 }
 
 // retiredHome is the home named name as the framework's own status has it,
-// and false where it lists no such home. A status that cannot be read, one of
-// another computer (--server), or a --home that it does not list is no reason
-// not to ask.
+// and false where it lists no such home. A status that cannot be read, or a
+// --home that it does not list, is no reason not to ask.
 func retiredHome(ctx context.Context, name string, args []string) (retiredAgent, bool) {
-	if slices.ContainsFunc(args, func(arg string) bool { return arg == "--server" || strings.HasPrefix(arg, "--server=") }) {
-		return retiredAgent{}, true
-	}
 	dir, err := os.Getwd()
 	if err != nil {
 		return retiredAgent{}, true
