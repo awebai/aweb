@@ -57,7 +57,7 @@ func TestTheAppliedFileDecidesWhetherAgentsAreReported(t *testing.T) {
 
 	// What org create wrote says yes, and counts once it is applied.
 	written, err := os.ReadFile(orgDefinitionFile)
-	if err != nil || !bytes.Contains(written, []byte("  report-agents: true\n")) || !bytes.Contains(written, []byte("  report-automations: false\n")) {
+	if err != nil || !bytes.Contains(written, []byte("  report-agents: true\n")) || !bytes.Contains(written, []byte("\n  # report-automations: true\n")) || bytes.Contains(written, []byte("\n  report-automations")) {
 		t.Fatalf("a new organization's file: %v\n%s", err, written)
 	}
 	chosen = false

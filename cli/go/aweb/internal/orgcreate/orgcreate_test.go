@@ -490,7 +490,7 @@ func TestTheFileOfAnOlderAwebIsThisOrganisations(t *testing.T) {
 	if string(now) == older || string(now) == agentsOnly || !IsDefinition(now, now) || !IsDefinition([]byte(older), now) || !IsDefinition([]byte(agentsOnly), now) {
 		t.Fatalf("the older files are not taken for this organisation's:\n%s", now)
 	}
-	for _, other := range []string{strings.Replace(older, "true", "false", 1), older + "  crew: {}\n", strings.Replace(string(now), "\n  report-agents: true", "\n  report-agents: false", 1), strings.Replace(string(now), "report-automations: false", "report-automations: true", 1)} {
+	for _, other := range []string{strings.Replace(older, "true", "false", 1), older + "  crew: {}\n", strings.Replace(string(now), "\n  report-agents: true", "\n  report-agents: false", 1), strings.Replace(string(now), "\n  # report-automations: true", "\n  report-automations: true", 1)} {
 		if IsDefinition([]byte(other), now) {
 			t.Errorf("taken for the file that org create writes:\n%s", other)
 		}

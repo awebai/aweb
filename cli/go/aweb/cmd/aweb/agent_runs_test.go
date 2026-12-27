@@ -174,6 +174,12 @@ func TestAutomationsAreToldOnlyByTheirOwnLine(t *testing.T) {
 	w.quiet = true
 	expect("the line is gone", w.after(time.Minute), "true []", "map["+w.teamID+":false]")
 	expect("and nothing after it", w.after(time.Minute), "", "")
+	w.quiet = false
+	expect("on again", w.after(time.Minute), "false [nightly] r1:agent", "map["+w.teamID+":true]")
+	// Nothing may be told of the team any more: the service drops what it knew.
+	w.private = map[string]bool{domain: true}
+	expect("not even the agents", w.after(time.Minute), "true []", "map[]")
+	expect("and nothing after that", w.after(time.Minute), "", "")
 }
 
 // A service that refuses what a computer says of its runs still gets the

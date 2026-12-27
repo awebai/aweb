@@ -559,17 +559,19 @@ const reportAgentsLine = `  # Each computer of the organization tells the servic
 `
 
 // reportAutomationsLine is the switch that docs/automation-runs.md describes,
-// off until an administrator turns it on. It names all that is sent: what goes
-// beyond it needs a line of its own again.
-const reportAutomationsLine = `  # Set this to true to share each team's automation details with its members.
+// off until an administrator takes the sign away: an aweb before 0.1.12 refuses
+// a file that has the line, whatever it says. The comment names all that is
+// sent: what goes beyond it needs a line of its own again.
+const reportAutomationsLine = `  # Turn this on to share each team's automation details with its members.
   # Computers report to the team's service. Members can see automation names,
   # schedules, run times, triggers and results. They can also see the owner,
   # the soul's name and description, the tool used and the commit.
   # This includes the full names of watched repositories and links to pull requests.
-  # If false or omitted, no new automation details are sent; runs that were
-  # reported stay visible for up to 90 days. It needs report-agents: true.
-  # An aweb before 0.1.12 cannot read a file with this line.
-  report-automations: false
+  # To turn it on, remove the # in front of the line. While it is off, no new
+  # automation details are sent; runs that were reported stay visible for up to
+  # 90 days. It needs report-agents: true. An aweb before 0.1.12 cannot read a
+  # file in which this line is turned on: update every computer first.
+  # report-automations: true
 `
 
 // Generations is definition, a file as Definition or WithReports writes it, and

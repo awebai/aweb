@@ -25,9 +25,9 @@ rules:
 
 - **Without `report-automations: true` nothing of this document is sent,** also
   where `report-agents: true` stands: that line says yes to the agents and
-  whether they work, and to no more. The file that `aweb org create` writes says
-  `false`, with a comment that names all that is sent; an administrator turns it
-  on.
+  whether they work, and to no more. The file that `aweb org create` writes has
+  the line commented out, below a comment that names all that is sent; an
+  administrator removes the `#`.
 - **It counts only beside `report-agents: true`,** since how a run ends is what its
   agent does. So `report-agents: false` is enough to stop both. A file that has
   `report-automations: true` alone reads, and `aweb org plan` says that it does
@@ -53,7 +53,8 @@ has read that, since a service that does not know them refuses the whole report.
 With them goes `"automations_reported": {"<team>": true}`: for each team whose
 agents this computer may tell of, whether it tells of its automations too. `false`
 is a file without the line. It is said when it changes, and with `whole: true` it
-names all of the computer's teams. So a team that is shown no automation can know
+names all of the computer's teams, none too: a team that is not in it any more
+is told nothing, and the service forgets what it knew of it. So a team that is shown no automation can know
 why.
 
 ```json

@@ -321,7 +321,7 @@ func TestTheFileOfAnyOrgCreateTakesAPermanentAgent(t *testing.T) {
 			t.Errorf("generation %d is taken for a person's:\n%s", generation, file)
 		}
 	}
-	theirs := bytes.Replace(created, []byte("report-automations: false"), []byte("report-automations: true"), 1)
+	theirs := bytes.Replace(created, []byte("\n  # report-automations: true"), []byte("\n  report-automations: true"), 1)
 	if createdDefinition(&orgDefinition{Organization: "acme.example", source: theirs}) {
 		t.Error("a file that a person changed is taken for org create's")
 	}

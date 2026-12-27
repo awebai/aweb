@@ -183,7 +183,9 @@ func (l *agentStateLoop) round(ctx context.Context) {
 		} else if to.leaving.IsZero() {
 			to.leaving = l.now()
 		}
-		if none && (len(to.told) == 0 && len(to.runs.automations) == 0 || l.now().Sub(to.leaving) > agentStatesLeaveFor) {
+		// What is told of no longer is a thing to say, too.
+		unsaid := l.takes[service] && !maps.Equal(to.runs.reported, of.reported)
+		if none && (len(to.told) == 0 && len(to.runs.automations) == 0 && !unsaid || l.now().Sub(to.leaving) > agentStatesLeaveFor) {
 			// It has no agent of this machine any more, or none that may be
 			// told there, and knows it, or has not taken it for a day.
 			delete(l.services, service)
@@ -345,7 +347,7 @@ func (l *agentStateLoop) tell(ctx context.Context, root, service string, to *tol
 		}
 	}
 	takes := l.takes[service] && known && !to.runs.leftOut(runs, now)
-	if takes && (to.runs.whole || to.runs.gone(runs)) {
+	if takes && (to.runs.whole || to.runs.gone(runs) || to.runs.leaves(runs)) {
 		to.whole = true
 	}
 	var entries []saidState
@@ -372,7 +374,7 @@ func (l *agentStateLoop) tell(ctx context.Context, root, service string, to *tol
 			reported = runs.reported
 		}
 	}
-	if len(entries) == 0 && !to.whole && len(automations) == 0 && len(started) == 0 && len(reported) == 0 && now.Before(to.by) {
+	if len(entries) == 0 && !to.whole && len(automations) == 0 && len(started) == 0 && reported == nil && now.Before(to.by) {
 		return
 	}
 	slices.SortFunc(entries, func(a, b saidState) int {
@@ -385,7 +387,7 @@ func (l *agentStateLoop) tell(ctx context.Context, root, service string, to *tol
 		if ctx.Err() != nil {
 			return
 		}
-		if code := awid.RefusalCode(err); (automations != nil || len(started) > 0 || len(reported) > 0) && (code == codeMalformed || code == codeReportTooLarge) {
+		if code := awid.RefusalCode(err); (automations != nil || len(started) > 0 || reported != nil) && (code == codeMalformed || code == codeReportTooLarge) {
 			// The next report goes without them, as soon as the service takes one.
 			to.runs.held, to.runs.refused = now.Add(runsHeldFor), runs.words()
 			to.next, to.late = now.Add(agentStatesApart), true
@@ -417,7 +419,7 @@ func (l *agentStateLoop) tell(ctx context.Context, root, service string, to *tol
 	}
 	l.takes[service] = slices.Contains(answer.Takes, takesRuns)
 	l.took(&to.runs, runs, whole, automations, started, answer.NotTaken)
-	if len(reported) > 0 {
+	if reported != nil {
 		to.runs.reported = reported
 	}
 	to.late = left
@@ -491,7 +493,7 @@ func (l *agentStateLoop) send(ctx context.Context, root, service string, whole b
 	if runs != nil {
 		content["runs"] = runs
 	}
-	if len(reported) > 0 {
+	if reported != nil {
 		content["automations_reported"] = reported
 	}
 	report, err := json.Marshal(content)

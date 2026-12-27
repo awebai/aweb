@@ -274,6 +274,17 @@ func (t *toldRuns) gone(now teamRuns) bool {
 	return false
 }
 
+// leaves reports whether the service was told of a team that is told nothing
+// any more: only a whole report takes that back.
+func (t *toldRuns) leaves(now teamRuns) bool {
+	for team := range t.reported {
+		if _, told := now.reported[team]; !told {
+			return true
+		}
+	}
+	return false
+}
+
 // newRuns is what the service is to be told of now, whole being that the
 // report holds all, and whether something had to be left for the next one.
 // The automations are nil when nothing is to be said of them.
