@@ -82,7 +82,11 @@ async def test_each_phase_of_every_act_has_evidence_of_its_own(reads, db, origin
 
     payload = http_fixture.confirmation(origin)
     await acts(payload, "install", "admission", "policy")
-    await acts({"expected_generation": 1}, "fixture/reverify", "policy")
+    # This one needs no verification again; it is asked who may all the same.
+    reads.read.clear(), reads.used.clear()
+    answered = await post(client, {"expected_generation": 1}, "fixture/reverify")
+    assert answered.json()["detail"]["code"] == "verification_not_pending"
+    assert reads.used == [("policy", reads.read[0])]
     await acts({"expected_generation": 1}, "fixture/uninstall", "policy")
     request = await _requested(reads, origin)
     await acts(
