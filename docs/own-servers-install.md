@@ -374,12 +374,15 @@ as `copy-20261227-101500`, with your organization's records and mail, the
 registry's key, and the version of aweb that they belong to:
 
 ```sh
-umask 077 && rm -rf copy.new && mkdir copy.new &&
-docker compose exec -T postgres pg_dump -U aweb aweb > copy.new/aweb.sql &&
-docker compose cp awid:/run/registry-key/standing.pem copy.new/standing.pem &&
-git rev-parse HEAD > copy.new/version &&
-mv copy.new "copy-$(date +%Y%m%d-%H%M%S)"
+umask 077 && COPY="copy-$(date +%Y%m%d-%H%M%S)" && mkdir "part-$COPY" &&
+docker compose exec -T postgres pg_dump -U aweb aweb > "part-$COPY/aweb.sql" &&
+docker compose cp awid:/run/registry-key/standing.pem "part-$COPY/standing.pem" &&
+git rev-parse HEAD > "part-$COPY/version" &&
+mv "part-$COPY" "$COPY"
 ```
+
+A directory whose name starts with `part-` is a copy that did not come to its
+end.
 
 Keep it, and `.env`, somewhere else, and private. The keys of your
 organization are on your own computer, and step 3 of the other guide says how
@@ -452,7 +455,6 @@ database is kept as `aweb_new`:
 ```sh
 COPY=copy-20261227-101500
 test -s $COPY/aweb.sql && git cat-file -e "$(cat $COPY/version)^{commit}" &&
-docker compose exec -T postgres dropdb -h 127.0.0.1 -U aweb --if-exists aweb_copy &&
 docker compose exec -T postgres createdb -h 127.0.0.1 -U aweb aweb_copy &&
 docker compose exec -T postgres psql -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U aweb aweb_copy < $COPY/aweb.sql &&
 docker compose stop &&
@@ -461,6 +463,10 @@ docker compose up -d --wait postgres &&
 docker compose exec -T postgres psql -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U aweb postgres -c 'ALTER DATABASE aweb RENAME TO aweb_new; ALTER DATABASE aweb_copy RENAME TO aweb' &&
 docker compose up --build -d
 ```
+
+If it says that `aweb_copy` or `aweb_new` exists already, an earlier try left
+it, and nothing was changed. Look whether you still need it, delete it with the
+command below, and run this again.
 
 Then check the services again. What was done after the copy, such as mail that
 was sent or people who were invited, is only in `aweb_new`. When you no longer

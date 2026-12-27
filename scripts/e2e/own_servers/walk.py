@@ -358,8 +358,8 @@ class Walk:
         # The volumes the walk's containers mounted, gathered before each
         # compose down and at teardown: what the walk removes and reads back.
         self.owned_volumes = set()
-        # The copies of the server that were there before the walk made its own.
-        self.earlier_copies = None
+        # The copy of the server that the walk makes, under a name of its own.
+        self.copy = self.server / f"copy-{NAME}-{secrets.token_hex(8)}"
         # The environment's COMPOSE_FILE replaces the .env file's, so it repeats it.
         self.env = {
             **os.environ,
@@ -844,20 +844,18 @@ class Walk:
         )
         self.founder("aweb mail inbox")
         section("Keep a copy of the server")
-        self.earlier_copies = set(self.server.glob("copy[-.]*"))
-        self.guide("pg_dump")
-        [copy] = self.copies()
-        dump = (copy / "aweb.sql").read_text()
+        self.guide("pg_dump", **{"copy-$(date +%Y%m%d-%H%M%S)": self.copy.name})
+        dump = (self.copy / "aweb.sql").read_text()
         assert DOMAIN in dump and "CREATE SCHEMA awid" in dump, (
             "the dump lacks the organization"
         )
-        assert "PRIVATE KEY" in (copy / "standing.pem").read_text()
+        assert "PRIVATE KEY" in (self.copy / "standing.pem").read_text()
         self.guide("tar key-holder -C /var/lib/aweb-key-holder -cf - state")
         assert (self.server / "key-holder.tar").stat().st_size > 0
         section("If you lose the server")
         self.own_mounts()
         self.compose("down", "-v")
-        put_back = {"copy-20261227-101500": copy.name}
+        put_back = {"copy-20261227-101500": self.copy.name}
         self.guide("registry-key -c", **put_back)
         # The key holder's copy back, and a new key for the mail check.
         self.guide("-xf - < key-holder.tar")
@@ -879,12 +877,6 @@ class Walk:
         self.wake_running()
         self.invite_bob(me)
         say("\nWALKED")
-
-    def copies(self):
-        """The copies that this walk made, a half one too."""
-        if self.earlier_copies is None:
-            return []
-        return sorted(set(self.server.glob("copy[-.]*")) - self.earlier_copies)
 
     def remove(self):
         """Tear the walk down: every step is tried whatever the one before it
@@ -926,8 +918,9 @@ class Walk:
             "key-holder.tar",
         ):
             attempt(lambda name=name: (self.server / name).unlink(missing_ok=True))
-        for copy in self.copies():
-            attempt(lambda copy=copy: shutil.rmtree(copy))
+        for made in (self.copy, self.copy.with_name(f"part-{self.copy.name}")):
+            if made.exists():
+                attempt(lambda made=made: shutil.rmtree(made))
         attempt(lambda: self.gone(bool(inventoried)))
         if failures:
             raise failures[0]
