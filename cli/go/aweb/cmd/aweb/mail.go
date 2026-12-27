@@ -187,11 +187,14 @@ func showConversation(ctx context.Context, c messaging, conversationID string, l
 		return nil, state, "", mailShowConversationError(err, conversationID)
 	}
 	if len(resp.Messages) > 0 {
-		// The window may leave out what closed a question.
-		if _, read, err := readThread(ctx, c, conversationID, nil); err != nil {
+		// The window may leave out what closed a question: the state is of the
+		// window and of what comes after it.
+		if !conversationUUID.MatchString(conversationID) {
+			state.Unknown = usage("%q is not a conversation ID", conversationID).Error()
+		} else if messages, err := readOn(ctx, c, conversationID, resp); err != nil {
 			state.Unknown = err.Error()
 		} else {
-			state = read
+			state = stateOfThread(ctx, c, conversationID, messages, nil)
 		}
 	}
 	return resp, state, mailWindowNotice(len(resp.Messages), resp.HasMore), nil
