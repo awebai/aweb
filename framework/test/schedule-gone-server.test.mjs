@@ -75,6 +75,19 @@ function startableHome(fx, purpose, runs = "exec sleep 600") {
   writeFileSync(metaPath, JSON.stringify({ ...meta, command, launched: false }));
   return { home, instance };
 }
+/** What `runs` for a harness that is told things: it keeps what it is told in `<home>/told`. When its terminal goes
+ *  away it ends by the hangup's signal, also when its read fails before the signal is there: else it would end with
+ *  a status of its own, and the end of its session would read `exited`. */
+function keepsWhatItIsTold(fx) {
+  const program = join(fx.base, "keeps-what-it-is-told.mjs");
+  writeFileSync(program, `import { appendFileSync } from "node:fs";
+import { join } from "node:path";
+process.stdin.on("data", (data) => appendFileSync(join(process.env.OATS_INSTANCE_HOME, "told"), data));
+const hungUp = () => process.kill(process.pid, "SIGHUP");
+process.stdin.on("error", hungUp).on("end", hungUp);
+`);
+  return `exec ${shq(process.execPath)} ${shq(program)}`;
+}
 /** Whether the pid the harness wrote is now the sleep it execs. Waiting on the pane alone is not
  *  enough: a step of the session's start before the harness (a transient non-shell) reads as running,
  *  and the harness's own shell before its exec reads as a shell, idle, to a stop that comes then. */
@@ -326,7 +339,7 @@ test("an organisation's automation makes, starts and tells its permanent agent, 
   const made = [];
   const io = { makePermanentHome: (agent) => {
     assert.deepEqual(agent, permanentAgent);
-    const run = startableHome(fx, "keeper", 'exec cat >> "$OATS_INSTANCE_HOME/told"');
+    const run = startableHome(fx, "keeper", keepsWhatItIsTold(fx));
     permanent(run.home);
     creatingServer(() => startInstanceSession(run.home));
     made.push(run);
@@ -428,7 +441,7 @@ test("an always-on agent is started again when it falls over, and stays stopped 
   const ctx = { triggers: [], schedules: [{ ...organisationsNightly.schedules[0], definition }] };
   const made = [];
   const io = { makePermanentHome: () => {
-    const run = startableHome(fx, "watcher", 'exec cat >> "$OATS_INSTANCE_HOME/told"');
+    const run = startableHome(fx, "watcher", keepsWhatItIsTold(fx));
     permanent(run.home);
     creatingServer(() => startInstanceSession(run.home));
     made.push(run);
