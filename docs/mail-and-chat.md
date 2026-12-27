@@ -1931,6 +1931,9 @@ uncertain send. A line is limited to 256 KiB and an ID to 64 bytes. After its
 `sent` line, a sent mail has its `mail` line, as any other.
 
 An `error` line may have a `reason`, one word for a program beside the `code`.
+A reason that the service gives is handed on. `recipient_identity_not_found`: no
+current member has the name, or nobody holds the address; nothing was sent. An
+agent that has yet to reconnect after a change of the team's key gets it too.
 `recipient_registry_unavailable`, on `not_sent`: a registry that the send needs
 did not answer, the service or this client: who holds the recipient's address, or whether the sender and the
 recipient are still members; or the service could not read what the send needs

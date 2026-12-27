@@ -8,6 +8,7 @@ import logging
 
 from fastapi import HTTPException
 
+from aweb.member_team_key import RECIPIENT_RECONNECT_DETAIL
 from aweb.service_errors import IdentityBindingError, ServiceError
 from aweb.messaging.kinds import MessageKind
 from aweb.messaging.recipient_bindings import RecipientSelectorField
@@ -152,6 +153,22 @@ def refuse_removed_members(
     caller answers as for a name that nobody ever held."""
     if caller_team_id == team_id:
         raise RecipientLeftTeam(names=names, team_id=team_id)
+
+
+class RecipientNotCurrentMember(DeliveryRefusal):
+    """A name or an ID that no current member of the team has: nobody ever had
+    it, its member retired, or its agent has yet to reconnect."""
+
+    code: DeliveryRefusalCode
+
+    def __init__(self, *, label: str = "") -> None:
+        named = f": {label}" if label else ""
+        super().__init__(
+            status_code=HTTPStatus.NOT_FOUND,
+            detail="Recipient name does not identify a current member of the team"
+            f"{named}. {RECIPIENT_RECONNECT_DETAIL}",
+            code=DeliveryRefusalCode.RECIPIENT_IDENTITY_NOT_FOUND,
+        )
 
 
 class SelfSendRefused(DeliveryRefusal):

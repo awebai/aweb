@@ -2317,14 +2317,12 @@ func syncErrorReason(err error) string {
 		return otherPersonCode
 	case errors.Is(err, errReadingSeat):
 		return codeSendNeedsOwnClient
-	case awid.RecipientRegistryUnavailable(err):
-		return awid.ErrorCodeRecipientRegistryUnavailable
 	case errors.Is(err, errNeedsBrowser):
 		return codeNeedsBrowser
 	case errors.Is(err, errThreadInOtherTeam):
 		return codeThreadInOtherTeam
 	}
-	return ""
+	return awid.DescribeError(err).Reason
 }
 
 // codeThreadInOtherTeam is why a send that names its team is not sent into a
