@@ -7,6 +7,7 @@ from aweb.application_state import (
     application_registry_client,
 )
 from aweb.grant_liveness_policy import GrantLivenessFailurePolicy
+from aweb.presence_due import note_presence
 from aweb.workspace_activity import WorkspaceActivity, workspace_activity_by_id
 
 
@@ -217,6 +218,7 @@ async def heartbeat(
             identity.grant.session_did_key,
             grant_liveness_expiry(identity.grant),
         )
+        await note_presence(redis, team_id=team_id, alias=identity.alias)
         return WorkspaceHeartbeatResponse(ok=True, workspace_id=payload.workspace_id)
 
     # Root/team-certificate workspace heartbeat keeps today's shared workspace

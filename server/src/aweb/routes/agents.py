@@ -91,6 +91,7 @@ from ..presence import (
     refresh_agent_presence,
     update_agent_presence,
 )
+from aweb.presence_due import note_presence
 from aweb.config import get_presence_ttl_seconds
 from aweb.workspace_activity import (
     PresenceStatus,
@@ -891,6 +892,7 @@ async def heartbeat(
             identity.grant.session_did_key,
             grant_liveness_expiry(identity.grant),
         )
+        await note_presence(redis, team_id=identity.team_id, alias=identity.alias)
         return HeartbeatResponse(
             agent_id=identity.agent_id,
             alias=identity.alias,

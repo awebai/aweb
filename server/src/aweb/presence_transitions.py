@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from aweb.member_team_key import current_member_sql
 
-import hashlib
 import json
 import logging
 from dataclasses import dataclass
@@ -22,7 +21,16 @@ from starlette.requests import Request
 
 from aweb.events import TeamAgentOfflineEvent, TeamAgentOnlineEvent, queue_team_event
 from aweb.grant_liveness_policy import GrantLivenessFailurePolicy
+from aweb.config import get_presence_ttl_seconds
 from aweb.human_kind import agent_listing_predicate_sql
+from aweb.presence_due import (
+    LOOK_AT_LEAST_EVERY_SECONDS,
+    due_teams,
+    note_every_team,
+    presence_snapshot_key,
+    settle_team,
+    take_due_team,
+)
 from aweb.workspace_activity import workspace_activity_by_id
 from aweb.request_evidence import request_evidence
 
@@ -61,7 +69,30 @@ async def team_online_aliases(
     failure_policy: GrantLivenessFailurePolicy,
     request: Request | None = None,
 ) -> list[str]:
-    """Read the same root/Redis/valid-grant activity used by lifecycle and displays."""
+    """The aliases of the team that are online now."""
+    return sorted(
+        await _team_online(
+            db,
+            redis,
+            team_id=team_id,
+            registry_client=registry_client,
+            failure_policy=failure_policy,
+            request=request,
+        )
+    )
+
+
+async def _team_online(
+    db,
+    redis: Redis | None,
+    *,
+    team_id: str,
+    registry_client: RegistryClient,
+    failure_policy: GrantLivenessFailurePolicy,
+    request: Request | None = None,
+) -> dict[str, datetime]:
+    """Who is online, each with when they were last seen, by the same
+    root/Redis/valid-grant activity used by lifecycle and displays."""
     rows = await db.fetch_all(
         f"""
         SELECT w.workspace_id, a.alias
@@ -82,14 +113,14 @@ async def team_online_aliases(
         request=request,
     )
     now = datetime.now(UTC)
-    return sorted(
-        {
-            row["alias"]
-            for row in rows
-            if (observed := activity.get(str(row["workspace_id"]))) is not None
-            and observed.is_online(now=now)
-        }
-    )
+    online: dict[str, datetime] = {}
+    for row in rows:
+        observed = activity.get(str(row["workspace_id"]))
+        if observed is not None and observed.is_online(now=now):
+            seen = observed.last_seen_at
+            assert seen is not None  # is_online compares it.
+            online[row["alias"]] = max(seen, online.get(row["alias"], seen))
+    return online
 
 
 def _snapshot(raw: str | bytes | None) -> tuple[datetime | None, set[str]]:
@@ -118,7 +149,7 @@ async def _publish_transition(
 ) -> int:
     # One small snapshot per registered team. Do not expire the ordering witness:
     # an older in-flight observer must never resurrect a removed alias.
-    key = "presence-transitions:" + hashlib.sha256(team_id.encode()).hexdigest()
+    key = presence_snapshot_key(team_id)
     state = json.dumps(
         {"observed_at": observed_at.isoformat(), "online_aliases": aliases}
     )
@@ -162,24 +193,35 @@ async def reconcile_presence(
     *,
     registry_client: RegistryClient,
 ) -> PresenceReconciliationResult:
-    """Observe every team, atomically recording each transition with publication.
+    """Observe the teams that are due (aweb.presence_due), atomically recording
+    each transition with publication.
 
     Called by native/HOST maintenance, never by viewers. Unknown
     grant authority cannot manufacture offline transitions. Failed teams retain
-    their prior snapshot; after other teams are attempted an explicit error is
-    raised. A result counts queued publications, not subscriber delivery.
+    their prior snapshot and stay due; after other teams are attempted an
+    explicit error is raised. A result counts queued publications, not subscriber delivery.
     """
     db = db_infra.get_manager("aweb")
-    teams = await db.fetch_all("SELECT team_id FROM {{tables.teams}} ORDER BY team_id")
-    changed = published = 0
+
+    async def every_team() -> list[str]:
+        rows = await db.fetch_all("SELECT team_id FROM {{tables.teams}}")
+        return [row["team_id"] for row in rows]
+
+    await note_every_team(redis, every_team)
+    observed = changed = published = 0
     failures = []
-    for team in teams:
-        team_id = team["team_id"]
+    for team_id in await due_teams(redis):
+        taken = await take_due_team(redis, team_id)
+        if taken is None:
+            continue
+        observed += 1
         observed_at = datetime.now(UTC)
+        # Unless the look ends, the team is due again at once.
+        look_at: float | None = observed_at.timestamp()
         try:
 
             async def observe(team_db, *, team_id=team_id):
-                return await team_online_aliases(
+                return await _team_online(
                     team_db,
                     redis,
                     team_id=team_id,
@@ -193,14 +235,26 @@ async def reconcile_presence(
 
             async with request_evidence() as evidence:
                 await observe(db)
-                aliases = await evidence.commit(decide)
+                online = await evidence.commit(decide)
             # The ordered Redis snapshot and its publications move atomically
             # after the team transaction, so repeated observations are safe.
             count = await _publish_transition(
                 redis,
                 team_id=team_id,
-                aliases=aliases,
+                aliases=sorted(online),
                 observed_at=observed_at,
+            )
+            look_at = (
+                observed_at.timestamp()
+                + min(
+                    LOOK_AT_LEAST_EVERY_SECONDS,
+                    # Past the end of the window, when they are offline.
+                    get_presence_ttl_seconds()
+                    + 1
+                    - (observed_at - min(online.values())).total_seconds(),
+                )
+                if online
+                else None
             )
             changed += bool(count)
             published += count
@@ -215,6 +269,8 @@ async def reconcile_presence(
             if not await _connection_usable(db):
                 # The database is unavailable; the next sweep retries.
                 raise
+        finally:
+            await settle_team(redis, team_id, taken=taken, look_at=look_at)
     if failures:
         raise PresenceReconciliationError(tuple(failures))
-    return PresenceReconciliationResult(len(teams), changed, published)
+    return PresenceReconciliationResult(observed, changed, published)
