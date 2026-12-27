@@ -655,7 +655,7 @@ func (o *machineEndOutput) askServices(ctx context.Context, person *personSelect
 				continue
 			case "invited":
 				if server, theirs := read.serverOf[one.TeamID]; theirs && server == base && one.DIDAW != "" && one.DIDAW != read.here {
-					o.Direct = addIssued(o.Direct, one.DIDAW, one.Name+", invited to "+one.TeamID+" and not there yet")
+					o.Direct = addIssued(o.Direct, one.DIDAW, one.Name+", invited to "+one.TeamID+" at "+one.InvitedAt+" and not there yet")
 				}
 				continue
 			}
@@ -712,14 +712,15 @@ func (r ownAgentsRead) hostedAt(base string) bool {
 }
 
 // computerAgent is an agent that a service let in from a computer: admitted,
-// pending (not settled), leaving or left; or invited, with its ID and no
-// certificate yet.
+// pending (not settled), leaving or left; or invited, with its ID, when
+// it was invited and no certificate yet.
 type computerAgent struct {
 	TeamID        string `json:"team_id"`
 	Name          string `json:"name"`
 	CertificateID string `json:"certificate_id"`
 	DIDAW         string `json:"did_aw"`
 	State         string `json:"state"`
+	InvitedAt     string `json:"invited_at"`
 }
 
 // computerAgents is what a service let in: the agents from the computer, and

@@ -119,7 +119,7 @@ func TestAServiceNamesTheAgentsItLetInFromAComputer(t *testing.T) {
 		{"team_id":"crew:guest.test","name":"other old","certificate_id":"c7","state":"admitted"},
 		{"team_id":"crew:guest.test","name":"at another computer","certificate_id":"c8","state":"admitted"},
 		{"team_id":"crew:guest.test","name":"on its way out","certificate_id":"c9","state":"leaving"},
-		{"team_id":"crew:guest.test","name":"clerk","certificate_id":null,"state":"invited","did_aw":"did:aw:clerk"},
+		{"team_id":"crew:guest.test","name":"clerk","certificate_id":null,"state":"invited","did_aw":"did:aw:clerk","invited_at":"2026-12-27T09:00:00Z"},
 		{"team_id":"crew:guest.test","name":"desk","certificate_id":null,"state":"invited","did_aw":"did:aw:here"},
 		{"team_id":"crew:guest.test","name":"nobody","certificate_id":null,"state":"invited"},
 		{"team_id":"`+w.op.teamID+`","name":"not its team","certificate_id":null,"state":"invited","did_aw":"did:aw:other"}]}`
@@ -158,7 +158,7 @@ func TestAServiceNamesTheAgentsItLetInFromAComputer(t *testing.T) {
 	if len(out.Direct) != 1 || out.Direct[0].ID != "did:aw:clerk" {
 		t.Fatalf("invited: %+v", out.Direct)
 	}
-	if want := "  clerk, invited to crew:guest.test and not there yet\n    aweb machine remove did:aw:clerk\n"; !strings.Contains(out.lines(), want) {
+	if want := "  clerk, invited to crew:guest.test at 2026-12-27T09:00:00Z and not there yet\n    aweb machine remove did:aw:clerk\n"; !strings.Contains(out.lines(), want) {
 		t.Fatalf("no %q in:\n%s", want, out.lines())
 	}
 	if missing := out.include([]string{"c6", "c8"}); !slices.Equal(missing, []string{"c8"}) {
