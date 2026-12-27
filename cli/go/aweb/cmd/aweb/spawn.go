@@ -59,6 +59,7 @@ var frameworkVerbs = map[string]string{
 	"schedule":    "List the schedules here, or show or test one: when it runs next and its past runs",
 	"trigger":     "List the triggers here, or show, test or see the status of one: its past runs",
 	"automations": "Read the organisation's applied automations again",
+	"program":     "Let a program that is no agent, such as a script on a timer, send you mail: add, list or remove it",
 }
 
 // frameworkSubcommands are the subcommands of the framework's verbs that aweb
@@ -67,7 +68,8 @@ var frameworkVerbs = map[string]string{
 // there; the others start, restart or attach a session, which here are
 // `aweb start`, `aweb stop` and the app. For `schedule`, `trigger` and
 // `automations`, the reads of what runs unattended on this machine (product
-// spec section 12): what changes it is the organisation's file, applied.
+// spec section 12): what changes it is the organisation's file, applied. For
+// `program`, all it has (docs/program-seats.md).
 var frameworkSubcommands = map[string]struct {
 	allowed map[string]bool
 	says    string
@@ -76,6 +78,7 @@ var frameworkSubcommands = map[string]struct {
 	"schedule":    {map[string]bool{"list": true, "show": true, "test": true}, "aweb schedule takes list, show ID or test ID: an automation changes in aweb-org.yaml, applied"},
 	"trigger":     {map[string]bool{"list": true, "show": true, "status": true, "test": true}, "aweb trigger takes list, show ID, status [ID] or test ID: an automation changes in aweb-org.yaml, applied"},
 	"automations": {map[string]bool{"refresh": true}, "aweb automations takes refresh"},
+	"program":     {map[string]bool{"add": true, "list": true, "remove": true}, "aweb program takes add NAME, list or remove NAME"},
 }
 
 // frameworkReadOnlyRefused are the framework flags that would make a handed
@@ -95,7 +98,7 @@ func checkFrameworkArgs(verb string, args []string) error {
 	if len(args) == 0 || !sub.allowed[args[0]] {
 		return usage("%s", sub.says)
 	}
-	if verb != "session" {
+	if verb != "session" && verb != "program" {
 		for _, arg := range args[1:] {
 			name, _, _ := strings.Cut(arg, "=")
 			if frameworkReadOnlyRefused[name] {
@@ -201,11 +204,11 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 // take it: after the soul or instance, which the framework reads first, so it
 // is never read as a flag's value or in that place. Before a first argument
 // that is a flag, the framework refuses the command whatever follows, and
-// --json right after the verb makes that refusal JSON. The schedule, trigger
-// and automations reads take their ID right after the subcommand, so there it
-// goes last.
+// --json right after the verb makes that refusal JSON. The schedule, trigger,
+// automations and program commands take their ID or name right after the
+// subcommand, so there it goes last.
 func withFrameworkJSON(verb string, args []string) []string {
-	if verb == "schedule" || verb == "trigger" || verb == "automations" {
+	if verb == "schedule" || verb == "trigger" || verb == "automations" || verb == "program" {
 		return append(slices.Clone(args), "--json")
 	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {

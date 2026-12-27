@@ -1289,6 +1289,23 @@ seat identity home.
   (`seat_receipt_unreadable`). Retire looks for the seat home only at its
   fixed path, never at a path the receipt names.
 
+### The seat of a program
+
+`aweb program add|list|remove` (`lib/programs.mjs`) makes, lists and ends the
+seat of a program that is no agent, with this capability's start and retire
+(`startSeat` and `retireSeat` with `program`). The page is
+`docs/program-seats.md` in the aweb repository. It differs from an agent's seat
+in this:
+
+- The start reads no `instance.json`: the binding's soul is `program`. It marks
+  the seat's home as soon as `create` made it, ends after `connect` with no wake
+  registration, and refuses a seat that the team's service gives another label
+  than `program` (`seat_label_refused`).
+- The retire settles two outcomes itself, since nobody else undoes the seat: a
+  hosted accept that did not end, by the seat's own record of it, as for an
+  owner's act; and a `connect` that was not confirmed, by the same command with
+  the same intent, whose answer names the workspace to release.
+
 ## Upgrade
 
 A move of this module (`oats instance upgrade`, and `aweb refresh`, which runs

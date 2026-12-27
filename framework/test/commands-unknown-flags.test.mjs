@@ -86,6 +86,8 @@ const TYPOS = (d) => [
   ["launch-config set", ["launch-config", "set", "fast", "--file", d.definition, "--keep-envv"], "--keep-envv"],
   ["launch-config remove", ["launch-config", "remove", "fast", "--dri", d.fx.dep], "--dri"],
   ["automations refresh", ["automations", "refresh", "--dri", d.fx.dep], "--dri"],
+  ["program add", ["program", "add", "nightly", "--human", "did:aw:x"], "--human"],
+  ["program remove", ["program", "remove", "nightly", "--forse"], "--forse"],
 ];
 
 test("a typo of a flag is refused by every state-changing command, in one envelope naming it, and nothing changes", async (t) => {

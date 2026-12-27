@@ -89,7 +89,7 @@ func (r *retirement) releaseRevoked(registry *awid.RegistryClient, base string, 
 	}
 	defer teammate.Close()
 	deleted, err := retireDeleteWorkspace(r.ctx, teammate.Client, receipt.Delete.WorkspaceID)
-	if words, ok := workspaceNotYetReleasable(err, receipt.Delete.Alias, r.keyGone, time.Now()); ok {
+	if words, ok := workspaceNotYetReleasable(err, receipt.Delete.Alias, r.command(), r.keyGone, time.Now()); ok {
 		return retained("pending", workspaceReleasePending, words, "%s", words)
 	}
 	if err != nil {
@@ -120,12 +120,21 @@ func (r *retirement) teammate(team string) (messaging, error) {
 	return personMessaging(r.ctx, person, team, "release the workspace of an agent that cannot release it itself")
 }
 
+// command is the command by which a person ends the retired seat.
+func (r *retirement) command() string {
+	if programSeatAt(r.home.Root) != nil {
+		return "aweb program remove"
+	}
+	return "aweb retire"
+}
+
 // workspaceNotYetReleasable is what to say when err is the service's refusal
 // to release a workspace that is not yet stale: the membership has ended,
 // then when the workspace can be released, from the refusal's stale_after in
 // now's zone, to the minute rounded up, with the date when it is not now's;
 // from a service that names no time, the presence window.
-func workspaceNotYetReleasable(err error, name string, keyGone bool, now time.Time) (string, bool) {
+// command is the person's command that asked for this retirement.
+func workspaceNotYetReleasable(err error, name, command string, keyGone bool, now time.Time) (string, bool) {
 	status, ok := awid.HTTPStatusCode(err)
 	if !ok || status != http.StatusConflict {
 		return "", false
@@ -145,7 +154,7 @@ func workspaceNotYetReleasable(err error, name string, keyGone bool, now time.Ti
 		why = "Its key is gone"
 	}
 	ended := name + "'s membership has ended. " + why + ", so its workspace "
-	again := " Run aweb retire " + name + " again then."
+	again := " Run " + command + " " + name + " again then."
 	at, err := time.Parse(time.RFC3339, answer.Detail.StaleAfter)
 	if err != nil {
 		return ended + "is released once it has been idle for the team service's presence window (30 minutes by default)." + again, true

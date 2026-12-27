@@ -683,6 +683,7 @@ async def main(stop: asyncio.Event) -> None:
                 )
             )
             team_registry.app.state.rate_limiter = MemoryFixedWindowRateLimiter()
+            team_registry.app.state.rate_limits = registry.app.state.rate_limits
             team_registry.app.state.awid_public_origins = (team_registry_url,)
             team_seed, team_verify_key = generate_keypair()
             team_registry.app.state.standing_signer = StandingSigner(

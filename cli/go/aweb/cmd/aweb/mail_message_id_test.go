@@ -75,6 +75,9 @@ type idProxy struct {
 	unanswered bool
 	// failReads answers each read of a message by its ID with a 500.
 	failReads bool
+	// failPath, when set, answers each read of a path that begins with it with
+	// a 500.
+	failPath string
 	// refusal, when set, answers each send with this body, and the status
 	// refusalStatus (409 when it is 0).
 	refusal       string
@@ -132,6 +135,7 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	read := r.Method == http.MethodGet && idProxyRead.MatchString(path)
 	p.mu.Lock()
 	lose, unanswered, failReads, refusal, refusalStatus := false, p.unanswered, p.failReads, p.refusal, p.refusalStatus
+	failPath := r.Method == http.MethodGet && p.failPath != "" && strings.HasPrefix(path, p.failPath)
 	hold, before := p.hold, p.before
 	long := p.long && r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/")
 	if r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/") && r.URL.RawQuery == "order=desc&limit=1" {
@@ -165,7 +169,7 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(refusalStatus)
 		_, _ = io.WriteString(w, refusal)
 		return
-	case read && failReads:
+	case read && failReads, failPath:
 		http.Error(w, `{"detail":"the read failed"}`, http.StatusInternalServerError)
 		return
 	}

@@ -37,6 +37,13 @@ const NATIVE = {
   claude: { delivery: "native-channel", launch: `--plugin-dir ${shellQuoted(fileURLToPath(new URL("../plugin", import.meta.url)))} --dangerously-load-development-channels plugin:aweb-channel-standing@inline`, env: {} },
   pi: { delivery: "native-pi", launch: `--extension ${shellQuoted(PI_EXTENSION)}`, env: { AWEB_STANDING_PI_EXTENSION: PI_EXTENSION } },
 };
+// A program's seat has no session: nothing wakes it, so the broker has nothing to register. Its
+// binding names a delivery that the broker does not make, of the closed set that every client knows.
+const PROGRAM_DELIVERY = NATIVE.claude.delivery;
+/** The soul in a program's binding: it has none. */
+const NO_SOUL = "program";
+/** The label of a program's seat in its team, as the client sends it at the connect. */
+const PROGRAM_LABEL = "program";
 const SURFACE = { name: "standing-seat-binding", version: 1 };
 
 /** The time limit of one native run. */
@@ -286,8 +293,12 @@ export function sleepFor(ms) {
  * Run the start. `run(argv, {timeoutMs})` runs one command and answers `{status, json}`;
  * `publish(receipt)` sends one receipt frame and returns once the kernel acknowledged it; `now()`
  * reads a monotonic clock in milliseconds, and `sleep(ms)` waits.
+ *
+ * With `program`, the seat is a program's, which is no agent (lib/programs.mjs of the framework): it has
+ * no soul, no instance record and no wake, so the start ends at the connect. `program.created(seatHome)`
+ * runs as soon as the seat's home exists, before anything acts from it.
  */
-export function startSeat({ env, run, publish, now = () => performance.now(), sleep = sleepFor }) {
+export function startSeat({ env, run, publish, now = () => performance.now(), sleep = sleepFor, program = null }) {
   const started = now();
   // Whether `ms`, and the time after a run, are still left of the hook's budget.
   const leaves = (ms) => HOOK_BUDGET_MS - (now() - started) >= ms + AFTER_RUN_MS;
@@ -305,7 +316,8 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
 
   const home = realpathSync(env.OATS_INSTANCE_HOME);
   let revision;
-  try { revision = JSON.parse(readFileSync(join(home, "instance.json"), "utf8")).resolutionRevision; } catch { revision = undefined; }
+  if (program) revision = NO_SOUL;
+  else try { revision = JSON.parse(readFileSync(join(home, "instance.json"), "utf8")).resolutionRevision; } catch { revision = undefined; }
   if (typeof revision !== "string" || !revision) return refuse("seat_soul_unresolved", "the instance record holds no resolution revision for this soul");
 
   // Every run of the client goes through here, so none runs without its bytes checked first.
@@ -323,7 +335,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
   try { origin = new URL(shown.json.server_url).origin; } catch { return refuse("seat_team_mismatch", `the team's server record names no valid service (${shown.json.server_url})`); }
 
   const seatHome = join(home, SEAT_HOME);
-  const harness = env.OATS_HARNESS, channel = NATIVE[harness];
+  const harness = env.OATS_HARNESS, channel = program ? { delivery: PROGRAM_DELIVERY } : NATIVE[harness];
   const hosted = s.hosted_invitation_file !== undefined;
   const handoff = s.team_admission_handoff, founder = s.team_founder_home, keyHolder = s.team_key_holder;
   const candidate = {
@@ -341,7 +353,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       service_origin: origin, api_base: shown.json.server_url,
       delivery: { ...(channel ? { mode: channel.delivery, runtime_owner: channel.delivery } : { mode: "session", runtime_owner: "external-session" }), primary_identity_home: seatHome },
     },
-    soul: { id: env.OATS_SOUL_ID, resolution_revision: revision },
+    soul: { id: program ? NO_SOUL : env.OATS_SOUL_ID, resolution_revision: revision },
   };
 
   const refs = artifactRefs(home);
@@ -421,6 +433,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       argv: (f) => ["--identity-home", seatHome, "id", "create", "--local", "--expected-binding-file", f, "--json"],
     });
     if (!created.ok) return created;
+    program?.created(seatHome);
     const seat = { did_key: created.json.seat.did_key };
 
     const ISSUED_PARTIAL = "The seat is partial: retire keeps its home until it is reconciled.";
@@ -559,6 +572,10 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       argv: (f) => ["--identity-home", seatHome, "team", "connect", "--team", connectArgs.team_id, "--service", connectArgs.api_base, "--expected-binding-file", f, "--json"],
     });
     if (!connected.ok) return connected;
+    if (program) {
+      if (connected.json.agent_type === PROGRAM_LABEL) return { ok: true };
+      return refuse("seat_label_refused", `the team's service gave this seat the label ${JSON.stringify(connected.json.agent_type ?? null)}, not ${JSON.stringify(PROGRAM_LABEL)}`);
+    }
 
     const agentEnv = { AWEB_STANDING_CLIENT: s.client_path, AWEB_STANDING_IDENTITY_HOME: seatHome };
     // aweb's channel in the harness holds the seat's own stream, so the broker has nothing to

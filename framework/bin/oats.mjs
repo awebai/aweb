@@ -128,7 +128,7 @@ const rawArgs = process.argv.slice(2);
 const { argv: args, problem: argvProblem, inline: inlineValues } = expandInlineValues(rawArgs);
 let cmd = args[0];
 const HELP_WORDS = new Set(["help", "--help", "-h"]);
-const KERNEL_COMMANDS = new Set(["harness", "automations", "trigger", "capture", "capabilities", "deployments", "doctor", "inspect", "instance", "operation", "package", "readiness", "souls", "soul", "teams", "settings", "launch-config", "experimental", "host", "onboard", "pane", "reader", "recall", "retire", "root", "schedule", "server", "session", "setup", "spawn", "start", "status", "stop", "sync", "tui", "update", "version", "workspace", "worktree"]);
+const KERNEL_COMMANDS = new Set(["harness", "automations", "trigger", "capture", "capabilities", "deployments", "doctor", "inspect", "instance", "operation", "package", "program", "readiness", "souls", "soul", "teams", "settings", "launch-config", "experimental", "host", "onboard", "pane", "reader", "recall", "retire", "root", "schedule", "server", "session", "setup", "spawn", "start", "status", "stop", "sync", "tui", "update", "version", "workspace", "worktree"]);
 /** Commands whose argv another parser reads (packages/record, packages/experimental and packages/tui parse process.argv). */
 const OWN_ARGV_COMMANDS = new Set(["capture", "recall", "setup", "experimental", "tui"]);
 /** What aweb says of each command it hands its framework: what a person needs of it. */
@@ -197,11 +197,23 @@ const AWEB_USAGE = {
     "      Read the organisation's applied automations again.",
     "      --json              the same as JSON",
   ],
+  program: [
+    "  aweb program add <name> [--team <team>]",
+    "      Let a program that is no agent, such as a script on a timer, send you mail. It gets its own",
+    "      ID in the team, and does nothing else. This starts nothing. A name that is there stays as it is.",
+    "      --team <team>       the team it joins; needed when aweb-org.yaml names more than one",
+    "  aweb program list",
+    "      The programs of this organisation, each with its team, its state and its folder.",
+    "  aweb program remove <name>",
+    "      End it: its membership stops, and its folder is deleted with its key.",
+    "      --dir <dir>         the organisation's directory, when it is not this one",
+    "      --json              the same as JSON",
+  ],
 };
 /** The one usage line a command's refusal gives: aweb's under aweb, else `line`. */
 const usageOf = (line) => (isFrameworkPair() ? `usage: ${AWEB_USAGE[cmd][0].trim()}` : line);
 /** The commands aweb hands its framework (requireOrganisation). */
-const AWEB_COMMANDS = new Set(["spawn", "status", "stop", "start", "retire", "session"]);
+const AWEB_COMMANDS = new Set(["spawn", "status", "stop", "start", "retire", "session", "program"]);
 /** Commands `--server <id>` runs on a registered server. */
 const ROUTED_COMMANDS = new Set(["spawn", "retire", "status", "session", "okf", "schedule", "inspect", "operation", "launch-config", "readiness", "instance"]);
 const flag = (name) => flagValue(args, inlineValues, name);
@@ -2329,6 +2341,31 @@ async function automationKinds(dep, lock, remoteOptions) {
   return { remote, trigger: T.triggerKind({ lock, remote }), schedule: scheduleKind({ dep }) };
 }
 const automationCounts = (snap) => ({ triggers: snap.triggers.length, schedules: snap.schedules.length, problems: snap.problems.length, takenAt: snap.takenAt });
+
+/** `aweb program add|list|remove`: the seats of programs that are no agents (lib/programs.mjs). */
+async function programCmd() {
+  if (!isFrameworkPair()) return cmdFail("E_BAD_ARGS", "a program joins its team through aweb: run aweb program");
+  const verb = args[1], valued = new Set(["--dir", "--team"]);
+  const [name] = args.slice(2).filter((arg, i, all) => !arg.startsWith("-") && !valued.has(all[i - 1]));
+  if (!["add", "list", "remove"].includes(verb) || (verb !== "list" && name === undefined)) return cmdFail("E_USAGE", usageLinesFor("program").join("\n"));
+  const dir = dirFlag(), team = valueFlag("team");
+  let answer;
+  try {
+    const { addProgram, listPrograms, removeProgram } = await import("../lib/programs.mjs");
+    answer = verb === "add" ? addProgram({ dir, name, team }) : verb === "remove" ? removeProgram({ dir, name }) : listPrograms({ dir });
+  } catch (e) { return lifecycleFail(e, "E_LIFECYCLE_FAILED", e.details); }
+  if (JSON_MODE) return jsonOk(answer);
+  if (verb === "remove") return console.log(`Removed ${answer.name}: its membership ended, and its folder and key are deleted.`);
+  if (verb === "list") {
+    if (!answer.programs.length) return console.log("There is no program here. Add one with: aweb program add <name>");
+    for (const p of answer.programs) console.log(`${p.name}  ${p.team ?? "?"}  ${p.state}  ${p.team ? `added by ${terminalText(p.added_by_agent ?? "no agent")}  ` : ""}${shortPath(p.home)}${p.why ? `\n  ${terminalText(p.why)}` : ""}`);
+    return;
+  }
+  console.log(`${answer.status === "added" ? "Added" : "There already"}: the program ${answer.name}, in the team ${answer.team}. It only sends mail to you (${answer.person}).`);
+  console.log(`  identity home: ${answer.identity_home}`);
+  console.log(`  key:           ${answer.key} (keep it private: who has it can send as ${answer.name})`);
+  console.log(`  send a mail:   aweb --identity-home ${shellQuote(answer.identity_home)} mail send --to-did ${answer.person} --subject "<title>" --body-file <file> --message-id <uuid>`);
+}
 
 /** `oats automations refresh [--dir] [--json]`: re-discover the workspace automations and rewrite
  *  the snapshot (what `oats sync` does for them, without touching the lock). The host tick runs it
@@ -5488,7 +5525,7 @@ try {
 // the canonical root when the command resolved one (lib/resolved-deployment.mjs; lib/deployments.mjs
 // listResolved): a listed deployment costs one bounded read of the list. Never on --server (the remote's path is not this computer's), never for
 // help, and silent: no output, no change to the command's answer or exit status.
-const LISTS_ITS_DEPLOYMENT = new Set(["automations", "capabilities", "doctor", "harness", "inspect", "instance", "launch-config", "operation", "package", "pane", "readiness", "retire", "schedule", "session", "settings", "soul", "souls", "spawn", "start", "status", "stop", "sync", "teams", "trigger", "update", "workspace", "worktree"]);
+const LISTS_ITS_DEPLOYMENT = new Set(["automations", "capabilities", "doctor", "harness", "inspect", "instance", "launch-config", "operation", "package", "pane", "program", "readiness", "retire", "schedule", "session", "settings", "soul", "souls", "spawn", "start", "status", "stop", "sync", "teams", "trigger", "update", "workspace", "worktree"]);
 // `instance suggest-name` records nothing (#1490 §2): the oats-local.yaml it reads is not listed.
 // `session resume` reads the list and never writes it (#1559).
 if (LISTS_ITS_DEPLOYMENT.has(cmd) && flag("server") === undefined && !(cmd === "instance" && args[1] === "suggest-name") && !(cmd === "session" && args[1] === "resume") && !args.slice(1).some((a) => a === "--help" || a === "-h")) observeResolvedDeployment(listResolved);
@@ -5557,6 +5594,7 @@ else if (cmd === "schedule") await scheduleCmd();
 else if (cmd === "host") await hostCmd();
 else if (cmd === "trigger") await triggerCmd();
 else if (cmd === "automations") await automationsCmd();
+else if (cmd === "program") await programCmd();
 // What a spawn throws outside its kernel stage goes through the same door as the inner catch.
 else if (cmd === "spawn") { try { await spawnCmd(); } catch (e) { spawnFail(e); throw e; } }
 // What a retire throws outside its own answers (the root, a replay's read) goes through the same door.

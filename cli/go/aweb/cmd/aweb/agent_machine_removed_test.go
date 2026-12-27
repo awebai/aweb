@@ -416,12 +416,12 @@ func TestTheWordsOfAWorkspaceNotYetReleasable(t *testing.T) {
 		{`,"stale_after":"2026-12-22T22:10:00+00:00"`, "on-removed's membership has ended. Its machine was removed, so its workspace can be released after 00:10 on 23 December. Run aweb retire on-removed again then."},
 		{``, "on-removed's membership has ended. Its machine was removed, so its workspace is released once it has been idle for the team service's presence window (30 minutes by default). Run aweb retire on-removed again then."},
 	} {
-		got, ok := workspaceNotYetReleasable(refusal(c.detail), "on-removed", false, now)
+		got, ok := workspaceNotYetReleasable(refusal(c.detail), "on-removed", "aweb retire", false, now)
 		if !ok || got != c.want {
 			t.Errorf("detail %q: %q, %v\nwant %q", c.detail, got, ok, c.want)
 		}
 	}
-	if _, ok := workspaceNotYetReleasable(&awid.APIError{StatusCode: 409, Body: `{"detail":{"code":"other"}}`}, "on-removed", false, now); ok {
+	if _, ok := workspaceNotYetReleasable(&awid.APIError{StatusCode: 409, Body: `{"detail":{"code":"other"}}`}, "on-removed", "aweb retire", false, now); ok {
 		t.Error("another refusal is not a workspace not yet releasable")
 	}
 }

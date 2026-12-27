@@ -106,6 +106,9 @@ func newMailSendCmd() *cobra.Command {
 					return err
 				}
 			}
+			if err := checkProgramBody(cmd, text); err != nil {
+				return err
+			}
 			targetKind, targetValue, err := resolveMailTarget(f)
 			if err != nil {
 				return err
@@ -183,6 +186,9 @@ func newMailSendCmd() *cobra.Command {
 			encrypt, inherited := choice == awid.E2EERequired, false
 			switch targetKind {
 			case "conversation":
+				if err := checkProgramThread(ctx, c, into); err != nil {
+					return err
+				}
 				if err := checkVerbLineIn(ctx, c, text, into); err != nil {
 					return err
 				}
@@ -190,7 +196,16 @@ func newMailSendCmd() *cobra.Command {
 					return err
 				}
 			default:
+				if targetKind == "address" && programSeatAt(c.Home.Root) != nil {
+					if targetValue, err = programAddressAlias(c, targetValue); err != nil {
+						return err
+					}
+					targetKind = "alias"
+				}
 				if targetKind, targetValue, err = nameMailRecipient(ctx, c, req, targetKind, targetValue, !encrypt, byStableTeamID); err != nil {
+					return err
+				}
+				if err := checkProgramRecipient(ctx, c, req, recipientLabel); err != nil {
 					return err
 				}
 				if err := checkVerbLine(ctx, c, text, into, func() (bool, error) { return newThreadIsWithPerson(ctx, c, req) }); err != nil {

@@ -45,7 +45,8 @@ func newMachineRemoveCommand() *cobra.Command {
 			"and the agents started on it cannot be started again. Those running in this\n" +
 			"directory are stopped.\n\n" +
 			"The agents stay members of their teams. Remove each of them as well: run\n" +
-			"`aweb retire NAME` in its organization's directory.\n\n" +
+			"`aweb retire NAME` in its organization's directory, and\n" +
+			"`aweb program remove NAME` there for a program (aweb program list).\n\n" +
 			"This command runs on the machine itself. When a machine is lost or stolen,\n" +
 			"on your own domain, revoke its ID and remove its agents from their teams\n" +
 			"from the machine you made your organization on: `aweb id revoke --help`\n" +

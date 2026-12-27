@@ -409,6 +409,9 @@ for `--no-recursive`) is never ignored.
 | `oats launch-config set` | `<name>` | `--file`, `--dir`, `--server` | `--keep-env`, `--json` | `--home`, `--soul` | none |
 | `oats launch-config remove` | `<name>` | `--dir`, `--server` | `--json` | `--home`, `--soul` | none |
 | `oats automations refresh` | none | `--dir` | `--json` | none | none |
+| `oats program add` | `<name>` | `--team`, `--dir` | `--json` | none | none |
+| `oats program list` | none | `--dir` | `--json` | none | none |
+| `oats program remove` | `<name>` | `--dir` | `--json` | none | none |
 | `oats update` | none | `--dir` | `--check`, `--yes`, `--json` | `--to` | an argument after the last |
 
 An argument in brackets (`[<color>]`) is one the command may go without.
