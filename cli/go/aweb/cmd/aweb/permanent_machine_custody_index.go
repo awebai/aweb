@@ -24,6 +24,8 @@ const machineCustodyIndexLimit = 1024 * 1024
 const machineCustodyIndexMarker = "aweb-machine-custody-v1\n"
 const machineCustodyDrainLeaseFile = "machine-custody.drain"
 
+// selectedMachineCustodyOwner is the person who added this computer where they
+// are the one selected: only they end what its background service holds.
 func selectedMachineCustodyOwner(ctx context.Context) (personlocal.Selection, error) {
 	machine, err := machineHomePath()
 	if err != nil {
@@ -53,8 +55,8 @@ type machineCustodyDependency struct {
 type machineCustodyIndex struct {
 	Version int    `json:"version"`
 	Drain   string `json:"drain,omitempty"`
-	// DrainOwner is the selected machine owner who recorded Drain: only that
-	// owner may take over a drain whose process is gone.
+	// DrainOwner is the person who added the computer when Drain was recorded:
+	// a drain whose process is gone is taken over for that person alone.
 	DrainOwner string `json:"drain_owner,omitempty"`
 	// DrainLease is the device and inode of the lease file the recording
 	// process locked.
@@ -198,7 +200,7 @@ func (dep machineCustodyDependency) matches(ref permanentRunCustody) bool {
 //
 // The drain lease is taken first and released last, after the drain this
 // process recorded is cleared. A drain recorded beside a free lease is one
-// whose process is gone: its owner, and only its owner, takes it over. A
+// whose process is gone: it is taken over for the same owner, and no other. A
 // takeover discharges nothing, and while a run still depends on custody the
 // earlier drain stays recorded, keeping admission refused.
 func beginMachineCustodyDrain(dir string, initialize bool, owner string, authorize func(func() error) error) (func(bool) error, error) {

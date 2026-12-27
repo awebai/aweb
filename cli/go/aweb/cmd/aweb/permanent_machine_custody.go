@@ -20,7 +20,6 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/custodypath"
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
-	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/standingwake"
 	"github.com/awebai/aw/aweb/internal/wake"
@@ -39,7 +38,7 @@ type machineCustodyOwner struct {
 	store      *wake.Store
 	pair       frameworkbundle.Proof
 	executable string
-	actor      personlocal.Selection
+	owner      machineOwner
 	children   map[string]*machineCustodyChild // protected by the machine index lock
 }
 
@@ -72,15 +71,15 @@ func configureMachineCustody(ctx context.Context, cfg *wake.Config, pair framewo
 	if err := manager.VerifyManagedPID(ctx, os.Getpid(), executable); err != nil {
 		return err
 	}
-	actor, err := selectedMachineCustodyOwner(ctx)
+	adder, err := installedMachineOwner(ctx, &awid.NetTXTResolver{})
 	if err != nil {
 		return err
 	}
-	if err := personlocal.WithRetainedSelection(actor, func() error { return nil }); err != nil {
-		return err
+	if adder.ended {
+		return errors.New("this computer, or the ID of the person who added it, was removed")
 	}
 	owner := &machineCustodyOwner{
-		ctx: ctx, store: cfg.Store, pair: pair, executable: executable, actor: actor,
+		ctx: ctx, store: cfg.Store, pair: pair, executable: executable, owner: adder,
 		children: map[string]*machineCustodyChild{},
 	}
 	cfg.AttachResidentCustody = owner.attach
@@ -203,7 +202,7 @@ func (o *machineCustodyOwner) attach(ctx context.Context, conn net.Conn, reader 
 	if err := run.validate(); err != nil {
 		return err
 	}
-	if run.Binding.OwnerDID != o.actor.ID {
+	if run.Binding.OwnerDID != o.owner.ID {
 		return errors.New("the resident's declared owner differs from the machine owner")
 	}
 	home, err := standinghome.Resolve("", &input.Home)
@@ -243,7 +242,7 @@ func (o *machineCustodyOwner) attach(ctx context.Context, conn net.Conn, reader 
 		return err
 	}
 	writer := json.NewEncoder(conn)
-	err = personlocal.WithRetainedSelection(o.actor, func() error {
+	err = o.owner.whileStanding(func() error {
 		if err := signed.RecheckCredentials(home); err != nil {
 			return err
 		}
@@ -275,7 +274,7 @@ func (o *machineCustodyOwner) attach(ctx context.Context, conn net.Conn, reader 
 	if err != nil || intent.closed() || intent.Custody == nil || *intent.Custody != child.endpoint {
 		return errors.New("the original run did not retain its exact custody dependency")
 	}
-	if err := personlocal.WithRetainedSelection(o.actor, func() error {
+	if err := o.owner.whileStanding(func() error {
 		return signed.RecheckCredentials(home)
 	}); err != nil {
 		return err
@@ -333,7 +332,7 @@ func (o *machineCustodyOwner) companion(ctx context.Context, home standinghome.H
 	cmd.ExtraFiles = []*os.File{companion}
 	cmd.Env = os.Environ()
 	cmd.Stderr = os.Stderr
-	err = personlocal.WithRetainedSelection(o.actor, func() error {
+	err = o.owner.whileStanding(func() error {
 		if err := signed.RecheckCredentials(home); err != nil {
 			return err
 		}
@@ -460,11 +459,14 @@ func replaceStoppedCustodySocket(ctx context.Context, path string, home standing
 }
 
 func (o *machineCustodyOwner) verifiedResident(ctx context.Context, home standinghome.Home, binding permanentRunBinding) (standinghome.SignedService, error) {
-	authority, err := openPermanentOwner(ctx, "start", func(string) (standinghome.Home, error) { return home, nil }, attachMachineCustody)
+	authority, err := openPermanentOwnerOf(ctx, "start", ownerInUse{
+		actor: o.owner.Selection, check: o.owner.standing,
+		retain: func(_ string, effect func() error) error { return o.owner.whileStanding(effect) },
+	}, func(string) (standinghome.Home, error) { return home, nil }, attachMachineCustody)
 	if err != nil {
 		return standinghome.SignedService{}, err
 	}
-	if authority.actorDID != o.actor.ID {
+	if authority.actorDID != o.owner.ID {
 		return standinghome.SignedService{}, errors.New("the machine custody owner has changed")
 	}
 	resident, err := authority.lookup(binding.ResidentDID, binding.TeamID)
@@ -546,7 +548,7 @@ func (o *machineCustodyOwner) restoreDependency(ctx context.Context, dep machine
 	if err != nil {
 		return
 	}
-	_ = personlocal.WithRetainedSelection(o.actor, func() error {
+	_ = o.owner.whileStanding(func() error {
 		if err := signed.RecheckCredentials(home); err != nil {
 			return err
 		}

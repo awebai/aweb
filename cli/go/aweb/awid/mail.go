@@ -233,7 +233,7 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 		signedToDID = strings.TrimSpace(payload.ConfirmedRecipient.DID)
 		signedToStableID = strings.TrimSpace(payload.ConfirmedRecipient.StableID)
 	}
-	if payload.ThreadAct != nil && (!payload.ThreadAct.Valid() || payload.EncryptE2EE || !c.canSignMessages()) {
+	if payload.ThreadAct != nil && (!payload.ThreadAct.Valid() || payload.EncryptE2EE || !c.canSignMessages() && c.threadActSigner() == nil) {
 		return nil, errors.New("aweb: a thread act is sent only in a plain mail this identity signs; nothing was sent")
 	}
 	signsLine := payload.ThreadAct == nil && !payload.EncryptE2EE && c.canSignMessages()
