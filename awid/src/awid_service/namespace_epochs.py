@@ -177,21 +177,22 @@ async def _retire(tx, domain: str, seq: int, at) -> None:
     )
 
 
+# A certificate is superseded at the time its successor is registered
+# (id_registration.py), so the latest registration covers both.
+LATEST_DOMAIN_EVENT = """
+    SELECT GREATEST(
+        (SELECT MAX(GREATEST(registered_at, COALESCE(retired_at, registered_at)))
+         FROM {{tables.id_namespace_epochs}} WHERE domain = $1),
+        (SELECT MAX(registered_at) FROM {{tables.id_certificates}} WHERE domain = $1),
+        (SELECT MAX(revoked_at) FROM {{tables.id_identities}} WHERE domain = $1)
+    )
+"""
+
+
 async def latest_domain_event(tx, domain: str):
     """The latest identity-tree witness time in ``domain``.
 
     A root key change conflicts with every registration and revocation the
     old key may have authorized, so its time follows all of them.
     """
-    return await tx.fetch_value(
-        """
-        SELECT GREATEST(
-            (SELECT MAX(GREATEST(registered_at, COALESCE(retired_at, registered_at)))
-             FROM {{tables.id_namespace_epochs}} WHERE domain = $1),
-            (SELECT MAX(GREATEST(registered_at, COALESCE(superseded_at, registered_at)))
-             FROM {{tables.id_certificates}} WHERE domain = $1),
-            (SELECT MAX(revoked_at) FROM {{tables.id_identities}} WHERE domain = $1)
-        )
-        """,
-        domain,
-    )
+    return await tx.fetch_value(LATEST_DOMAIN_EVENT, domain)

@@ -242,14 +242,16 @@ async def _read_range(
     if not issuer.startswith("https://") or canonical_registry_origin(issuer) != issuer:
         raise ValueError("Issuer must be a canonical registry origin")
 
+    observed = clock()
+    head = await _head(db)
+    if (head == asked) if after is None else (head.after == after):
+        # Nothing ended since: one statement answers most polls.
+        return _claims(issuer, head.after, head.after, [], observed), head.mark
+
     async with db.transaction() as tx:
         await tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         observed = clock()
-        head = await tx.fetch_value(
-            "SELECT position FROM {{tables.standing_feed_head}} WHERE singleton"
-        )
-        if head is None:
-            raise StandingFeedUnavailableError("Missing committed feed head")
+        head = (await _head(tx)).after
         if after is None:
             after = await _place_or_recent_ends(tx, asked, head)
         if after > head:
@@ -271,8 +273,29 @@ async def _read_range(
         for position, row in enumerate(rows, start=after + 1)
     ):
         raise StandingFeedUnavailableError("Incomplete committed feed range")
+    return _claims(issuer, after, cut, rows, observed if cut == head else None), mark
+
+
+async def _head(db) -> FeedPlace:
+    """The feed's last position, with its mark."""
+    row = await db.fetch_one(
+        """
+        SELECT h.position, e.mark FROM {{tables.standing_feed_head}} h
+        LEFT JOIN {{tables.standing_feed_entries}} e ON e.position = h.position
+        WHERE h.singleton
+        """
+    )
+    if row is None:
+        raise StandingFeedUnavailableError("Missing committed feed head")
+    return FeedPlace(row["position"], None if row["mark"] is None else str(row["mark"]))
+
+
+def _claims(
+    issuer: str, after: int, cut: int, rows: list, observed: datetime | None
+) -> dict[str, Any]:
+    """The range's claims; ``observed`` is when the feed ended at ``cut``."""
     observed_at = None
-    if cut == head:
+    if observed is not None:
         if observed.utcoffset() is None:
             raise StandingFeedUnavailableError(
                 "Feed observation clock has no UTC offset"
@@ -282,11 +305,10 @@ async def _read_range(
             .isoformat(timespec="seconds")
             .replace("+00:00", "Z")
         )
-    claims = {
+    return {
         "issuer": issuer,
         "after": str(after),
         "cut": str(cut),
         "handles": [_base64url(row["handle"]) for row in rows],
         "observed_at": observed_at,
     }
-    return claims, mark

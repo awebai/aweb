@@ -1564,6 +1564,17 @@ async def set_team_visibility(
     return _team_response(row)
 
 
+def certificate_list_query(where_clauses: list[str], limit_parameter: int) -> str:
+    return (
+        "SELECT tc.id, tc.certificate_id, tc.member_did_key, tc.member_did_aw, tc.member_address,"
+        " tc.alias, tc.identity_scope, tc.issued_at, tc.revoked_at, t.domain, t.name"
+        " FROM {{tables.team_certificates}} tc"
+        " JOIN {{tables.teams}} t ON t.team_uuid = tc.team_uuid"
+        " WHERE " + " AND ".join(where_clauses) + " ORDER BY tc.issued_at, tc.id"
+        f" LIMIT ${limit_parameter}"
+    )
+
+
 @router.get(
     "/{name}/certificates",
     response_model=CertificateListResponse,
@@ -1638,14 +1649,7 @@ async def list_certificates(
         )
 
     params.append(validated_limit + 1)
-    query = (
-        "SELECT tc.id, tc.certificate_id, tc.member_did_key, tc.member_did_aw, tc.member_address,"
-        " tc.alias, tc.identity_scope, tc.issued_at, tc.revoked_at, t.domain, t.name"
-        " FROM {{tables.team_certificates}} tc"
-        " JOIN {{tables.teams}} t ON t.team_uuid = tc.team_uuid"
-        " WHERE " + " AND ".join(where_clauses) + f" ORDER BY tc.issued_at, tc.id"
-        f" LIMIT ${len(params)}"
-    )
+    query = certificate_list_query(where_clauses, len(params))
     rows = await db.fetch_all(query, *params)
     has_more = len(rows) > validated_limit
     page_rows = rows[:validated_limit]
