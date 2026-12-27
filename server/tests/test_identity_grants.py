@@ -32,6 +32,7 @@ from test_messages_http import (
     _encode_certificate,
 )
 from aweb.auth_context import GRANT_SCOPE_ANY, GRANT_SCOPES, GrantContext
+from aweb.grant_liveness import delete_expired_grant_liveness
 from aweb.grant_streams import (
     agent_event_allowed,
     grant_terminal_reason,
@@ -2212,7 +2213,8 @@ async def test_grant_agents_real_handlers_scope_and_liveness(
         await aweb_cloud_db.aweb_db.execute(
             """
             UPDATE {{tables.identity_grant_liveness}}
-            SET last_seen_at = NOW() - INTERVAL '31 minutes'
+            SET last_seen_at = NOW() - INTERVAL '31 minutes',
+                expires_at = expires_at - INTERVAL '31 minutes'
             WHERE grant_id = $1::UUID
             """,
             stale_grant,
@@ -2345,6 +2347,7 @@ async def test_grant_agents_real_handlers_scope_and_liveness(
     assert stale_agents[str(alice_id)]["online"] is False
     assert stale_exists_after_read is True
     assert cleanup_heartbeat.status_code == 200, cleanup_heartbeat.text
+    await delete_expired_grant_liveness(aweb_cloud_db.aweb_db)
     assert not await aweb_cloud_db.aweb_db.fetch_value(
         "SELECT EXISTS (SELECT 1 FROM {{tables.identity_grant_liveness}} WHERE grant_id = $1::UUID)",
         stale_grant,

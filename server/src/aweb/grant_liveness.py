@@ -22,13 +22,12 @@ DEFAULT_GRANT_LIVENESS_TTL_SECONDS = 1800
 
 
 def grant_liveness_expiry(grant: GrantContext) -> datetime:
-    # Presence is ephemeral even when delegation is not. Do not write the
-    # storage sentinel as a heartbeat deadline after its calendar horizon.
-    if grant.never_expires:
-        return datetime.now(timezone.utc) + timedelta(
-            seconds=DEFAULT_GRANT_LIVENESS_TTL_SECONDS
-        )
-    return grant.expires_at
+    """When a heartbeat now can no longer make a worker online: after the
+    longest silence, or when its grant ends before that."""
+    silent = datetime.now(timezone.utc) + timedelta(
+        seconds=DEFAULT_GRANT_LIVENESS_TTL_SECONDS
+    )
+    return silent if grant.never_expires else min(silent, grant.expires_at)
 
 
 async def record_grant_liveness(
@@ -67,8 +66,8 @@ async def record_grant_liveness(
 
 
 async def delete_expired_grant_liveness(db, *, limit: int = 500) -> None:
-    """Delete one portion of the rows past their expiry. No reader counts them,
-    nor one that fell silent before it, so they can wait for the next portion."""
+    """Delete one portion of the rows that can no longer make a worker online.
+    No reader counts them, so the rest can wait for the next portion."""
     await db.execute(
         """
         DELETE FROM {{tables.identity_grant_liveness}}

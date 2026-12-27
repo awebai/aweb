@@ -185,10 +185,10 @@ async def run_native_maintenance(
         if started_at is not None:
             # Presence is a recomputable snapshot. A stopped claimant spends
             # the interval, and the next tick recomputes anything it missed.
-            await delete_expired_grant_liveness(db_infra.get_manager("aweb"))
             presence = await reconcile_presence(
                 db_infra, redis, registry_client=registry_client
             )
+            await delete_expired_grant_liveness(db_infra.get_manager("aweb"))
         completed.add(NativeMaintenanceStage.PRESENCE_RECONCILIATION)
     except Exception as exc:
         logger.exception("Native maintenance presence reconciliation failed")
