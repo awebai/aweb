@@ -1429,7 +1429,8 @@ team event once. It looks only at the teams that are due, which a Redis sorted
 set holds: a team is due when an agent that was not online is active, when a
 workspace is removed or a grant revoked, when the first of its online agents'
 windows ends, and while anybody is online at least every five minutes, for what
-the server is not told, as a revocation at a registry. A team with nobody
+the server is not told, as a revocation at a registry, or a grant that ends by
+its own time. A team with nobody
 online costs nothing. A Redis without the set has every team looked at once.
 Unknown authority or a failed publication retains the previous projection,
 leaves the team due and makes maintenance report failure. Malformed pub/sub frames are
