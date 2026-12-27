@@ -1,13 +1,12 @@
 // Package-owned offline diagnosis. No writable DB/store, lock acquisition,
 // manager, repair or capture; warnings never publish new run evidence.
 import { SEALED_AW_LOG_REASON } from "./capture-aw.mjs";
-import { homedir, hostname, platform as hostPlatform } from "node:os";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { readCaptureStatus } from "./capture-status.mjs";
 import { readCurrentIssueBacklog } from "./capture-issues.mjs";
 import { emptyFailureBacklog } from "./capture-failures.mjs";
-import { captureInstallation } from "./capture-health-installation.mjs";
-import { readCaptureLockOwner, shellQuote } from "./capture-lock.mjs";
+import { readCaptureLockOwner } from "./capture-lock.mjs";
 import { holderLiveness } from "./lock-holder.mjs";
 
 const setAsideRemedy = (command, root) => `Restore the captured prefix and run ${command} capture --retry-set-aside; or add the source to ${root}/ignore (later turns from that session will not be captured). Retry revalidates; it never authorizes a changed prefix.`;
@@ -48,25 +47,17 @@ export function captureHealth(root, options = {}) { return diagnose(root, option
 // interpolating paths/receipt data. Never replace words in completed messages.
 export function captureHealthForDoctor(root, options = {}) { return diagnose(root, options, captureRemedyCommand(true)); }
 
-function diagnose(root, { home = homedir(), platform = hostPlatform(), now = Date.now(),
-  host = hostname(), liveness = holderLiveness } = {}, command) {
+function diagnose(root, { now = Date.now(), host = hostname(), liveness = holderLiveness } = {}, command) {
   const began = performance.now();
   const check = () => { if (performance.now() - began > 15000) throw new Error("capture health reader deadline exceeded"); };
-  let installation;
-  try { installation = captureInstallation(root, { home, platform, check }); }
-  catch (error) { throw new Error(`Capture installation evidence is unknown: ${error.message}`, { cause: error }); }
   const rows = [], path = join(root, "capture-status.json");
   let status = noHistory();
   const result = backlog => ({ schemaVersion: 1, status: rows.length ? "warning" : "ok", rows,
     lastRun: status.lastRun, lastSuccess: status.lastSuccess, lastFailure: status.lastFailure, backlog });
-  if (!installation.installed) { check(); return result(emptyBacklog()); }
-
-  const setup = `Run ${command} setup --root ${shellQuote(root)} with your existing --owner to inspect and refresh installation.`;
   try {
     const saved = readCaptureStatus(root, { now });
-    if (saved) status = saved;
-    else rows.push({ code: "capture-status-missing", message: `Capture status is missing at ${path}. ${setup}` });
-  } catch (error) { rows.push({ code: "capture-status-invalid", message: `Cannot read capture status at ${path}: ${error.message}. ${setup}` }); }
+    if (saved) status = saved; // none: nothing has been captured here
+  } catch (error) { rows.push({ code: "capture-status-invalid", message: `Cannot read capture status at ${path}: ${error.message}. The next ${command} capture writes a new one.` }); }
   check();
   let backlog;
   try {
@@ -113,17 +104,5 @@ function diagnose(root, { home = homedir(), platform = hostPlatform(), now = Dat
   }
   if (failures.length) rows.push({ code: "capture-pass-failed", message:
     `${failures.join(" ")} Inspect ${command} capture --health --json and the retained receipt; counters are durably confirmed accounting, not all physical writes. A sleeping or off-host execution can leave old observations; no process is killed or lock reclaimed by health.` });
-  if (!status.lastSuccess || now - successAt > 3600 * 1000) rows.push({ code: "capture-success-stale", message:
-    `Last successful capture: ${status.lastSuccess?.finishedAt ?? "none recorded"}; last committed progress: ${status.lastProgressAt ?? "none recorded"}. No success within 3600s. This may reflect a sleeping machine or off-host execution; recent progress is not full success. ${setup}` });
-  if (installation.legacy) rows.push({ code: "capture-setup-required", message:
-    `An owned legacy continuous-watch definition remains. ${setup} Definition files do not prove manager registration or enabled scheduling; health invokes no manager.` });
-  if (installation.earlierHooks?.length) rows.push({ code: "capture-setup-required", message:
-    `Capture hooks in ${installation.earlierHooks.join(", ")} use a form an earlier release's setup wrote, not this release's hook entry. ${setup}` });
-  // Activation is "not verified", never "not running": a crash after a
-  // verified activation can leave the marker until the next setup clears it.
-  const retry = `Run ${command} setup --root ${shellQuote(root)} with your existing --owner`;
-  if (installation.pending) rows.push({ code: "capture-service-pending", message: installation.pending.stale
-    ? `The pending-activation marker ${installation.pending.path} is stale: no setup-marked capture service definition remains. ${retry}; it removes the stale marker and activates nothing on its account.`
-    : `Setup started activating the periodic capture service and did not verify it (marker ${installation.pending.path}): capture hooks may be installed, but the periodic schedule is not verified. ${retry} to retry the activation.` });
   check(); return result(backlog);
 }

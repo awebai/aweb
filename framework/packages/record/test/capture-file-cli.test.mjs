@@ -103,7 +103,7 @@ test("usage: the owner, an instance home and a known format are required; one --
     [["--file", f.file, "--format", "claude", "--home", f.home, "--json"], f.env, /cc, pi or codex/],
     [["--file", f.file, "--file", f.file, "--format", "cc", "--home", f.home, "--json"], f.env, /one --file/],
     [["--file", f.file, "--format", "cc", "--home", f.home, "--current-roots", "--json"], f.env, /--current-roots/],
-    [["--file", f.file, "--format", "cc", "--home", f.home, "--watch", "--json"], f.env, /--watch/],
+    [["--file", f.file, "--format", "cc", "--home", f.home, "--status", "--json"], f.env, /--status/],
     [["--format", "cc", "--home", f.home, "--json"], f.env, /--format needs --file/],
   ];
   for (const [args, env, message] of cases) {

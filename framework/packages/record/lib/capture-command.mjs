@@ -9,11 +9,10 @@ import { superviseCapturePass } from "./capture-pass.mjs";
 import { acquireCaptureLock } from "./capture-lock.mjs";
 import { validStreamId } from "./store.mjs";
 
-const triggers = new Set(["manual", "watch", "hook", "setup", "service"]);
 export function captureCommandOptions(value) {
   if (!value || Object.keys(value).some(key => !["owner", "plan", "indexEnabled", "trigger", "retrySetAside"].includes(key)) ||
       typeof value.owner !== "string" || !value.owner || !validStreamId(`${value.owner}~aw`) ||
-      typeof value.indexEnabled !== "boolean" || !triggers.has(value.trigger) || typeof value.retrySetAside !== "boolean" ||
+      typeof value.indexEnabled !== "boolean" || value.trigger !== "manual" || typeof value.retrySetAside !== "boolean" ||
       value.plan?.kind !== "default-roots" ||
       Object.keys(value.plan).some(key => !["kind", "home", "cwd", "env", "sources"].includes(key)))
     throw new Error("invalid private capture command selection");
@@ -31,7 +30,7 @@ export function captureCommandSelection(options) {
  *  `turn-record`; undefined for any other program (a test runner, an
  *  embedding host), which is never guessed. Only the entry's file name is
  *  compared; nothing of argv is recorded. */
-const RECORD_BINS = new Set(["turn-record.mjs", "capture.mjs", "setup.mjs"]);
+const RECORD_BINS = new Set(["turn-record.mjs", "capture.mjs"]);
 export function captureCommandEntry(entry = process.argv[1] ?? "") {
   let path = entry;
   try { path = realpathSync(entry); } catch { /* the name as given */ }
