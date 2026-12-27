@@ -170,12 +170,17 @@ func (r ownAgentsRead) isComputer(id string) bool {
 }
 
 // permanent is the permanent agent with this ID and these addresses, or nil
-// for a computer: that has no address, and agents that came through it.
+// for a computer: that has no address, and agents that came through it. An
+// agent that has joined no team yet is known by its address alone.
 func (r ownAgentsRead) permanent(id string, addresses []string) *permanentAgent {
 	for _, agent := range r.agents {
 		if agent.DIDAW == id && (len(addresses) > 0 || len(agent.RanOn) > 0 && !r.isComputer(id)) {
 			return &permanentAgent{ID: id, Name: agent.Alias, Addresses: addresses, looked: true, team: agent.TeamID}
 		}
+	}
+	if len(addresses) > 0 {
+		_, name, _ := strings.Cut(addresses[0], "/")
+		return &permanentAgent{ID: id, Name: name, Addresses: addresses, looked: true}
 	}
 	return nil
 }
@@ -356,15 +361,16 @@ func thisMachineID() (string, error) {
 	return identity.StableID, nil
 }
 
-func addIssued(issued []issuedID, agent ownAgent) []issuedID {
-	name := agent.Alias + " in " + agent.TeamID
+func addIssued(issued []issuedID, id, name string) []issuedID {
 	for i := range issued {
-		if issued[i].ID == agent.DIDAW {
-			issued[i].Names = append(issued[i].Names, name)
+		if issued[i].ID == id {
+			if !slices.Contains(issued[i].Names, name) {
+				issued[i].Names = append(issued[i].Names, name)
+			}
 			return issued
 		}
 	}
-	return append(issued, issuedID{ID: agent.DIDAW, Names: []string{name}})
+	return append(issued, issuedID{ID: id, Names: []string{name}})
 }
 
 // issuedComputer is the current certificate of id at registry, and when it was
@@ -450,7 +456,7 @@ func executeMachineEnd(ctx context.Context, person *personSelection, confirm awi
 		case agent.Computer != "" || agent.DIDAW == read.here && read.here != "":
 			// Another computer's, or this one.
 		case agent.DIDAW != "":
-			out.Direct = addIssued(out.Direct, agent)
+			out.Direct = addIssued(out.Direct, agent.DIDAW, agent.Alias+" in "+agent.TeamID)
 		default:
 			out.Unknown = append(out.Unknown, listedAgent(agent))
 		}
@@ -613,7 +619,9 @@ func (o machineEndOutput) unfinished() bool {
 // askServices has each service of the person's teams take back the computer's
 // open invitations, and lists the agents that it admitted from the computer and
 // that no server named: one that has never connected is known to it alone. One
-// that it let in before it recorded the computer is of unknown computer.
+// that it let in before it recorded the computer is of unknown computer. One
+// that the person issued themselves and invited is named by its ID, which ends
+// it and has the invitation taken back.
 func (o *machineEndOutput) askServices(ctx context.Context, person *personSelection, read ownAgentsRead) error {
 	o.NotAsked, o.arriving = nil, nil
 	var services []string
@@ -642,6 +650,15 @@ func (o *machineEndOutput) askServices(ctx context.Context, person *personSelect
 			continue
 		}
 		for _, one := range found.Unrecorded {
+			switch one.State {
+			case "leaving", "left":
+				continue
+			case "invited":
+				if server, theirs := read.serverOf[one.TeamID]; theirs && server == base && one.DIDAW != "" && one.DIDAW != read.here {
+					o.Direct = addIssued(o.Direct, one.DIDAW, one.Name+", invited to "+one.TeamID+" and not there yet")
+				}
+				continue
+			}
 			key := membershipKey{one.TeamID, one.CertificateID}
 			if o.elsewhere[key] {
 				continue
@@ -695,11 +712,13 @@ func (r ownAgentsRead) hostedAt(base string) bool {
 }
 
 // computerAgent is an agent that a service let in from a computer: admitted,
-// pending (not settled), leaving or left.
+// pending (not settled), leaving or left; or invited, with its ID and no
+// certificate yet.
 type computerAgent struct {
 	TeamID        string `json:"team_id"`
 	Name          string `json:"name"`
 	CertificateID string `json:"certificate_id"`
+	DIDAW         string `json:"did_aw"`
 	State         string `json:"state"`
 }
 
