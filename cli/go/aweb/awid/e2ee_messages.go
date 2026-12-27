@@ -132,8 +132,9 @@ type E2EERecipientKey struct {
 	// Person says that the team's service lists this recipient as a verified
 	// human member. Mail with a person is encrypted to the person's key
 	// whoever holds it (docs/e2e-messaging-contract.md, "Mail with a
-	// person"); it is never a wire claim.
-	Person bool
+	// person"); it is never a wire claim: a keeper refuses a field that it does
+	// not know.
+	Person bool `json:"-"`
 }
 
 type E2EESenderKey struct {
