@@ -56,7 +56,7 @@ func TestAHeldPersonMakesAPermanentAgentByAYesInTheBrowser(t *testing.T) {
 	var agentID, agentKey, refused string
 	var requests []string
 	reads, signed := 0, map[string]any(nil)
-	h.invitation, h.request, h.key = "", "", ""
+	h.invitation, h.request, h.key, h.approvals = "", "", "", 0
 	h.door = func(what string, raw []byte, reply func(int, any)) bool {
 		var asked map[string]any
 		_ = json.Unmarshal(raw, &asked)

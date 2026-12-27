@@ -23,6 +23,21 @@ type heldApplies struct {
 	reads   int
 }
 
+// sameJSON is whether a and b are the same as JSON, whatever Go type holds a
+// number.
+func sameJSON(t *testing.T, a, b any) bool {
+	t.Helper()
+	var wire [2]string
+	for i, value := range []any{a, b} {
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire[i] = string(data)
+	}
+	return wire[0] == wire[1]
+}
+
 const heldApplyID = "30000000-0000-4000-8000-000000000003"
 
 func (a *heldApplies) serve(origin func() string) func(string, []byte, func(int, any)) bool {
@@ -31,7 +46,7 @@ func (a *heldApplies) serve(origin func() string) func(string, []byte, func(int,
 		switch what {
 		case "POST " + path:
 			var asked map[string]any
-			if json.Unmarshal(raw, &asked) != nil || len(asked) != 2 || asked["record"] == nil || !reflect.DeepEqual(asked["base"], a.o.published(a.t)) {
+			if json.Unmarshal(raw, &asked) != nil || len(asked) != 2 || asked["record"] == nil || !sameJSON(a.t, asked["base"], a.o.published(a.t)) {
 				a.t.Errorf("the service was asked for %s", raw)
 			}
 			a.asked = append(a.asked, asked)
@@ -110,7 +125,7 @@ func TestAHeldPersonAppliesTheFileByAYesInTheBrowser(t *testing.T) {
 	if page := h.origin + "/applies/" + heldApplyID; strings.Count(out, page) != 1 || !strings.HasSuffix(out, "Applied.\n") {
 		t.Fatalf("the terminal shows:\n%s", out)
 	}
-	if after := o.published(t); !reflect.DeepEqual(after, applies.asked[0]["record"]) || reflect.DeepEqual(after, before) {
+	if after := o.published(t); !sameJSON(t, after, applies.asked[0]["record"]) || reflect.DeepEqual(after, before) {
 		t.Fatalf("the organization is %v", after)
 	}
 }
