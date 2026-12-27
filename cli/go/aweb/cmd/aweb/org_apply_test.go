@@ -223,7 +223,7 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 	git("commit", "-q", "-m", "less", "--", "aweb-org.yaml")
 	less := git("rev-parse", "HEAD")
 	removed := "remove machine build-1 from team product\ntake operation teams.rotate from team product\nremove team product\n"
-	stops := "stop team product from starting agents of soul reviewer\nstop automation nightly of team product\n"
+	stops := "stop team product from starting agents of soul reviewer\nkeep no warm coordinator of soul reviewer in team product\nstop automation nightly of team product\n"
 	asks := removed + stops + "Apply these changes to " + o.domain + "? [y/N] "
 	before := o.published(t)
 	refused := func(what, code, says string, confirm awid.ConfirmPrompt) {
