@@ -91,5 +91,7 @@ async def running_server(
                 app=app, db=infra, transport=ServiceTransport(app), url=public_origin
             )
     finally:
-        await infra.close()
-        await pool.close()
+        try:
+            await infra.close()
+        finally:
+            await pool.close()

@@ -16,8 +16,10 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -78,7 +80,10 @@ func prepareFoundingWorld(t *testing.T, ctx context.Context, founder string, env
 	}
 	domain := freshDomain(t)
 	record := filepath.Join(canonicalDir(t), "awid-record.txt")
-	idDomain, idKey := freshDomain(t), newKey(t)
+	// The person's namespace is under a public suffix, so the registry finds
+	// its _awid record from a namespace one label below it, as it finds a
+	// hosted service's from an organisation made under the service's domain.
+	idDomain, idKey := strings.TrimSuffix(freshDomain(t), ".test")+".example.org", newKey(t)
 	// The server is named by host, as a team's service registration needs,
 	// mounted under /api, and requires member standing on ordinary requests.
 	stack := startRealStack(t, ctx, domain, "", "", append([]string{
@@ -282,12 +287,19 @@ func selectedFounder(t *testing.T, w foundedWorld) (personlocal.Selection, strin
 // team's organisation is one label under the domain it issues IDs under.
 func TestSelectedExportSaysAHostedServicesTeamIsHosted(t *testing.T) {
 	t.Setenv("HOME", canonicalDir(t))
-	selection := personlocal.Selection{Version: 1, Kind: "hosted", ID: "did:aw:example", Home: filepath.Join(t.TempDir(), "original"), Domain: "hosted.example", Registry: "https://registry.example.test", Origin: "https://cloud.example.test", Address: "alice@example.test"}
+	// The service makes organisations under hosted.example; hers is alice's.
+	signIn, err := founderauth.Open(founderauth.Options{Origin: "https://cloud.example.test", Address: "alice@example.test", Registry: "https://registry.example.test", IssuerDomain: "hosted.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection := signIn.Selection()
+	signIn.Close()
+	selection.ID, selection.Domain = "did:aw:example", "alice.hosted.example"
 	if err := personlocal.Select(selection); err != nil {
 		t.Fatal(err)
 	}
 	for domain, hosted := range map[string]bool{"acme.hosted.example": true, "hosted.example": false, "a.acme.hosted.example": false, "acme.example": false, "acmehosted.example": false} {
-		_, person, err := selectedExport(noKeychain(t, "", "", &bytes.Buffer{}), domain, "admin", "cert-1")
+		_, person, err := selectedExport(t.Context(), noKeychain(t, "", "", &bytes.Buffer{}), domain, "admin", "cert-1")
 		if err != nil || person == nil || person.HostedTeam != hosted || person.FounderHome != "" {
 			t.Errorf("%s: %+v, %v", domain, person, err)
 		}
@@ -337,7 +349,7 @@ func TestSelectedFounderExportsTheirMembershipUnnamed(t *testing.T) {
 	w := newFoundedWorld(t, ctx)
 	selection, _ := selectedFounder(t, w)
 	p := noKeychain(t, "", "", &bytes.Buffer{})
-	certificate, person, err := selectedExport(p, w.domain, "admin", "")
+	certificate, person, err := selectedExport(t.Context(), p, w.domain, "admin", "")
 	if err != nil || person == nil || *person != (exportedPerson{ID: selection.ID, Domain: selection.Domain, RegistryURL: selection.Registry, FounderHome: w.home}) {
 		t.Fatalf("the selected founder: %+v, %v", person, err)
 	}
@@ -347,17 +359,17 @@ func TestSelectedFounderExportsTheirMembershipUnnamed(t *testing.T) {
 		t.Fatalf("the founder's export: %+v, %v", out, err)
 	}
 	var missing *refusal
-	if _, _, err := selectedExport(p, w.domain, "product", ""); !errors.As(err, &missing) || missing.code != noTeamMembership || !strings.Contains(err.Error(), "holds no certificate for product:"+w.domain) {
+	if _, _, err := selectedExport(t.Context(), p, w.domain, "product", ""); !errors.As(err, &missing) || missing.code != noTeamMembership || !strings.Contains(err.Error(), "holds no certificate for product:"+w.domain) {
 		t.Fatalf("a team the founder is not in: %v", err)
 	}
 	// Their founder home holds no other team's key, and is not named for one.
 	for _, other := range []struct{ domain, team string }{{w.domain, "product"}, {w.person.Domain, "admin"}} {
-		if _, person, err := selectedExport(p, other.domain, other.team, "c1"); err != nil || person.FounderHome != "" {
+		if _, person, err := selectedExport(t.Context(), p, other.domain, other.team, "c1"); err != nil || person.FounderHome != "" {
 			t.Fatalf("%s:%s names the founder home: %+v, %v", other.team, other.domain, person, err)
 		}
 	}
 	t.Setenv("HOME", canonicalDir(t))
-	if _, _, err := selectedExport(p, w.domain, "admin", ""); !errors.Is(err, personlocal.ErrNoSelection) {
+	if _, _, err := selectedExport(t.Context(), p, w.domain, "admin", ""); !errors.Is(err, personlocal.ErrNoSelection) {
 		t.Fatalf("with no selected person: %v", err)
 	}
 }
@@ -410,6 +422,35 @@ func TestFounderHomeBindsItsAdminTeamAndItsPeopleMail(t *testing.T) {
 		got.Body != "From Bob" || got.VerificationStatus != awid.Verified {
 		t.Fatalf("the founder received %+v, want Bob's verified mail", got)
 	}
+
+	// The founder, signed in here and named by no flag, gives no reason to a
+	// resolve either: nothing is sent, and the thread stays open. With no
+	// reason, they resolve it.
+	noHomeSelected(t)
+	thread := sent["conversation_id"].(string)
+	refused := run("mail", "resolve", thread, "--dropped", "Not needed.", "--team", teamID)
+	refused.refused(t, "error")
+	if !strings.Contains(string(refused.stdout), droppedByPerson().message) {
+		t.Fatalf("a signed-in person's reason: %s", refused.stdout)
+	}
+	if shown := run("mail", "show", "--conversation-id", thread, "--team", teamID).thread(t); len(shown.Messages) != 1 || shown.Thread.Resolved || shown.Thread.Dropped != nil {
+		t.Fatalf("the thread after the refusal: %+v", shown)
+	}
+	if got := run("mail", "resolve", thread, "--team", teamID).thread(t); !got.Thread.Resolved || got.Thread.Dropped != nil {
+		t.Fatalf("the signed-in person's resolve: %+v", got)
+	}
+
+	// The same reason on the thread that is resolved now is refused first too:
+	// an agent's would send its line there.
+	before := len(run("mail", "show", "--conversation-id", thread, "--team", teamID).thread(t).Messages)
+	refused = run("mail", "resolve", thread, "--dropped", "Not needed.", "--team", teamID)
+	refused.refused(t, "error")
+	if !strings.Contains(string(refused.stdout), droppedByPerson().message) {
+		t.Fatalf("a signed-in person's reason on a resolved thread: %s", refused.stdout)
+	}
+	if shown := run("mail", "show", "--conversation-id", thread, "--team", teamID).thread(t); len(shown.Messages) != before || !shown.Thread.Resolved || shown.Thread.Dropped != nil {
+		t.Fatalf("the resolved thread after the refusal: %d messages, before %d: %+v", len(shown.Messages), before, shown)
+	}
 }
 
 // On the machine they founded their domain on, the founder invites a person by
@@ -422,11 +463,13 @@ func TestAFounderInvitesByID(t *testing.T) {
 	founder, _, run := w.mailing(t, ctx)
 	noHomeSelected(t)
 	var who, said bytes.Buffer
-	if exit := runCLI([]string{"who"}, &who, &said); exit != 0 || !strings.Contains(who.String(), "Your ID is "+founder.ID+", at "+w.domain+".") ||
+	// The founding registered the founder's address after their ID.
+	if exit := runCLI([]string{"who"}, &who, &said); exit != 0 || !strings.Contains(who.String(), "Your address is "+w.domain+"/founder.\nYour ID is "+founder.ID+", at "+w.domain+".") ||
 		!strings.Contains(who.String(), "  "+founder.ID+" --human-domain "+w.domain+"\n") {
 		t.Fatalf("who the founder is: %d, %s%s", exit, who.String(), said.String())
 	}
-	if shown := run("who").answer(t, "domain", "id"); shown["id"] != founder.ID || shown["domain"] != w.domain {
+	if shown := run("who").answer(t, "addresses", "domain", "id"); shown["id"] != founder.ID || shown["domain"] != w.domain ||
+		!reflect.DeepEqual(shown["addresses"], []any{w.domain + "/founder"}) {
 		t.Fatalf("who the founder is, to a program: %v", shown)
 	}
 
@@ -563,5 +606,65 @@ func TestTeamServiceFounderHomeIsItsOwnSource(t *testing.T) {
 				t.Fatalf("exit %d, stdout %s, stderr %s", exit, stdout.String(), stderr.String())
 			}
 		})
+	}
+}
+
+// A person the organisation issued is in each of its teams under one name,
+// their address's, and their membership carries the address: the invitation
+// reads it among their ID's addresses at the team's registry. Before their
+// address is registered nothing is signed; another name than their address's
+// is refused; with none given, the address's name is theirs.
+func TestAnInvitationCarriesThePersonsOrganisationAddress(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	resolver := w.stack.TXTResolver()
+	controller, err := orgcreate.LoadProtectedKey(filepath.Join(w.home, "controller.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pat := registeredPerson(t, ctx, w.stack, w.pin, w.domain, controller).Person
+	teamID := awid.BuildTeamID(w.domain, orgcreate.MainTeam)
+	invite := func(name string) (teamInviteOutput, error) {
+		return inviteToTeam(ctx, teamInviteRequest{Recipient: pat.StableID, HumanDomain: w.domain, Team: teamID, Name: name},
+			resolver, founderTeamController(w.home, resolver))
+	}
+	refusedAs := func(err error, code string) bool {
+		var refused *refusal
+		return errors.As(err, &refused) && refused.code == code
+	}
+	if _, err := invite("pat"); !refusedAs(err, "person_address_required") {
+		t.Fatalf("an invitation before the person's address: %v", err)
+	}
+	registry, err := registrysel.Client(resolver, w.pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.RegisterAddressAt(ctx, w.pin, w.domain, "pat", pat.StableID, pat.DIDKey, controller); err != nil {
+		t.Fatalf("register the person's address: %v", err)
+	}
+	if _, err := invite("patricia"); !refusedAs(err, "member_name_mismatch") {
+		t.Fatalf("an invitation under another name than the address's: %v", err)
+	}
+	invited, err := invite("")
+	if err != nil || invited.Alias != "pat" {
+		t.Fatalf("the invitation: %+v, %v", invited, err)
+	}
+	teamKey, err := standinghome.LoadTeamKey(w.home, w.domain, orgcreate.MainTeam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := registry.ListCertificates(ctx, w.pin, w.domain, orgcreate.MainTeam, true, teamKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, member := range members {
+		if member.CertificateID == invited.CertificateID {
+			found = member.MemberAddress == w.domain+"/pat" && member.Alias == "pat" && member.MemberDIDAW == pat.StableID
+		}
+	}
+	if !found {
+		t.Fatalf("the registered membership does not carry the address: %+v", members)
 	}
 }

@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Security
 from fastapi.responses import StreamingResponse
 from pydantic import (
     BaseModel,
@@ -70,6 +70,7 @@ from aweb.messaging.chat import (
     PENDING_PAGE_MAX,
     get_message_history,
     get_pending_conversations,
+    json_object,
     parse_participant_filter,
     participant_lookup_page_sql,
     resolve_session_actor_did,
@@ -271,7 +272,7 @@ async def create_or_send(
     payload: CreateSessionRequest,
     db=Depends(get_db),
     redis=Depends(get_redis),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=["chat.send"]),
 ):
     attachment_context = prepare_attachment_send(
         getattr(request.app.state, "attachment_backend", None),
@@ -360,7 +361,7 @@ async def pending(
     request: Request,
     db=Depends(get_db),
     redis=Depends(get_redis),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=["chat.read"]),
     limit: int = Query(PENDING_PAGE_DEFAULT, ge=1, le=PENDING_PAGE_MAX),
     cursor: str | None = Query(default=None),
 ) -> PendingResponse:
@@ -548,7 +549,7 @@ async def history(
     limit: int = Query(200, ge=1, le=2000),
     message_id: str | None = Query(default=None),
     db=Depends(get_db),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=["chat.read"]),
 ) -> HistoryResponse:
     actor_dids = _actor_dids(auth)
     owner_dids = _actor_dids(auth)
@@ -707,7 +708,7 @@ async def mark_read(
     payload: MarkReadRequest,
     db=Depends(get_db),
     redis=Depends(get_redis),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=["chat.read"]),
 ) -> dict[str, Any]:
     actor_dids = _actor_dids(auth)
     if not actor_dids:
@@ -1053,7 +1054,9 @@ async def _sse_events(
                             "content_mode": row.get("content_mode")
                             or ContentMode.PLAINTEXT,
                             "message_version": row.get("message_version") or 1,
-                            "encrypted_envelope": row.get("encrypted_envelope"),
+                            "encrypted_envelope": json_object(
+                                row.get("encrypted_envelope")
+                            ),
                             "sender_leaving": bool(row["sender_leaving"]),
                             "sender_waiting": from_did in sender_waiting,
                             "hang_on": is_hang_on,
@@ -1155,7 +1158,7 @@ async def stream(
     after_seq: int | None = Query(None, ge=0),
     db=Depends(get_db),
     redis=Depends(get_redis),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=["chat.read"]),
 ):
     actor_dids = _actor_dids(auth)
     owner_dids = _actor_dids(auth)
@@ -1261,7 +1264,7 @@ async def send_message(
     session_id: str = Path(..., min_length=1),
     payload: SendMessageRequest = ...,
     db=Depends(get_db),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=["chat.send"]),
 ) -> SendMessageResponse:
     attachment_context = prepare_attachment_send(
         getattr(request.app.state, "attachment_backend", None),
@@ -1324,7 +1327,7 @@ async def list_sessions(
     participant: str | None = Query(default=None),
     db=Depends(get_db),
     redis=Depends(get_redis),
-    auth: MessagingAuth = Depends(get_messaging_auth),
+    auth: MessagingAuth = Security(get_messaging_auth, scopes=["chat.read"]),
 ) -> SessionListResponse:
     """A keyset page of the caller's sessions, newest activity first (aweb-aegq.4.10).
 

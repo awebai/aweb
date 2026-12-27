@@ -19,7 +19,11 @@
   `aweb-org.yaml` that lists souls and none with `true`; a team whose souls
   this host has not read is "Not checked"
   ([aweb-threads.md](../aweb-threads.md#who-may-hold-a-top-level-thread)).
-  A fact for the apps: no client enforces it. `aweb-agent`, the soul that
+  The kernel enforces nothing by it; the aweb client refuses a new thread
+  with the person that names no parent (`thread_needs_parent`) for an agent
+  whose soul says `false` while its team has a soul that says `true`
+  ([aweb-threads.md](../aweb-threads.md#who-may-hold-a-top-level-thread)).
+  `aweb-agent`, the soul that
   comes with aweb, says `true`. Add the key to a committed soul only once
   every deployment reading it runs this release: an earlier kernel refuses
   it. `aweb-agent` may have it now, with no higher minimum kernel for

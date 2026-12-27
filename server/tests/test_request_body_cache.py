@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
-from datetime import datetime, timezone
 
+from request_signing import signed_request_headers
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 from httpx import ASGITransport, AsyncClient
@@ -18,8 +17,6 @@ from aweb.api import RequestBodyCacheMiddleware, create_app
 from aweb.application_state import application_registry_client
 from aweb.deps import get_db
 from aweb.identity_auth_deps import resolve_identity_auth
-from awid.signing import canonical_json_bytes, sign_message
-from nacl.signing import SigningKey
 from test_dashboard_privacy import privacy_app as privacy_app
 from team_member_http import admit_team_member
 
@@ -30,11 +27,8 @@ EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cached_only", [False, True])
-@pytest.mark.parametrize("version", [1, 2])
 @pytest.mark.parametrize("body", [b"", b'{"text":"signed bytes"}'])
-async def test_identity_request_auth_binds_cached_bytes(
-    privacy_app, cached_only, version, body
-):
+async def test_identity_request_auth_binds_cached_bytes(privacy_app, cached_only, body):
     """An embedding host's byte cache and the full middleware bind the same body."""
     env = privacy_app
     await admit_team_member(env, alias="alice")
@@ -53,27 +47,15 @@ async def test_identity_request_auth_binds_cached_bytes(
         identity = await resolve_identity_auth(request)
         return {"did_key": identity.did_key}
 
-    key = SigningKey(actor.sk)
     did = actor.did
-    timestamp = datetime.now(timezone.utc).isoformat()
-    payload = {
-        "did_aw": "",
-        "timestamp": timestamp,
-        "body_sha256": hashlib.sha256(body).hexdigest(),
-    }
-    if version == 2:
-        payload.update(
-            v=2, aud=app.state.public_origin, method="POST", path="/authenticate"
-        )
-    canonical = canonical_json_bytes(payload)
-    headers = {
-        "Authorization": f"DIDKey {did} {sign_message(bytes(key), canonical)}",
-        "X-AWEB-Timestamp": timestamp,
-    }
-    if version == 2:
-        headers["X-AWEB-Signed-Payload"] = (
-            base64.urlsafe_b64encode(canonical).rstrip(b"=").decode()
-        )
+    headers = signed_request_headers(
+        actor.sk,
+        did,
+        audience=app.state.public_origin,
+        method="POST",
+        path="/authenticate",
+        body=body,
+    )
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:

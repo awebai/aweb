@@ -225,6 +225,34 @@ channel-core rejects input; after applying resume it immediately requests a
 stream re-open to recover pending delivery.
 There is no held-text readiness queue or timer.
 
+## Messages that are not shown
+
+A mail, chat message or room post whose sender is not confirmed, or that
+cannot be opened, is set aside and holds no other. Its event is `applied` once
+the worker has recorded it beside the delivered IDs; nothing is marked read,
+and the sender is told nothing.
+
+It is tried again beside the queue, and presented like any other when it comes
+out. A sender who cannot be checked now is tried after 10 seconds, and then
+less often, down to every 10 minutes; one who is contradicted, and a text that
+cannot be opened, after half an hour, down to every 6 hours. A round asks one
+question for each sender, for at most 16 senders and about 10 seconds, whoever
+waited longest first. The record holds at most 100 messages of one sender and
+about 1000 in all. What a sender has beyond that is found in the unread mail
+and in the chat's unread messages, once they can be checked. Posts beyond
+these bounds, and the messages of more than 1000 senders, are only unread at
+the service, and the line says that there are more. A mail or chat message
+that the agent reads itself is not presented again; of a room post the service
+does not say so. The record keeps a message for 30 days after its last try.
+
+The terminal gets one line for all of them: how many wait whose sender cannot
+be checked now, how many are refused, and the command that lists them. Nothing
+in it comes from a message, no name, subject or text. It comes again only when
+messages wait anew after there were none, and at most once an hour.
+
+Setting room posts aside is tested in channel-core only. It has not run with a
+broker and a server that has rooms.
+
 ## Reconnect and crash windows
 
 The native `aweb wake` broker uses [cursor mode](receiving-events.md#raw-event-stream)

@@ -18,6 +18,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/custodypath"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/termtext"
@@ -115,7 +116,7 @@ func newIDGrantCommand() *cobra.Command {
 		},
 	}
 	revoke.Flags().StringVar(&expectSubject, "expect-subject", "", "Refuse before sending unless the selected identity has this alias")
-	grant.AddCommand(newIDGrantMintCommand(), list, show, revoke)
+	grant.AddCommand(newIDGrantMintCommand(), newIDGrantSeatCommand(), list, show, revoke)
 	return grant
 }
 
@@ -460,6 +461,7 @@ func newIDGrantMintCommand() *cobra.Command {
 					fmt.Fprintf(cmd.ErrOrStderr(), "App %s excluded: %s. Re-approve for this team's installation: %s\n", skipped.AppID, skipped.Code, shellCommand(skipped.RecoveryCommand...))
 				}
 			}
+			sayHoldsKey(cmd.ErrOrStderr(), out)
 			return printOutput(cmd, answer, formatGrantMint)
 		},
 	}
@@ -501,6 +503,9 @@ func executeGrantMint(ctx context.Context, home standinghome.Home, teamSelector 
 	if err != nil {
 		return grantMintOutput{}, err
 	}
+	if err := newKeyPlace(out, standinghome.GrantSigningKeyFile); err != nil {
+		return grantMintOutput{}, err
+	}
 	socket, err := grantCustodySocket(req.CustodySocket)
 	if err != nil {
 		return grantMintOutput{}, err
@@ -529,14 +534,14 @@ func executeGrantMint(ctx context.Context, home standinghome.Home, teamSelector 
 	// The grant's apps: the resident's approvals for this team, read under
 	// the home's lock from the home the signed reading named, then each
 	// checked against the team's current installation with no lock held.
-	var apps map[string]grantAppSnapshot
+	var apps map[string]grantapps.App
 	var skipped []skippedGrantApp
 	if err := withHomeLock(home, func() error {
 		if err := requireSelectedResident(home, signed, "no grant was minted"); err != nil {
 			return err
 		}
 		var err error
-		apps, skipped, err = prepareGrantAppSnapshots(home.Root, signed.Team, grantAppDeniedOrigins(signed.Base, signed.Registry), req.ReservedNames)
+		apps, skipped, err = prepareGrantAppSnapshots(home.Root, signed.Team, grantapps.DeniedOrigins(signed.Base, signed.Registry), req.ReservedNames)
 		return err
 	}); err != nil {
 		return grantMintOutput{}, err
@@ -595,12 +600,12 @@ func executeGrantMint(ctx context.Context, home standinghome.Home, teamSelector 
 		state.TeamDIDKey = teamKey
 	}
 	if len(apps) > 0 {
-		snap := &grantAppToolsSnapshot{Version: grantAppToolsSnapshotVersion, GrantID: state.GrantID, TeamID: teamID, Apps: apps}
+		snap := &grantapps.Snapshot{Version: grantapps.SnapshotVersion, GrantID: state.GrantID, TeamID: teamID, Apps: apps}
 		if err := writeGrantAppSnapshot(home, signed, snap); err != nil {
 			return grantMintOutput{}, revokeUnrecordedGrant(ctx, client, home.Root, state.GrantID, teamID, err)
 		}
 	}
-	if err := writeGrantSeat(out, sessionKey, signed.Service, state); err != nil {
+	if err := writeGrantSeat(out, sessionKey, signed.Service, signed.Chain, state); err != nil {
 		return grantMintOutput{}, fmt.Errorf("write the grant seat for grant %s: %w; revoke it with `%s` and mint again", state.GrantID, err, grantRevokeRetry(home.Root, state.GrantID, teamID, ""))
 	}
 
@@ -702,7 +707,7 @@ func custodySocketPathLimit() int {
 // resident's own registries, from the reading mint verified), then grant.yaml
 // (docs/design/aweb-cli.md section 3.1, one writer at a time). A refused
 // output keeps whatever another writer put there.
-func writeGrantSeat(out string, sessionKey ed25519.PrivateKey, service standinghome.Service, state *awconfig.GrantHome) error {
+func writeGrantSeat(out string, sessionKey ed25519.PrivateKey, service standinghome.Service, chain map[string]any, state *awconfig.GrantHome) error {
 	if err := standinghome.WriteMarker(out); err != nil {
 		return err
 	}
@@ -723,6 +728,9 @@ func writeGrantSeat(out string, sessionKey ed25519.PrivateKey, service standingh
 	if err := awid.SaveSigningKeyExclusive(filepath.Join(out, standinghome.GrantSigningKeyFile), sessionKey); err != nil {
 		return err
 	}
+	if err := standinghome.WriteSeatChain(out, chain); err != nil {
+		return err
+	}
 	if err := standinghome.WriteGrantRegistry(out, service.Registry, service.IdentityRegistry); err != nil {
 		return err
 	}
@@ -734,7 +742,7 @@ func writeGrantSeat(out string, sessionKey ed25519.PrivateKey, service standingh
 // minted it for, and that the resident still approves each app for the same
 // installation and origin: neither another resident's home nor an approval
 // withdrawn or replaced while the grant was minted gets it.
-func writeGrantAppSnapshot(home standinghome.Home, signed standinghome.SignedService, snap *grantAppToolsSnapshot) error {
+func writeGrantAppSnapshot(home standinghome.Home, signed standinghome.SignedService, snap *grantapps.Snapshot) error {
 	return withHomeLock(home, func() error {
 		if err := requireSelectedResident(home, signed, "no snapshot was written"); err != nil {
 			return err
@@ -749,7 +757,7 @@ func writeGrantAppSnapshot(home standinghome.Home, signed standinghome.SignedSer
 				return refuse("app_installation_changed", "app_installation_changed: the resident's approval of %s changed while the grant was minted", name)
 			}
 		}
-		return saveGrantAppToolsSnapshot(home.Root, snap)
+		return grantapps.Save(home.Root, snap)
 	})
 }
 

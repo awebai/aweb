@@ -80,6 +80,10 @@ def test_canonical_protocol_address_rejects_unicode_space(space: str) -> None:
     assert raised.value.reason == "sender_registry_unresolvable"
 
 
+# The vectors' reader is a server whose own registry is this one.
+OWN = OriginContext(own_registry="https://api.awid.ai")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "case",
@@ -95,6 +99,7 @@ async def test_strict_dns_discovery_vectors(case: dict) -> None:
                 case["sender_domain"],
                 resolver,
                 registered_domain=case["registered_domain"],
+                origin_context=OWN,
             )
         assert raised.value.reason == expected["reason"]
         return
@@ -103,6 +108,7 @@ async def test_strict_dns_discovery_vectors(case: dict) -> None:
         case["sender_domain"],
         resolver,
         registered_domain=case["registered_domain"],
+        origin_context=OWN,
     )
     assert authority.selection == expected["selection"]
     assert authority.authority_name == expected["authority_name"]
@@ -396,6 +402,7 @@ async def test_authority_lookup_vectors(case: dict) -> None:
         txt_resolver=LookupCaseDNS(case, identity["mapping"]["initial_did_key"]),
         host_resolver=LookupHosts(),
         http_factory=factory,
+        origin_context=OWN,
     )
     expected = case["expected"]
     namespace = case["namespace"]

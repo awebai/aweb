@@ -21,6 +21,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -44,6 +45,78 @@ CONNECT_TIMEOUT = 5.0
 MAX_MESSAGE_LENGTH = 16_000
 CONTENT_PREFIX = "[Aweb message: content only]\n"
 _home_notice_logged = False
+
+
+# --- Who sent a message: the same text in both Aweb adapters. They install
+# separately and share no module; tests/test_sender_id.py compares the two.
+# The sender results the aweb clients accept as verified
+# (packages/channel-core/src/identity/signing.ts).
+VERIFIED_STATUSES = frozenset({"verified", "verified_legacy", "verified_custodial"})
+_PERMANENT_ID = re.compile(r"did:aw:[1-9A-HJ-NP-Za-km-z]+")
+_SENDER_ID = re.compile(r"did:(aw|key):[1-9A-HJ-NP-Za-km-z]+")
+_SENDER_ADDRESS = re.compile(r"[\w-]+(\.[\w-]+)+/[^/@\s]+")
+
+
+def sender_id(message: dict) -> str:
+    """The ID of a message's verified sender, else "": the permanent ID, or the
+    did:key of a sender without one. It is Hermes' user_id. A name or an
+    address can pass to somebody else, so neither ever stands for the sender.
+
+    A permanent ID is the sender's own claim, and the aw client calls a team
+    member without one verified by their key alone. So where the server has
+    looked the member up, the ID it has for them must be the one claimed; and
+    a claim that fails is refused, never replaced by the key."""
+    if message.get("verification_status") not in VERIFIED_STATUSES:
+        return ""
+    claimed = message.get("from_stable_id")
+    if not claimed:
+        key = str(message.get("from_did") or "")
+        return key if _SENDER_ID.fullmatch(key) else ""
+    member = message.get("sender_membership")
+    member = member if isinstance(member, dict) else {}
+    # "unknown" is also said of a member whose certificate could not be read.
+    looked_up = member.get("state") in ("active", "inactive") or (
+        message.get("from_agent_id") and member.get("team_id")
+    )
+    if looked_up and member.get("member_did_aw") != claimed:
+        return ""
+    return claimed if _PERMANENT_ID.fullmatch(str(claimed)) else ""
+
+
+def sender_name(shown: str, team_id: str, own_team_id: str | None) -> str:
+    """How a sender is shown, never compared: the address, else the name, which
+    says its team (team~name) unless that is known to be the receiver's own."""
+    if not shown or "/" in shown or not team_id or team_id == own_team_id:
+        return shown or "aweb"
+    return f"{team_id.split(':', 1)[0]}~{shown}"
+
+
+def allowed_senders_problem(
+    setting: str, entries: set[str], own: bool, client: str
+) -> str | None:
+    """Why ``setting`` cannot name the allowed senders, or None. ``own`` says
+    that only Aweb reads it. Of a list shared with other platforms, whose
+    entries have forms of their own, only an Aweb address is refused.
+    ``client`` is the command that shows a message."""
+    wrong = sorted(
+        entry
+        for entry in entries
+        if entry != "*"
+        and not _SENDER_ID.fullmatch(entry)
+        and (own or _SENDER_ADDRESS.fullmatch(entry))
+    )
+    if not wrong:
+        return None
+    return (
+        f"{setting} names {', '.join(wrong)}. It takes sender IDs, because a name or an address "
+        "can pass to somebody else. Write the sender's permanent ID (did:aw:...), or the did:key:... "
+        "of a sender without one. Hermes logs it when it refuses a sender's message, and a message "
+        "from them has it: from_stable_id, else from_did, in "
+        f"`{client} mail show --message-id ID --json`."
+    )
+
+
+# --- end of the shared text
 
 
 class InputRoute(NamedTuple):
@@ -213,6 +286,10 @@ class AwebAdapter(BasePlatformAdapter):
             if conflict:
                 self._set_fatal_error("team_policy_conflict", conflict, retryable=False)
                 return False
+        problem = self._allowed_senders_problem()
+        if problem:
+            self._set_fatal_error("allowed_senders_invalid", problem, retryable=False)
+            return False
         if not validate_config(self.config):
             self._set_fatal_error(
                 "aw_missing",
@@ -455,6 +532,71 @@ class AwebAdapter(BasePlatformAdapter):
         )
         return False
 
+    def _served_homes(self) -> list:
+        """The homes of the profiles this gateway serves beside its own. A
+        routed source may be authorized in any of them."""
+        config = getattr(self.gateway_runner, "config", None)
+        return [home for _, home in getattr(config, "_runtime_profile_homes", ()) or ()]
+
+    def _allowed_senders_problem(self) -> str | None:
+        """An allowlist entry that is no sender's ID could never match, so it
+        is refused here instead of being ignored in silence."""
+        from gateway.authz_mixin import _auth_env, _coerce_allow_set
+
+        def problem():
+            for setting, own in (
+                ("AWEB_ALLOWED_USERS", True),
+                ("GATEWAY_ALLOWED_USERS", False),
+            ):
+                entries = _coerce_allow_set(_auth_env(setting))
+                if found := allowed_senders_problem(setting, entries, own, "aw"):
+                    return found
+            return None
+
+        if found := problem():
+            return found
+        extra = getattr(self.config, "extra", {}) or {}
+        for key in ("allowed_users", "allow_from"):
+            entries = _coerce_allow_set(extra.get(key))
+            if found := allowed_senders_problem(key, entries, True, "aw"):
+                return found
+        homes = self._served_homes()
+        if homes:
+            from pathlib import Path
+
+            from gateway.run import _profile_runtime_scope
+
+            for home in homes:
+                with _profile_runtime_scope(Path(home), hydrate_secrets=False):
+                    if found := problem():
+                        return f"In the served profile at {home}: {found}"
+        return None
+
+    @staticmethod
+    def _verified_sender(message: dict) -> str:
+        """The sender's ID, or "" for a message that stays out of Hermes: it
+        stays unread, and is looked at again when Aweb announces it again."""
+        sender = sender_id(message)
+        if not sender:
+            status = message.get("verification_status")
+            logger.warning(
+                "Aweb: message %s not delivered to Hermes: %s; it stays unread",
+                message.get("message_id", ""),
+                "its sender claims an ID that is not proved to be theirs"
+                if status in VERIFIED_STATUSES
+                else f"its sender is not verified ({status or 'unknown'})",
+            )
+        return sender
+
+    def _sender_name(self, message: dict) -> str:
+        shown = (
+            message.get("from_address")
+            or message.get("from_alias")
+            or message.get("from_agent")
+        )
+        team_id = (message.get("sender_membership") or {}).get("team_id")
+        return sender_name(shown or "", team_id or "", self._own_team_id)
+
     def _strict_policy_conflict(self) -> str | None:
         # Hermes can accept these independent grants before invoking native
         # role reauthorization. Refuse that configuration before any replay.
@@ -473,17 +615,14 @@ class AwebAdapter(BasePlatformAdapter):
         if broad_grant():
             return "AWEB_ALLOW_TEAM requires platform/global allow-all=false and empty platform/global allowlists"
         runner = self.gateway_runner
-        # A routed source may be authorized in another served runtime home.
         # Inspect the same profile scope Hermes uses for that authorization.
-        homes = (
-            getattr(getattr(runner, "config", None), "_runtime_profile_homes", ()) or ()
-        )
+        homes = self._served_homes()
         if homes:
             from pathlib import Path
 
             from gateway.run import _profile_runtime_scope
 
-            for _, home in homes:
+            for home in homes:
                 with _profile_runtime_scope(Path(home), hydrate_secrets=False):
                     if broad_grant():
                         return "AWEB_ALLOW_TEAM conflicts with a served profile's platform/global access grant"
@@ -526,14 +665,10 @@ class AwebAdapter(BasePlatformAdapter):
         for message in payload.get("messages") or []:
             if message.get("message_id") != source.message_id:
                 continue
-            sender = (
-                message.get("from_address")
-                or message.get("from_alias")
-                or message.get("from_agent")
-                or "aweb"
-            )
+            sender = sender_id(message)
             return (
-                sender == source.user_id
+                bool(sender)
+                and sender == source.user_id
                 and (kind == "chat" or message.get("conversation_id") == target)
                 and self._team_admits(message)
             )
@@ -573,27 +708,26 @@ class AwebAdapter(BasePlatformAdapter):
                         self._ignored.add("mail:" + message_id)
                         self._mail_events.pop(message_id, None)
                         continue
+                    sender = self._verified_sender(msg)
+                    if not sender:
+                        self._mail_events.pop(message_id, None)
+                        continue
                     conversation_id = str(
                         msg.get("conversation_id")
                         or hint.get("conversation_id")
                         or message_id
                     )
-                    sender = str(
-                        msg.get("from_address")
-                        or hint.get("from_address")
-                        or msg.get("from_alias")
-                        or "aweb"
-                    )
+                    name = self._sender_name(msg)
                     subject, body = (
                         str(msg.get("subject") or ""),
                         str(msg.get("body") or ""),
                     )
                     source = self.build_source(
                         chat_id=f"mail:{conversation_id}",
-                        chat_name=subject or sender,
+                        chat_name=subject or name,
                         chat_type="dm",
                         user_id=sender,
-                        user_name=sender,
+                        user_name=name,
                         message_id=message_id,
                         role_authorized=self._allow_team,
                     )
@@ -685,17 +819,16 @@ class AwebAdapter(BasePlatformAdapter):
                                     f"chat:{lane.chat_id[5:]}:{message_id}"
                                 )
                                 continue
-                            sender = str(
-                                msg.get("from_address")
-                                or msg.get("from_agent")
-                                or "aweb"
-                            )
+                            sender = self._verified_sender(msg)
+                            if not sender:
+                                continue
+                            name = self._sender_name(msg)
                             source = self.build_source(
                                 chat_id=lane.chat_id,
-                                chat_name=sender,
+                                chat_name=name,
                                 chat_type="dm",
                                 user_id=sender,
-                                user_name=sender,
+                                user_name=name,
                                 message_id=message_id,
                                 role_authorized=self._allow_team,
                             )
@@ -1121,7 +1254,7 @@ def interactive_setup() -> None:
     prompt("AWEB_PLATFORM_AW_BIN", "aw binary", "aw")
     prompt(
         "AWEB_ALLOWED_USERS",
-        "allowed Aweb senders (comma-separated; blank=use AWEB_ALLOW_ALL_USERS)",
+        "IDs of the allowed Aweb senders (did:aw:... or did:key:..., comma-separated; blank=use AWEB_ALLOW_ALL_USERS)",
         "",
     )
     prompt(

@@ -1,0 +1,8 @@
+{$HOLDER_HOSTNAME} {
+	reverse_proxy key-holder:8081
+}
+
+# The verifier's operations are under its base URL's path, passed unchanged.
+{$VERIFIER_HOSTNAME} {
+	reverse_proxy mailbox-verifier:8090
+}

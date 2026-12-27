@@ -59,6 +59,7 @@ async def _issue(chain, parent_key, *, identity, kind="agent"):
 class World:
     env: object
     person: object
+    person_key: SigningKey
     machine_key: SigningKey
     machine_id: str
     machine_chain: dict
@@ -213,7 +214,7 @@ async def world(shared_test_pool, monkeypatch):
         await registry.register_id_certificate(
             chain, signer=_signer(machine_key), expected_head=None, invitation_id=None
         )
-        yield World(env, person, machine_key, machine.did_aw, chain)
+        yield World(env, person, person_key, machine_key, machine.did_aw, chain)
 
 
 def _code(response):

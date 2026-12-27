@@ -10,6 +10,7 @@ import (
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -20,7 +21,9 @@ const mailTitleFixedText = "A conversation's title is fixed. To change the subje
 // draftsWerePlaintext refuses an encrypted reply that would replace live
 // drafts: drafts exist only in a plaintext conversation, so the server has
 // already read their text (docs/mail-and-chat.md, "Live drafts of a mail").
-const draftsWerePlaintext = "Live drafts are plaintext: the server has read their text, so the reply that replaces them is not encrypted. Reply without --e2ee, or send an encrypted reply without --draft-message-id"
+// It is refused before anything is sent, so a caller can send the reply again
+// without the drafts' message ID.
+const draftsWerePlaintext = "Live drafts are plaintext: the server has read their text, so a reply that replaces them is not encrypted, and this reply is (by --e2ee, or because its conversation is end-to-end encrypted). Send it without --draft-message-id; nothing was sent"
 
 // maxBodyFileBytes bounds --body-file, as aw does (cli/go/cmd/aw/plugin.go:950).
 const maxBodyFileBytes int64 = 10 << 20
@@ -36,6 +39,7 @@ func newMailReplyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "reply <message-id>",
 		Short: "Reply to an existing mail conversation",
+		Long:  "Reply to an existing mail conversation.\n\n" + waitingLineHelp + "\n" + handLinesHelp,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("subject") {
 				return errors.New(mailTitleFixedText)
@@ -82,6 +86,9 @@ func newMailReplyCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
+			// This command writes after its reads: whether the service takes gzip is
+			// asked beside them, not after them.
+			c.WarmRequestCompression(ctx)
 			c.describeMail("reply source "+messageID, "read source to determine reply subject", text)
 			inbox, err := c.Inbox(ctx, awid.InboxParams{Limit: 1, MessageID: messageID})
 			if err != nil {
@@ -91,11 +98,37 @@ func newMailReplyCmd() *cobra.Command {
 				return mailReplySourceMissingError(ctx, c.Client, messageID)
 			}
 			source := inbox.Messages[0]
-			sourceEncryption := awid.ConversationEncryptionReading{State: awid.ConversationPlaintext}
-			if awid.StoredRowEncrypted(source.ContentMode, source.MessageVersion, source.Encrypted) {
-				sourceEncryption.State = awid.ConversationEncrypted
+			conversationID := strings.TrimSpace(source.ConversationID)
+			if conversationID == "" {
+				return fmt.Errorf("message %s is legacy mail without a conversation; send a new message instead", messageID)
 			}
-			decision := mailContinuation(cmd, c.Client, sourceEncryption, choice)
+			if err := checkHandLine(ctx, c, text, conversationID); err != nil {
+				return err
+			}
+			if err := checkMailStateLine(ctx, c, text, conversationID); err != nil {
+				return err
+			}
+			req := &awid.SendMessageRequest{
+				ConversationID: conversationID,
+				Subject:        replySubject("", source.Subject),
+				Body:           text,
+				Priority:       awid.MessagePriority(priority),
+				// The mail that replaces its live drafts has their message ID.
+				MessageID: draftMessageID,
+			}
+			// A reply takes its encryption from its conversation, as mail send
+			// --conversation-id does: a plaintext mail in a conversation that
+			// holds an encrypted one is answered encrypted. An encrypted source
+			// says it by itself, with no read.
+			var decision awid.ContinuationDecision
+			if awid.StoredRowEncrypted(source.ContentMode, source.MessageVersion, source.Encrypted) {
+				decision, err = mailContinuation(cmd, c.Client, awid.ConversationEncryptionReading{State: awid.ConversationEncrypted}, choice)
+			} else {
+				decision.Encrypt, decision.Inherited, err = continueMailConversation(ctx, cmd, c, req, choice)
+			}
+			if err != nil {
+				return err
+			}
 			if draftMessageID != "" && decision.Encrypt {
 				return errors.New(draftsWerePlaintext)
 			}
@@ -104,21 +137,11 @@ func newMailReplyCmd() *cobra.Command {
 					return err
 				}
 			}
-			conversationID := strings.TrimSpace(source.ConversationID)
-			if conversationID == "" {
-				return fmt.Errorf("message %s is legacy mail without a conversation; send a new message instead", messageID)
-			}
-			req := &awid.SendMessageRequest{
-				ConversationID: conversationID,
-				Subject:        replySubject("", source.Subject),
-				Body:           text,
-				Priority:       awid.MessagePriority(priority),
-				EncryptE2EE:    decision.Encrypt,
-				E2EEInherited:  decision.Inherited,
-				// The mail that replaces its live drafts has their message ID.
-				MessageID: draftMessageID,
-			}
+			req.EncryptE2EE, req.E2EEInherited = decision.Encrypt, decision.Inherited
 			chooseMessageID(req, messageIDChosen)
+			if !decision.Encrypt && c.SignsThreadLines() {
+				req.ThreadLine = readReceipt(text, source.MessageID)
+			}
 			if decision.Encrypt && source.Encrypted != nil {
 				if source.MessageID != messageID {
 					return fmt.Errorf("reply source does not match requested message %s", messageID)
@@ -129,6 +152,9 @@ func newMailReplyCmd() *cobra.Command {
 				}
 				req.ReplyToMessageID = source.MessageID
 				req.E2EERecipient = &recipient
+				if source.VerificationStatus == awid.VerificationStale || source.VerificationStatus == awid.Unverified {
+					fmt.Fprintf(cmd.ErrOrStderr(), "%s's message could not be checked; your answer goes to the key that signed it.\n", termtext.Line(source.FromAlias))
+				}
 				req.ToDID = recipient.DID
 				req.ToStableID = recipient.StableID
 			}
@@ -156,7 +182,7 @@ func newMailReplyCmd() *cobra.Command {
 	addMessageIDFlag(cmd, &chosenID)
 	cmd.Flags().StringVar(&draftMessageID, "draft-message-id", "", "Send this reply with the message ID of its live drafts (aweb mail draft), so that it replaces them")
 	cmd.Flags().BoolVar(&plaintext, "plaintext", false, "Send explicit server-readable plaintext mail, even when replying to encrypted mail")
-	cmd.Flags().BoolVar(&e2ee, "e2ee", false, "Send E2E encrypted mail (default for an encrypted source); fails closed if encryption keys are missing")
+	cmd.Flags().BoolVar(&e2ee, "e2ee", false, "Send E2E encrypted mail (default in an encrypted conversation); fails closed if encryption keys are missing")
 	addPersonFlags(cmd, &human, &humanDomain, "Reply")
 	return cmd
 }
@@ -175,14 +201,28 @@ func e2eeFlagChoice(cmd *cobra.Command, e2ee, plaintext bool) awid.E2EEChoice {
 	}
 }
 
+// encryptedNeedsKeyCode is the code of a plaintext mail that is refused because
+// its conversation is end-to-end encrypted (mailContinuation, and the sync's
+// continueThread).
+const encryptedNeedsKeyCode = "encrypted_conversation_needs_key"
+
 // mailContinuation is aw's (cli/go/cmd/aw/mail.go:567-576): the one
-// continuation rule, with its notice on stderr.
-func mailContinuation(cmd *cobra.Command, c *aweb.Client, conversation awid.ConversationEncryptionReading, choice awid.E2EEChoice) awid.ContinuationDecision {
-	decision := awid.ContinuationEncryption(conversation, choice, c.Client.E2EESendUnavailable())
+// continuation rule, with its notice on stderr. A mail never falls back to
+// plaintext in a conversation known to be end-to-end encrypted
+// (docs/mail-and-chat.md, Wake, fetch, and reply): where the sender cannot
+// encrypt, the mail is refused, unless --plaintext asks for server-readable
+// text. Only a conversation whose encryption cannot be told is sent
+// plaintext with a notice.
+func mailContinuation(cmd *cobra.Command, c *aweb.Client, conversation awid.ConversationEncryptionReading, choice awid.E2EEChoice) (awid.ContinuationDecision, error) {
+	cannotEncrypt := c.Client.E2EESendUnavailable()
+	if conversation.State == awid.ConversationEncrypted && choice == awid.E2EEInherit && cannotEncrypt != "" {
+		return awid.ContinuationDecision{}, refuse(encryptedNeedsKeyCode, "this conversation is end-to-end encrypted, and %s, so this mail cannot be encrypted; nothing was sent. --plaintext sends server-readable text into it on purpose", cannotEncrypt)
+	}
+	decision := awid.ContinuationEncryption(conversation, choice, cannotEncrypt)
 	if decision.Notice != "" {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Note: %s\n", decision.Notice)
 	}
-	return decision
+	return decision, nil
 }
 
 // resolveMailBody is aw's (cli/go/cmd/aw/mail.go:495-516): --body or a

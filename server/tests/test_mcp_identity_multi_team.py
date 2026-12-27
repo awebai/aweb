@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from uuid import uuid4
 
+from request_signing import identity_auth, team_auth
 import pytest
 from mcp_runtime_fixtures import mounted_mcp
 from test_cli_never_grants import registry_listener
@@ -13,8 +14,6 @@ from test_dashboard_privacy import privacy_app as privacy_app
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
-    _signed_identity_headers,
-    _signed_team_headers,
 )
 
 __all__ = ["privacy_app"]
@@ -37,10 +36,8 @@ async def _connect_global_member(env, *, actor, team_id: str, stable_did: str) -
     response = await env.client.post(
         "/v1/connect",
         content=body,
-        headers={
-            **_signed_team_headers(actor.sk, actor.did, team_id, certificate, body),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(actor.sk, actor.did, team_id, certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert response.status_code == 200, response.text
     return certificate
@@ -57,16 +54,16 @@ async def _call_tool(
             "params": {"name": name, "arguments": {}},
         }
     ).encode()
-    headers = (
-        _signed_team_headers(actor.sk, actor.did, team_id, certificate, body)
+    auth = (
+        team_auth(actor.sk, actor.did, team_id, certificate)
         if certificate is not None
-        else _signed_identity_headers(actor.sk, actor.did, stable_did, body)
+        else identity_auth(actor.sk, actor.did, stable_did)
     )
     response = await env.client.post(
         "/mcp/",
         content=body,
+        auth=auth,
         headers={
-            **headers,
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
         },
@@ -113,12 +110,12 @@ async def test_global_identity_reads_use_same_auth_for_http_and_mcp(
             )
         inbox = await env.client.get(
             "/v1/messages/inbox",
-            headers=_signed_identity_headers(actor.sk, actor.did, stable),
+            auth=identity_auth(actor.sk, actor.did, stable),
         )
         assert inbox.status_code == 200, inbox.text
         pending = await env.client.get(
             "/v1/chat/pending",
-            headers=_signed_identity_headers(actor.sk, actor.did, stable),
+            auth=identity_auth(actor.sk, actor.did, stable),
         )
         assert pending.status_code == 200, pending.text
         async with mounted_mcp(

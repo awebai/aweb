@@ -3,11 +3,11 @@
 import json
 from uuid import UUID
 
+from request_signing import identity_auth
 import pytest
 
 from identity_binding_support import register_global_identity
 from test_multi_membership_address import addressed_human  # noqa: F401
-from test_messages_http import _signed_identity_headers
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
 from test_mcp_mail_conversation_parity import mail_server  # noqa: F401
 
@@ -29,7 +29,7 @@ async def test_retired_identity_continuation_refuses_new_alias_mail_reaches_repl
     assert first.status_code == 200, first.text
     cid = first.json()["conversation_id"]
     await env.db.execute(
-        "UPDATE {{tables.agents}} SET deleted_at=NOW(),alias='retired-bob' WHERE agent_id=$1",
+        "UPDATE {{tables.agents}} SET deleted_at=NOW() WHERE agent_id=$1",
         env.actors["bob"].id,
     )
     await env.db.execute(
@@ -57,7 +57,10 @@ async def test_retired_identity_continuation_refuses_new_alias_mail_reaches_repl
     assert refused.status_code == 410, refused.text
     detail = refused.json()["detail"]
     assert detail["code"] == "participant_retired"
-    assert detail["message"] == f"bob has moved; start a new mail to bob in {TEAM}"
+    assert detail["message"] == (
+        "The participant you wrote to has left this team; bob now names a "
+        f"different member in {TEAM}"
+    )
     assert (
         await env.db.fetch_val(
             "SELECT count(*) FROM {{tables.messages}} WHERE conversation_id=$1",
@@ -116,12 +119,8 @@ async def test_deleted_membership_does_not_retire_a_still_live_identity(
         return await env.client.post(
             "/v1/messages",
             content=content,
-            headers={
-                "Content-Type": "application/json",
-                **_signed_identity_headers(
-                    actor.sk, actor.did, env.stable["bob"], content
-                ),
-            },
+            auth=identity_auth(actor.sk, actor.did, env.stable["bob"]),
+            headers={"Content-Type": "application/json"},
         )
 
     first = await send(

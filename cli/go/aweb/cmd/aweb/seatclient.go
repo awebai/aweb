@@ -7,6 +7,7 @@ import (
 	"time"
 
 	aweb "github.com/awebai/aw/aweb"
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -26,26 +27,85 @@ func teamOrSeatClient(ctx context.Context, home standinghome.Home, team string, 
 // binding mint verified (standinghome.LoadGrantSeat); senders are verified
 // as the resident verifies them, at that pinned registry.
 func grantSeatClient(ctx context.Context, home standinghome.Home, team string) (*aweb.Client, standinghome.Service, error) {
+	c, seat, err := grantSeat(ctx, home, team)
+	return c, seat.Service, err
+}
+
+// grantSeat is grantSeatClient with the seat it was built from.
+func grantSeat(ctx context.Context, home standinghome.Home, team string) (*aweb.Client, standinghome.GrantSeat, error) {
 	seat, err := standinghome.LoadGrantSeat(home, team)
 	if err != nil {
-		return nil, standinghome.Service{}, err
+		return nil, standinghome.GrantSeat{}, err
 	}
+	c, err := seatClientOf(ctx, seat, userTrust{})
+	return c, seat, err
+}
+
+// trustStore is where a client's trust pins and registry heads are kept.
+type trustStore interface {
+	// load gives a copy of the store and the name that persist takes.
+	load() (*awid.PinStore, string, error)
+	// persist applies one client's change, from expected to desired.
+	persist(name string, expectedYAML, desiredYAML []byte) error
+}
+
+// userTrust is the trust database of the user the client runs as.
+type userTrust struct{}
+
+func (userTrust) load() (*awid.PinStore, string, error) { return loadTrustPins() }
+
+func (userTrust) persist(path string, expectedYAML, desiredYAML []byte) error {
+	return compareAndSetPinStore(path, expectedYAML, desiredYAML)
+}
+
+// seatOfPerson reports whether the seat's grant is a person's: the seat then
+// reads as that person.
+func seatOfPerson(seat standinghome.GrantSeat) bool {
+	return strings.TrimSpace(seat.Grant.Subject.Kind) == awconfig.GrantSubjectHuman
+}
+
+// codeSendNeedsOwnClient is the code of a message that a person's reading seat
+// does not send: the seat holds no key of the person, so nothing is sent, and
+// the person sends from their own client (docs/mail-and-chat.md, "The same
+// copy from a service").
+const codeSendNeedsOwnClient = "send_needs_own_client"
+
+var errReadingSeat = refuse(codeSendNeedsOwnClient, "this seat reads for a person and holds no key of theirs, so nothing was sent; send from your own client")
+
+// readingSeat is the message signer of a person's seat that names no custody.
+// The client asks its signer for every mail and chat message before it posts
+// one (awid.Client.signEnvelope), so no command sends as the person from such
+// a seat: without this signer the client would post the message unsigned.
+type readingSeat struct{}
+
+func (readingSeat) SignPlainMessage(context.Context, *awid.PlainMessageSignRequest) (*awid.PlainMessageSignResponse, error) {
+	return nil, errReadingSeat
+}
+
+// seatClientOf is the grant client of a loaded seat, which keeps what it
+// learns of senders in trust.
+func seatClientOf(ctx context.Context, seat standinghome.GrantSeat, trust trustStore) (*aweb.Client, error) {
 	grant := seat.Grant
 	if err := checkGrantExpiry(grant.ExpiresAt, time.Now()); err != nil {
 		// The check's error is its code (grant_expired or
 		// grant_freshness_unavailable), which --json reports as the code.
-		return nil, standinghome.Service{}, withErrorCode(err.Error(), fmt.Errorf("identity grant %s: %w (expires_at=%s)", grant.GrantID, err, grant.ExpiresAt))
+		code := err.Error()
+		return nil, &seatGrantError{grantID: grant.GrantID, err: withErrorCode(code, fmt.Errorf("identity grant %s: %w (expires_at=%s)", grant.GrantID, err, grant.ExpiresAt))}
 	}
-	pins, pinPath, err := loadTrustPins()
+	pins, pinPath, err := trust.load()
 	if err != nil {
-		return nil, standinghome.Service{}, err
+		return nil, err
 	}
 	c, err := aweb.NewWithGrant(seat.Service.Base, seat.SessionKey, strings.TrimSpace(grant.GrantID))
 	if err != nil {
-		return nil, standinghome.Service{}, err
+		return nil, err
 	}
 	subject := grant.Subject
 	stableID, address := strings.TrimSpace(subject.DIDAW), strings.TrimSpace(subject.Address)
+	if stableID == "" {
+		// Only an identity with a permanent ID has an address (docs/identity.md).
+		address = ""
+	}
 	c.SetGrantSubject(seat.Service.Team, stableID, strings.TrimSpace(subject.DIDKey), address, strings.TrimSpace(subject.Alias))
 	if socket := strings.TrimSpace(grant.Custody.SocketPath); socket != "" {
 		custody := &awid.UnixCustodyClient{SocketPath: socket}
@@ -55,13 +115,15 @@ func grantSeatClient(ctx context.Context, home standinghome.Home, team string) (
 			defer cancel()
 			ops, err := custody.Ops(probe)
 			if err != nil {
-				return nil, standinghome.Service{}, fmt.Errorf("never-grant custody status: %w", err)
+				return nil, fmt.Errorf("never-grant custody status: %w", err)
 			}
 			if err := requireNeverGrantCustody(ops); err != nil {
-				return nil, standinghome.Service{}, err
+				return nil, err
 			}
 		}
 		c.SetPlainMessageSigner(custody)
+	} else if seatOfPerson(seat) {
+		c.SetPlainMessageSigner(readingSeat{})
 	}
 	c.SetAddress(address)
 	// A grant subject signs no E2EE sender address of its own, as in aw.
@@ -71,10 +133,21 @@ func grantSeatClient(ctx context.Context, home standinghome.Home, team string) (
 	}
 	c.SetRequireRecipientBindingForDirectAddresses(stableID != "")
 	if err := configureSenderResolution(c, pins, pinPath, seat.Service, address); err != nil {
-		return nil, standinghome.Service{}, err
+		return nil, err
 	}
-	return c, seat.Service, nil
+	c.SetPinStorePersister(trust.persist)
+	return c, nil
 }
+
+// seatGrantError is a grant that the client itself found ended, or could not
+// read the end of.
+type seatGrantError struct {
+	grantID string
+	err     error
+}
+
+func (e *seatGrantError) Error() string { return e.err.Error() }
+func (e *seatGrantError) Unwrap() error { return e.err }
 
 // checkGrantExpiry is aw's (cli/go/cmd/aw/id_grant.go:76-89): never is an
 // explicit duration, not a malformed timestamp or missing freshness.

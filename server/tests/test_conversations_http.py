@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from request_signing import identity_auth
 from identity_binding_support import register_global_identity
 from tests.test_dashboard_privacy import privacy_app as privacy_app
 
@@ -15,10 +16,8 @@ from types import SimpleNamespace
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from awid.signing import canonical_json_bytes, sign_message
 from aweb.auth_context import GrantContext
 from aweb.identity_auth_deps import (
-    IDENTITY_DID_AW_HEADER,
     MessagingAuth,
     get_messaging_auth,
 )
@@ -35,23 +34,6 @@ async def aweb_cloud_db(privacy_app):
             env, actor, "acme.com/" + alias
         )
     return SimpleNamespace(aweb_db=env.db, env=env)
-
-
-def _signed_identity_headers(agent_sk, agent_did_key, did_aw: str, body_bytes=b""):
-    timestamp = datetime.now(timezone.utc).isoformat()
-    payload = canonical_json_bytes(
-        {
-            "body_sha256": hashlib.sha256(body_bytes).hexdigest(),
-            "did_aw": did_aw,
-            "timestamp": timestamp,
-        }
-    )
-    sig = sign_message(agent_sk, payload)
-    return {
-        "Authorization": f"DIDKey {agent_did_key} {sig}",
-        IDENTITY_DID_AW_HEADER: did_aw,
-        "X-AWEB-Timestamp": timestamp,
-    }
 
 
 def _build_test_app(aweb_db, registry):
@@ -113,11 +95,11 @@ async def test_conversations_lists_identity_scoped_mail_by_local_did(aweb_cloud_
 
     app = aweb_cloud_db.env.app
 
-    headers = _signed_identity_headers(bob_sk, bob_did_key, "")
+    auth = identity_auth(bob_sk, bob_did_key, "")
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
-        resp = await client.get("/v1/conversations", headers=headers)
+        resp = await client.get("/v1/conversations", auth=auth)
 
     assert resp.status_code == 200, resp.text
     conversations = resp.json()["conversations"]
@@ -165,13 +147,11 @@ async def test_conversations_groups_mail_by_conversation_id(
 
     app = aweb_cloud_db.env.app
 
-    headers = _signed_identity_headers(
-        bob_sk, bob_did_key, aweb_cloud_db.env.stable["bob"]
-    )
+    auth = identity_auth(bob_sk, bob_did_key, aweb_cloud_db.env.stable["bob"])
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
-        resp = await client.get("/v1/conversations", headers=headers)
+        resp = await client.get("/v1/conversations", auth=auth)
 
     assert resp.status_code == 200, resp.text
     conversations = resp.json()["conversations"]
@@ -203,11 +183,11 @@ async def test_conversations_lists_legacy_mail_messages_without_conversation_id_
 
     app = aweb_cloud_db.env.app
 
-    headers = _signed_identity_headers(bob_sk, bob_did_key, "")
+    auth = identity_auth(bob_sk, bob_did_key, "")
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
-        resp = await client.get("/v1/conversations", headers=headers)
+        resp = await client.get("/v1/conversations", auth=auth)
 
     assert resp.status_code == 200, resp.text
     conversations = resp.json()["conversations"]
@@ -252,13 +232,11 @@ async def test_conversations_lists_mail_for_sender_identity(aweb_cloud_db):
 
     app = aweb_cloud_db.env.app
 
-    headers = _signed_identity_headers(
-        alice_sk, alice_did_key, aweb_cloud_db.env.stable["alice"]
-    )
+    auth = identity_auth(alice_sk, alice_did_key, aweb_cloud_db.env.stable["alice"])
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
-        resp = await client.get("/v1/conversations", headers=headers)
+        resp = await client.get("/v1/conversations", auth=auth)
 
     assert resp.status_code == 200, resp.text
     conversations = resp.json()["conversations"]
@@ -550,13 +528,11 @@ async def test_conversations_mail_isolation_excludes_other_identities(aweb_cloud
 
     app = aweb_cloud_db.env.app
 
-    headers = _signed_identity_headers(
-        carol_sk, carol_did_key, aweb_cloud_db.env.stable["carol"]
-    )
+    auth = identity_auth(carol_sk, carol_did_key, aweb_cloud_db.env.stable["carol"])
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
-        resp = await client.get("/v1/conversations", headers=headers)
+        resp = await client.get("/v1/conversations", auth=auth)
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["conversations"] == []
@@ -742,13 +718,11 @@ async def test_conversations_lists_identity_scoped_chat_by_participant_did(
 
     app = aweb_cloud_db.env.app
 
-    headers = _signed_identity_headers(
-        bob_sk, bob_did_key, aweb_cloud_db.env.stable["bob"]
-    )
+    auth = identity_auth(bob_sk, bob_did_key, aweb_cloud_db.env.stable["bob"])
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app), base_url=app.state.public_origin
     ) as client:
-        resp = await client.get("/v1/conversations", headers=headers)
+        resp = await client.get("/v1/conversations", auth=auth)
 
     assert resp.status_code == 200, resp.text
     conversations = resp.json()["conversations"]

@@ -808,8 +808,15 @@ async def test_cas_conflict_reloads_winner_and_uses_one_bypass() -> None:
             self.calls = []
 
         async def fetch_evidence(
-            self, _address, *, authority_generation, checkpoint, bypass_cache=False
+            self,
+            _address,
+            *,
+            authority_generation,
+            checkpoint,
+            require_delivery,
+            bypass_cache=False,
         ):
+            assert require_delivery is False
             self.calls.append((authority_generation, checkpoint, bypass_cache))
             return ExternalAuthorityEvidence(
                 **{

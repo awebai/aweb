@@ -10,6 +10,7 @@ import os
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
+from request_signing import identity_auth
 import pytest
 
 from awid.signing import canonical_json_bytes, sign_message
@@ -21,7 +22,6 @@ from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 from identity_binding_support import register_global_identity
 from test_identity_binding_http import certificate, request
-from test_messages_http import _signed_identity_headers
 
 __all__ = ["privacy_app"]
 
@@ -218,10 +218,8 @@ async def test_fresh_address_delivery_after_cli_rotation_is_local(
             response = await env.client.post(
                 path,
                 content=raw,
-                headers={
-                    "Content-Type": "application/json",
-                    **_signed_identity_headers(alice.sk, alice.did, "", raw),
-                },
+                auth=identity_auth(alice.sk, alice.did, ""),
+                headers={"Content-Type": "application/json"},
             )
             assert response.status_code == expected_status, response.text
             if expected_status != 200:

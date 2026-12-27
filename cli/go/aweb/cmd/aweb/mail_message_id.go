@@ -31,6 +31,7 @@ const (
 	exitUnknownOutcome               = 75 // sysexits' EX_TEMPFAIL, as parent_check_unavailable
 	messageIDFlagUsage               = "Choose this mail's message ID (a lowercase UUID): run again under the same ID, it never makes a second message, and --json's result says what is true"
 	parentLineMessageIDNamespaceName = "parent"
+	taskLineMessageIDNamespaceName   = "task"
 )
 
 // addMessageIDFlag adds --message-id to a command that sends one mail.
@@ -69,11 +70,24 @@ func chooseMessageID(req *awid.SendMessageRequest, messageID string) {
 // fixed, so a retry of the command writes no second parent line either.
 // Python: str(uuid.uuid5(uuid.UUID(message_id), "parent")).
 func parentLineMessageID(messageID string) string {
+	return lineMessageID(messageID, parentLineMessageIDNamespaceName)
+}
+
+// taskLineMessageID is the message ID of the task line that a send with
+// --task writes beside the mail messageID, by parentLineMessageID's rule with
+// the name "task". Python: str(uuid.uuid5(uuid.UUID(message_id), "task")).
+func taskLineMessageID(messageID string) string {
+	return lineMessageID(messageID, taskLineMessageIDNamespaceName)
+}
+
+// lineMessageID is the name-based UUID (RFC 9562, version 5, SHA-1) of name
+// in the namespace messageID, or "" when messageID is no UUID.
+func lineMessageID(messageID, name string) string {
 	raw, err := hex.DecodeString(strings.ReplaceAll(messageID, "-", ""))
 	if err != nil || len(raw) != 16 {
 		return ""
 	}
-	sum := sha1.Sum(append(raw, parentLineMessageIDNamespaceName...))
+	sum := sha1.Sum(append(raw, name...))
 	id := sum[:16]
 	id[6] = (id[6] & 0x0f) | 0x50
 	id[8] = (id[8] & 0x3f) | 0x80
@@ -141,7 +155,10 @@ func chosenSendError(err error) error {
 
 // chosenSendResultError is a send's error as chosenSendError makes it, with
 // the message ID and conversation that the command reports in place of the
-// ones in err: the mail's own, for an error of its parent line.
+// ones in err: the mail's own, for an error of its parent line. The text of an
+// outcome that cannot be told gives that ID too, and not the line's: the
+// command chose it when its caller did not, and only the command run again
+// under it writes nothing twice.
 func chosenSendResultError(err error, messageID, conversationID, what string) error {
 	var conflict *awid.MessageIDConflictError
 	if errors.As(err, &conflict) {
@@ -155,7 +172,7 @@ func chosenSendResultError(err error, messageID, conversationID, what string) er
 	if errors.As(err, &unknown) {
 		return &refusal{
 			code: unknownOutcomeCode, exit: exitUnknownOutcome,
-			message: fmt.Sprintf("%s: %v; run the command again with the same --message-id", what, unknown),
+			message: fmt.Sprintf("%s: whether it was sent cannot be told now: %v. Run the whole command again with --message-id %s: nothing is sent twice", what, unknown.Err, messageID),
 			outcome: &sendOutcome{Result: resultUnknown, MessageID: messageID, ConversationID: conversationID},
 		}
 	}

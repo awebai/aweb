@@ -14,6 +14,7 @@ from pgdbm import AsyncDatabaseManager, TransactionManager
 from aweb.certificate_auth import VerifiedCertificateGeneration
 from aweb.identity_binding import (
     IdentityBinding,
+    lock_identity_rows,
     refresh_projection_binding,
     verified_projection,
 )
@@ -121,6 +122,13 @@ async def replace_member_certificate(
         if current_key != generation.verified_team_did_key:
             raise CertificateProjectionConflict(
                 CertificateProjectionConflictReason.TEAM_KEY
+            )
+        if identity_binding is not None:
+            await lock_identity_rows(
+                tx,
+                team_id=team_id,
+                did_key=member_did_key,
+                did_aw=identity_binding.did_aw,
             )
         row = await tx.fetch_one(
             """SELECT agent_id,team_id,did_key,alias,identity_scope,status,deleted_at,

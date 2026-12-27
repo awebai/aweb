@@ -6,6 +6,7 @@ from uuid import uuid4
 from unittest.mock import AsyncMock
 from types import SimpleNamespace
 
+from request_signing import team_auth
 import pytest
 
 from aweb.mcp.auth import AuthContext
@@ -14,7 +15,6 @@ from aweb.mcp.tools import chat as chat_tools
 from aweb.mcp.tools import contacts as contacts_tools
 from aweb.mcp.tools import mail as mail_tools
 from test_mcp_chat_send_parity import chat_server
-from test_messages_http import _signed_team_headers
 from member_rows import member_name_prefix
 
 __all__ = ["chat_server"]
@@ -272,10 +272,10 @@ async def _public_mcp_tool(server, alias, name, **arguments):
     response = await server.client.post(
         "/mcp/",
         content=body,
+        auth=team_auth(
+            actor.signing_key, actor.did_key, actor.team_id, actor.certificate
+        ),
         headers={
-            **_signed_team_headers(
-                actor.signing_key, actor.did_key, actor.team_id, actor.certificate, body
-            ),
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
         },

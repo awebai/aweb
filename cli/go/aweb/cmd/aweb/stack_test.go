@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"io"
 	"net"
 	"net/http"
@@ -43,9 +44,14 @@ type realStack struct {
 	PeerServerURL     string `json:"peer_server_url"`
 	DNSPort           int    `json:"dns_port"`
 	RegistryCAFile    string `json:"registry_ca_file"`
+	// RevocationWindowSeconds is the longest a revocation may take to reach
+	// the server through its cached revocation list.
+	RevocationWindowSeconds int `json:"revocation_window_seconds"`
 	// Database is the PostgreSQL database the stack created, and drops when
 	// it stops.
 	Database string `json:"database"`
+	// redis is the address of the stack's private Redis.
+	redis string
 }
 
 var registryTLSOnce sync.Once
@@ -92,6 +98,18 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("HTTPS_PROXY", proxy); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+	// The egress guard (scripts/test-egress/native.py) keeps .test from its own
+	// proxy. This one is the way to teamRegistryHost, and where networkDown is:
+	// a computer whose hosts file has that name would go past both.
+	for _, name := range []string{"NO_PROXY", "no_proxy"} {
+		if direct, set := os.LookupEnv(name); set {
+			hosts := slices.DeleteFunc(strings.Split(direct, ","), func(host string) bool { return strings.TrimSpace(host) == ".test" })
+			if err := os.Setenv(name, strings.Join(hosts, ",")); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		}
 	}
 	// Tests isolate HOME, but their offline uv runs must keep the parent's
 	// populated cache: a project without a prepared environment builds from it.
@@ -228,8 +246,20 @@ func zoneResolver(address string) *net.Resolver {
 // its own process, whose DNS is the stack's server at the address it holds.
 const clientZoneEnv = "AWEB_TEST_CLIENT_ZONE"
 
+// clientFrameworkEnv holds, as JSON, the framework that such a client runs: a
+// test binary has none beside it.
+const clientFrameworkEnv = "AWEB_TEST_CLIENT_FRAMEWORK"
+
 func runAsClient(zone string) int {
 	net.DefaultResolver = zoneResolver(zone)
+	if given := os.Getenv(clientFrameworkEnv); given != "" {
+		var framework frameworkbundle.Framework
+		if err := json.Unmarshal([]byte(given), &framework); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		foregroundFramework = func() (frameworkbundle.Framework, error) { return framework, nil }
+	}
 	return run()
 }
 
@@ -352,9 +382,10 @@ type stackRun struct {
 }
 
 // A fixture can open four two-connection pools (registry, team registry,
-// server and peer server) and at most one administrative connection. Three
-// live stacks per test process budget at most 27 connections, or 81 for
-// three processes on a 100-connection host. Most stacks have two pools.
+// server and peer server) plus one reserved teardown connection. Startup
+// uses at most two administrative connections, before the pools open.
+// Three live stacks per test process budget at most 27 connections.
+// Most stacks have two pools.
 // Count both leased and private stacks, and reclaim idle stacks first.
 const maxLiveStackRuns = 3
 
@@ -427,6 +458,7 @@ func runStack(environ []string, settings map[string]string) (_ *stackRun, err er
 	if err := json.Unmarshal(run.output.Bytes(), &run.realStack); err != nil {
 		return nil, fmt.Errorf("real stack readiness %q: %w", run.output.Bytes(), err)
 	}
+	run.realStack.redis = strings.TrimSuffix(strings.TrimPrefix(redisURL, "redis://"), "/0")
 	if run.RegistryURL == "" || run.DNSPort == 0 {
 		return nil, fmt.Errorf("real stack readiness %q lacks the registry or the DNS zone", run.output.Bytes())
 	}

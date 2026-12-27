@@ -5,6 +5,7 @@ from contextlib import aclosing
 from uuid import uuid4
 
 import httpx
+from request_signing import team_auth
 import pytest
 from awid.dns_verify import DomainAuthority
 from awid.registry import CachedRegistryClient
@@ -15,7 +16,6 @@ from test_messages_http import (
     _encode_certificate,
     _make_certificate,
     _make_keypair,
-    _signed_team_headers,
 )
 
 __all__ = ["privacy_app"]
@@ -66,12 +66,12 @@ async def test_back_to_back_admissions_are_visible_in_the_authenticated_roster(
 
             async def connect_after_miss_window(signing_key, did_key, header):
                 body = b"{}"
-                headers = {
-                    **_signed_team_headers(signing_key, did_key, team_id, header, body),
-                    "Content-Type": "application/json",
-                }
+                auth = team_auth(signing_key, did_key, team_id, header)
                 response = await env.client.post(
-                    "/v1/connect", content=body, headers=headers
+                    "/v1/connect",
+                    content=body,
+                    auth=auth,
+                    headers={"Content-Type": "application/json"},
                 )
                 if response.status_code == 503:
                     assert "Retry after five seconds" in response.text
@@ -82,7 +82,10 @@ async def test_back_to_back_admissions_are_visible_in_the_authenticated_roster(
                     )
                     await asyncio.sleep(5)
                     response = await env.client.post(
-                        "/v1/connect", content=body, headers=headers
+                        "/v1/connect",
+                        content=body,
+                        auth=auth,
+                        headers={"Content-Type": "application/json"},
                     )
                 return response
 
@@ -130,7 +133,7 @@ async def test_back_to_back_admissions_are_visible_in_the_authenticated_roster(
                 # exact certificate lookup leaves a cached AWID list untouched.
                 roster = await env.client.get(
                     "/v1/agents",
-                    headers=_signed_team_headers(signing_key, did_key, team_id, header),
+                    auth=team_auth(signing_key, did_key, team_id, header),
                 )
                 assert roster.status_code == 200, roster.text
                 assert roster.json()["team_id"] == team_id

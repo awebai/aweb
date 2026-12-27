@@ -1,1 +1,0 @@
-- A test keeps the first-run messages to the message standard: the refusals word for word, every printed command exists, and no journey file gains a message with a retired word (first-run analysis W11).

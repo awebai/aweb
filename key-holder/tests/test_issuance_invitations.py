@@ -24,13 +24,22 @@ from approval_service.canonical import canonical
 from approval_service.encoding import encode
 from aweb_key_holder.enrollment import Holder
 from aweb_key_holder.http import create_app
+from aweb_key_holder.keys import Refused
 from awid.did import did_from_public_key, generate_keypair, stable_id_from_did_key
 from awid.id_certificate_request import (
     build_id_certificate_request,
     parse_id_certificate_response,
 )
 from awid.mailbox_verification import build_mailbox_statement
+from awid.registry_types import RegistryError
 from awid.signing import sign_message
+from awid.team_certificate import decode_team_certificate
+from organisation_fixture import (
+    issue_person,
+    admit_person,
+    publish_organisation,
+    revoke_certificate,
+)
 from policy_inputs import policy_file
 from test_native_review import revoke
 from test_native_holder import (
@@ -68,7 +77,7 @@ def holder_with(native_holder, verifiers, *, policy=None):
 
 async def current_person(holder, registry):
     seed, key, person = await register_identity(registry)
-    issued = await holder.issue_person(person, key)
+    issued = issue_person(holder, person, key)
     own = {
         "seed": seed,
         "key": key,
@@ -85,13 +94,27 @@ async def world(native_holder):
     holder = holder_with(native_holder, {VERIFIER: verifier[1]}, policy=None)
     await register_namespace(holder, native_holder.registry)
     alice = await current_person(holder, native_holder.registry)
+    await publish_organisation(holder.store, native_holder.registry, {"admin": []})
     return {
         "holder": holder,
         "registry": native_holder.registry,
         "verifier": verifier,
         "alice": alice,
+        "certificate": await admin(holder, native_holder.registry, alice, "alice"),
         "native": native_holder,
     }
+
+
+async def admin(holder, registry, person, alias, *, team="admin"):
+    """Admit ``person`` to ``team``; their certificate of it."""
+    return await admit_person(
+        holder.store,
+        registry,
+        team,
+        person=person["identity"],
+        key=person["key"],
+        alias=alias,
+    )
 
 
 def client(holder):
@@ -100,15 +123,18 @@ def client(holder):
     )
 
 
-async def invite(world, body=None, *, inviter=None):
+async def invite(world, body=None, *, inviter=None, certificate=None):
+    """Alice invites Bob as "bob", presenting her admin certificate, unless
+    the body, the inviter or the certificate say otherwise."""
+    body = dict(body or {"recipient": BOB, "policy": "verified_email"})
+    body.setdefault("name", "bob")
+    if certificate is None and inviter is None:
+        certificate = world["certificate"]
     async with client(world["holder"]) as c:
+        if certificate:
+            c.headers["X-AWID-Team-Certificate"] = certificate
         return await call(
-            c,
-            "/v1/issuance-invitations",
-            body
-            if body is not None
-            else {"recipient": BOB, "policy": "verified_email"},
-            **(inviter or world["alice"]),
+            c, "/v1/issuance-invitations", body, **(inviter or world["alice"])
         )
 
 
@@ -154,10 +180,12 @@ def b64(raw):
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
 
-async def submit(holder, invitation_id, raw, proof=None):
+async def submit(holder, invitation_id, raw, proof=None, *, name=None):
     body = {"request": b64(raw)}
     if proof is not None:
         body["statement"] = b64(proof)
+    if name is not None:
+        body["name"] = name
     async with client(holder) as c:
         return await c.post(
             f"/v1/issuance-invitations/{invitation_id}/request", json=body
@@ -226,6 +254,7 @@ async def test_verified_email_issues_bobs_own_request_once_without_a_second_appr
             "parent",
             "kind",
             "recipient",
+            "name",
             "policy",
             "verifier",
         )
@@ -235,6 +264,7 @@ async def test_verified_email_issues_bobs_own_request_once_without_a_second_appr
         "parent": {"kind": "namespace", "id": root.domain},
         "kind": "human",
         "recipient": BOB,
+        "name": "bob",
         "policy": "verified_email",
         "verifier": VERIFIER,
     }
@@ -542,6 +572,16 @@ async def test_strict_policy_waits_for_alice_to_approve_the_exact_request(world)
     other = await current_person(holder, registry)
     before = issued_count(holder)
     async with client(holder) as c:
+        # An approval without Alice's certificate of the issuing team signs nothing.
+        refused = await call(
+            c,
+            f"/v1/issuance-invitations/{invitation_id}/approve",
+            {"request_id": request["request_id"], "subject_key": key},
+            **world["alice"],
+        )
+        assert refused.status_code == 403 and code(refused) == "issuing_team_required"
+        assert issued_count(holder) == before
+        c.headers["X-AWID-Team-Certificate"] = world["certificate"]
         approval = {"request_id": request["request_id"], "subject_key": key}
         refused = await call(
             c, f"/v1/issuance-invitations/{invitation_id}/approve", approval, **other
@@ -620,11 +660,13 @@ async def test_a_retired_inviter_signs_nothing_more(native_holder):
     alice, _, _, _ = await first_person(native_holder, activate=True)
     verifier = keypair()
     holder = holder_with(native_holder, {VERIFIER: verifier[1]}, policy=None)
+    await publish_organisation(holder.store, native_holder.registry, {"admin": []})
     world = {
         "holder": holder,
         "registry": native_holder.registry,
         "verifier": verifier,
         "alice": alice,
+        "certificate": await admin(holder, native_holder.registry, alice, "alice"),
     }
     invitation_id = (await invite(world)).json()["invitation_id"]
     _, _, raw = await bob_request(holder, invitation_id)
@@ -693,3 +735,366 @@ def test_the_holder_refuses_a_malformed_verifier_pin_before_listening(tmp_path, 
     )
     assert result.returncode == 1, result.stderr
     assert json.loads(result.stderr) == {"error": "mailbox_verifier_invalid"}
+
+
+# A person's address at issuance (docs/id-certificates.md).
+
+
+async def issued(world, invitation_id, *, name=None):
+    """Bob's request, issued under verified email; his seed, key and bytes."""
+    holder = world["holder"]
+    seed, key, raw = await bob_request(holder, invitation_id)
+    answer = await submit(
+        holder, invitation_id, raw, await statement(world, raw), name=name
+    )
+    assert answer.status_code == 200, answer.text
+    parsed = parse_id_certificate_response(
+        base64.urlsafe_b64decode(answer.json()["response"] + "=="), request=raw
+    )
+    return seed, key, raw, parsed["chain"]["certificates"]
+
+
+async def register(registry, seed, key, chain):
+    await registry.register_did(key, seed)
+    await commit_identity(registry, {"id_chain": chain}, seed, key)
+
+
+async def address(holder, invitation_id, seed, key, *, name=None):
+    """The issued person asks for their address, signing with their own key."""
+    async with client(holder) as c:
+        return await call(
+            c,
+            f"/v1/issuance-invitations/{invitation_id}/address",
+            {} if name is None else {"name": name},
+            seed=seed,
+            key=key,
+            identity=stable_id_from_did_key(key),
+            chain=[],
+        )
+
+
+async def hold(world, name, identity, key):
+    """Another identity holds ``name`` in the organisation's namespace."""
+    holder = world["holder"]
+    root = holder.store.descriptor()
+    await holder._controller(
+        root,
+        "address_register",
+        actor="operator",
+        name=name,
+        did_aw=identity,
+        current_did_key=key,
+    )
+
+
+def address_count(holder):
+    return sum(
+        1 for row in holder.store.audit() if row["operation"] == "address_register"
+    )
+
+
+@pytest.mark.asyncio
+async def test_bob_ends_registered_with_his_address_read_back_from_the_registry(
+    world,
+):
+    holder, registry = world["holder"], world["registry"]
+    domain = holder.store.descriptor().domain
+    invitation_id = (await invite(world)).json()["invitation_id"]
+    seed, key, raw, chain = await issued(world, invitation_id)
+    bob = stable_id_from_did_key(key)
+
+    # Before Bob registers his ID there is nothing to give an address to.
+    early = await address(holder, invitation_id, seed, key)
+    assert early.status_code == 409 and code(early) == "id_not_registered"
+    assert address_count(holder) == 0
+    assert await registry.resolve_address_fresh(domain, "bob") is None
+
+    await register(registry, seed, key, chain)
+    done = await address(holder, invitation_id, seed, key)
+    assert done.status_code == 200, done.text
+    assert done.json() == {"address": f"{domain}/bob"}
+    held = await registry.resolve_address_fresh(domain, "bob")
+    assert (held.did_aw, held.current_did_key) == (bob, key)
+    assert held.identity_custody == "self"
+
+    # A retry answers the same address and signs nothing more, whatever name
+    # it asks for: the name is fixed once the address is registered.
+    signed = address_count(holder)
+    again = await address(holder, invitation_id, seed, key, name="robert")
+    assert again.status_code == 200 and again.json() == done.json()
+    assert address_count(holder) == signed
+    assert await registry.resolve_address_fresh(domain, "robert") is None
+
+    shown = await signed_get(
+        holder, f"/v1/issuance-invitations/{invitation_id}", **world["alice"]
+    )
+    assert shown.json()["name"] == "bob"
+    assert shown.json()["address"] == f"{domain}/bob"
+
+    # Only the person the invitation issued asks for its address.
+    other_seed, other_key = keypair()
+    refused = await address(holder, invitation_id, other_seed, other_key)
+    assert refused.status_code == 403 and code(refused) == "not_the_subject"
+    refused = await address(
+        holder, invitation_id, world["alice"]["seed"], world["alice"]["key"]
+    )
+    assert refused.status_code == 403 and code(refused) == "not_the_subject"
+
+
+@pytest.mark.asyncio
+async def test_a_name_an_agent_or_a_person_holds_is_refused_before_anything_is_signed(
+    world,
+):
+    holder, registry = world["holder"], world["registry"]
+    agent_seed, agent_key, agent = await register_identity(registry)
+    await hold(world, "helper", agent, agent_key)
+    # A person's name: Carol was issued here and holds "Carol", in another case.
+    carol_invitation = (
+        await invite(
+            world,
+            {
+                "recipient": "carol@example.com",
+                "policy": "verified_email",
+                "name": "carol",
+            },
+        )
+    ).json()["invitation_id"]
+    seed, key, raw = await bob_request(holder, carol_invitation)
+    answer = await submit(
+        holder,
+        carol_invitation,
+        raw,
+        await statement(world, raw, address="carol@example.com"),
+    )
+    chain = parse_id_certificate_response(
+        base64.urlsafe_b64decode(answer.json()["response"] + "=="), request=raw
+    )["chain"]["certificates"]
+    await register(registry, seed, key, chain)
+    assert (await address(holder, carol_invitation, seed, key)).status_code == 200
+
+    before = issued_count(holder)
+    for name in ("helper", "carol"):
+        refused = await invite(
+            world, {"recipient": BOB, "policy": "verified_email", "name": name}
+        )
+        assert refused.status_code == 409 and code(refused) == "name_taken", name
+
+    # A name taken after the invitation was made refuses Bob's request before
+    # his certificate is signed, and binds nothing.
+    invitation_id = (await invite(world)).json()["invitation_id"]
+    late_seed, late_key, late = await register_identity(registry)
+    await hold(world, "bob", late, late_key)
+    seed, key, raw = await bob_request(holder, invitation_id)
+    proof = await statement(world, raw)
+    refused = await submit(holder, invitation_id, raw, proof)
+    assert refused.status_code == 409 and code(refused) == "name_taken"
+    assert issued_count(holder) == before
+    # Bob confirms a free name, and the same invitation completes with it.
+    answer = await submit(holder, invitation_id, raw, proof, name="bob2")
+    assert answer.status_code == 200, answer.text
+    chain = parse_id_certificate_response(
+        base64.urlsafe_b64decode(answer.json()["response"] + "=="), request=raw
+    )["chain"]["certificates"]
+    await register(registry, seed, key, chain)
+    done = await address(holder, invitation_id, seed, key)
+    domain = holder.store.descriptor().domain
+    assert done.status_code == 200 and done.json() == {"address": f"{domain}/bob2"}
+
+
+@pytest.mark.asyncio
+async def test_a_name_lost_at_the_write_leaves_no_address_until_bob_confirms_another(
+    world,
+):
+    holder, registry = world["holder"], world["registry"]
+    domain = holder.store.descriptor().domain
+    invitation_id = (await invite(world)).json()["invitation_id"]
+    seed, key, raw, chain = await issued(world, invitation_id)
+    await register(registry, seed, key, chain)
+    other_seed, other_key, other = await register_identity(registry)
+    await hold(world, "bob", other, other_key)
+
+    refused = await address(holder, invitation_id, seed, key)
+    assert refused.status_code == 409 and code(refused) == "name_taken"
+    assert (await registry.resolve_address_fresh(domain, "bob")).did_aw == other
+    done = await address(holder, invitation_id, seed, key, name="bob-b")
+    assert done.status_code == 200 and done.json() == {"address": f"{domain}/bob-b"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["Bob", "bob smith", "", "-bob", "b" * 65, 7])
+async def test_a_name_outside_the_lower_case_alias_profile_is_refused(world, name):
+    refused = await invite(
+        world, {"recipient": BOB, "policy": "verified_email", "name": name}
+    )
+    assert refused.status_code == 400 and code(refused) == "name_invalid"
+
+
+@pytest.mark.asyncio
+async def test_an_invitation_without_a_name_is_refused(world):
+    async with client(world["holder"]) as c:
+        c.headers["X-AWID-Team-Certificate"] = world["certificate"]
+        refused = await call(
+            c,
+            "/v1/issuance-invitations",
+            {"recipient": BOB, "policy": "verified_email"},
+            **world["alice"],
+        )
+    assert refused.status_code == 400 and code(refused) == "request_invalid"
+
+
+@pytest.mark.asyncio
+async def test_only_a_member_of_the_team_that_holds_issuing_may_invite(world):
+    holder, registry = world["holder"], world["registry"]
+    # Dave is a current person of the domain, and in no team: the old rule
+    # ("any current person of the domain may invite") let him invite.
+    dave = await current_person(holder, registry)
+    refused = await invite(world, inviter=dave)
+    assert refused.status_code == 403 and code(refused) == "issuing_team_required"
+    # Alice's certificate does not serve Dave.
+    refused = await invite(world, inviter=dave, certificate=world["certificate"])
+    assert refused.status_code == 403 and code(refused) == "issuing_team_required"
+    # Admitted to the admin team, he may.
+    certificate = await admin(holder, registry, dave, "dave")
+    created = await invite(world, inviter=dave, certificate=certificate)
+    assert created.status_code == 201, created.text
+    with holder.store._connection() as db:
+        row = db.execute(
+            "SELECT * FROM issuance_invitations WHERE invitation_id=?",
+            (created.json()["invitation_id"],),
+        ).fetchone()
+    domain = holder.store.descriptor().domain
+    assert (row["inviter"], row["authorising_team"]) == (
+        dave["identity"],
+        f"admin:{domain}",
+    )
+    assert row["inviter_certificate"] == certificate
+
+
+@pytest.mark.asyncio
+async def test_the_organisation_record_names_the_team_that_holds_issuing(world):
+    holder, registry = world["holder"], world["registry"]
+    await publish_organisation(
+        holder.store, registry, {"admin": [], "people": ["people.issue"]}
+    )
+    # The admin team no longer holds the operation.
+    refused = await invite(world)
+    assert refused.status_code == 403 and code(refused) == "issuing_team_required"
+    certificate = await admin(holder, registry, world["alice"], "alice", team="people")
+    created = await invite(world, certificate=certificate)
+    assert created.status_code == 201, created.text
+
+
+@pytest.mark.asyncio
+async def test_an_inviter_who_left_the_issuing_team_signs_nothing_more(world):
+    holder, registry = world["holder"], world["registry"]
+    invitation_id = (await invite(world)).json()["invitation_id"]
+    _, _, raw = await bob_request(holder, invitation_id)
+    proof = await statement(world, raw)
+    await revoke_certificate(
+        holder.store,
+        registry,
+        "admin",
+        decode_team_certificate(world["certificate"])["certificate_id"],
+    )
+    before = issued_count(holder)
+    refused = await submit(holder, invitation_id, raw, proof)
+    assert refused.status_code == 403 and code(refused) == "issuing_team_required"
+    assert issued_count(holder) == before
+
+
+@pytest.mark.asyncio
+async def test_a_registration_whose_answer_was_lost_is_the_only_address(world):
+    """The registry holds bob but the holder's row never learned it: a later
+    call asking for another name finishes bob, and the ID holds one address."""
+    holder, registry = world["holder"], world["registry"]
+    root = holder.store.descriptor()
+    invitation_id = (await invite(world)).json()["invitation_id"]
+    seed, key, raw, chain = await issued(world, invitation_id)
+    await register(registry, seed, key, chain)
+    identity = stable_id_from_did_key(key)
+    # The registry writes bob's address and the holder never hears its answer.
+    sign = holder._controller
+
+    async def lose_the_answer(controller, operation, **parameters):
+        answer = await sign(controller, operation, **parameters)
+        if operation == "address_register":
+            raise RegistryError("the answer was lost", status_code=503)
+        return answer
+
+    holder._controller = lose_the_answer
+    unheard = await address(holder, invitation_id, seed, key, name="bob")
+    del holder._controller
+    assert unheard.status_code == 503 and code(unheard) == "status_unavailable"
+    held = await registry.resolve_address_fresh(root.domain, "bob")
+    assert held.did_aw == identity
+    done = await address(holder, invitation_id, seed, key, name="robert")
+    assert done.status_code == 200 and done.json() == {"address": f"{root.domain}/bob"}
+    assert await registry.resolve_address_fresh(root.domain, "robert") is None
+    held = await holder._controller(
+        root, "address_holders_read", actor="test", name="robert"
+    )
+    assert held["addresses"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_refused_name_is_released_and_only_then_replaced(world):
+    holder, registry = world["holder"], world["registry"]
+    root = holder.store.descriptor()
+    invitation_id = (await invite(world)).json()["invitation_id"]
+    seed, key, raw, chain = await issued(world, invitation_id)
+    await register(registry, seed, key, chain)
+    other_seed, other_key = keypair()
+    await registry.register_did(other_key, other_seed)
+    await hold(world, "bob", stable_id_from_did_key(other_key), other_key)
+    refused = await address(holder, invitation_id, seed, key)
+    assert refused.status_code == 409 and code(refused) == "name_taken"
+    done = await address(holder, invitation_id, seed, key, name="robert")
+    assert done.json() == {"address": f"{root.domain}/robert"}
+    again = await address(holder, invitation_id, seed, key, name="bobby")
+    assert again.json() == {"address": f"{root.domain}/robert"}
+
+
+@pytest.mark.asyncio
+async def test_an_inviter_whose_certificate_was_reissued_approves_with_the_new_one(
+    world,
+):
+    holder, registry = world["holder"], world["registry"]
+    body = {"recipient": BOB, "policy": "independent_comparison"}
+    invitation_id = (await invite(world, body)).json()["invitation_id"]
+    _, key, raw = await bob_request(holder, invitation_id)
+    pending = await submit(holder, invitation_id, raw)
+    assert pending.status_code == 202
+    old = world["certificate"]
+    await revoke_certificate(
+        holder.store,
+        registry,
+        "admin",
+        decode_team_certificate(old)["certificate_id"],
+    )
+    new = await admin(holder, registry, world["alice"], "alice")
+    approval = {"request_id": pending.json()["request_id"], "subject_key": key}
+    path = f"/v1/issuance-invitations/{invitation_id}/approve"
+    async with client(holder) as c:
+        c.headers["X-AWID-Team-Certificate"] = old
+        refused = await call(c, path, approval, **world["alice"])
+        assert refused.status_code == 403 and code(refused) == "issuing_team_required"
+        c.headers["X-AWID-Team-Certificate"] = new
+        approved = await call(c, path, approval, **world["alice"])
+    assert approved.status_code == 200, approved.text
+    with holder.store._connection() as db:
+        row = db.execute(
+            "SELECT inviter_certificate FROM issuance_invitations WHERE invitation_id=?",
+            (invitation_id,),
+        ).fetchone()
+    assert row["inviter_certificate"] == new
+
+
+@pytest.mark.asyncio
+async def test_a_domain_with_no_published_organisation_issues_no_one(native_holder):
+    verifier = keypair()
+    holder = holder_with(native_holder, {VERIFIER: verifier[1]}, policy=None)
+    await register_namespace(holder, native_holder.registry)
+    alice = await current_person(holder, native_holder.registry)
+    world = {"holder": holder, "alice": alice, "certificate": ""}
+    refused = await invite(world)
+    assert refused.status_code == 409 and code(refused) == "organisation_unpublished"

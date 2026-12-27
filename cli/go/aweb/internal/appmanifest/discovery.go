@@ -50,6 +50,9 @@ type Variant struct {
 	URL             string
 	Digest          string
 	Bytes           []byte
+	// CatalogDigest is the SHA-256 of the catalog document the variant was
+	// selected from, and empty for the legacy manifest.
+	CatalogDigest string
 }
 
 type catalogDocument struct {
@@ -71,19 +74,12 @@ type catalogVariant struct {
 // variant or to the legacy path.
 func SelectVariant(origin string, supported []int, fetch Fetch) (*Variant, error) {
 	origin = strings.TrimRight(strings.TrimSpace(origin), "/")
-	status, body, err := fetch(DiscoveryCatalogPath, MaxCatalogBytes)
-	if err != nil {
-		return nil, codedf(CodeCatalogUnavailable, "fetch manifest catalog: %v", err)
-	}
-	if status == 404 {
-		return selectLegacy(origin, fetch)
-	}
-	if status != 200 {
-		return nil, codedf(CodeCatalogUnavailable, "manifest catalog answered HTTP %d", status)
-	}
-	catalog, err := parseCatalog(body)
+	catalog, catalogDigest, err := fetchCatalog(fetch)
 	if err != nil {
 		return nil, err
+	}
+	if catalog == nil {
+		return selectLegacy(origin, fetch)
 	}
 	var chosen *catalogVariant
 	for i := range catalog.Variants {
@@ -95,22 +91,87 @@ func SelectVariant(origin string, supported []int, fetch Fetch) (*Variant, error
 	if chosen == nil {
 		return nil, codedf(CodeNoSupportedVariant, "no manifest variant this consumer supports")
 	}
-	status, body, err = fetch(chosen.URL, MaxManifestBytes)
+	return fetchVariant(origin, catalog.AppID, catalogDigest, *chosen, fetch)
+}
+
+// PinnedVariant reads the manifest a team's installation pinned at origin:
+// the variant of exactly that version, with exactly that digest, and never
+// another one (docs/app-installation-api.md, "Commands from the team's
+// installation"). Only a missing catalog (404) permits the legacy manifest,
+// and only for a version 1 pin.
+func PinnedVariant(origin string, version int, digest string, fetch Fetch) (*Variant, error) {
+	origin = strings.TrimRight(strings.TrimSpace(origin), "/")
+	if !supportsVersion(SupportedManifestVersions, version) {
+		return nil, codedf(CodeNoSupportedVariant, "the installed manifest is version %d, which this consumer does not support", version)
+	}
+	catalog, catalogDigest, err := fetchCatalog(fetch)
+	if err != nil {
+		return nil, err
+	}
+	if catalog == nil {
+		if version != 1 {
+			return nil, codedf(CodeNoSupportedVariant, "the origin has no manifest catalog, so no variant of version %d", version)
+		}
+		legacy, err := selectLegacy(origin, fetch)
+		if err != nil {
+			return nil, err
+		}
+		if legacy.Digest != digest {
+			return nil, codedf(CodeVariantDigestMismatch, "the legacy manifest has digest %s, the installation pinned %s", legacy.Digest, digest)
+		}
+		if legacy.ManifestVersion != version {
+			return nil, codedf(CodeVariantMismatch, "the legacy manifest is version %d, the installation pinned %d", legacy.ManifestVersion, version)
+		}
+		return legacy, nil
+	}
+	for _, v := range catalog.Variants {
+		if v.ManifestVersion != version {
+			continue
+		}
+		if v.Digest != digest {
+			return nil, codedf(CodeVariantDigestMismatch, "the catalog's version %d has digest %s, the installation pinned %s", version, v.Digest, digest)
+		}
+		return fetchVariant(origin, catalog.AppID, catalogDigest, v, fetch)
+	}
+	return nil, codedf(CodeNoSupportedVariant, "the catalog has no variant of version %d", version)
+}
+
+// fetchCatalog reads the variant catalog and its digest; no catalog (404) is
+// a nil catalog.
+func fetchCatalog(fetch Fetch) (*catalogDocument, string, error) {
+	status, body, err := fetch(DiscoveryCatalogPath, MaxCatalogBytes)
+	if err != nil {
+		return nil, "", codedf(CodeCatalogUnavailable, "fetch manifest catalog: %v", err)
+	}
+	if status == 404 {
+		return nil, "", nil
+	}
+	if status != 200 {
+		return nil, "", codedf(CodeCatalogUnavailable, "manifest catalog answered HTTP %d", status)
+	}
+	catalog, err := parseCatalog(body)
+	return catalog, ManifestDigest(body), err
+}
+
+// fetchVariant reads one variant of the catalog of appID and checks its
+// digest, version and app id.
+func fetchVariant(origin, appID, catalogDigest string, chosen catalogVariant, fetch Fetch) (*Variant, error) {
+	status, body, err := fetch(chosen.URL, MaxManifestBytes)
 	if err != nil {
 		return nil, codedf(CodeVariantUnavailable, "fetch manifest variant %s: %v", chosen.URL, err)
 	}
 	if status != 200 {
 		return nil, codedf(CodeVariantUnavailable, "manifest variant %s answered HTTP %d", chosen.URL, status)
 	}
-	digest := manifestDigest(body)
+	digest := ManifestDigest(body)
 	if digest != chosen.Digest {
 		return nil, codedf(CodeVariantDigestMismatch, "manifest variant %s has digest %s, catalog says %s", chosen.URL, digest, chosen.Digest)
 	}
-	version, appID := manifestIdentity(body)
-	if version != chosen.ManifestVersion || appID != catalog.AppID {
-		return nil, codedf(CodeVariantMismatch, "manifest variant %s is not version %d of app %q", chosen.URL, chosen.ManifestVersion, catalog.AppID)
+	version, declared := manifestIdentity(body)
+	if version != chosen.ManifestVersion || declared != appID {
+		return nil, codedf(CodeVariantMismatch, "manifest variant %s is not version %d of app %q", chosen.URL, chosen.ManifestVersion, appID)
 	}
-	return &Variant{Source: "catalog", ManifestVersion: version, URL: origin + chosen.URL, Digest: digest, Bytes: body}, nil
+	return &Variant{Source: "catalog", ManifestVersion: version, URL: origin + chosen.URL, Digest: digest, Bytes: body, CatalogDigest: catalogDigest}, nil
 }
 
 func selectLegacy(origin string, fetch Fetch) (*Variant, error) {
@@ -122,7 +183,7 @@ func selectLegacy(origin string, fetch Fetch) (*Variant, error) {
 		return nil, codedf(CodeLegacyUnavailable, "legacy manifest answered HTTP %d", status)
 	}
 	version, _ := manifestIdentity(body)
-	return &Variant{Source: "legacy", ManifestVersion: version, URL: origin + LegacyManifestPath, Digest: manifestDigest(body), Bytes: body}, nil
+	return &Variant{Source: "legacy", ManifestVersion: version, URL: origin + LegacyManifestPath, Digest: ManifestDigest(body), Bytes: body}, nil
 }
 
 func parseCatalog(body []byte) (*catalogDocument, error) {
@@ -205,7 +266,8 @@ func supportsVersion(supported []int, version int) bool {
 	return false
 }
 
-func manifestDigest(body []byte) string {
+// ManifestDigest is the "sha256:<hex>" digest of exact document bytes.
+func ManifestDigest(body []byte) string {
 	sum := sha256.Sum256(body)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }

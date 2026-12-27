@@ -53,8 +53,9 @@ func decodeSingleJSON(data []byte, v any, disallowUnknown bool) error {
 // SupportedManifestVersions are the manifest contract versions this
 // interpreter accepts. Version 1 is tools-only; version 2 adds tool
 // invocation contexts, surfaces, usage, lifecycle, the hooks slot and
-// purpose-split app keys.
-var SupportedManifestVersions = []int{1, 2, 3}
+// purpose-split app keys; version 3 adds owner_acts; version 4 is version 3
+// with a tool's auth "identity" (aweb-aeiz item 4).
+var SupportedManifestVersions = []int{1, 2, 3, 4}
 
 // Manifest is one app manifest of either supported version. The fields after
 // Events exist only in version 2; Validate refuses them in version 1.
@@ -218,7 +219,7 @@ type InterpretedRequest struct {
 // stable code (see ErrorCode); messages are for people.
 func Validate(manifest Manifest, reservedNames map[string]bool) error {
 	switch manifest.ManifestVersion {
-	case 1, 2, 3:
+	case 1, 2, 3, 4:
 	default:
 		return codedError(CodeManifestVersionUnsupported, fmt.Errorf("unsupported manifest_version %d", manifest.ManifestVersion))
 	}
@@ -230,6 +231,13 @@ func Validate(manifest Manifest, reservedNames map[string]bool) error {
 	}
 	if manifest.ManifestVersion == 1 {
 		return validateV1Only(manifest)
+	}
+	// Identity tools first, so a role naming one is refused as the
+	// manifest's error, not as the role's.
+	if manifest.ManifestVersion >= 4 {
+		if err := validateIdentityTools(manifest); err != nil {
+			return err
+		}
 	}
 	if err := validateV2(manifest); err != nil {
 		return err
@@ -250,7 +258,7 @@ func validateCommon(manifest Manifest, reservedNames map[string]bool) error {
 		return err
 	}
 	for _, tool := range manifest.Tools {
-		if err := validateTool(tool); err != nil {
+		if err := validateTool(tool, manifest.ManifestVersion); err != nil {
 			return err
 		}
 	}
@@ -263,7 +271,12 @@ func validateCommon(manifest Manifest, reservedNames map[string]bool) error {
 	return nil
 }
 
-func normalizeToolAuth(tool Tool) (string, error) {
+// normalizeToolAuth is a tool's auth in a manifest of version: "team-cert"
+// when absent, "none" for a non-mutation, and from version 4 "identity", for
+// a mutation or not, signed with the identity-only envelope
+// (team-auth-envelope-v2.md, Identity-only requests). Any other value, and
+// "identity" before version 4, is unsupported.
+func normalizeToolAuth(tool Tool, version int) (string, error) {
 	// Absent auth defaults to signed team-cert. A present-but-whitespace-only
 	// auth is malformed and rejected as unsupported (matching AC), rather than
 	// trimmed to "" and silently normalized to team-cert.
@@ -271,6 +284,9 @@ func normalizeToolAuth(tool Tool) (string, error) {
 		return "team-cert", nil
 	}
 	auth := strings.TrimSpace(tool.Auth)
+	if auth == "identity" && version >= 4 {
+		return "identity", nil
+	}
 	if auth != "none" {
 		return "", fmt.Errorf("tool %q has unsupported auth %q", tool.Name, tool.Auth)
 	}
@@ -302,7 +318,7 @@ func validateEventEmitters(emitters []EventEmitter) error {
 	return nil
 }
 
-func validateTool(tool Tool) error {
+func validateTool(tool Tool, version int) error {
 	if strings.TrimSpace(tool.Name) == "" {
 		return fmt.Errorf("tool.name is required")
 	}
@@ -316,7 +332,7 @@ func validateTool(tool Tool) error {
 	if !validMethod(method) {
 		return fmt.Errorf("unsupported method %q", tool.Method)
 	}
-	if _, err := normalizeToolAuth(tool); err != nil {
+	if _, err := normalizeToolAuth(tool, version); err != nil {
 		return err
 	}
 	path, err := validateRelativePath(tool.Path)
@@ -417,7 +433,7 @@ func Interpret(req InterpretRequest) (*InterpretedRequest, error) {
 	if !validMethod(method) {
 		return nil, fmt.Errorf("unsupported method %q", tool.Method)
 	}
-	auth, err := normalizeToolAuth(*tool)
+	auth, err := normalizeToolAuth(*tool, manifest.ManifestVersion)
 	if err != nil {
 		return nil, err
 	}

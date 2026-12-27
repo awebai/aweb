@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,16 +32,7 @@ func newWakeServiceCommand() *cobra.Command {
 			Short: "Install and start the wake service; aweb machine add does it for you",
 			Args:  cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
-				out, err := startWakeService(cmd.Context(), hostWakeService)
-				if err != nil {
-					return err
-				}
-				return printOutput(cmd, out, func(any) string {
-					if out.Started {
-						return out.lines()
-					}
-					return "The wake service is already running.\n" + out.lines()
-				})
+				return runWakeServiceInstall(cmd, hostWakeService, renewHostMachineTick)
 			},
 		},
 		&cobra.Command{
@@ -62,7 +55,7 @@ func newWakeServiceCommand() *cobra.Command {
 					case status.PID == 0:
 						return fmt.Sprintf("The wake service is installed (%s) and not running.\n", status.Path)
 					default:
-						return fmt.Sprintf("The wake service is running (pid %d, %s).\n", status.PID, status.Path) + keyHolderLines(status.Broker.KeyHolder)
+						return fmt.Sprintf("The wake service is running (pid %d, %s).\n", status.PID, status.Path) + keyHolderLines(status.Broker.KeyHolder) + machineActsLines(status.Broker.MachineActs) + agentStatesLines(status.Broker.AgentStates)
 					}
 				})
 			},
@@ -89,6 +82,70 @@ func newWakeServiceCommand() *cobra.Command {
 	return service
 }
 
+// wakeServiceInstallOutput is what installing the wake service did, and to the
+// timer of the organisations' automations with it.
+type wakeServiceInstallOutput struct {
+	wakeServiceOutput
+	TickRenewed bool `json:"tick_renewed"`
+	// TickActive says whether the timer is on, as it was before; nil without one.
+	TickActive *bool `json:"tick_active,omitempty"`
+}
+
+// runWakeServiceInstall installs and starts service, then, with tickRenew, has
+// the timer of the organisations' automations run this version: an update of
+// aweb runs this command, and the timer names the version that installed it
+// (docs/design/aweb-cli.md section 2.8.2). A timer that cannot be renewed
+// leaves the service installed; a warning says so, and what installs it again.
+func runWakeServiceInstall(cmd *cobra.Command, service func() (wakeservice.Service, error), tickRenew func(context.Context) (machineTickRenewal, error)) error {
+	started, err := startWakeService(cmd.Context(), service)
+	if err != nil {
+		return err
+	}
+	out := wakeServiceInstallOutput{wakeServiceOutput: started}
+	renewal, err := tickRenew(cmd.Context())
+	if err != nil {
+		renewal.Failed = strings.TrimSuffix(err.Error(), ".")
+	}
+	out.TickRenewed, out.TickActive = renewal.Renewed, renewal.Active
+	out.Warnings = append(out.Warnings, renewal.Warnings...)
+	if renewal.Failed != "" {
+		out.Warnings = append(out.Warnings, tickNotRenewed(renewal))
+	}
+	return printOutput(cmd, out, func(any) string {
+		text := out.lines()
+		if !out.Started {
+			text = "aweb already runs in the background on this machine, so mail reaches your agents.\n" + text
+		}
+		switch {
+		case out.TickActive != nil && !*out.TickActive:
+			text += "The timer of your organization's automations is off on this machine and stays off. To turn it on, run aweb machine add in your organization's directory.\n"
+		case out.TickRenewed:
+			text += "The organization's automations run with this version of aweb too.\n"
+		}
+		return text
+	})
+}
+
+// tickNotRenewed says that the timer does not run this version, and the one
+// command that mends it, in the directory it is run in.
+func tickNotRenewed(renewal machineTickRenewal) string {
+	where := "your organization's directory"
+	if len(renewal.Organisations) > 0 {
+		where = renewal.Organisations[0]
+	}
+	return fmt.Sprintf("The timer of your organization's automations on this machine was not moved to this version of aweb: %s. Run this in %s:\n\n  aweb machine add\n", renewal.Failed, where)
+}
+
+// renewHostMachineTick has this user's timer of organisation automations run
+// this release, where an earlier one installed it.
+func renewHostMachineTick(ctx context.Context) (machineTickRenewal, error) {
+	framework, err := releaseFramework()
+	if err != nil {
+		return machineTickRenewal{}, err
+	}
+	return renewMachineTick(ctx, framework)
+}
+
 // wakeServiceOutput is what starting the wake service did.
 type wakeServiceOutput struct {
 	Started  bool     `json:"started"`
@@ -98,7 +155,7 @@ type wakeServiceOutput struct {
 func (o wakeServiceOutput) lines() string {
 	text := ""
 	if o.Started {
-		text = "The wake service now runs on this machine, so mail reaches your agents.\n"
+		text = "aweb now runs in the background on this machine, so mail reaches your agents.\n"
 	}
 	for _, warning := range o.Warnings {
 		text += "Warning: " + warning + "\n"
@@ -160,7 +217,11 @@ func wakeServiceOf(executable string, framework frameworkbundle.Framework) (wake
 		if errors.As(err, &refused) && refused.Step == frameworkbundle.StepInterpreter {
 			return wakeservice.Service{}, refuse(wake.CodeServicePath, "this aweb cannot run the wake service: %v", err)
 		}
-		return wakeservice.Service{}, refuse(wake.CodeServicePath, "this aweb cannot run the wake service: %v; install aweb again", err)
+		detail := err.Error()
+		if errors.As(err, &refused) {
+			detail = refused.Detail
+		}
+		return wakeservice.Service{}, refuse(wake.CodeServicePath, "aweb's installed files did not pass their check (%s), so it cannot run in the background. Install aweb again, the way you installed it first.", detail)
 	}
 	service, err := bareWakeService()
 	if err != nil {
@@ -195,10 +256,14 @@ func bareWakeService() (wakeservice.Service, error) {
 	if current, err := user.Current(); err == nil {
 		name = current.Username
 	}
+	// The harnesses a machine signs in for its owner, whose own commands
+	// the service must find.
+	harnesses := slices.Sorted(maps.Keys(harnessSignIns))
 	return wakeservice.Service{
-		Host:    wakeservice.Host{GOOS: runtime.GOOS, UID: os.Getuid(), User: name, Home: home, Systemd: wakeservice.SystemdRuns},
-		Version: version,
-		Commit:  commit,
+		Host:      wakeservice.Host{GOOS: runtime.GOOS, UID: os.Getuid(), User: name, Home: home, Systemd: wakeservice.SystemdRuns},
+		Version:   version,
+		Commit:    commit,
+		Harnesses: harnesses,
 		CustodyDrainRecorded: func(context.Context) (bool, error) {
 			if os.Getenv(standingwake.EnvVar) != "" {
 				return false, nil
@@ -209,7 +274,7 @@ func bareWakeService() (wakeservice.Service, error) {
 			}
 			return machineCustodyDrainRecorded(store.Dir())
 		},
-		CustodyDrain: func(ctx context.Context, initialize bool, confirm func(bool) error) (func(bool) error, error) {
+		CustodyDrain: func(ctx context.Context, initialize, keepRuns bool, confirm func(bool) error) (func(bool) error, error) {
 			if os.Getenv(standingwake.EnvVar) != "" {
 				return nil, refuse("wake_service_state_dir", "the resident custody unit uses the machine's default wake store")
 			}
@@ -224,7 +289,7 @@ func bareWakeService() (wakeservice.Service, error) {
 			if err != nil {
 				return nil, err
 			}
-			return beginConfirmedMachineCustodyDrain(store.Dir(), initialize, actor.ID, func(effect func() error) error {
+			return beginConfirmedMachineCustodyDrain(store.Dir(), initialize, keepRuns, actor.ID, func(effect func() error) error {
 				return personlocal.WithRetainedSelection(actor, effect)
 			}, confirm)
 		},
@@ -234,7 +299,7 @@ func bareWakeService() (wakeservice.Service, error) {
 				// A broker that does not answer is not running.
 				return wakeservice.Daemon{}, err
 			}
-			return wakeservice.Daemon{Running: status.DaemonRunning, PID: status.DaemonPID, Version: status.DaemonVersion, Commit: status.DaemonCommit, KeyHolder: status.KeyHolder}, nil
+			return wakeservice.Daemon{Running: status.DaemonRunning, PID: status.DaemonPID, Version: status.DaemonVersion, Commit: status.DaemonCommit, KeyHolder: status.KeyHolder, MachineActs: status.MachineActs, AgentStates: status.AgentStates}, nil
 		},
 	}, nil
 }
@@ -244,7 +309,7 @@ func bareWakeService() (wakeservice.Service, error) {
 func outsideInstance() error {
 	for _, name := range []string{"OATS_INSTANCE_HOME", "OATS_HOME"} {
 		if os.Getenv(name) != "" {
-			return refuse("wake_service_inside_instance", "the wake service is yours to start, not an agent's (%s is set): run this in your own terminal", name)
+			return refuse("wake_service_inside_instance", "This must be run in a terminal of your own, not inside an agent session (%s is set). Open a terminal and run the same command there.", name)
 		}
 	}
 	return nil
@@ -344,7 +409,7 @@ func runWakeServiceRemove(cmd *cobra.Command, service wakeservice.Service, tickR
 	}
 	out.TickRemoved, err = tickRemove(cmd.Context())
 	if frameworkUnavailable(err) {
-		out.Warnings, err = []string{"the timer of the organisation's automations was not checked: " + err.(*refusal).message}, nil
+		out.Warnings, err = []string{"the timer of the organization's automations was not checked: " + err.(*refusal).message}, nil
 	}
 	if err != nil {
 		if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
@@ -354,7 +419,7 @@ func runWakeServiceRemove(cmd *cobra.Command, service wakeservice.Service, tickR
 	}
 	return printOutput(cmd, out, func(any) string {
 		if out.TickRemoved {
-			said += "The timer that ran the organisation's automations is removed: no organisation's directory was registered with it.\n"
+			said += "The timer that ran the organization's automations is removed: no organization's directory was registered with it.\n"
 		}
 		for _, warning := range out.Warnings {
 			said += "Warning: " + warning + ".\n"

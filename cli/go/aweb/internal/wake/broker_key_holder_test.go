@@ -36,3 +36,27 @@ func TestBrokerKeepsTheKeyHoldersReport(t *testing.T) {
 		t.Fatalf("after holding none: %+v", now)
 	}
 }
+
+// The machine act loop's report is kept the same way.
+func TestBrokerKeepsTheMachineActsReport(t *testing.T) {
+	store := tempStore(t)
+	broker := newBrokerForUnit(t, store, newClock().now)
+	if broker.Status().MachineActs != nil {
+		t.Fatal("a loop that never reported has a state")
+	}
+	broker.SetMachineActs(MachineActsStatus{Service: "https://app.example.org", Directory: "/srv/org"})
+	raw, err := os.ReadFile(store.StatusPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written struct {
+		MachineActs *MachineActsStatus `json:"machine_acts"`
+	}
+	if err := json.Unmarshal(raw, &written); err != nil || written.MachineActs == nil || *written.MachineActs != *broker.Status().MachineActs || written.MachineActs.Service != "https://app.example.org" {
+		t.Fatalf("status.json: %s, %v", raw, err)
+	}
+	broker.SetMachineActs(MachineActsStatus{None: "no service is set"})
+	if now := broker.Status().MachineActs; now.None != "no service is set" || now.Service != "" {
+		t.Fatalf("after asking none: %+v", now)
+	}
+}

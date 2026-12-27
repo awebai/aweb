@@ -55,7 +55,7 @@ os.environ.update(
     AWEB_STANDING_PLATFORM_ENABLED="true",
     AWEB_STANDING_IDENTITY_HOME=RECEIVER["home"],
     AWEB_STANDING_CLIENT=CLIENT,
-    AWEB_STANDING_ALLOWED_USERS=RECEIVER["domain"] + "/alice",
+    AWEB_STANDING_ALLOWED_USERS=SENDER["did"],
     AWEB_STANDING_ALLOW_ALL_USERS="false",
 )
 # As `hermes plugins install` lays an installed plugin out.
@@ -1054,7 +1054,7 @@ async def main():
                 turns=turns,
             )
         elif CASE == "unauthorized":
-            # Strict team mode is off: only <domain>/alice is allowed. The
+            # Strict team mode is off: only alice's ID is allowed. The
             # other-team sender is verified and admitted by the server, so
             # only Hermes's own authorization stands between it and a turn.
             unlisted = team_senders["other"]

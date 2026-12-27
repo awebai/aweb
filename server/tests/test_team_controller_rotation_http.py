@@ -16,6 +16,7 @@ import pytest_asyncio
 import awid.registry as registry_module
 from awid.registry import CachedRegistryClient
 from awid.signing import canonical_json_bytes, sign_message
+from controller_requests import rotate_team_key_at_registry
 from test_dashboard_privacy import TEAM, TEAM_NAME, privacy_app  # noqa: F401
 from test_messages_http import _make_keypair
 from awid_service.testing import TXTAnswers
@@ -112,20 +113,13 @@ async def test_awid_rotation_replaces_oss_controller_authority(
         transport=httpx.ASGITransport(app=env.registry_app),
         base_url="http://registry.test",
     ) as registry_http:
-        rotated = await registry_http.post(
-            f"/v1/namespaces/example.test/teams/{TEAM_NAME}/rotate",
-            json={"expected_team_did_key": env.team_did, "new_team_did_key": next_did},
-            headers=_headers(
-                namespace_sk,
-                namespace_did,
-                {
-                    "domain": "example.test",
-                    "operation": "rotate_team_key",
-                    "name": TEAM_NAME,
-                    "expected_team_did_key": env.team_did,
-                    "new_team_did_key": next_did,
-                },
-            ),
+        rotated = await rotate_team_key_at_registry(
+            registry_http,
+            namespace_sk,
+            domain="example.test",
+            name=TEAM_NAME,
+            expected=env.team_did,
+            new=next_did,
         )
         assert rotated.status_code == 200, rotated.text
         assert rotated.json()["key_changed"] is True

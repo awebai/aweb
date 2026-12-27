@@ -1,13 +1,10 @@
 """AWID and team-auth request purposes cannot be interchanged."""
 
-import base64
-import hashlib
 import json
-from datetime import datetime, timezone
 
+from request_signing import RequestSigner
 import pytest
 
-from awid.signing import canonical_json_bytes, sign_message
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 
 __all__ = ["privacy_app"]
@@ -26,32 +23,15 @@ async def test_team_auth_rejects_awid_purpose_even_with_otherwise_valid_claims(
     content = json.dumps(
         {"to_did": env.actors["bob"].did, "subject": "purpose", "body": "bound"}
     ).encode()
-    timestamp = datetime.now(timezone.utc).isoformat()
-    payload = {
-        "v": 2,
-        "aud": env.app.state.public_origin,
-        "method": "POST",
-        "path": "/v1/messages",
-        "team_id": TEAM,
-        "domain": "local",
-        "operation": "create_team",
-        "body_sha256": hashlib.sha256(content).hexdigest(),
-        "timestamp": timestamp,
-    }
+    claims = {"domain": "local", "operation": "create_team"}
     if purpose:
-        payload["type"] = purpose
-    canonical = canonical_json_bytes(payload)
+        claims["type"] = purpose
     response = await env.client.post(
         "/v1/messages",
         content=content,
-        headers={
-            "Authorization": f"DIDKey {actor.did} {sign_message(actor.sk, canonical)}",
-            "X-AWEB-Timestamp": timestamp,
-            "X-AWID-Team-Certificate": actor.certificate,
-            "X-AWEB-Signed-Payload": base64.urlsafe_b64encode(canonical)
-            .rstrip(b"=")
-            .decode(),
-            "Content-Type": "application/json",
-        },
+        auth=RequestSigner(
+            actor.sk, actor.did, team_id=TEAM, certificate=actor.certificate, **claims
+        ),
+        headers={"Content-Type": "application/json"},
     )
     assert response.status_code == expected, response.text

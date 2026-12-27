@@ -11,6 +11,8 @@
 // key holder on that founder's computer, asked through the team's service (`team_key_holder`). The team is read from
 // `team_reader_home` when it is set; without it, the bound person reads it as a member. A helper that an agent
 // starts from its session names that agent's seat in `requested_by`, which also reads its team.
+// `owner_act_file` is set only by a start a machine runs on its owner's signed act, with nobody
+// signed in: the act's file, which the hosted route gives to the client in place of the person.
 
 const PATHS = [
   "enrollment_identity_home",
@@ -18,7 +20,7 @@ const PATHS = [
   "client_path",
   "membership_handback",
 ];
-const OPTIONAL_PATHS = ["team_reader_home", "requested_by"];
+const OPTIONAL_PATHS = ["team_reader_home", "owner_act_file", "requested_by"];
 const ROUTES = ["team_admission_home", "hosted_invitation_file", "team_admission_handoff", "team_founder_home", "team_key_holder"];
 const DIGESTS = ["enrollment_result_sha256", "client_sha256", "membership_handback_sha256"];
 const TEXTS = ["enrollment_id", "enrollment_domain", "enrollment_registry_url", "enrollment_person"];

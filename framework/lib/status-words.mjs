@@ -3,7 +3,7 @@
  *  in, strings out: the row is a `status --json` instance row, this kernel's or a host's (the roster
  *  relays its `sessionEnd`), read as it is. A host on a kernel before `sessionEnd` (feature
  *  session-resume) sends none, and its rows read `idle` as before. The JSON is never changed here.
- *  Rows in, strings out, but for one read: a local lost row's reason (lostLine). Dependency-free. */
+ *  Rows in, strings out, but for one read: a local lost row's reason (wayBackLine). Dependency-free. */
 import { isFrameworkPair } from "./framework-pair.mjs";
 import { terminalText } from "./refused-text.mjs";
 import { shellWord } from "./shell-word.mjs";
@@ -11,11 +11,14 @@ import { HOST_STOP_REASON, lostReasonOf } from "./session-end.mjs";
 import { SESSION_END } from "./session-resume-contract.mjs";
 
 const isLost = (i) => i.running === false && i.sessionEnd === SESSION_END.LOST;
+/** Its harness ended on its own: nobody stopped it, and nobody answers what is sent to it. */
+const hasEnded = (i) => i.running === false && i.sessionEnd === SESSION_END.EXITED;
 
 /** `running` true is RUNNING; false is LOST when the session was lost (`sessionEnd: "lost"`, the
- *  judgement the resume sweep acts on), else idle (stopped, exited, never launched, or not said);
+ *  judgement the resume sweep acts on), ENDED when its harness ended on its own, else idle (stopped,
+ *  never launched, or not said);
  *  null (a server that cannot be read, a Herdr home) is unknown, never idle. */
-export const livenessWord = (i) => i.running === true ? "RUNNING" : i.running === false ? (isLost(i) ? "LOST" : "idle") : "unknown";
+export const livenessWord = (i) => i.running === true ? "RUNNING" : i.running === false ? (isLost(i) ? "LOST" : hasEnded(i) ? "ENDED" : "idle") : "unknown";
 
 /** A row's word: a retire under way wins over its liveness, and so does a start or a
  *  retire that did not finish, whose home is kept only for what its retire must clean up. */
@@ -56,12 +59,20 @@ export function waitingLine(i, { now = Date.now(), timeZone } = {}) {
 /** What a lost row says of why it was lost, by the reason its home records (lib/session-end.mjs). */
 const LOST_REASON_SAID = Object.freeze({ [HOST_STOP_REASON]: "stopped with the host" });
 
-/** The one line under a LOST row that says how to bring it back, or null for any other row. Local:
+/** The one line under a LOST or an ENDED row that says how to bring it back, or null for any other row.
+ *  An ended one is started again by hand: no sweep brings back what nobody lost. A lost one, local:
  *  the resume by hand, or the next sweep, after why it was lost when its home records that (read
  *  here from the home: the row carries no reason). `host` (a `--server` or roster row): both refuse
  *  `--server` (E_BAD_ARGS), so the line says to run them on that host; its home is not read. */
-export function lostLine(i, { host } = {}) {
-  if (i.retirePending || !isLost(i)) return null;
+export function wayBackLine(i, { host } = {}) {
+  if (i.retirePending) return null;
+  if (hasEnded(i)) {
+    const program = `its program${typeof i.harness === "string" && i.harness ? ` (${i.harness})` : ""} has ended, so nobody answers it`;
+    const again = isFrameworkPair() ? `aweb start ${i.instance}` : typeof i.home === "string" && i.home ? `oats session start --home ${shellWord(i.home)}` : null;
+    if (!again) return terminalText(program);
+    return terminalText(`${program}: ${host === undefined ? "" : `on ${host}, `}\`${again}\` starts it again, and with --continue in its last conversation`);
+  }
+  if (!isLost(i)) return null;
   const start = typeof i.home === "string" && i.home ? `oats session start --resume --home ${shellWord(i.home)}` : null;
   if (host !== undefined) return terminalText(`lost: on ${host}, run ${start ? `${start} there, or its next oats session resume` : "oats session resume there"}`);
   const why = start ? LOST_REASON_SAID[lostReasonOf(i.home, i)] : undefined;

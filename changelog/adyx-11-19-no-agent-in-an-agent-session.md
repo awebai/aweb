@@ -1,1 +1,0 @@
-- Run from inside an agent session (Claude Code, Codex or an OATS instance) in a directory with no agent, an aweb command now tells the person signed in on the machine that there is no agent here and what to type next, as it does at a terminal, instead of "no standing identity at …" (aweb-adyx.11.19).

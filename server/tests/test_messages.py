@@ -30,6 +30,7 @@ from aweb.messaging.mail_storage import (
     store_mail,
 )
 from member_rows import member_name_prefix
+from aweb.messaging.conversations import create_conversation
 
 
 async def _deliver_fixture_mail(db, **fields):
@@ -50,6 +51,28 @@ async def _deliver_fixture_mail(db, **fields):
         stored_route_continuation=fields.get("stored_route_continuation", False),
         registry_client=None,
     )
+    conversation_id = fields.get("conversation_id")
+    if conversation_id is None:
+        # A send without a thread opens one, as the send route does: every
+        # stored mail belongs to a conversation.
+        conversation = await create_conversation(
+            db,
+            conversation_type="mail",
+            created_by_did=fields["from_did"],
+            initiator={
+                "did": fields["from_did"],
+                "alias": fields["from_alias"],
+                "transport_hint": "local",
+            },
+            recipients=[
+                {
+                    "did": fields["to_did"],
+                    "alias": fields["to_alias"] or recipient.get("alias"),
+                    "transport_hint": "local",
+                }
+            ],
+        )
+        conversation_id = conversation["conversation_id"]
     content = (
         EncryptedMailContent(
             envelope=fields["encrypted_envelope"],
@@ -83,7 +106,7 @@ async def _deliver_fixture_mail(db, **fields):
             ),
             priority=fields["priority"],
             message_id=fields.get("message_id"),
-            conversation_id=fields.get("conversation_id"),
+            conversation_id=conversation_id,
         ),
     )
 
@@ -581,7 +604,7 @@ async def test_resolve_agent_helpers(aweb_cloud_db):
     )
 
     by_id = await get_agent_by_id(
-        db_shim, team_id="backend:acme.com", agent_id=alice_id
+        db_shim, team_id="backend:acme.com", agent_id=alice_id, registry_client=None
     )
     assert by_id is not None
     assert by_id["alias"] == "alice"

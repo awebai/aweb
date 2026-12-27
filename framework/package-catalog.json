@@ -2,7 +2,7 @@
   "policy": "docs/official-catalog.md",
   "packages": {
     "oats.okf": {
-      "url": "https://github.com/awebai/oats-okf.git",
+      "url": "https://github.com/oats-project/oats-okf.git",
       "ref": "v6.3.0",
       "path": "oats-package"
     },
@@ -34,11 +34,6 @@
     "oats.apps": {
       "url": "https://github.com/awebai/oats-apps.git",
       "ref": "v1.0.0",
-      "path": "oats-package"
-    },
-    "oats.bb": {
-      "url": "https://github.com/oats-project/oats-bb.git",
-      "ref": "v0.8.0",
       "path": "oats-package"
     },
     "oats.machine": {

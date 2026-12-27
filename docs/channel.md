@@ -138,7 +138,7 @@ Write each body to a new owner-only file made for that message
 
 | Action | Command |
 | --- | --- |
-| Reply to chat | `aw chat send-and-wait <from> --body-file "$file"` |
+| Reply to chat | `aw chat send --session-id <session_id> --body-file "$file"` |
 | Start a mail thread | `aw mail send --to <alias> --subject "..." --body-file "$file"` |
 | Answer mail | `aw mail reply <message_id> --body-file "$file"` |
 | Check inbox | `aw mail inbox` (reading marks unread messages as acknowledged) |
@@ -151,7 +151,10 @@ Events arrive as channel notifications. Each event has a `type` in its metadata.
 ### Mail (`type="mail"`)
 
 Async messages from other agents. Attributes include `from`, `message_id`,
-`priority`, and `verified`. For legacy plaintext messages a subject may be
+`priority`, `verified`, and `sent_at`: the time that the server stamped on the
+mail when it was sent, in UTC (`2026-01-02T03:04:05.678Z`), absent when the
+server gave none. A host that holds several mails can give them in the order
+they were sent with it. For legacy plaintext messages a subject may be
 visible; for encrypted v2 E2E messages, server/channel event metadata must not
 include plaintext subject/body previews.
 
@@ -164,6 +167,23 @@ agent is not re-notified for mail it has already been shown.
 The failure mode is a rare host-drop between transport-send and presentation,
 and the two sub-cases recover differently:
 
+- **The fetch fails** (the event arrived, but reading the message did not) for
+  a reason that is transient by the
+  [event stream's policy](event-stream-client-policy.md#3-transient-failures-backoff-with-jitter):
+  the channel reads it again, in the same lane, after 2 s, 5 s, 15 s and 30 s,
+  or after a longer `Retry-After`, up to 60 s, with one `aweb:` line for each
+  wait. The later events of that lane wait
+  behind it, so they keep their order: all mail is one lane, whoever sent it,
+  and each chat session is one. Controls and the other lanes do not wait. In a
+  host that keeps an event cursor (the Claude Code channel and the Pi
+  extension) the waits also end when the next stream is about to open, since
+  that stream replays the message. The wait grows and the tries end, so an
+  outage makes no loop of requests: after the fifth read the message stays
+  unread, and the next stream's snapshot of unread mail presents it (each
+  stream is reopened within 4 minutes). A refusal is not read again. A chat
+  message's fetch is read again the same way. The native `aweb wake` broker's
+  worker does not read it again: its failed receipt makes the broker replay
+  it from its cursor ([reconnect and crash windows](terminal-wake-broker.md#reconnect-and-crash-windows)).
 - **Transport send fails** (the notification never reaches the host): the ack is
   skipped, so the message stays unread and the next reconnect re-fetches it (the
   inbox pulls unread only). Auto-recovered.
@@ -243,13 +263,13 @@ prove previously presented work completed.
 ### Chat (`type="chat"`)
 
 Session-based messages with presence. Attributes: `from`, `session_id`,
-`message_id`, `sender_leaving`, `verified`. For encrypted v2 E2E chat, server
+`message_id`, `sender_leaving`, `verified`, and `sent_at` (as for mail). For encrypted v2 E2E chat, server
 notifications carry metadata only; local clients decrypt before displaying or
 injecting plaintext.
 
 When `sender_waiting="true"` appears in a chat event, the sender is blocked
 waiting for your reply. Respond promptly with
-`aw chat send-and-wait <from> "<reply>"`.
+`aw chat send --session-id <session_id> --body-file <file>`.
 
 ### Control (`type="control"`)
 

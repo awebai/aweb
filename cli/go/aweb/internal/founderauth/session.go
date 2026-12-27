@@ -20,10 +20,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
@@ -43,7 +46,15 @@ func init() {
 	personlocal.HostedDefaults.Home = ProfileHome
 }
 
-const DefaultScope = "cli.machine_add cli.org_create cli.person_bind cli.person_issue"
+// retiredScope let a sign-in issue an ID, which only an organisation does now.
+const retiredScope = "cli.person_issue"
+
+const DefaultScope = "cli.agent_invite cli.machine_add cli.org_create cli.person_bind cli.team_accept cli.team_read"
+
+// toldScopes are the scopes a person reads about before they type the code:
+// a sign-in that asks for one is refused when the service says nothing of
+// what it allows.
+var toldScopes = []string{"cli.agent_invite", "cli.team_accept", "cli.team_read"}
 
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
@@ -55,16 +66,29 @@ var serviceCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,79}$`)
 type Options struct {
 	Origin, Address, Home  string
 	Registry, IssuerDomain string
-	Resolver               awid.TXTResolver
-	RegistryClient         *awid.RegistryClient
-	Scopes                 []string
-	Client                 *http.Client
+	// Domain, where a caller names it, is the domain of the person's ID that
+	// the retained sign-in must hold: the selected person's.
+	Domain         string
+	Resolver       awid.TXTResolver
+	RegistryClient *awid.RegistryClient
+	Scopes         []string
+	Client         *http.Client
 	// signing is a command that only signs with the retained sign-in: it
 	// changes nothing retained, so it runs beside others that only sign.
 	signing bool
-	// Show is where a sign-in tells the person the domain their ID is under;
-	// nil is stderr.
+	// Show is where a sign-in tells the person the domain their organizations
+	// are made under; nil is stderr.
 	Show io.Writer
+	// Again, set by a command that signs in on its way to something else,
+	// is what the person reruns in place of aweb auth login, which cannot
+	// resume it ("the same aweb join command again, with the same
+	// invitation and flags"); empty, a refusal prints this sign-in's exact
+	// login command (aweb-expert-reviewer's return of PR 564).
+	Again string
+	// OwnKey is called once, before this sign-in's own key is first put
+	// forward for a person's ID; an error of it stops there, with nothing
+	// asked of any organisation.
+	OwnKey func(context.Context) error
 }
 type Session struct {
 	ID            string   `json:"session_id"`
@@ -78,9 +102,12 @@ type Person struct {
 	ID  string `json:"did_aw"`
 	Key string `json:"did_key"`
 	// Custody is who holds the person's key: "service" for a person who
-	// signed up in the browser, whose key the service holds; "self", or
-	// empty from a service before aweb-aeie, for the key this sign-in bound.
-	Custody string `json:"custody,omitempty"`
+	// signed up in the browser, whose key the service holds; "self" for the
+	// key this sign-in bound.
+	Custody string `json:"custody"`
+	// Domain is the organisation that issued the person's ID. The retained
+	// sign-in leaves out the service's own (state.file).
+	Domain string `json:"domain,omitempty"`
 }
 
 // CustodyService marks a person whose key the service holds.
@@ -108,14 +135,63 @@ type state struct {
 	Chain          map[string]any `json:"chain"`
 	Registered     bool           `json:"registration_verified"`
 	Registry       string         `json:"registry"`
-	IssuerDomain   string         `json:"issuer_domain"`
-	Invitation     *Invitation    `json:"invitation"`
-	Receipt        map[string]any `json:"registration_receipt,omitempty"`
-	IssueSession   string         `json:"issue_session,omitempty"`
+	// IssuerDomain is the domain the service makes organisations under.
+	IssuerDomain string `json:"issuer_domain"`
+	// Domain is the domain of the person's ID: the first organisation this
+	// sign-in's key founds, from the moment its founding begins; the domain
+	// the service names for a person whose key it holds; an existing
+	// subject's own. Empty while the account has no ID.
+	Domain  string         `json:"domain,omitempty"`
+	Receipt map[string]any `json:"registration_receipt,omitempty"`
 	// Subject marks a profile opened for an existing person (OpenSubject):
 	// it holds no key, and the person's own custody signs.
 	Subject *subjectRef `json:"subject,omitempty"`
+	// Invitation and IssueSession are of a sign-in made by a client up to
+	// 0.1.9, whose sign-in issued the ID, under the service's own domain.
+	// This client reads neither. It keeps the invitation as it was, because
+	// such a client on the same machine signs as the person only with it.
+	Invitation   json.RawMessage `json:"invitation,omitempty"`
+	IssueSession string          `json:"issue_session,omitempty"`
 }
+
+// file is s as the retained sign-in holds it. The domain of an ID under the
+// service's own is not said: clients up to 0.1.9 know no other and refuse a
+// file that names one.
+func (s *state) file() state {
+	kept := *s
+	if kept.Domain == kept.IssuerDomain {
+		kept.Domain = ""
+	}
+	if kept.Person != nil && kept.Person.Domain == kept.IssuerDomain {
+		person := *kept.Person
+		person.Domain = ""
+		kept.Person = &person
+	}
+	return kept
+}
+
+// fromFile completes s, read from a retained sign-in, with what file and
+// older clients leave out: an ID whose domain is not said is under the
+// service's own. An ID that an older client asked for and never registered
+// is not asked for again: no sign-in issues one now, and the person's first
+// organisation, or the one that invites them, does.
+func (s *state) fromFile() {
+	if s.Person != nil && s.Person.Domain == "" {
+		s.Person.Domain = s.IssuerDomain
+	}
+	if s.Domain != "" {
+		return
+	}
+	switch {
+	case s.Subject != nil:
+		s.Domain = s.Subject.Domain
+	case s.Registered || s.Person != nil:
+		s.Domain = s.IssuerDomain
+	default:
+		s.Request, s.Response, s.Chain = nil, nil, nil
+	}
+}
+
 type Profile struct {
 	options Options
 	state   *state
@@ -143,9 +219,9 @@ func (p *Profile) Home() string { return p.store.Home.Root }
 func (p *Profile) ID() string   { return p.state.ID }
 func (p *Profile) Key() string  { return p.state.Key }
 
-// Domain is the domain of the profile's person: the issuer domain an owned
-// person is enrolled under, or an existing subject's own domain.
-func (p *Profile) Domain() string { return p.state.IssuerDomain }
+// Domain is the domain of the profile's person's ID; empty while the account
+// has none.
+func (p *Profile) Domain() string { return p.state.Domain }
 
 // Chain is the profile's retained person chain, parsed: the issued one for
 // an owned-key person, the verified current one for an existing subject.
@@ -162,7 +238,7 @@ func (p *Profile) save() error {
 	if p.options.signing {
 		return errors.New("a command that only signs does not change the retained sign-in")
 	}
-	raw, err := json.Marshal(p.state)
+	raw, err := json.Marshal(p.state.file())
 	if err != nil {
 		return err
 	}
@@ -173,42 +249,107 @@ type Error struct {
 	Status  int
 	Code    string
 	Message string
+	// Login is the exact command that signs in again as the refused
+	// request did: its email and each selector it was opened with, quoted.
+	// Empty, the refusal prints aweb auth login EMAIL.
+	Login string
+	// Again replaces the command where the sign-in runs inside another
+	// command (Options.Again).
+	Again string
+	// RetryAfter is the answer's Retry-After header, as sent.
+	RetryAfter string
+	// ApproveURL is the page at the service's own origin where the person
+	// allows what was refused, when the service named one.
+	ApproveURL string
 }
 
+// ErrNoTerminal is what a code reader answers when there is no terminal to
+// type the emailed code at; the sign-in turns it into its sign_in_pending
+// refusal, with its own exact command (the first-run analysis, J6).
+var ErrNoTerminal = errors.New("no terminal to type the emailed code at")
+
+// rerun is the end of a refusal whose way on is to sign in again: LEAD
+// AFTER and the exact login command, or, inside another command, LEAD and
+// what to rerun (Again).
+func rerun(login, again, lead, after string) string {
+	if again != "" {
+		return lead + " " + again + after + "."
+	}
+	if login == "" {
+		login = personlocal.AuthCommand("login", "")
+	}
+	return lead + " this" + after + ":\n\n  " + login
+}
+
+// keptElsewhere is what a person is told whose ID has its key on another
+// computer or in their browser.
+const keptElsewhere = "This email address already has an ID whose key is kept somewhere else: on another machine, or by the sign-in in your browser. Use it there; signing in here cannot make a second ID for the same address, and this cannot be changed from here yet."
+
+// Error says the refusal to a person: what happened and the command to type,
+// never the code, which --json carries (the first-run analysis, rule 7).
+// The service's refusals are grouped by what the person can do (J8, J9,
+// J10); the ones the analysis does not reach keep their own words.
 func (e *Error) Error() string {
 	if e.Status == 0 || e.Status == 202 {
-		return e.Code + ": " + e.Message
+		return e.Message
 	}
+	ended := "This sign-in has ended. " + rerun(e.Login, e.Again, "Run", " to start a new one")
+	closed := "This invitation is no longer open. Ask the person who invited you for another."
 	advice := map[string]string{
-		"code_wrong":                "The code was not accepted. Run auth login ADDRESS again in this CLI and enter the current emailed code.",
-		"expired":                   "The sign-in attempt expired. Run auth login ADDRESS again in this CLI for a new bounded attempt.",
-		"consumed":                  "That sign-in session has ended. Run auth login ADDRESS again with the original protected home.",
-		"wrong_key":                 "This attempt belongs to its initiating key. Resume it from the original protected sign-in home.",
-		"throttled":                 "Sign-in is temporarily limited. Wait before retrying the same address.",
-		"session_gone":              "The session is unavailable. Run auth login ADDRESS with the original protected home.",
-		"scope_missing":             "The session lacks this operation. Run auth login ADDRESS again for the founder scopes.",
-		"not_a_person":              "A currently registered human identity is required. Restore current registration before retrying.",
-		"not_registered":            "The original human identity is not registered. Resume its original enrollment.",
-		"already_bound":             "This account already retains an identity or issued slot. Use its original protected sign-in home; mailbox access cannot replace its key.",
-		"slot_taken":                "This account retains a different issuance request. Restore the original request and key before retrying.",
-		"request_conflict":          "This account retains different original request bytes. Restore its original protected sign-in home and request; no replacement was made.",
-		"subject_mismatch":          "This account's pending invitation belongs to another key. Resume with its original protected sign-in home; mailbox access cannot replace that key.",
-		"issued_to_another_key":     "This account already has an issued identity for another key. Restore that original key and protected home; signing in again cannot issue a replacement identity.",
-		"address_issued_by_sign_in": "This address already selected the browser sign-in issuance lane. Use its existing identity and custody; this CLI cannot recover its key or replace it with a new identity.",
-		"id_bound_other":            "This identity is linked to another account. Sign in to that account or resolve its existing link.",
-		"invitation_expired":        "The original issuance invitation expired. Keep the original key and request and ask the issuer to recover the pending operation.",
-		"evidence_unavailable":      "Current registry evidence is unavailable. Retry with the same original state when the registry is available.",
-		"no_bound_person":           "The session has no current person binding. Resume auth login ADDRESS with the original key.",
-		"request_unauthenticated":   "The service could not verify this exact signed request. Check the device clock, service origin and original key before retrying.",
-		"malformed":                 "The service refused the request shape. Keep the original state and use a client version paired with this service.",
-		"scope_unknown":             "The service does not support these founder scopes. Check the selected service and client version before retrying.",
+		"code_wrong":      "That code was not accepted. A code expires after a few minutes, and a newer email replaces it. " + rerun(e.Login, e.Again, "Run", ", and enter the code from the newest email"),
+		"expired":         ended,
+		"consumed":        ended,
+		"session_gone":    ended,
+		"no_bound_person": ended,
+		// The scopes a sign-in asks for are kept with it, through a sign-out
+		// and the next sign-in (retainedScopes), so signing in again does
+		// not add the one this step needs.
+		"scope_missing":                 "This sign-in does not allow this step. It allows only what was asked for when it was started, and signing in again keeps that, so this cannot be done with it from here yet.",
+		"wrong_key":                     "This sign-in was started with another key on this machine, and only that key can finish it, so this aweb cannot. Finish it where you started it.",
+		"subject_mismatch":              "This sign-in was started with another key on this machine, and only that key can finish it, so this aweb cannot. Finish it where you started it.",
+		"throttled":                     "There have been too many sign-in attempts for this address. " + rerun(e.Login, e.Again, "Wait a minute, then run", ""),
+		"not_a_person":                  "A currently registered human identity is required. Restore current registration before retrying.",
+		"not_registered":                "The original human identity is not registered. Run the aweb org create that issues it again.",
+		"account_holds_an_id":           keptElsewhere,
+		"already_creating":              "You are making this organization already, under another name of yours in it, or in your browser. Finish it where you began it, or run the same command with the --member-name you gave first.",
+		"founding_another_organisation": "Your ID is being issued by an organization you began on another machine or in the browser. Finish that one first, then run the same command again.",
+		"request_conflict":              "You are already joining another organization or team, which gives you your ID. Finish that first, then run the same command again.",
+		"invitation_unknown":            "This invitation was not sent to the email address you signed in with, or there is no such invitation. Join with the address it was sent to, or ask the person who invited you for another.",
+		"invitation_expired":            closed,
+		"invitation_revoked":            closed,
+		"invitation_already_accepted":   "This invitation was already used. Ask the person who invited you for another.",
+		"invitation_gives_no_id":        "You have no ID yet, and this invitation does not give you one: the person who invited you made it with an older aweb. Ask them to update aweb and invite you again.",
+		"issuer_unavailable":            "The organization that invited you cannot give you your ID now, and waiting will not change that. Tell the person who invited you.",
+		"id_bound_other":                "This ID belongs to another account. Sign in with that account's email address, in place of EMAIL:\n\n  aweb auth login EMAIL",
+		"session_ended":                 ended,
+		"mail_unavailable":              "The service cannot read your mail right now. Run the same command again in a minute.",
+		"evidence_unavailable":          "Current registry evidence is unavailable. Retry with the same original state when the registry is available.",
+		"request_unauthenticated":       "The service could not verify this exact signed request. Check the device clock, service origin and original key before retrying.",
+		"malformed":                     "The service refused the request shape. Keep the original state and use a client version paired with this service.",
+		"scope_unknown":                 "This version of aweb and the service do not match. Update aweb and sign in again. If aweb is up to date, the service is older than it.",
+	}
+	if e.Code == "reading_not_allowed" {
+		if e.ApproveURL == "" {
+			return "This computer may no longer read your mail there: that was taken back in your browser."
+		}
+		return "This computer may not read your mail there yet. You allow it in your browser, signed in as yourself:\n\n  " + e.ApproveURL + "\n\nThen run the same command again."
 	}
 	if message := advice[e.Code]; message != "" {
-		return e.Code + ": " + message
+		return message
 	}
-	return fmt.Sprintf("The hosted service refused this operation (HTTP %d, %s). Retain the original state and ask its operator to check this refusal.", e.Status, e.Code)
+	return fmt.Sprintf("aweb's service refused this request (HTTP %d, %s). This is not something you caused or can fix here. Run the same command again in a minute; if it is refused again, report that line.", e.Status, e.Code)
 }
 func refusal(code, message string) error { return &Error{Code: code, Message: message} }
+
+// unreachable is a request that got no answer: the command's own wait ran
+// out, or the connection failed. It keeps the transport's error.
+type unreachable struct {
+	text string
+	err  error
+}
+
+func (e *unreachable) Error() string { return e.text }
+func (e *unreachable) Unwrap() error { return e.err }
 func isCode(err error, code string) bool {
 	var refusal *Error
 	return errors.As(err, &refusal) && refusal.Code == code
@@ -344,7 +485,7 @@ func Open(o Options) (*Profile, error) {
 			return fail(err)
 		}
 		s := p.state
-		if s.Subject != nil || s.Version != 1 || s.Registry != o.Registry || (o.IssuerDomain != "" && s.IssuerDomain != o.IssuerDomain) || s.Origin != o.Origin || !strings.EqualFold(s.Address, o.Address) || s.KeyPath != filepath.Join(o.Home, "signing.key") {
+		if s.Subject != nil || s.Version != 1 || s.Registry != o.Registry || (o.IssuerDomain != "" && s.IssuerDomain != o.IssuerDomain) || (o.Domain != "" && s.Domain != o.Domain) || s.Origin != o.Origin || !strings.EqualFold(s.Address, o.Address) || s.KeyPath != filepath.Join(o.Home, "signing.key") {
 			return fail(fmt.Errorf("this protected home retains another sign-in; resume its original origin and address"))
 		}
 		p.key, err = orgcreate.LoadProtectedKey(s.KeyPath)
@@ -378,11 +519,13 @@ func Open(o Options) (*Profile, error) {
 }
 
 // checkScopes sorts scopes in place and refuses an unsupported or repeated
-// one. cli.team_accept is requested only by team join. cli.machine_add lets
+// one. cli.team_accept lets a person accept a team invitation sent to their
+// address, with their own key. retiredScope is in the sign-ins of clients up
+// to 0.1.9, until they are signed in again (LoginSession). cli.machine_add lets
 // a person whose key the service holds add a machine (aweb-aeie).
 func checkScopes(scopes []string) error {
 	sort.Strings(scopes)
-	allowed := map[string]bool{"cli.machine_add": true, "cli.org_create": true, "cli.person_bind": true, "cli.person_issue": true, "cli.team_accept": true}
+	allowed := map[string]bool{"cli.agent_invite": true, "cli.machine_add": true, "cli.org_create": true, "cli.person_bind": true, "cli.team_accept": true, "cli.team_read": true, retiredScope: true}
 	for i, scope := range scopes {
 		if !allowed[scope] || (i > 0 && scope == scopes[i-1]) {
 			return fmt.Errorf("unsupported or repeated hosted CLI scope %q", scope)
@@ -433,6 +576,7 @@ func decodeState(raw []byte) (*state, error) {
 	if err := decoder.Decode(s); err != nil {
 		return nil, err
 	}
+	s.fromFile()
 	return s, nil
 }
 func sameScopes(a, b []string) bool {
@@ -443,23 +587,49 @@ func sameScopes(a, b []string) bool {
 	return strings.Join(x, " ") == strings.Join(y, " ")
 }
 func (p *Profile) do(ctx context.Context, method, path string, body any, withID bool, out any) error {
+	req, err := p.signedRequest(ctx, method, path, body, withID)
+	if err != nil {
+		return err
+	}
+	client := p.options.Client
+	if client == nil {
+		client = awid.NewNoRedirectClient()
+	}
+	response, err := awid.DoNoRedirectWithTimeout(client, req, awid.APITimeout())
+	if err != nil {
+		return p.unanswered(ctx, err)
+	}
+	defer response.Body.Close()
+	data, err := p.answered(response)
+	if err != nil || out == nil {
+		return err
+	}
+	if _, err := awid.DecodeJSONObject(data); err != nil {
+		return fmt.Errorf("invalid hosted founder answer: %w", err)
+	}
+	return json.Unmarshal(data, out)
+}
+
+// signedRequest is the session's request, signed with its key; withID names
+// the person's ID in it.
+func (p *Profile) signedRequest(ctx context.Context, method, path string, body any, withID bool) (*http.Request, error) {
 	if p.unlock == nil {
-		return fmt.Errorf("the hosted-person command has ended")
+		return nil, fmt.Errorf("the hosted-person command has ended")
 	}
 	if !strings.HasPrefix(path, "/api/v1/cli/") || strings.HasPrefix(path, "//") {
-		return fmt.Errorf("invalid hosted founder operation path")
+		return nil, fmt.Errorf("invalid hosted founder operation path")
 	}
 	var raw []byte
 	var err error
 	if body != nil {
 		raw, err = json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	target, err := url.Parse(p.state.Origin + path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	id := ""
 	if withID {
@@ -474,11 +644,11 @@ func (p *Profile) do(ctx context.Context, method, path string, body any, withID 
 		did, sig, payload, err = awid.SignRequestCredential(p.key, method, target, "did_aw", id, stamp, raw, nil)
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target.String(), bytes.NewReader(raw))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Authorization", "DIDKey "+did+" "+sig)
 	req.Header.Set(awid.HeaderRequestTimestamp, stamp)
@@ -488,7 +658,7 @@ func (p *Profile) do(ctx context.Context, method, path string, body any, withID 
 		if p.state.Chain != nil {
 			header, e := awid.EncodeIDChainHeader(p.state.Chain)
 			if e != nil {
-				return e
+				return nil, e
 			}
 			req.Header.Set(awid.HeaderIDChain, header)
 		}
@@ -496,37 +666,49 @@ func (p *Profile) do(ctx context.Context, method, path string, body any, withID 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	client := p.options.Client
-	if client == nil {
-		client = awid.NewNoRedirectClient()
+	return req, nil
+}
+
+// unanswered says why a request got no answer.
+func (p *Profile) unanswered(ctx context.Context, err error) error {
+	// The command's own wait running out is not the connection's fault
+	// (the first-run analysis, T4b).
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return &unreachable{text: "This command stopped waiting before aweb answered (its --timeout ran out), so it did not finish. Run the same command again.", err: err}
 	}
-	response, err := awid.DoNoRedirectWithTimeout(client, req, awid.APITimeout())
-	if err != nil {
-		return fmt.Errorf("can't reach aweb at %s; check your connection and run this again: %w", p.state.Origin, err)
-	}
-	defer response.Body.Close()
+	return &unreachable{text: fmt.Sprintf("aweb could not reach %s. Check your connection, then run the same command again.\nDetail: %v", p.state.Origin, err), err: err}
+}
+
+// answered reads response whole: what the service answered, or its refusal.
+func (p *Profile) answered(response *http.Response) ([]byte, error) {
 	data, err := awid.ReadAllBounded(response.Body, awid.MaxResponseSize)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		var problem struct {
-			Code string `json:"code"`
-		}
-		_ = json.Unmarshal(data, &problem)
-		if !serviceCode.MatchString(problem.Code) {
-			problem.Code = "request_refused"
-		}
-		return &Error{Status: response.StatusCode, Code: awid.SanitizeErrorText(problem.Code)}
+	if response.StatusCode >= 200 && response.StatusCode < 300 {
+		return data, nil
 	}
-	if out == nil {
-		return nil
+	var problem struct {
+		Code       string `json:"code"`
+		ApproveURL string `json:"approve_url"`
 	}
-	if _, err := awid.DecodeJSONObject(data); err != nil {
-		return fmt.Errorf("invalid hosted founder answer: %w", err)
+	_ = json.Unmarshal(data, &problem)
+	if !serviceCode.MatchString(problem.Code) {
+		problem.Code = "request_refused"
 	}
-	return json.Unmarshal(data, out)
+	return nil, &Error{Status: response.StatusCode, Code: awid.SanitizeErrorText(problem.Code), Login: p.login(), Again: p.options.Again, RetryAfter: response.Header.Get("Retry-After"), ApproveURL: p.ownPage(problem.ApproveURL)}
 }
+
+// ownPage is page when it is one at the service's own origin, as a person can
+// open it from a terminal, and empty for anything else.
+func (p *Profile) ownPage(page string) string {
+	parsed, err := url.Parse(page)
+	if err != nil || parsed.User != nil || !awid.SameRegistryOrigin(parsed.Scheme+"://"+parsed.Host, p.state.Origin) {
+		return ""
+	}
+	return awid.SanitizeErrorText(parsed.String())
+}
+
 func (p *Profile) accept(answer sessionAnswer) error {
 	s := answer.Session
 	expires, e := time.Parse(time.RFC3339Nano, s.ExpiresAt)
@@ -541,23 +723,62 @@ func (p *Profile) accept(answer sessionAnswer) error {
 	if anchor != "" && anchor != s.AccountID {
 		return refusal("account_binding_conflict", "The retained account changed; no identity was replaced. Resume the original account.")
 	}
-	if answer.Person != nil && answer.Person.Custody == CustodyService {
-		// The account's person is one whose key the service holds: this
-		// sign-in's own key binds nothing, and the person is read at their
-		// registry before it is selected (Finish).
-		if !strings.HasPrefix(answer.Person.ID, "did:aw:") || !strings.HasPrefix(answer.Person.Key, "did:key:") {
-			return refusal("person_binding_conflict", "The service named a person it holds with no valid identity; nothing was selected.")
+	if person := answer.Person; person != nil {
+		if !strings.HasPrefix(person.ID, "did:aw:") || !strings.HasPrefix(person.Key, "did:key:") || !awid.IDCertificateDomain(person.Domain) {
+			return refusal("person_binding_conflict", "The service named a person with no valid identity or domain; nothing was selected.")
 		}
-		if p.state.Person != nil && (p.state.Person.ID != answer.Person.ID || p.state.Person.Custody != CustodyService) {
-			return refusal("person_binding_conflict", "This session now names another person than the one who signed in; nothing was replaced.")
+		switch person.Custody {
+		case CustodyService:
+			// The account's person is one whose key the service holds: this
+			// sign-in's own key binds nothing, and the person is read at
+			// their registry before they are selected (current).
+			if p.state.Registered || len(p.state.Response) > 0 || (p.state.Person != nil && (p.state.Person.ID != person.ID || p.state.Person.Custody != CustodyService)) {
+				return refusal("person_binding_conflict", "This session now names another person than the one who signed in; nothing was replaced.")
+			}
+			// An ID asked for here that no organisation issued will not be:
+			// the account has its person.
+			if err := p.forgetFounderRequest(); err != nil {
+				return err
+			}
+		case CustodySelf:
+			// The person this sign-in's key became at its first organisation.
+			if person.ID != p.state.ID || person.Key != p.state.Key || person.Domain != p.state.Domain {
+				return refusal("person_binding_conflict", keptElsewhere)
+			}
+		default:
+			return refusal("person_binding_conflict", "The service did not say who holds this person's key; nothing was selected.")
 		}
-	} else if answer.Person != nil && (answer.Person.ID != p.state.ID || answer.Person.Key != p.state.Key) {
-		return refusal("person_binding_conflict", "This session names another identity; email access cannot recover its missing signing key. Restore the original custody.")
+		if p.state.Domain != "" && p.state.Domain != person.Domain {
+			return refusal("person_binding_conflict", "This session names a person under another domain than this sign-in's; nothing was replaced.")
+		}
+		p.state.Domain = person.Domain
+	} else if p.state.Person != nil && p.state.Person.Custody == CustodyService {
+		// The account no longer has the person whose key the service held.
+		p.state.Domain = ""
 	}
 	p.state.Session = &s
 	p.state.AccountID = s.AccountID
 	p.state.Person = answer.Person
 	return p.save()
+}
+
+// login is this sign-in's exact aweb auth login command: its email, and its
+// service, home and registry where they are not what the command assumes,
+// each quoted, so a refusal's command reopens this sign-in and no other.
+func (p *Profile) login() string {
+	return personlocal.Selection{Kind: "hosted", Address: p.state.Address, Origin: p.state.Origin, Home: p.options.Home, Registry: p.state.Registry}.Command("login")
+}
+
+// rerun ends a refusal of this sign-in with how to sign in again.
+func (p *Profile) rerun(lead, after string) string {
+	return rerun(p.login(), p.options.Again, lead, after)
+}
+
+// needsATerminal is what a sign-in says when the emailed code cannot be
+// typed where it runs (the first-run analysis, J6): one text for every way
+// there is no terminal to type it at.
+func (p *Profile) needsATerminal() error {
+	return &Error{Status: 202, Code: "sign_in_pending", Message: "aweb needs you to type the emailed code at a terminal. " + p.rerun("Open a terminal and run", "")}
 }
 
 // LoginSession proves the email account only. The caller must finish original
@@ -581,6 +802,9 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 		}
 	}
 	resumed := false
+	// permissions is what the service says this sign-in allows, for the
+	// person to read before they type the code.
+	var permissions *[]string
 	if p.state.AttemptID != "" {
 		if !sessionToken.MatchString(p.state.AttemptID) {
 			return fmt.Errorf("retained sign-in attempt ID is invalid")
@@ -590,6 +814,8 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 			ExpiresAt string  `json:"expires_at"`
 			Session   Session `json:"session"`
 			Person    *Person `json:"person"`
+			// Permissions is the start's, while the attempt is pending.
+			Permissions *[]string `json:"permissions"`
 		}
 		err := p.do(ctx, http.MethodGet, "/api/v1/cli/sign-in/attempts/"+p.state.AttemptID, nil, false, &answer)
 		if err == nil {
@@ -597,7 +823,7 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 			case "completed":
 				return p.accept(sessionAnswer{answer.Session, answer.Person})
 			case "pending":
-				resumed = true
+				resumed, permissions = true, answer.Permissions
 			default:
 				return fmt.Errorf("unrecognised retained sign-in status")
 			}
@@ -611,13 +837,24 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 		}
 	}
 	if p.state.AttemptID == "" {
+		if slices.Contains(p.state.Scopes, retiredScope) {
+			p.state.Scopes = strings.Fields(DefaultScope)
+			p.options.Scopes = p.state.Scopes
+		}
 		var start struct {
 			ID           string  `json:"attempt_id"`
 			ExpiresAt    string  `json:"expires_at"`
 			Digits       int     `json:"code_digits"`
 			IssuerDomain *string `json:"issuer_domain"`
+			// Permissions says, one string for each, what the asked scopes
+			// allow that the person should read.
+			Permissions *[]string `json:"permissions"`
 		}
-		if err := p.do(ctx, http.MethodPost, "/api/v1/cli/sign-in/start", map[string]any{"address": p.state.Address, "scopes": p.state.Scopes}, false, &start); err != nil {
+		body := map[string]any{"address": p.state.Address, "scopes": p.state.Scopes}
+		if err := nameComputer(p.options.Show, body); err != nil {
+			return err
+		}
+		if err := p.do(ctx, http.MethodPost, "/api/v1/cli/sign-in/start", body, false, &start); err != nil {
 			return err
 		}
 		expires, err := time.Parse(time.RFC3339Nano, start.ExpiresAt)
@@ -629,19 +866,21 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 				return err
 			}
 		}
+		permissions = start.Permissions
 		p.state.AttemptID = start.ID
 		p.state.AttemptExpires = start.ExpiresAt
 		if err := p.save(); err != nil {
 			return err
 		}
 	}
-	if readCode == nil {
-		return fmt.Errorf("the code we emailed is still to be entered; run this again in a terminal")
+	if err := p.checkPermissions(permissions); err != nil {
+		return err
 	}
-	if p.state.Subject == nil {
-		if err := p.showIssuerDomain(); err != nil {
-			return err
-		}
+	if readCode == nil {
+		return p.needsATerminal()
+	}
+	if err := p.showSignIn(permissions); err != nil {
+		return err
 	}
 	if resumed {
 		// No new email is sent for a pending attempt: the person is asked
@@ -652,17 +891,25 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 	}
 	{
 		code, err := readCode(ctx)
+		if errors.Is(err, ErrNoTerminal) {
+			return p.needsATerminal()
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			// No code came before the command stopped waiting; the attempt
+			// is kept, so a rerun asks for it again.
+			return refusal("sign_in_out_of_time", "No code was entered before this command stopped waiting. Signing in again asks for the code from the email again while that code is valid, or sends a new one. "+p.rerun("Run", ""))
+		}
 		if err != nil {
 			return err
 		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			// A code was read after the command stopped waiting; the attempt
 			// is kept, so a rerun asks for it again.
-			return refusal("sign_in_out_of_time", "The code was entered after this command stopped waiting, so it was not sent. Run this again: it asks for the code from the email again while that code is valid, or sends a new one.")
+			return refusal("sign_in_out_of_time", "The code was entered after this command stopped waiting, so it was not sent. Signing in again asks for the code from the email again while that code is valid, or sends a new one. "+p.rerun("Run", ""))
 		}
 		code = strings.TrimSpace(code)
 		if !signInCode.MatchString(code) {
-			return fmt.Errorf("that isn't the 8-digit code from the email; run this again and enter it")
+			return refusal("sign_in_code_malformed", "That is not an 8-digit code. "+p.rerun("Check the email, then run", ""))
 		}
 		var answer sessionAnswer
 		err = p.do(ctx, http.MethodPost, "/api/v1/cli/sign-in/complete", map[string]any{"attempt_id": p.state.AttemptID, "code": code}, false, &answer)
@@ -674,34 +921,68 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 	}
 }
 
-// learnIssuerDomain records named, the domain under which the service
-// issues people's IDs, for a sign-in whose own person it issues. A sign-in
-// that already holds one accepts only the same. The service's answer only
-// chooses the domain; its _awid record and the issued chain are still
-// verified as the domain's.
+// learnIssuerDomain records named, the domain under which the service makes
+// organisations, each of which issues its people's IDs. A sign-in that
+// already holds one accepts only the same. The service's answer only chooses
+// the domain; an organisation's _awid record and the chain it issues are
+// still verified as that organisation's.
 func (p *Profile) learnIssuerDomain(named *string) error {
 	if named == nil || *named == "" {
-		return refusal("issuer_domain_unavailable", "The service names no domain it issues IDs under, so it cannot sign this person in; the code was not asked for.")
+		return refusal("issuer_domain_unavailable", "The service names no domain it makes organizations under, so it cannot sign this person in; the code was not asked for.")
 	}
 	domain := *named
 	if !awid.IDCertificateDomain(domain) || !strings.Contains(domain, ".") {
 		return refusal("issuer_domain_invalid", "The service's issuer domain is not a canonical domain name; the code was not asked for.")
 	}
 	if p.state.IssuerDomain != "" && p.state.IssuerDomain != domain {
-		return refusal("issuer_domain_changed", "The service now issues IDs under another domain than this sign-in's original one; nothing was replaced.")
+		return refusal("issuer_domain_changed", "The service now makes organizations under another domain than this sign-in's original one; nothing was replaced.")
 	}
 	p.state.IssuerDomain = domain
 	return nil
 }
 
-// showIssuerDomain shows the person the domain their ID is under, before
-// anything is signed or issued under it.
-func (p *Profile) showIssuerDomain() error {
+// maxPermission is the longest line of what a sign-in allows, in characters.
+const maxPermission = 200
+
+// checkPermissions checks what the service says this sign-in allows, before
+// the person is asked for the code. The words are the service's, the same as
+// in its email, and this client has none of its own: a line that is not
+// plain text of one line is refused, and so is a sign-in that asks for one of
+// toldScopes when the service says nothing, since the person would allow it
+// unread.
+func (p *Profile) checkPermissions(permissions *[]string) error {
+	if permissions == nil || len(*permissions) == 0 {
+		if slices.ContainsFunc(p.state.Scopes, func(scope string) bool { return slices.Contains(toldScopes, scope) }) {
+			return refusal("permissions_unsaid", "The service did not say what this sign-in allows, so the code was not asked for and you are not signed in.")
+		}
+		return nil
+	}
+	for _, line := range *permissions {
+		if strings.TrimSpace(line) == "" || !utf8.ValidString(line) || utf8.RuneCountInString(line) > maxPermission || strings.ContainsFunc(line, func(r rune) bool { return !unicode.IsPrint(r) }) {
+			return refusal("permissions_invalid", "What the service says this sign-in allows cannot be shown, so the code was not asked for and you are not signed in.")
+		}
+	}
+	return nil
+}
+
+// showSignIn shows the person, before the code is asked for, the domain
+// their organizations are made under, for a sign-in that may make one, and
+// what the service says the sign-in allows.
+func (p *Profile) showSignIn(permissions *[]string) error {
 	show := p.options.Show
 	if show == nil {
 		show = os.Stderr
 	}
-	_, err := fmt.Fprintf(show, "Signing in at %s: your ID is under %s.\n", p.state.Origin, p.state.IssuerDomain)
+	text := ""
+	if p.state.Subject == nil {
+		text = fmt.Sprintf("Signing in at %s: organizations you make there are under %s.\n", p.state.Origin, p.state.IssuerDomain)
+	}
+	if permissions != nil {
+		for _, line := range *permissions {
+			text += line + "\n"
+		}
+	}
+	_, err := io.WriteString(show, text)
 	return err
 }
 
@@ -729,26 +1010,96 @@ func (p *Profile) Logout(ctx context.Context) error {
 	return p.save()
 }
 
-// Status requires both a live selected account session and independent current
-// registration; neither a cached person field nor a stored receipt is success.
-func (p *Profile) Status(ctx context.Context) (IdentityResult, error) {
-	out := IdentityResult{Status: "pending", ID: p.ID(), Key: p.Key(), Domain: p.state.IssuerDomain, Registry: p.state.Registry, CreationGrade: "unproved"}
+// CustodySelf marks a person whose key this sign-in holds.
+const CustodySelf = "self"
+
+// refresh reads the live session, and what the service says of its person.
+func (p *Profile) refresh(ctx context.Context) error {
 	path, err := p.sessionPath("")
 	if err != nil {
-		return out, err
+		return err
 	}
 	var current sessionAnswer
 	if err := p.do(ctx, http.MethodGet, path, nil, false, &current); err != nil {
-		return out, err
+		return err
 	}
-	if err := p.accept(current); err != nil {
-		return out, err
+	return p.accept(current)
+}
+
+// result is the sign-in's answer: the person the account has, with status,
+// or the account alone.
+func (p *Profile) result(status string) IdentityResult {
+	out := IdentityResult{Status: status, Registry: p.state.Registry, CreationGrade: "unproved"}
+	if person := p.state.Person; person != nil {
+		out.ID, out.Key, out.Domain = person.ID, person.Key, person.Domain
 	}
-	if current.Person == nil {
-		return out, fmt.Errorf("this live email session has no current person binding; resume auth login ADDRESS")
+	return out
+}
+
+// StatusAccount is the status of a live sign-in whose account has no ID yet:
+// the ID comes with the person's first organisation.
+const StatusAccount = "signed_in"
+
+// Status requires a live account session and, for an account with a person,
+// independent current registration: neither a cached person field nor a
+// stored receipt is success. An account with no ID yet is StatusAccount.
+func (p *Profile) Status(ctx context.Context) (IdentityResult, error) {
+	if err := p.refresh(ctx); err != nil {
+		return p.result("pending"), err
 	}
-	if err := p.CurrentIdentity(ctx); err != nil {
-		return out, err
+	if err := p.bindOwn(ctx); err != nil {
+		return p.result("pending"), err
+	}
+	return p.current(ctx)
+}
+
+// bindOwn says to a live session that names no person who this sign-in's
+// key is: the registered ID its first organisation issued. A new session of
+// the account names nobody until then. It does nothing for a sign-in with no
+// registered ID, or a session that names its person.
+func (p *Profile) bindOwn(ctx context.Context) error {
+	if !p.state.Registered || p.state.Person != nil {
+		return nil
+	}
+	path, err := p.sessionPath("/person/bind")
+	if err != nil {
+		return err
+	}
+	var bound struct {
+		Person Person `json:"person"`
+	}
+	if err := p.do(ctx, http.MethodPost, path, map[string]any{}, true, &bound); err != nil {
+		return err
+	}
+	if bound.Person.ID != p.state.ID || bound.Person.Key != p.state.Key {
+		return refusal("person_binding_conflict", "The account bind named another person; nothing was reported bound.")
+	}
+	return p.refresh(ctx)
+}
+
+// current checks the person the retained session names at their registry.
+func (p *Profile) current(ctx context.Context) (IdentityResult, error) {
+	out := p.result("pending")
+	switch held := p.Held(); {
+	case held != nil:
+		c, _, err := p.registry(ctx)
+		if err != nil {
+			return out, err
+		}
+		key, err := c.ResolveKeyAt(ctx, p.state.Registry, held.ID)
+		if err != nil {
+			return out, err
+		}
+		if key.DIDAW != held.ID || key.CurrentDIDKey != held.Key {
+			return out, refusal("person_binding_conflict", "The service names a person whose key at their registry is not the one it holds; nothing was selected.")
+		}
+	case p.state.Person != nil:
+		if err := p.CurrentIdentity(ctx); err != nil {
+			return out, err
+		}
+	default:
+		out.Status = StatusAccount
+		return out, nil
 	}
 	out.Status = "registered"
 	return out, nil

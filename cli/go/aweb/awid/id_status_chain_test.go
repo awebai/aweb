@@ -102,8 +102,14 @@ func TestARegisteredChainDeeperThanTheMaximumIsNotBuilt(t *testing.T) {
 // normalEvidence is fresh, whole status evidence for example.com.
 func normalEvidence(t *testing.T, change func(status map[string]any)) *IDChainEvidence {
 	t.Helper()
+	return fixtureEvidence(t, "normal", change)
+}
+
+// fixtureEvidence is fresh evidence with the shared fixture of that name.
+func fixtureEvidence(t *testing.T, name string, change func(status map[string]any)) *IDChainEvidence {
+	t.Helper()
 	v := loadStatusVectors(t)
-	raw, _ := json.Marshal(v.Statuses["normal"])
+	raw, _ := json.Marshal(v.Statuses[name])
 	var status map[string]any
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
@@ -115,7 +121,7 @@ func normalEvidence(t *testing.T, change func(status map[string]any)) *IDChainEv
 	}
 	age := 0.0
 	return &IDChainEvidence{Status: status, AgeSeconds: &age, NamespaceAuthority: map[string]any{
-		"domain": "example.com", "dns_name": "_awid.example.com", "inherited": false, "controller_key": openEpochKey(v.Statuses["normal"])}}
+		"domain": "example.com", "dns_name": "_awid.example.com", "inherited": false, "controller_key": openEpochKey(v.Statuses[name])}}
 }
 
 func TestARegisteredHeadIsReadOnlyFromWholeFreshStatus(t *testing.T) {

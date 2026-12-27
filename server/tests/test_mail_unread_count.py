@@ -1,7 +1,8 @@
 """One count per incoming unread message, independent of peer multiplicity."""
 
+from request_signing import identity_auth
 import pytest
-from test_messages_http import _make_keypair, _signed_identity_headers
+from test_messages_http import _make_keypair
 from test_mcp_mail_conversation_parity import mail_server  # noqa: F401
 from test_participant_identity_migration import seed_thread
 
@@ -29,16 +30,14 @@ async def test_total_unread_is_distinct_scoped_historical_and_read_only(mail_ser
     await db.execute(
         "UPDATE {{tables.messages}} SET read_at=now() WHERE body='already read'"
     )
-    headers = _signed_identity_headers(
-        env.pilot_key, env.pilot_did, env.pilot_stable, b""
-    )
+    auth = identity_auth(env.pilot_key, env.pilot_did, env.pilot_stable)
     before = [
         dict(r)
         for r in await db.fetch_all(
             "SELECT * FROM {{tables.messages}} ORDER BY message_id"
         )
     ]
-    count = await env.client.get("/v1/messages/unread-count", headers=headers)
+    count = await env.client.get("/v1/messages/unread-count", auth=auth)
     assert count.status_code == 200, count.text
     assert count.json() == {"unread_count": 2}
     peers = await env.client.get(
@@ -47,12 +46,12 @@ async def test_total_unread_is_distinct_scoped_historical_and_read_only(mail_ser
             ("participant_did", env.human_stable),
             ("participant_did", "did:aw:third"),
         ],
-        headers=headers,
+        auth=auth,
     )
     assert sum(row["unread_count"] for row in peers.json()["counts"]) == 3
     key, _, did = _make_keypair()
     outsider = await env.client.get(
-        "/v1/messages/unread-count", headers=_signed_identity_headers(key, did, "", b"")
+        "/v1/messages/unread-count", auth=identity_auth(key, did, "")
     )
     assert outsider.status_code == 200 and outsider.json() == {"unread_count": 0}, (
         outsider.text
@@ -64,7 +63,7 @@ async def test_total_unread_is_distinct_scoped_historical_and_read_only(mail_ser
         )
     ] == before
     for _ in range(2):
-        ack = await env.client.post(f"/v1/messages/{mids[0]}/ack", headers=headers)
+        ack = await env.client.post(f"/v1/messages/{mids[0]}/ack", auth=auth)
         assert ack.status_code == 200, ack.text
-        after = await env.client.get("/v1/messages/unread-count", headers=headers)
+        after = await env.client.get("/v1/messages/unread-count", auth=auth)
         assert after.json() == {"unread_count": 1}

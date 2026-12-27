@@ -46,7 +46,7 @@ func readInspectionYAML[T any](path string) (T, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&raw); err != nil {
-		return raw, fmt.Errorf("inspect %s: %w. Fix the YAML syntax and use only supported fields, then rerun aw doctor.", path, err)
+		return raw, fmt.Errorf("inspect %s: %w. Fix the YAML syntax and use only supported fields, then run the command again.", path, err)
 	}
 	return raw, nil
 }

@@ -13,7 +13,7 @@ from aweb.messaging.chat import ensure_session
 from aweb.messaging.chat_storage import store_chat
 from messaging_actor_support import (
     admit_messaging_actor,
-    messaging_actor_headers,
+    messaging_actor_auth,
     register_messaging_team,
 )
 from test_chat_participant_state import ReadCost
@@ -45,7 +45,7 @@ def _stranger(name):
 
 async def _sessions(env, actor, query, *, status=200):
     response = await env.client.get(
-        f"/v1/chat/sessions?{query}", headers=messaging_actor_headers(actor)
+        f"/v1/chat/sessions?{query}", auth=messaging_actor_auth(actor)
     )
     assert response.status_code == status, response.text
     return response.json()

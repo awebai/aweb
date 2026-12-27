@@ -152,6 +152,77 @@ class Answer(unittest.TestCase):
                     fj.check_answer(answer, exit_code, expect, REGISTRY)
 
 
+class Adapter(unittest.TestCase):
+    def test_a_journey_loads_the_adapter_and_reads_a_terminal(self):
+        journey = fj.Journey.__new__(fj.Journey)
+        journey.e5 = journey.adapter()
+        self.assertEqual(
+            journey.terminal_answer(
+                "o3-join",
+                {
+                    "exit": 0,
+                    "stdout": 'Signing as did:aw:B\r\n{"status":"joined"}\r\nTo go on:\r\n',
+                },
+            ),
+            {"status": "joined"},
+        )
+
+
+class FirstSend(unittest.TestCase):
+    LATER = {
+        "error": {
+            "code": "http_error",
+            "http_status": 503,
+            "reason": "recipient_registry_unavailable",
+        }
+    }
+
+    def send(self, *answers):
+        journey = fj.Journey.__new__(fj.Journey)
+        journey.calls, journey.step = (
+            Path(self.enterContext(tempfile.TemporaryDirectory())),
+            0,
+        )
+        names, clock = [], [0.0]
+
+        def native_raw(name, argv, env=(), cwd=""):
+            names.append(name)
+            answer = answers[min(len(names), len(answers)) - 1]
+            return subprocess.CompletedProcess(
+                [], 1 if "error" in answer else 0, json.dumps(answer), ""
+            )
+
+        journey.native_raw = native_raw
+        with (
+            mock.patch.object(fj.time, "monotonic", lambda: clock[0]),
+            mock.patch.object(
+                fj.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s)
+            ),
+        ):
+            result = journey.first_send("o4", ["aweb"], (), "/w/bob")
+        (kept,) = journey.calls.iterdir()
+        return names, json.loads(kept.read_text())["tries"], json.loads(result.stdout)
+
+    def test_only_a_service_that_cannot_check_yet_is_asked_again(self):
+        self.assertEqual(
+            self.send(self.LATER, self.LATER, {"status": "sent"}),
+            (["o4", "o4-2", "o4-3"], 3, {"status": "sent"}),
+        )
+        for change in (
+            {"http_status": 500},
+            {"http_status": 404},
+            {"reason": "recipient_identity_not_found"},
+        ):
+            refused = {"error": {**self.LATER["error"], **change}}
+            with self.subTest(change=change):
+                self.assertEqual(self.send(refused), (["o4"], 1, refused))
+
+    def test_it_is_asked_within_a_bound(self):
+        names, tries, answer = self.send(self.LATER)
+        self.assertEqual(answer, self.LATER)
+        self.assertEqual(tries, fj.STANDING_WAIT // fj.STANDING_EVERY)
+
+
 class Originals(unittest.TestCase):
     def test_a_completion_keeps_every_original(self):
         fj.check_originals(PREPARED, CREATED, fj.ORIGINAL)
@@ -311,7 +382,9 @@ class Roster(unittest.TestCase):
             ([], [main], False),
         ):
             journey = fj.Journey.__new__(fj.Journey)
-            journey.work = journey.calls = Path(tempfile.mkdtemp())
+            journey.work = journey.calls = Path(
+                self.enterContext(tempfile.TemporaryDirectory())
+            )
             journey.step, asked = 0, []
 
             def world(name, *args, admin=admin, rows=rows, asked=asked):
@@ -1129,7 +1202,7 @@ class Spawn(unittest.TestCase):
 
         for leaves in (False, True):
             journey = fj.Journey.__new__(fj.Journey)
-            journey.fs = Path(tempfile.mkdtemp())
+            journey.fs = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
             def spawn(name, home, cwd, team, journey=journey, leaves=leaves):
                 if leaves:
@@ -1151,7 +1224,7 @@ class Spawn(unittest.TestCase):
         from pathlib import Path
 
         journey = fj.Journey.__new__(fj.Journey)
-        directory = Path(tempfile.mkdtemp())
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         instances = directory / "agents/helper/instances"
         for name in ("helper-1", ".oats-native-record", ".oats-retirement"):
             (instances / name).mkdir(parents=True)
@@ -1206,8 +1279,15 @@ class Spawn(unittest.TestCase):
         journey.cli = "p-cli"
         calls = []
 
-        def at_terminal(name, argv, prompts=()):
-            calls.append((name, argv, [p[0] for p in prompts]))
+        def at_terminal(name, argv, prompts=(), succeed=True):
+            calls.append((name, argv, [p[0] for p in prompts], succeed))
+            self.assertEqual(
+                prompts[0][1],
+                fj.re.escape(
+                    "Add this machine, so the agents on it act for you? aweb will also run in the background so mail "
+                    "reaches them, and Claude Code will trust their folders. [y/N] "
+                ),
+            )
             return {"exit": 0}
 
         answer = {"status": "added", "did_aw": "did:aw:M", "human_id": "did:aw:F"}
@@ -1221,6 +1301,7 @@ class Spawn(unittest.TestCase):
                     "machine-add",
                     "docker exec -it -w /w/cwd p-cli aweb machine add --json".split(),
                     ["add"],
+                    True,
                 )
             ],
         )
@@ -1231,6 +1312,60 @@ class Spawn(unittest.TestCase):
         ):
             with self.subTest(change=change), self.assertRaises(fj.Unexpected):
                 fj.check_machine_added({**answer, **change}, "did:aw:F")
+
+    def test_a_machine_whose_service_cannot_run_is_added_and_exits_1_with_its_code(
+        self,
+    ):
+        journey = fj.Journey.__new__(fj.Journey)
+        journey.cli = "p-cli"
+        terminals, calls = [], []
+        refusal = {
+            "error": {
+                "code": "wake_service_home",
+                "message": "This machine is added, but ...",
+            }
+        }
+
+        def run(exit_code, answer, held=0, unmanaged="wake_service_home"):
+            journey.at_terminal = lambda name, argv, prompts=(), succeed=True: (
+                terminals.append(succeed) or {"exit": exit_code}
+            )
+            journey.terminal_answer = lambda name, result: answer
+            journey.call = lambda name, argv, **kw: (
+                calls.append(argv) or subprocess.CompletedProcess(argv, held, "", "")
+            )
+            journey.add_own_machine(
+                "did:aw:B", "o6", "/w/bob", "/w/bob/awebai", unmanaged=unmanaged
+            )
+
+        run(1, refusal)
+        self.assertEqual(terminals, [False])
+        self.assertEqual(
+            calls,
+            [
+                [
+                    "docker",
+                    "exec",
+                    "p-cli",
+                    "test",
+                    "-s",
+                    "/w/bob/.config/aw/machine/identity.yaml",
+                ]
+            ],
+        )
+        for name, exit_code, answer, held in (
+            (
+                "a success",
+                0,
+                {"status": "added", "did_aw": "did:aw:M", "human_id": "did:aw:B"},
+                0,
+            ),
+            ("another code", 1, {"error": {"code": "wake_service_failed"}}, 0),
+            ("a usage exit", 2, refusal, 0),
+            ("no machine ID", 1, refusal, 1),
+        ):
+            with self.subTest(name), self.assertRaises(fj.Unexpected):
+                run(exit_code, answer, held)
 
     def test_a_start_sets_nothing_by_hand(self):
         journey = fj.Journey.__new__(fj.Journey)
@@ -1272,7 +1407,7 @@ class ManualCrossRegistry(unittest.TestCase):
             installed_cases.selected_case({installed_cases.SELECTOR: "ox"})
 
     def journey_against(self, forward_dns):
-        work = Path(tempfile.mkdtemp())
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         state = {
             "origin": fj.SELF_HOSTED_ORIGIN,
             "namespaces": [fj.DOMAIN],
@@ -1366,12 +1501,14 @@ class OwnServers(unittest.TestCase):
         self.assertEqual(
             fj.check_delivered(self.SENT, 0, "did:aw:F", "did:key:zF"), "m-1"
         )
-        agent = {
-            **self.SENT,
-            "recipient_stable_id": None,
-            "recipient_did": "did:key:zG",
-        }
+        agent = {**self.SENT, "recipient_did": "did:key:zG"}
+        del agent["recipient_stable_id"]
         self.assertEqual(fj.check_delivered(agent, 0, "", "did:key:zG"), "m-1")
+        # A person's answer names their did:aw, and an agent's names none.
+        with self.assertRaises(fj.Unexpected):
+            fj.check_delivered(agent, 0, "did:aw:F", "did:key:zG")
+        with self.assertRaises(fj.Unexpected):
+            fj.check_delivered(self.SENT, 0, "", "did:key:zF")
         for bad, code in (
             ({**self.SENT, "recipient_stable_id": "did:aw:B"}, 0),
             ({**self.SENT, "recipient_did": "did:key:zB"}, 0),
@@ -1579,36 +1716,83 @@ class OwnServersStanding(unittest.TestCase):
         with self.assertRaises(fj.Unexpected):
             fj.check_revoked(answer, 0, "cert-b")
 
+    # What a removed person's send answers (aweb mail_send.go removedSenderError), as a real one did.
+    REMOVED = {
+        "code": "http_error",
+        "message": "You were removed from the team main:awebai.org, so nothing can be sent as its member. To take "
+        "part in it again, ask one of its admins to invite you back.",
+        "http_status": 409,
+    }
+
     def test_a_removed_member_s_send_is_refused_by_its_revocation(self):
         denied = (
             "Member standing is not established here (team statement: credential standing was invalidated). "
             "Connect to this service again with the current team certificate, then retry."
         )
-        for error in (
-            {"code": "certificate_revoked", "http_status": 403},
-            {"code": "team_certificate_invalid", "reason": "revoked"},
-            {"code": "standing_denied", "message": denied, "http_status": 403},
-            {"code": "standing_denied", "message": "refused", "detail": denied},
+        for error, said in (
+            (self.REMOVED, "You were"),
+            (
+                {
+                    **self.REMOVED,
+                    "message": "This agent was removed from the team main:awebai.org, so nothing can be sent as "
+                    "its member. To take part in it again, one of the team's admins must add it back.",
+                },
+                "This agent was",
+            ),
+            (
+                {
+                    "code": "http_error",
+                    "message": "This team certificate has been revoked.",
+                    "http_status": 401,
+                    "reason": "certificate_revoked",
+                },
+                "certificate_revoked",
+            ),
+            (
+                {
+                    "code": "http_error",
+                    "message": denied,
+                    "http_status": 403,
+                    "detail": denied,
+                    "reason": "standing_denied",
+                },
+                "standing_denied",
+            ),
         ):
             self.assertEqual(
-                fj.check_refused_send(json.dumps({"error": error}), 2, ""),
-                error["code"],
+                fj.check_refused_send(json.dumps({"error": error}), 2, ""), said
             )
         neighbours = (
+            # Another team's removal, and an agent whose person alone was removed (answering_person.py).
+            {
+                **self.REMOVED,
+                "message": "You were removed from the team crew:awebai.org, so nothing can be sent as its member.",
+            },
+            {**self.REMOVED, "http_status": 503},
+            {
+                "code": "http_error",
+                "message": "The person this agent answers to is no longer a member of this team, so the team no "
+                "longer accepts this agent.",
+                "http_status": 403,
+                "reason": "standing_denied",
+            },
             # The server's other standing refusals, which no revocation gives (standing_admission.py:367-387).
             {
-                "code": "standing_denied",
+                "code": "http_error",
+                "reason": "standing_denied",
                 "message": "Member standing is not established here (no live-connect row binds this credential).",
             },
             {
-                "code": "standing_denied",
+                "code": "http_error",
+                "reason": "standing_denied",
                 "message": "Member standing is not established here (ID statement: credential standing was invalidated).",
             },
             {
-                "code": "standing_invalid",
+                "code": "http_error",
+                "reason": "standing_invalid",
                 "message": "standing must be an array of one team statement",
             },
-            {"code": "standing_required"},
+            {"code": "http_error", "reason": "standing_required"},
         )
         for error in neighbours:
             with self.subTest(error=error), self.assertRaises(fj.Unexpected):
@@ -1619,10 +1803,10 @@ class OwnServersStanding(unittest.TestCase):
             ("", 0),
             ("", 125),
             ("", 1),
-            ('{"error": {"code": "certificate_revoked"}}', 0),
+            ('{"error": {"reason": "certificate_revoked"}}', 0),
             ('{"error": {"code": "rate_limited"}}', 2),
             ('{"error": {"code": "standing_unavailable"}}', 2),
-            ('{"error": {"code": "certificate_revoked"}, "message_id": "m-9"}', 2),
+            ('{"error": {"reason": "certificate_revoked"}, "message_id": "m-9"}', 2),
             ("Error response from daemon: No such container", 125),
         ):
             with (
@@ -1673,8 +1857,8 @@ class OwnServersSteps(unittest.TestCase):
     def test_a_refusal_is_awaited_past_an_unrelated_failure_each_try_given_the_time_left(
         self,
     ):
-        refused = json.dumps({"error": {"code": "certificate_revoked"}})
-        neighbour = json.dumps({"error": {"code": "standing_invalid"}})
+        refused = json.dumps({"error": {"reason": "certificate_revoked"}})
+        neighbour = json.dumps({"error": {"reason": "standing_invalid"}})
         journey = self.journey(
             [
                 self.Result(125, "", "no such container"),
@@ -1710,7 +1894,7 @@ class OwnServersSteps(unittest.TestCase):
 
     def test_the_wake_log_is_kept_only_screened(self):
         token = "B" * 48
-        calls = Path(tempfile.mkdtemp())
+        calls = Path(self.enterContext(tempfile.TemporaryDirectory()))
         names = []
         journey = types.SimpleNamespace(
             cli="c",
@@ -1759,7 +1943,7 @@ class PersonJoinPrompts(unittest.TestCase):
         from pathlib import Path
 
         journey = fj.Journey.__new__(fj.Journey)
-        journey.exchange = Path(tempfile.mkdtemp())
+        journey.exchange = Path(self.enterContext(tempfile.TemporaryDirectory()))
         journey.passphrases = {"did:aw:B": "pw"}
         journey.homes = {"did:aw:B": "/home/person/bob"}
         journey.person_exec = lambda *argv, home=None: list(argv)
@@ -1903,7 +2087,7 @@ class Machine(unittest.TestCase):
         from pathlib import Path
 
         journey = fj.Journey.__new__(fj.Journey)
-        journey.exchange = Path(tempfile.mkdtemp())
+        journey.exchange = Path(self.enterContext(tempfile.TemporaryDirectory()))
         journey.origin = REGISTRY
         journey.passphrases = {"did:aw:B": "pw"}
         journey.homes = {"did:aw:B": None}
@@ -2092,7 +2276,7 @@ class Machine(unittest.TestCase):
         journey.machine = "p-machine"
         journey.machine_image = "sha256:" + "m" * 64
         journey.archive, journey.installer = Path("/a.tar.gz"), Path("/installer")
-        journey.exchange = Path(tempfile.mkdtemp())
+        journey.exchange = Path(self.enterContext(tempfile.TemporaryDirectory()))
         journey.bundle_sha256 = "b" * 64
         installed = b"\x7fELF aweb"
         journey.executable_sha256 = hashlib.sha256(installed).hexdigest()
@@ -2169,7 +2353,7 @@ class Machine(unittest.TestCase):
 
         journey = fj.Journey.__new__(fj.Journey)
         journey.case, journey.state = "k", {"project": "p"}
-        journey.fs = Path(tempfile.mkdtemp())
+        journey.fs = Path(self.enterContext(tempfile.TemporaryDirectory()))
         journey.adapter = lambda: None
         journey.start = lambda: None
         journey.k = lambda: None
@@ -2183,5 +2367,5 @@ class Machine(unittest.TestCase):
                 mock.patch.dict(os.environ, {fj.MACHINE_IMAGE_ENV: bad}),
                 self.assertRaises(fj.Unexpected),
             ):
-                journey.fs = Path(tempfile.mkdtemp())
+                journey.fs = Path(self.enterContext(tempfile.TemporaryDirectory()))
                 journey.run()

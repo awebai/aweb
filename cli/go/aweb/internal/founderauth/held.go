@@ -12,10 +12,10 @@ import (
 	"github.com/awebai/aw/aweb/internal/personlocal"
 )
 
-// A person who signed up in the browser has an ID whose key the service
-// holds (aweb-aeie). Their sign-in binds no key of this machine: the session
-// names the person, and they are selected once their current key is read at
-// their registry. Their machine's parent certificate is signed by the
+// A person who made their organisation in the browser has an ID whose key
+// the service holds (aweb-aeie). Their sign-in binds no key of this machine:
+// the session names the person and the domain of their ID, and they are
+// selected once their current key is read at their registry. Their machine's parent certificate is signed by the
 // service's custody, once, after they approve this exact machine in the
 // browser (docs/design/oats-machine-identity.md §3.2): machine/prepare gives
 // the invitation, machine/issue takes the machine's request and answers the
@@ -31,41 +31,25 @@ func (p *Profile) Held() *Person {
 	return nil
 }
 
-// Finish ends aweb auth login once the email account is proved: a person
-// whose key the service holds is read at their registry and selected; any
-// other is enrolled with this sign-in's key, as before.
-func (p *Profile) Finish(ctx context.Context, waiting func()) (IdentityResult, error) {
-	held := p.Held()
-	if held == nil {
-		return p.WaitEnrollment(ctx, waiting)
+// Finish ends aweb auth login once the email account is proved. The account's
+// person, if it has one, is checked at their registry; who signed in, with an
+// ID or without one yet, becomes the one in use on this machine unless
+// somebody else is.
+func (p *Profile) Finish(ctx context.Context) (IdentityResult, error) {
+	if err := p.bindOwn(ctx); err != nil {
+		return p.result("pending"), err
 	}
-	result := IdentityResult{Status: "pending", ID: held.ID, Key: held.Key, Domain: p.state.IssuerDomain, Registry: p.state.Registry, CreationGrade: "unproved"}
-	c, _, err := p.registry(ctx)
+	result, err := p.current(ctx)
 	if err != nil {
 		return result, err
 	}
-	current, err := c.ResolveKeyAt(ctx, p.state.Registry, held.ID)
-	if err != nil {
-		return result, err
+	if p.state.Person != nil && p.Held() == nil {
+		if _, err := personlocal.MatchRecord(p.ID(), p.state.Domain, p.Key(), p.state.Registry, p.state.Chain); err != nil {
+			return result, err
+		}
 	}
-	if current.DIDAW != held.ID || current.CurrentDIDKey != held.Key {
-		return result, refusal("person_binding_conflict", "The service names a person whose key at their registry is not the one it holds; nothing was selected.")
-	}
-	selection, err := personlocal.SelectForCompletion(p.HeldSelection())
-	if err != nil {
-		return result, err
-	}
-	result.Status, result.Selection = "registered", selection
-	return result, nil
-}
-
-// HeldSelection is the selection of the held person, in this sign-in's home.
-func (p *Profile) HeldSelection() personlocal.Selection {
-	s := p.Selection()
-	if held := p.Held(); held != nil {
-		s.ID = held.ID
-	}
-	return s
+	result.Selection, err = personlocal.SelectForCompletion(p.Selection())
+	return result, err
 }
 
 // errNotHeld is OpenHeld's answer for a selection whose person this machine
@@ -82,7 +66,7 @@ func OpenHeld(selection personlocal.Selection, resolver awid.TXTResolver) (*Prof
 	if selection.Kind != "hosted" {
 		return nil, errNotHeld
 	}
-	p, err := OpenExisting(Options{Origin: selection.Origin, Address: selection.Address, Home: selection.Home, Registry: selection.Registry, IssuerDomain: selection.Domain, Resolver: resolver})
+	p, err := OpenExisting(Options{Origin: selection.Origin, Address: selection.Address, Home: selection.Home, Registry: selection.Registry, Domain: selection.Domain, Resolver: resolver})
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +75,7 @@ func OpenHeld(selection personlocal.Selection, resolver awid.TXTResolver) (*Prof
 		p.Close()
 		return nil, errNotHeld
 	}
-	if held.ID != selection.ID || p.state.IssuerDomain != selection.Domain {
+	if held.ID != selection.ID || p.state.Domain != selection.Domain {
 		p.Close()
 		return nil, refusal("selected_person_mismatch", "This machine is signed in as another person; nothing was selected. Sign in as the person you asked for.")
 	}
@@ -135,12 +119,18 @@ func (p *Profile) MachinePrepare(ctx context.Context, subjectID, subjectKey stri
 		return answer.Invitation, err
 	}
 	i := answer.Invitation
-	expires, e := time.Parse(time.RFC3339Nano, i.ExpiresAt)
-	if !uuid.MatchString(i.ID) || i.Parent.Kind != "identity" || i.Parent.ID != held.ID || i.Domain != p.state.IssuerDomain || i.Kind != "agent" ||
-		i.Recipient.ID != subjectID || i.Recipient.Key != subjectKey || !awid.SameRegistryOrigin(answer.Registry, p.state.Registry) || e != nil || !expires.After(time.Now()) {
+	if !i.For(subjectID, subjectKey) || i.Parent.ID != held.ID || i.Domain != p.state.Domain || !awid.SameRegistryOrigin(answer.Registry, p.state.Registry) {
 		return i, refusal("invitation_binding_invalid", "The service returned an invitation for another machine, person or kind, or an expired one; nothing was requested.")
 	}
 	return i, nil
+}
+
+// For reports whether the invitation is exactly for the machine subjectID
+// with key subjectKey: to a person as its parent, kind agent, live.
+func (i MachineInvitation) For(subjectID, subjectKey string) bool {
+	expires, err := time.Parse(time.RFC3339Nano, i.ExpiresAt)
+	return uuid.MatchString(i.ID) && i.Parent.Kind == "identity" && i.Parent.ID != "" && i.Domain != "" && i.Kind == "agent" &&
+		i.Recipient.ID == subjectID && i.Recipient.Key == subjectKey && err == nil && expires.After(time.Now())
 }
 
 // MachineIssue is the state of the session's one machine request.

@@ -15,7 +15,7 @@ from aweb.messaging.contacts import add_contact
 from chat_pair_support import route_pair as route_pair
 from messaging_actor_support import (
     admit_messaging_actor,
-    messaging_actor_headers,
+    messaging_actor_auth,
     register_messaging_team,
     set_messaging_inbound_mode,
 )
@@ -27,7 +27,11 @@ __all__ = ["route_pair"]
 async def _request(env, actor, method, path, payload=None):
     raw = json.dumps(payload).encode() if payload is not None else b""
     return await env.client.request(
-        method, path, content=raw, headers=messaging_actor_headers(actor, body=raw)
+        method,
+        path,
+        content=raw,
+        auth=messaging_actor_auth(actor),
+        headers={"Content-Type": "application/json"},
     )
 
 

@@ -4,14 +4,14 @@ import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CLI, git, v2Deployment, writeFixtureExecutable } from "./helpers/v2-deployment.mjs";
 import { waitUntil } from "./helpers/host-fixture.mjs";
 import { packageRepo } from "./helpers/package-repo.mjs";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
@@ -20,6 +20,7 @@ import { admissionSettings, chooseTeam } from "../lib/seat-settings.mjs";
 import { addSchedule, readState, tickWorkspace, withHostLock } from "../lib/schedule.mjs";
 import { unsubmittedPaste } from "../lib/session-input-lock.mjs";
 import { readStartExited } from "../lib/session-end.mjs";
+import { keepHomeOut, keysAtStart, trackedKeys } from "../lib/keys-in-git.mjs";
 
 const OATS_PACKAGE = fileURLToPath(new URL("../oats-package", import.meta.url));
 
@@ -107,9 +108,14 @@ test("a team starts only the souls it offers, and the file aweb org create write
   assert.equal(org.spawn("helper", "--team", "main").error.code, "E_SOUL_UNKNOWN");
   const souls = repository(org.base, "souls", { souls: ["helper", "other"] });
   org.write(`organization: acme.example\nrepositories: [${souls.ref}]\nteams:\n  admin: {}\n  product: { souls: [helper] }\n`);
+  // Before its first agent, status names the soul a team offers, in that team, not aweb-agent,
+  // which no team here offers (aweb-expert-reviewer's return of PR 581).
+  const status = spawnSync(process.execPath, [LAUNCHER, "status"], { cwd: org.dir, env: org.env, encoding: "utf8" });
+  assert.equal(status.stdout, "You have no agents yet.\nTo start your first one, run:\n\n  aweb spawn helper --team product\n", status.stdout + status.stderr);
   const { error } = org.spawn("helper", "--team", "admin");
   assert.equal(error.code, "E_TEAM_ADMIN");
-  assert.match(error.message, /aweb spawn helper --team product$/);
+  // The first-run analysis, J42.
+  assert.equal(error.message, "Agents do not start in the admin team, which only manages the organization. To start this one in product, run:\n\n  aweb spawn helper --team product");
   assert.equal(org.spawn("other", "--team", "product").error.code, "E_TEAM_NOT_ELIGIBLE");
   assert.equal(org.spawn("helper", "--team", "product").error, undefined);
 });
@@ -140,12 +146,39 @@ test("packages are locked by the start that needs them, and default capabilities
   const pkg = packageRepo({ souls: { keeper: { soul: { messaging: "none" } } } }); t.after(pkg.cleanup);
   const org = organisation(t);
   const souls = repository(org.base, "souls", { souls: ["helper"], capabilities: ["notes"] });
-  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\npackages: { acme.pkg: "${pkg.ref}@v1.0.0" }\ndefaults: { capabilities: [notes, acme-tool] }\nteams:\n  product: { souls: [helper, acme.pkg/keeper] }\n`);
+  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\npackages: { acme.pkg: "${pkg.ref}@${pkg.commit1}" }\ndefaults: { capabilities: [notes, acme-tool] }\nteams:\n  product: { souls: [helper, acme.pkg/keeper] }\n`);
   const { meta, error } = org.spawn("helper", "--team", "product");
   assert.equal(error, undefined, JSON.stringify(error));
   assert.deepEqual(Object.keys(meta.modules).sort(), ["acme-tool", "notes"]);
   assert.equal(JSON.parse(readFileSync(join(org.dir, "oats-lock.json"), "utf8")).packages["acme.pkg"].commit, pkg.commit1);
   assert.equal(org.spawn("acme.pkg/keeper", "--team", "product").error, undefined);
+});
+
+test("a package of an organisation's directory is pinned to a commit: a tag is refused, and two fresh machines run the same content after it moves (aweb-adyx.56)", (t) => {
+  const keeper = { keeper: { soul: { messaging: "none" } } };
+  const pkg = packageRepo({ souls: keeper }); t.after(pkg.cleanup);
+  const definition = (pin) => `organization: acme.example\nrepositories: []\npackages: { acme.pkg: "${pin}" }\nteams:\n  product: { souls: [acme.pkg/keeper] }\n`;
+  const lockedCommit = (org) => JSON.parse(readFileSync(join(org.dir, "oats-lock.json"), "utf8")).packages["acme.pkg"].commit;
+
+  // A tag, or a catalog version, can move: the definition that names one is refused before anything is locked.
+  for (const pin of [`${pkg.ref}@v1.0.0`, "v1.0.0"]) {
+    const org = organisation(t, definition(pin));
+    const { error } = org.spawn("acme.pkg/keeper", "--team", "product");
+    assert.equal(error?.code, "E_ORG_INVALID", `${pin}: ${JSON.stringify(error)}`);
+    assert.match(error.message, /full commit/, pin);
+    assert.equal(existsSync(join(org.dir, "oats-lock.json")), false, pin);
+  }
+
+  // Pinned to a commit, one fresh machine before the tag moves and one after lock the same commit.
+  const pinned = definition(`${pkg.ref}@${pkg.commit1}`);
+  const before = organisation(t, pinned);
+  assert.equal(before.spawn("acme.pkg/keeper", "--team", "product").error, undefined);
+  assert.equal(lockedCommit(before), pkg.commit1);
+  const moved = pkg.release("1.0.0", keeper, { force: true });
+  assert.notEqual(moved, pkg.commit1);
+  const after = organisation(t, pinned);
+  assert.equal(after.spawn("acme.pkg/keeper", "--team", "product").error, undefined);
+  assert.equal(lockedCommit(after), pkg.commit1);
 });
 
 test("every start takes the messaging that comes with aweb, which the file neither names nor changes", (t) => {
@@ -158,7 +191,7 @@ test("every start takes the messaging that comes with aweb, which the file neith
   assert.match(error.message, /start it with aweb spawn/);
   assert.equal(existsSync(join(org.dir, "agents", "helper", "instances", "helper-1")), false);
   assert.equal(JSON.parse(readFileSync(join(org.dir, "oats-lock.json"), "utf8")).packages["oats.framework"].commit, org.pair.commit);
-  org.write(`${text}packages: { oats.framework: v1.0.0 }\n`);
+  org.write(`${text}packages: { oats.framework: "git:github.com/awebai/aweb@${"0".repeat(40)}" }\n`);
   assert.match(org.spawn("helper", "--team", "product").error.message, /oats\.framework comes with aweb/);
 });
 
@@ -602,7 +635,7 @@ process.on('SIGUSR2', () => {
   for (const [instance, args, advice] of [
     ["wrong-workspace", [], /Antigravity.*workspace-trust/s],
     [trailingSpaceInstance, [], /Antigravity.*workspace-trust/s],
-    ["blocked-claude", ["--launch-config", "fixture-claude"], /Claude is not ready.*run claude once and sign in/s],
+    ["blocked-claude", ["--launch-config", "fixture-claude"], /Claude waits for an answer: it asks whether you trust the folder that the agent runs in\. Answer it here: tmux/],
   ]) {
     const blockedLaunch = run("spawn", "helper", "--team", "product", "--name", instance, ...args, "--json");
     assert.notEqual(blockedLaunch.status, 0, blockedLaunch.stdout + blockedLaunch.stderr);
@@ -650,11 +683,31 @@ async function beside(t, { under = false } = {}) {
   };
 }
 const spawnHelper = (w, options) => w.aweb(["spawn", "helper", "--team", "product", "--no-launch"], options);
+// An agent the organisation does not offer is named, with the ones it does and the command (the first-run
+// analysis, J41).
+test("an agent the organisation does not offer says which it does, and how to start one", async (t) => {
+  const w = await beside(t);
+  const { error } = w.aweb(["spawn", "nope", "--team", "product", "--no-launch", "--harness", "claude"]);
+  assert.equal(error?.code, "E_SOUL_UNKNOWN", JSON.stringify(error));
+  assert.equal(error.message, 'No agent called "nope" can be started in this organization. The ones you can start are: helper. To start one, run:\n\n  aweb spawn helper --team product');
+  // A soul value no spawn can name is not offered, and no printed command carries it as shell words
+  // (aweb-expert-reviewer's third return of PR 581, item 1).
+  const file = join(w.dir, "aweb-org.yaml");
+  writeFileSync(file, readFileSync(file, "utf8").replace("souls: [helper]", 'souls: ["helper with spaces; touch pwned", helper]'));
+  const odd = w.aweb(["spawn", "nope", "--team", "product", "--no-launch", "--harness", "claude"]).error;
+  assert.equal(odd?.code, "E_SOUL_UNKNOWN", JSON.stringify(odd));
+  assert.equal(odd.message, 'No agent called "nope" can be started in this organization. The ones you can start are: helper. To start one, run:\n\n  aweb spawn helper --team product');
+  w.untouched();
+});
 const VERBS = [["status"], ["stop", "theirs"], ["start", "theirs"], ["retire", "theirs", "--force"], ["retire", "theirs", "--plan"]];
 
 test("an organisation's agents are its own directory's, not the nearest agents/ above it", async (t) => {
   const w = await beside(t, { under: true });
-  for (const args of VERBS) assert.equal(w.aweb(args).error?.code, "E_NO_DEPLOYMENT", args.join(" "));
+  // Before its first agent the organisation's roster is empty (the first-run analysis, T4c), and the
+  // commands that need an agent refuse.
+  const empty = w.aweb(["status"]);
+  assert.deepEqual([empty.error, empty.agents], [undefined, []], JSON.stringify(empty));
+  for (const args of VERBS.slice(1)) assert.equal(w.aweb(args).error?.code, "E_NO_DEPLOYMENT", args.join(" "));
   assert.equal(spawnHelper(w).error, undefined);
   for (const args of VERBS.slice(1)) assert.equal(w.aweb(args).error?.code, "E_SESSION_UNKNOWN", args.join(" "));
   // Nor the nearest below it, in an agent's own work.
@@ -673,7 +726,10 @@ test("status --watch says what status says, and again at each change, until who 
   const lines = createInterface({ input: app.stdout })[Symbol.asyncIterator]();
   const next = async () => JSON.parse((await lines.next()).value);
   await next(); // the pid the shell prints
-  assert.equal((await next()).error?.code, "E_NO_DEPLOYMENT");
+  // An organization with no agents yet is an answer, not a refusal.
+  const empty = await next();
+  assert.equal(empty.error, undefined, JSON.stringify(empty.error));
+  assert.deepEqual(empty.agents, []);
   assert.equal(spawnHelper(w).error, undefined);
   const names = (answer) => answer.agents?.flatMap((agent) => agent.instances.map((row) => row.instance));
   // The spawn makes its home in steps, each of which it may see.
@@ -710,7 +766,8 @@ test("where OATS runs, and where nothing does, every command refuses", async (t)
     for (const args of [...VERBS, ["spawn", "dev", "--no-launch", "--harness", "claude"]]) {
       const { error } = w.aweb(args, { cwd, env: { PI_AGENTS_ROOT: w.fx.root } });
       assert.equal(error?.code, "E_LOCAL_MISSING", `${args.join(" ")} in ${cwd}`);
-      assert.match(error.message, /your organisation's directory/);
+      // The first-run analysis, J40.
+      assert.equal(error.message, "This directory is not part of an organization. Go to your organization's directory, the one that holds aweb-org.yaml, and run the command again. If you have not made an organization yet, run:\n\n  aweb org create NAME");
     }
   }
   assert.equal(w.aweb(["stop", "theirs", "--server", "elsewhere"]).error.code, "E_BAD_ARGS");
@@ -908,9 +965,9 @@ console.log(JSON.stringify({ meta: { retired: existsSync(${JSON.stringify(settle
 test("a lost agent's way back is aweb's", async () => {
   const r = spawnSync(process.execPath, ["--input-type=module", "-e", `
     import { enterFrameworkPair } from ${JSON.stringify(new URL("../lib/framework-pair.mjs", import.meta.url).href)};
-    import { lostLine } from ${JSON.stringify(new URL("../lib/status-words.mjs", import.meta.url).href)};
+    import { wayBackLine } from ${JSON.stringify(new URL("../lib/status-words.mjs", import.meta.url).href)};
     enterFrameworkPair();
-    console.log(lostLine({ instance: "helper-1", home: "/nowhere", running: false, sessionEnd: "lost" }));`], { encoding: "utf8" });
+    console.log(wayBackLine({ instance: "helper-1", home: "/nowhere", running: false, sessionEnd: "lost" }));`], { encoding: "utf8" });
   assert.equal(r.stdout, "lost: `aweb start helper-1 --resume` brings it back\n", r.stderr);
 });
 
@@ -931,10 +988,38 @@ test("each start records with Claude that its agent's own folder is trusted, and
   assert.equal(second.result.warnings.some((w) => w.includes("trust")), false, JSON.stringify(second.result.warnings));
 });
 
+test("a pi that is older than aweb supports is refused by name before anything is made, and one that cannot be told is not", async (t) => {
+  const w = await beside(t), homes = join(w.dir, "agents", "helper", "instances");
+  /** A pi as npm installs it: a link on PATH to a file of its package. */
+  const install = (name, version) => {
+    const pkg = join(w.fx.base, "pis", `${name.split("/")[0].slice(1)}-${version}`, "node_modules", name), bin = join(w.fx.base, "pis", `${name.split("/")[0].slice(1)}-${version}`, "bin");
+    mkdirSync(join(pkg, "dist"), { recursive: true }); mkdirSync(bin);
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name, version }));
+    writeFileSync(join(pkg, "dist", "cli.js"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    symlinkSync(join(pkg, "dist", "cli.js"), join(bin, "pi"));
+    return bin;
+  };
+  const spawn = (bin) => w.aweb(["spawn", "helper", "--team", "product", "--no-launch", "--harness", "pi"], { env: { PATH: [bin, w.fx.env.PATH].join(delimiter) } });
+  for (const [name, version] of [["@earendil-works/pi-coding-agent", "0.80.3"], ["@earendil-works/pi-coding-agent", "0.85.0"], ["@earendil-works/pi-coding-agent", "0.85.1-rc.1"], ["@mariozechner/pi-coding-agent", "0.73.1"]]) {
+    const bin = install(name, version), { error } = spawn(bin);
+    assert.equal(error?.code, "E_LAUNCH_EXECUTABLE", version);
+    assert.equal(error.message, `the pi here is ${version}, and agents need 0.85.1 or newer: update pi (npm install -g @earendil-works/pi-coding-agent), then run the same command. It is ${join(bin, "pi")}`);
+    assert.equal(existsSync(homes) ? readdirSync(homes).length : 0, 0, "nothing was made");
+  }
+  const newest = install("@earendil-works/pi-coding-agent", "1.12.0"), oldest = install("@earendil-works/pi-coding-agent", "0.85.1"), other = install("@acme/pi-wrapper", "0.1.0");
+  for (const bin of [oldest, newest, other]) assert.equal(spawn(bin).error, undefined, bin);
+  // An agent whose own pi went back since is refused at its start too, and nothing of it is started.
+  writeFileSync(join(w.fx.base, "pis", "earendil-works-0.85.1", "node_modules", "@earendil-works", "pi-coding-agent", "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "0.80.3" }));
+  const said = w.aweb(["start", "helper-1"]);
+  assert.equal(said.error?.code, "E_LAUNCH_EXECUTABLE", JSON.stringify(said));
+  assert.match(said.error.message, /the pi here is 0\.80\.3, and agents need 0\.85\.1 or newer/);
+});
+
 test("spawn and status say nothing that means something only to OATS", async (t) => {
   const w = await beside(t);
   const run = (...args) => { const r = spawnSync(process.execPath, [LAUNCHER, ...args], { cwd: w.dir, env: w.fx.env, encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout; };
-  assert.equal(run("spawn", "helper", "--team", "product", "--no-launch"), "helper-1 is ready. To start it: aweb start helper-1\n");
+  // The first-run analysis, T4f: each line ends in a command to paste.
+  assert.equal(run("spawn", "helper", "--team", "product", "--no-launch"), "helper-1 is ready but not running. To start it, run:\n\n  aweb start helper-1\n");
   assert.equal(run("status"), "  helper\n      helper in souls.\n      • helper-1  idle\n");
   const said = run("spawn", "helper", "--team", "product");
   const home = join(w.dir, "agents", "helper", "instances", "helper-2");
@@ -943,7 +1028,7 @@ test("spawn and status say nothing that means something only to OATS", async (t)
   // inert harness finish before the fixture takes down tmux.
   await waitUntil(() => readStartExited(home) !== null, "the spawned fixture harness to exit");
   assert.deepEqual(readStartExited(home), { startId, status: 0 });
-  assert.equal(said, `helper-2 is running. To talk to it:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\nTo leave it running, press Ctrl-b, then d.\n`);
+  assert.equal(said, `helper-2 is running. To talk to it, run:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\n(To leave it running, press Ctrl-b, then d.)\nTo message it from here, run:\n\n  aweb mail send --team product:acme.example --to helper-2 --subject Hello --body "What can you do?"\n\nIf it does not answer, aweb status says why.\n`);
 });
 
 test("a start that loads aweb's channel, as each does, tells its person nothing of it", async (t) => {
@@ -1026,4 +1111,263 @@ test("org-souls says from this host's cache whether each team has a soul that ma
   const refused = read();
   assert.equal(refused.teams, null);
   assert.equal(refused.error.code, "E_ORG_INVALID");
+});
+
+// A default that keeps its files in the soul's repository (`requiresRepository`): an agent whose soul has none
+// starts without it, and its person and `aweb org check` are told; with a repository it is there.
+test("a default that needs a repository is left out, in one sentence, until there is one", (t) => {
+  const notes = { capability: "acme-notes", version: "1.0.0", description: "Keeps notes.", compatibility: { oats: ">=0.24.0" }, requiresRepository: true };
+  const pkg = packageRepo({ souls: { keeper: { soul: { messaging: "none", capabilities: {} } } }, manifest: { capabilities: ["capabilities/acme-tool", "capabilities/acme-notes"] }, files: { "capabilities/acme-notes/oats.json": notes } }); t.after(pkg.cleanup);
+  const org = organisation(t);
+  const souls = repository(org.base, "souls", { souls: ["helper"] });
+  const file = (repositories, extra = "") => org.write(`organization: acme.example\nrepositories: [${repositories}]\npackages: { acme.pkg: "${pkg.ref}@${pkg.commit1}" }\ndefaults: { capabilities: [acme-notes] }\nteams:\n  product: { souls: [acme.pkg/keeper${extra}] }\n`);
+  const start = () => JSON.parse(spawnSync(process.execPath, [CLI, "spawn", "acme.pkg/keeper", "--team", "product", "--preview", "--harness", "claude", "--json"], { cwd: org.dir, env: org.env, encoding: "utf8" }).stdout.trim().split("\n").pop());
+  const check = () => JSON.parse(spawnSync(process.execPath, [LAUNCHER, "org-souls"], { cwd: org.dir, env: org.env, encoding: "utf8" }).stdout).defaults;
+  file("");
+  assert.deepEqual(check(), { withoutRepository: [], unread: ["acme-notes (E_PACKAGE_MISSING)"] });
+  const { home, meta, error } = org.spawn("acme.pkg/keeper", "--team", "product");
+  assert.equal(error, undefined, JSON.stringify(error));
+  assert.deepEqual(Object.keys(meta.modules), [], home);
+  assert.deepEqual((start().result.warnings ?? []).filter((w) => w.startsWith("default-without-repository")), ["default-without-repository: keeper starts without acme-notes: acme.example has no repository to keep it in. List one under repositories: in aweb-org.yaml."]);
+  assert.deepEqual(check(), { withoutRepository: ["acme-notes"], unread: [] });
+  // The person who starts it reads that sentence, without the code.
+  const said = spawnSync(process.execPath, [LAUNCHER, "spawn", "acme.pkg/keeper", "--team", "product", "--no-launch", "--harness", "claude"], { cwd: org.dir, env: org.env, encoding: "utf8" });
+  assert.match(said.stdout, /^Warning: keeper starts without acme-notes: acme\.example has no repository to keep it in\. List one under repositories: in aweb-org\.yaml\.$/m, said.stdout + said.stderr);
+  // A soul in a team's own repository has that one; the package's soul still has none.
+  org.write(`organization: acme.example\npackages: { acme.pkg: "${pkg.ref}@${pkg.commit1}" }\ndefaults: { capabilities: [acme-notes] }\nteams:\n  product: { repositories: [${souls.ref}], souls: [helper, acme.pkg/keeper] }\n`);
+  assert.deepEqual(Object.keys(org.spawn("helper", "--team", "product").meta.modules), ["acme-notes"]);
+  assert.deepEqual(Object.keys(org.spawn("acme.pkg/keeper", "--team", "product").meta.modules), []);
+  // With one for the whole organisation, the package's soul has it too.
+  file(souls.ref);
+  const whole = org.spawn("acme.pkg/keeper", "--team", "product");
+  assert.deepEqual(Object.keys(whole.meta.modules), ["acme-notes"], JSON.stringify(whole.error));
+  assert.deepEqual((start().result.warnings ?? []).filter((w) => w.startsWith("default-without-repository")), []);
+  assert.equal(check(), undefined);
+});
+
+// Where a capability keeps a soul's files (lib/organisation.mjs repositoryOfSoul): its hooks and commands are
+// handed the address, and never one of the caller's.
+test("a capability is handed the repository of its soul: the soul's own, or the organisation's first for a package's", (t) => {
+  const probe = { capability: "acme.notes", version: "1.0.0", description: "Keeps notes.", compatibility: { oats: ">=0.24.0" }, requiresRepository: true, command: "notes", commands: { where: "where.mjs" }, hooks: { spawn: "hook.mjs" } };
+  const pkg = packageRepo({ souls: { keeper: { soul: { messaging: "none", capabilities: {} } } }, manifest: { capabilities: ["capabilities/acme-tool", "capabilities/acme.notes"] }, files: {
+    "capabilities/acme.notes/oats.json": probe,
+    "capabilities/acme.notes/where.mjs": "console.log(JSON.stringify({ repository: process.env.OATS_SOUL_REPOSITORY }));\n",
+    "capabilities/acme.notes/hook.mjs": "import { writeFileSync } from 'node:fs';\nwriteFileSync(process.env.OATS_INSTANCE_HOME + '/hook-repository', process.env.OATS_SOUL_REPOSITORY);\nconsole.log('{}');\n",
+  } }); t.after(pkg.cleanup);
+  const org = organisation(t);
+  org.env.OATS_SOUL_REPOSITORY = "https://github.com/ambient/ambient.git";
+  const first = repository(org.base, "first", { souls: ["helper"] }), own = repository(org.base, "design", { souls: ["designer"] });
+  org.write(`organization: acme.example\nrepositories: [${first.ref}]\npackages: { acme.pkg: "${pkg.ref}@${pkg.commit1}" }\ndefaults: { capabilities: [acme.notes] }\nteams:\n  design: { repositories: [${own.ref}], souls: [helper, designer, acme.pkg/keeper] }\n`);
+  for (const [soul, repository] of [["helper", first], ["designer", own], ["acme.pkg/keeper", first]]) {
+    const { home, error } = org.spawn(soul, "--team", "design");
+    assert.equal(error, undefined, JSON.stringify(error));
+    assert.equal(readFileSync(join(home, "hook-repository"), "utf8"), repository.key.slice("local/".length), `${soul}'s hook`);
+    const r = spawnSync(process.execPath, [CLI, "notes", "where"], { cwd: home, env: org.env, encoding: "utf8" });
+    assert.equal(JSON.parse(r.stdout).repository, repository.key.slice("local/".length), `${soul}'s command: ${r.stderr}`);
+  }
+});
+
+// What the team's app Tasks is for an agent (aweb.tasks, in aweb's own package): there only when the start read
+// that the team has the app. The start's reading is an input here (lib/seat-settings.mjs appsOf asks the client).
+test("aweb.tasks comes to an agent whose team has the app, and is left out, in one sentence, of any other", async (t) => {
+  const org = organisation(t);
+  const souls = repository(org.base, "souls", { souls: ["helper", "own"], files: {
+    "souls/without/soul.yaml": "schemaVersion: 2\nname: without\ndescription: Wants no tasks.\nwork: directory\nmessaging: none\ntasks: none\n", "souls/without/AGENTS.md": "# without\n",
+    "souls/own/soul.yaml": "schemaVersion: 2\nname: own\ndescription: Names it itself.\nwork: directory\nmessaging: none\ncapabilities:\n  aweb.tasks: { from: package }\n",
+  } });
+  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\ndefaults: { capabilities: [aweb.tasks] }\nteams:\n  product: { souls: [helper, without, own] }\n`);
+  assert.equal(spawnSync(process.execPath, [CLI, "sync"], { cwd: org.dir, env: org.env }).status, 0);
+  const resolved = (soul, apps) => {
+    const script = `import { prepareInstance } from ${JSON.stringify(new URL("../lib/instance-resolution.mjs", import.meta.url).href)};
+      const { resolution: r } = await prepareInstance(process.cwd(), ${JSON.stringify(soul)}, { spawn: { apps: ${JSON.stringify(apps)} }, remoteOptions: { cacheDir: process.env.OATS_REMOTE_CACHE } });
+      console.log(JSON.stringify({ modules: r.modules.map((m) => m.name), skills: r.skills.map((s) => s.name), slot: r.slots.tasks, warnings: r.warnings.filter((w) => w.capability === "aweb.tasks").map((w) => w.code + ": " + w.message) }));`;
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: org.dir, env: org.env, encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    return JSON.parse(run.stdout);
+  };
+  const there = { modules: ["aweb.tasks"], skills: ["team-tasks"], slot: "aweb.tasks", warnings: [] }, gone = { modules: [], skills: [], slot: null };
+  assert.deepEqual(resolved("helper", { ids: ["secrets", "tasks"] }), there);
+  assert.deepEqual(resolved("helper", { ids: ["secrets"] }), { ...gone, warnings: ["default-without-app: helper starts without aweb.tasks: its team does not have the app tasks."] });
+  assert.deepEqual(resolved("helper", { why: "the service did not answer" }), { ...there, warnings: ["default-app-unread: helper starts with aweb.tasks, but whether its team has the app tasks could not be read: the service did not answer."] }, "the agent looks for itself, and its person is told");
+  assert.match(resolved("helper", { why: "It is away." }).warnings[0], /could not be read: It is away\.$/, "one full stop");
+  assert.deepEqual(resolved("helper", undefined), { ...there, warnings: ["default-app-not-asked: helper gets aweb.tasks only if its team has the app tasks, which was not asked here."] });
+  assert.deepEqual(resolved("without", { ids: ["tasks"] }), { ...gone, warnings: [] });
+  assert.deepEqual(resolved("own", { ids: [] }), there, "what a soul names itself is never left out");
+  // A preview, a permanent agent's too, asks nobody; a start whose question fails says why.
+  const { startApps } = await import("../lib/seat-settings.mjs");
+  const modules = [{ name: "aweb.tasks", manifest: { requiresApp: "tasks" } }], needing = { modules, capabilitiesFrom: { "aweb.tasks": "workspace" } };
+  assert.equal(startApps(needing, "product:acme.example", { preview: true }), undefined);
+  assert.equal(startApps({ modules: [{ name: "notes", manifest: {} }], capabilitiesFrom: { notes: "workspace" } }, "product:acme.example"), undefined);
+  assert.equal(startApps({ modules, capabilitiesFrom: { "aweb.tasks": "soul" } }, "product:acme.example"), undefined, "what the soul names stays: nobody is asked");
+  assert.equal(typeof startApps(needing, "product:acme.example", { reader: { person: { did_aw: "did:aw:x", domain: "acme.example" } } }).why, "string");
+  assert.deepEqual(startApps(needing, "product:acme.example", { reader: { person: { did_aw: "did:aw:x", domain: "acme.example" } }, ownerAct: "/act" }), { why: "a start on its owner's signed act may not read them" });
+  // A start of an agent that joins no team has no list to read, and its person hears the sentence alone.
+  const { meta, error } = org.spawn("helper", "--team", "product");
+  assert.equal(error, undefined, JSON.stringify(error));
+  assert.deepEqual(Object.keys(meta.modules), []);
+  assert.deepEqual(Object.keys(org.spawn("own", "--team", "product").meta.modules), ["aweb.tasks"]);
+});
+
+test("a stop of an agent that isn't running says that it stays stopped, and one that never ran does not", async (t) => {
+  const w = await beside(t);
+  const said = () => { const r = spawnSync(process.execPath, [LAUNCHER, "stop", "helper-1"], { cwd: w.dir, env: w.fx.env, encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout.split("\n")[0]; };
+  const { home } = spawnHelper(w).result;
+  assert.equal(said(), "  helper-1: already not-launched");
+  assert.equal(w.aweb(["start", "helper-1"]).ok, true);
+  await waitUntil(() => readStartExited(home) !== null, "its program to end");
+  for (let twice = 0; twice < 2; twice++) assert.equal(said(), "  helper-1 wasn't running. It stays stopped until you start it.");
+  assert.equal(JSON.parse(readFileSync(join(home, ".oats-stop.json"), "utf8")).stop, null);
+  // What the snapshot holds of this machine's automations that run a permanent agent of that name.
+  const permanentAgent = { name: "helper-1", soul: "helper", team: "product" };
+  const row = (kind, id, definition) => ({ kind, id: `product/${id}`, name: id, member: "product", owner: "ana", runsOn: "product/build-1", enabled: true, origin: { kind: "organisation", team: "product", pointer: `/teams/product/automations/${id.split("-")[0]}` }, definition });
+  const wake = { kind: "wake", cron: "0 2 * * *", tz: "UTC", permanentAgent, message: "Count the oats." };
+  const snapshot = { automationsApi: 1, takenAt: new Date().toISOString(), members: [], problems: [], souls: null,
+    schedules: [row("schedule", "digest", wake), row("schedule", "kept", { ...wake, cron: "* * * * *", alwaysOn: true }), row("schedule", "others", { ...wake, permanentAgent: { ...permanentAgent, name: "else" } })],
+    triggers: [row("trigger", "review-1", { on: {}, spawn: { permanentAgent } }), row("trigger", "review-2", { on: {}, spawn: { permanentAgent } })] };
+  mkdirSync(join(w.dir, ".agents", "automations"), { recursive: true });
+  writeFileSync(join(w.dir, ".agents", "automations", "snapshot.json"), JSON.stringify(snapshot));
+  assert.equal(said(), "  helper-1 wasn't running. It stays stopped until you start it, or until its next automation runs (digest, review).");
+});
+
+// aweb keeps the keys it writes out of a person's commits: the agents' homes (lib/keys-in-git.mjs), with real Git.
+// The keys in other places are the native client's tests'.
+// Every place in a home where a key is, by the names that aweb gives them.
+const X25519 = `sha256-${"a".repeat(64)}.x25519.key`;
+const KEYS = [".aweb-standing-seat/signing.key", `.aweb-standing-seat/encryption-keys/${X25519}`, ".aweb-standing-seat/identity.yaml", ".aweb-standing-seat/credential-update.json",
+  ".aweb-permanent-grant/session.key", ".aweb-permanent-grant/grant.yaml", ".aw/signing.key", ".aweb-identity-crew/.aw/signing.key", `elsewhere/encryption-keys/${X25519}`, "elsewhere/other.key"];
+
+/** beside's organisation with Git's own commands in it, and what a commit of everything would take. */
+async function besideGit(t) {
+  const w = await beside(t);
+  const git = (...args) => execFileSync("git", ["-C", w.dir, "-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const spawn = () => { const { result, error } = spawnHelper(w); assert.equal(error, undefined, JSON.stringify(error)); return result.home; };
+  const write = (home) => { for (const key of KEYS) { mkdirSync(dirname(join(home, key)), { recursive: true }); writeFileSync(join(home, key), "a key\n"); } };
+  const staged = () => { git("add", "-A"); return git("diff", "--cached", "--name-only", "-z").split("\0").filter(Boolean); };
+  return { ...w, git, spawn, write, staged };
+}
+
+test("a repository that is made after the agent takes none of its keys", async (t) => {
+  const fx = await besideGit(t), home = fx.spawn();
+  fx.write(home);
+  fx.git("init", "-q");
+  const staged = fx.staged(), of = relative(fx.dir, home);
+  assert.ok(staged.includes(join(of, "instance.json")), "what holds no key is the person's to commit or not");
+  for (const path of staged) assert.doesNotMatch(path, /\.key$|encryption-keys|credential-update|\.aweb-standing-seat|\.aweb-permanent-grant|\.aw\//);
+  // An agent's start puts the homes out of that repository whole; nothing of the person's changes.
+  keepHomeOut(home);
+  fx.git("rm", "-rq", "--cached", ".");
+  assert.deepEqual(fx.staged().filter((path) => path.startsWith("agents/helper/instances/")), []);
+  assert.equal(existsSync(join(fx.dir, ".gitignore")), false);
+});
+
+test("a repository that is there takes nothing of an agent's home, and work in it goes on", async (t) => {
+  const fx = await besideGit(t);
+  fx.git("init", "-q");
+  writeFileSync(join(fx.dir, ".git", "info", "exclude"), "mine");
+  const home = fx.spawn();
+  fx.write(home);
+  assert.deepEqual(fx.staged().filter((path) => path.startsWith("agents/helper/instances/")), []);
+  const list = ["mine", "/.aweb-founder/", ".aw/", "/agents/*/instances/", "signing.key", "grant-signing.key", "encryption-keys/", "credential-update.json", ""].join("\n");
+  assert.equal(readFileSync(join(fx.dir, ".git", "info", "exclude"), "utf8"), list);
+  fx.spawn();
+  assert.equal(readFileSync(join(fx.dir, ".git", "info", "exclude"), "utf8"), list, "once");
+  // What else the person's directory holds of keys.
+  for (const key of [".aweb-founder/acme.example/founder.key", ".aw/signing.key", "elsewhere/signing.key", `elsewhere/encryption-keys/${X25519}`]) { mkdirSync(dirname(join(fx.dir, key)), { recursive: true }); writeFileSync(join(fx.dir, key), "a key\n"); }
+  // A presentation of theirs, as Keynote names it.
+  writeFileSync(join(fx.dir, "elsewhere", "talk.key"), "oats\n");
+  const all = fx.staged();
+  assert.ok(all.includes("elsewhere/talk.key"));
+  for (const path of all) assert.doesNotMatch(path, /signing\.key$|founder\.key$|encryption-keys|\.aweb-founder|\.aw\/|\/instances\//);
+  // A repository in the agent's own work is not this one.
+  const work = join(home, "work", "repo");
+  mkdirSync(work, { recursive: true });
+  execFileSync("git", ["-C", work, "init", "-q"]);
+  writeFileSync(join(work, "a.txt"), "oats\n");
+  execFileSync("git", ["-C", work, "add", "-A"]);
+  assert.equal(execFileSync("git", ["-C", work, "diff", "--cached", "--name-only"], { encoding: "utf8" }), "a.txt\n");
+});
+
+test("a home below the repository's top, and one with a .gitignore of its own", async (t) => {
+  const fx = await besideGit(t), home = fx.spawn(), top = dirname(fx.dir);
+  execFileSync("git", ["-C", top, "init", "-q"]);
+  t.after(() => rmSync(join(top, ".git"), { recursive: true, force: true }));
+  writeFileSync(join(home, ".gitignore"), "!*.key\nmine");
+  fx.write(home);
+  keepHomeOut(home); keepHomeOut(home);
+  const lines = readFileSync(join(home, ".gitignore"), "utf8").split("\n");
+  assert.deepEqual(lines.slice(0, 3), ["!*.key", "mine", "/.aweb-standing-seat/"]);
+  assert.equal(new Set(lines).size, lines.length, "each line once");
+  assert.equal(fx.git("ls-files", "-co", "--exclude-standard", "--", home), "");
+  // The rules hold from the organisation's directory on, not beside it.
+  for (const dir of [fx.dir, top]) { mkdirSync(join(dir, "x")); writeFileSync(join(dir, "x", "signing.key"), ""); }
+  const seen = execFileSync("git", ["-C", top, "ls-files", "-co", "--exclude-standard", "--", "x", join(fx.dir, "x")], { encoding: "utf8" });
+  assert.equal(seen, "x/signing.key\n");
+  // A link in its place is not written through.
+  const other = join(top, "theirs"); writeFileSync(other, "");
+  rmSync(join(home, ".gitignore")); symlinkSync(other, join(home, ".gitignore"));
+  assert.match(keepHomeOut(home).keys, /\.gitignore could not be written/);
+  assert.equal(readFileSync(other, "utf8"), "");
+});
+
+test("a start of an older home writes what is missing, and says which key Git has", async (t) => {
+  const fx = await besideGit(t);
+  fx.git("init", "-q");
+  const home = fx.spawn(), of = relative(fx.dir, home);
+  rmSync(join(home, ".gitignore")); writeFileSync(join(fx.dir, ".git", "info", "exclude"), "");
+  assert.equal(trackedKeys(home), null);
+  mkdirSync(join(home, ".aweb-standing-seat")); writeFileSync(join(home, ".aweb-standing-seat", "signing.key"), "a key\n");
+  fx.git("add", "-A"); fx.git("commit", "-qm", "all");
+  const head = fx.git("rev-parse", "HEAD");
+  const answer = fx.aweb(["start", "helper-1"]);
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  const said = answer.result.warnings.filter((w) => w.startsWith("Git has"));
+  assert.deepEqual(said, [`Git has a private key of helper-1: ${of}/.aweb-standing-seat/signing.key. Everybody who has this repository, or a copy of it, can act as helper-1. Take it out with git rm --cached and commit that. The earlier commits still hold it, so helper-1 needs new keys: read its waiting mail first, then retire it and start a new one.`]);
+  assert.match(readFileSync(join(home, ".gitignore"), "utf8"), /^\/\.aweb-standing-seat\/$/m);
+  assert.equal(fx.git("rev-parse", "HEAD"), head, "no history is changed");
+  fx.aweb(["stop", "helper-1"]);
+  // What the start wrote is no work of the agent's: it retires as it would without.
+  fx.git("rm", "-rq", "--cached", "--", home); fx.git("commit", "-qm", "out");
+  assert.equal(trackedKeys(home), null);
+  const retired = spawnSync(process.execPath, [LAUNCHER, "retire", "helper-1"], { cwd: fx.dir, env: fx.fx.env, encoding: "utf8" });
+  assert.equal(retired.status, 0, retired.stdout + retired.stderr);
+  assert.equal(existsSync(home), false);
+});
+
+test("a repository that can't be read or written takes no key, and stops no agent for one", async (t) => {
+  const fx = await besideGit(t), home = fx.spawn(), dotGit = join(fx.dir, ".git"), info = join(dotGit, "info");
+  writeFileSync(dotGit, "gitdir: /nowhere\n");
+  const [said, ...more] = keysAtStart(home);
+  assert.deepEqual(more, []);
+  assert.match(said, /^Git could not be told to leave out the notes, mail and logs of helper-1, and other keys in the organization's directory: Git can't read the repository around .*\. The keys of helper-1 stay out in any case$/);
+  // One that this user only reads.
+  rmSync(dotGit); fx.git("init", "-q");
+  rmSync(info, { recursive: true, force: true }); mkdirSync(info); chmodSync(info, 0o500);
+  const spawned = spawnHelper(fx), started = fx.aweb(["start", "helper-1"]);
+  for (const answer of [spawned, started]) {
+    assert.equal(answer.ok, true, JSON.stringify(answer));
+    assert.equal(answer.result.warnings.filter((w) => /exclude could not be written .*The keys of helper-\d stay out in any case$/.test(w)).length, 1, JSON.stringify(answer.result.warnings));
+  }
+  chmodSync(info, 0o700);
+  fx.aweb(["stop", "helper-1"]);
+  fx.write(home);
+  for (const path of fx.staged()) assert.doesNotMatch(path, /\.key$|\.aweb-standing-seat/);
+});
+
+test("an error that nobody foresaw is one more warning, and stops no start", () => {
+  const throws = () => { throw new Error("EACCES: no"); };
+  assert.deepEqual(keysAtStart("/org/agents/dev/instances/dev-1", { keep: throws, tracked: throws }), [
+    "whether Git's commits leave out the private keys of dev-1 could not be looked at (EACCES: no). Until then don't commit /org/agents/dev/instances/dev-1",
+    "whether Git has a private key of dev-1 could not be looked at (EACCES: no)",
+  ]);
+  // What one part says stays when the other can't.
+  assert.deepEqual(keysAtStart("/org/agents/dev/instances/dev-1", { keep: throws, tracked: () => "Git has a private key" }).slice(1), ["Git has a private key"]);
+});
+
+test("the key of a permanent agent's run is said as what it is", async (t) => {
+  const fx = await besideGit(t);
+  fx.git("init", "-q");
+  const home = fx.spawn();
+  mkdirSync(join(home, ".aweb-permanent-grant")); writeFileSync(join(home, ".aweb-permanent-grant", "session.key"), "a key\n");
+  fx.git("add", "-f", "--", home);
+  assert.match(trackedKeys(home), /^Git has the key of a run of helper-1: .*\/session\.key\. Take it out .* ended with this start\.$/);
 });

@@ -193,8 +193,13 @@ func formatTeamRemoveMember(v any) string {
 	}
 	if len(out.Unattributed) > 0 {
 		// Each comes with the whole exact-certificate command: the team
-		// is this removal's, and the authority the one used here.
-		sb.WriteString("Still in the team, as the registry does not tie them to this person. Only once you have confirmed one is theirs, remove it from the same home, with the --founder-home or --registry you gave here, if any:\n")
+		// is this removal's, and the authority the one used here. The
+		// service refuses an agent whose verified chain answers to the
+		// removed person (aweb-adyx.43.16, answering_person.py) once the
+		// team's revocations it caches show the removal, so such a member
+		// is no longer accepted though its certificate stands; one
+		// that answers to nobody removed, such as a teammate's, still is.
+		sb.WriteString("These members' certificates stay active, as the registry does not tie them to this person. Any of them that answers to this person is no longer accepted by the team: its requests are refused once the team's service sees the removal. Once you have confirmed one is theirs, remove it from the same home, with the --founder-home or --registry you gave here, if any:\n")
 		namespace, team, _ := awid.ParseTeamID(out.TeamID)
 		for _, member := range out.Unattributed {
 			sb.WriteString(fmt.Sprintf("  %s (%s): %s\n", member.Alias, member.CertificateID, member.Reason))

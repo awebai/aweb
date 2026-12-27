@@ -1,26 +1,24 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
 
 from awid.did import did_from_public_key, generate_keypair
 
-from conftest import build_signed_headers as _sign
+from conftest import controller_auth
 from test_certificates import _signed_certificate_blob
 
 
 async def _setup_team(client, ns_key, ns_did, domain, team_name):
-    headers = _sign(ns_key, ns_did, domain=domain, operation="register")
-    resp = await client.post("/v1/namespaces", json={"domain": domain}, headers=headers)
+    auth = controller_auth(ns_key, domain=domain, operation="register")
+    resp = await client.post("/v1/namespaces", json={"domain": domain}, auth=auth)
     assert resp.status_code == 200, resp.text
 
     team_key, team_pub = generate_keypair()
     team_did = did_from_public_key(team_pub)
-    headers = _sign(
+    auth = controller_auth(
         ns_key,
-        ns_did,
         domain=domain,
         operation="create_team",
         team_did_key=team_did,
@@ -31,7 +29,7 @@ async def _setup_team(client, ns_key, ns_did, domain, team_name):
         # Public visibility: these tests exercise anonymous reads, which the
         # visibility gate only allows for public teams.
         json={"name": team_name, "team_did_key": team_did, "visibility": "public"},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     return team_key, team_did
@@ -43,9 +41,8 @@ async def _register_cert(
     _, member_pub = generate_keypair()
     member_did_key = did_from_public_key(member_pub)
     cert_id = str(uuid4())
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain=domain,
         operation="register_certificate",
         team_name=team_name,
@@ -68,7 +65,7 @@ async def _register_cert(
                 lifetime=lifetime,
             ),
         },
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
     return cert_id, member_did_key
@@ -110,9 +107,8 @@ async def test_list_certificates_active_only(client, controller_identity):
     )
 
     # Revoke cert1
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain="active.com",
         operation="revoke_certificate",
         team_name="svc",
@@ -121,7 +117,7 @@ async def test_list_certificates_active_only(client, controller_identity):
     resp = await client.post(
         "/v1/namespaces/active.com/teams/svc/certificates/revoke",
         json={"certificate_id": cert1},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200, resp.text
 
@@ -164,9 +160,8 @@ async def test_revoke_certificate(client, controller_identity):
         client, team_key, team_did, "rev.com", "api", "alice"
     )
 
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain="rev.com",
         operation="revoke_certificate",
         team_name="api",
@@ -175,7 +170,7 @@ async def test_revoke_certificate(client, controller_identity):
     resp = await client.post(
         "/v1/namespaces/rev.com/teams/api/certificates/revoke",
         json={"certificate_id": cert_id},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200
     assert resp.json()["revoked"] is True
@@ -186,9 +181,8 @@ async def test_revoke_certificate_not_found(client, controller_identity):
     ns_key, ns_did = controller_identity
     team_key, team_did = await _setup_team(client, ns_key, ns_did, "revnf.com", "api")
 
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain="revnf.com",
         operation="revoke_certificate",
         team_name="api",
@@ -197,7 +191,7 @@ async def test_revoke_certificate_not_found(client, controller_identity):
     resp = await client.post(
         "/v1/namespaces/revnf.com/teams/api/certificates/revoke",
         json={"certificate_id": "nonexistent"},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 404
 
@@ -213,9 +207,8 @@ async def test_revoke_certificate_already_revoked_returns_409(
         client, team_key, team_did, "revdup.com", "api", "alice"
     )
 
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain="revdup.com",
         operation="revoke_certificate",
         team_name="api",
@@ -224,13 +217,12 @@ async def test_revoke_certificate_already_revoked_returns_409(
     resp = await client.post(
         "/v1/namespaces/revdup.com/teams/api/certificates/revoke",
         json={"certificate_id": cert_id},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 200
 
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain="revdup.com",
         operation="revoke_certificate",
         team_name="api",
@@ -239,7 +231,7 @@ async def test_revoke_certificate_already_revoked_returns_409(
     resp = await client.post(
         "/v1/namespaces/revdup.com/teams/api/certificates/revoke",
         json={"certificate_id": cert_id},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 409
 
@@ -254,10 +246,8 @@ async def test_revoke_certificate_wrong_key_returns_403(client, controller_ident
     )
 
     wrong_key, wrong_pub = generate_keypair()
-    wrong_did = did_from_public_key(wrong_pub)
-    headers = _sign(
+    auth = controller_auth(
         wrong_key,
-        wrong_did,
         domain="revauth.com",
         operation="revoke_certificate",
         team_name="api",
@@ -266,7 +256,7 @@ async def test_revoke_certificate_wrong_key_returns_403(client, controller_ident
     resp = await client.post(
         "/v1/namespaces/revauth.com/teams/api/certificates/revoke",
         json={"certificate_id": cert_id},
-        headers=headers,
+        auth=auth,
     )
     assert resp.status_code == 403
 
@@ -307,9 +297,8 @@ async def test_list_revocations(client, controller_identity):
     )
 
     # Revoke cert1 only
-    headers = _sign(
+    auth = controller_auth(
         team_key,
-        team_did,
         domain="revlist.com",
         operation="revoke_certificate",
         team_name="svc",
@@ -318,7 +307,7 @@ async def test_list_revocations(client, controller_identity):
     await client.post(
         "/v1/namespaces/revlist.com/teams/svc/certificates/revoke",
         json={"certificate_id": cert1},
-        headers=headers,
+        auth=auth,
     )
 
     resp = await client.get("/v1/namespaces/revlist.com/teams/svc/revocations")
@@ -358,9 +347,8 @@ async def test_list_revocations_paginates_with_stable_cursor(
             client, team_key, team_did, "revpage.com", "ops", alias
         )
         cert_ids.append(cert_id)
-        headers = _sign(
+        auth = controller_auth(
             team_key,
-            team_did,
             domain="revpage.com",
             operation="revoke_certificate",
             team_name="ops",
@@ -369,7 +357,7 @@ async def test_list_revocations_paginates_with_stable_cursor(
         resp = await client.post(
             "/v1/namespaces/revpage.com/teams/ops/certificates/revoke",
             json={"certificate_id": cert_id},
-            headers=headers,
+            auth=auth,
         )
         assert resp.status_code == 200, resp.text
 

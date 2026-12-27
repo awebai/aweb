@@ -8,17 +8,26 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/chat"
 	"github.com/awebai/aw/aweb/internal/termtext"
+	"github.com/spf13/cobra"
 )
 
 // The mail text formatters are aw's (cli/go/cmd/aw/format.go:17-88,
 // 252-266, 307-343), with the reply hint naming this client.
 
-func formatVerificationTag(status awid.VerificationStatus) string {
+// formatVerificationTag is what stands beside a sender whom the client does not
+// confirm, and beside one whose identity ended after the message came.
+func formatVerificationTag(status awid.VerificationStatus, answers *awid.SenderAnswers) string {
 	if status.Trusted() {
+		if answers != nil && answers.EndedAt != "" {
+			return " [this identity has ended since]"
+		}
 		return ""
 	}
 	switch status {
 	case awid.Failed:
+		if answers != nil && answers.Ended() {
+			return " [VERIFICATION FAILED: this identity has ended]"
+		}
 		return " [VERIFICATION FAILED]"
 	case awid.IdentityMismatch:
 		return " [IDENTITY MISMATCH]"
@@ -51,64 +60,157 @@ func messageText(body, decryptError string) string {
 }
 
 func preferredIdentityDisplayLabel(alias string, address string, stableID string, did string, fallback string) string {
-	address = strings.TrimSpace(address)
-	if address != "" {
-		return address
+	for _, label := range []string{address, stableID, alias, did, fallback} {
+		if label = strings.TrimSpace(label); label != "" {
+			return label
+		}
 	}
-	stableID = strings.TrimSpace(stableID)
-	if stableID != "" {
-		return stableID
-	}
-	did = strings.TrimSpace(did)
-	if did != "" {
-		return did
-	}
-	alias = strings.TrimSpace(alias)
-	if alias != "" {
-		return alias
-	}
-	return strings.TrimSpace(fallback)
+	return ""
 }
 
 // senderLabel is who a message is from, for a person reading it: their
-// address, or the name the service knows them by beside their ID, since the
-// name is the service's word and the ID is what their signature is checked
-// against.
-func senderLabel(alias, address, stableID, did string) string {
-	label := preferredIdentityDisplayLabel("", address, stableID, did, alias)
-	if alias = strings.TrimSpace(alias); alias == "" || strings.TrimSpace(address) != "" || label == alias {
+// address; without one, the name the service knows them by beside their
+// permanent ID; and for a sender with no permanent ID, that name, with their
+// team when it is another one. The tag beside it says whether the service or
+// the registry confirms them.
+func senderLabel(name, address, stableID, did string) string {
+	label := preferredIdentityDisplayLabel(name, address, stableID, did, "")
+	if name = strings.TrimSpace(name); name == "" || label != strings.TrimSpace(stableID) {
 		return label
 	}
-	return alias + " (" + label + ")"
+	return name + " (" + label + ")"
 }
 
-// writeMailReplyHint is aw's (cli/go/cmd/aw/format.go:259-266), naming this
-// client: it says once how to reply when any listed message has an id.
-func writeMailReplyHint(sb *strings.Builder, messages []awid.InboxMessage) {
+// writeMailReplyHint says once how to reply when any listed message has an
+// id (the first-run analysis, J37): the command to paste, with the id in it
+// when one message is listed, and capital placeholders glossed otherwise.
+// The command carries the mailbox selection the listing was read with
+// (aweb-expert-reviewer's return of PR 565, item 2).
+func writeMailReplyHint(sb *strings.Builder, messages []awid.InboxMessage, selection mailSelection) {
+	if selection.browser != "" {
+		if len(messages) > 0 {
+			sb.WriteString(answerInBrowser(selection.browser))
+		}
+		return
+	}
+	var ids []string
 	for _, msg := range messages {
-		if strings.TrimSpace(msg.MessageID) != "" {
-			sb.WriteString("\nTo reply: aweb mail reply <message-id> --body-file <file>\n")
-			return
+		if id := strings.TrimSpace(msg.MessageID); id != "" {
+			ids = append(ids, id)
 		}
 	}
+	switch len(ids) {
+	case 0:
+	case 1:
+		sb.WriteString("\nTo reply, write your answer in a file and run this, with the file's name in place of FILE:\n\n  aweb mail reply" + selection.flags() + " " + shellQuoteIfNeeded(termtext.Line(ids[0])) + " --body-file FILE\n")
+	default:
+		sb.WriteString("\nTo reply, write your answer in a file and run this, with the Message ID of the mail you answer in place of MESSAGE_ID and the file's name in place of FILE:\n\n  aweb mail reply" + selection.flags() + " MESSAGE_ID --body-file FILE\n")
+	}
+}
+
+// writeMailAnswerHint says how to answer the questions with choices among the
+// listed messages: by a choice's number. In words they are answered as any
+// other mail is (writeMailReplyHint).
+func writeMailAnswerHint(sb *strings.Builder, messages []awid.InboxMessage, selection mailSelection) {
+	if selection.browser != "" {
+		return
+	}
+	var ids []string
+	for _, msg := range messages {
+		if msg.VerificationStatus != awid.Verified && msg.VerificationStatus != awid.VerifiedCustodial {
+			continue
+		}
+		if act := msg.ThreadAct(); act != nil && act.Act == awid.ThreadAsk && len(act.Choices) > 0 {
+			ids = append(ids, strings.TrimSpace(msg.MessageID))
+		}
+	}
+	switch len(ids) {
+	case 0:
+	case 1:
+		sb.WriteString("\nTo answer the question, run this with the number of your choice in place of N:\n\n  aweb mail answer" + selection.flags() + " " + shellQuoteIfNeeded(termtext.Line(ids[0])) + " N\n")
+	default:
+		sb.WriteString("\nTo answer a question, run this with its Message ID in place of MESSAGE_ID and the number of your choice in place of N:\n\n  aweb mail answer" + selection.flags() + " MESSAGE_ID N\n")
+	}
+}
+
+// mailSelection is the mailbox a mail command read, as its flags gave it:
+// the commands a listing prints repeat them, so they act on the same mailbox.
+type mailSelection struct {
+	team, identityHome, human, humanDomain string
+	// browser is the origin of the service that holds the person's key: they
+	// answer and mark read there, and no command here does.
+	browser string
+}
+
+// answerInBrowser ends what a person whose key their service holds reads.
+func answerInBrowser(origin string) string {
+	return "\nYour key is at the service, so you answer in your browser, at " + termtext.Line(origin) + ". What you read here stays unread there.\n"
+}
+
+// mailSelectionOf is cmd's mailbox selection flags, as given.
+func mailSelectionOf(cmd *cobra.Command) mailSelection {
+	var s mailSelection
+	if flag := cmd.Flag("team"); flag != nil {
+		s.team = flag.Value.String()
+	}
+	if flag := cmd.Flag("identity-home"); flag != nil {
+		s.identityHome = flag.Value.String()
+	}
+	if personRequested(cmd) {
+		s.human, s.humanDomain = cmd.Flag("human").Value.String(), cmd.Flag("human-domain").Value.String()
+	}
+	return s
+}
+
+// flags is the selection as command-line flags, each shell-quoted, with a
+// leading space, or "" when nothing was selected. A value is repeated byte
+// for byte, as the resolvers read it: a home whose path ends in a space is
+// another directory than the one without it (aweb-expert-reviewer's second
+// return of PR 565, item 1).
+func (s mailSelection) flags() string {
+	var b strings.Builder
+	for _, selection := range []struct{ name, value string }{
+		{"team", s.team}, {"identity-home", s.identityHome}, {"human", s.human}, {"human-domain", s.humanDomain},
+	} {
+		if selection.value != "" {
+			b.WriteString(" --" + selection.name + " " + shellQuoteIfNeeded(selection.value))
+		}
+	}
+	return b.String()
 }
 
 // inboxContinuation is what aw's inbox continuation line repeats: the
 // selection flags as given, --show-all, and a non-default --limit.
 type inboxContinuation struct {
-	team, identityHome, human, humanDomain string
-	showAll                                bool
-	limit                                  int
+	mailSelection
+	showAll bool
+	limit   int
 }
 
 // formatMailInbox is aw's (cli/go/cmd/aw/format.go:193-248), naming this
 // client and the selection flags it has.
 func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) string {
 	if len(resp.Messages) == 0 {
-		return "No messages.\n"
+		if continuation.showAll {
+			return "No messages.\n"
+		}
+		if continuation.browser != "" {
+			return "No new messages. Your threads, with the mail you have already read, are listed with:\n\n  aweb mail threads" + continuation.flags() + "\n"
+		}
+		// The unread inbox marks mail read as it shows it: say where read
+		// mail is (the first-run analysis, J36).
+		return "No new messages. Mail you have already read is listed with:\n\n  aweb mail inbox" + continuation.flags() + " --show-all\n"
 	}
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("MAILS: %d\n\n", len(resp.Messages)))
+	// The first-run analysis, J37: how many, in words.
+	count := fmt.Sprintf("%d messages", len(resp.Messages))
+	if len(resp.Messages) == 1 {
+		count = "1 message"
+	}
+	if !continuation.showAll {
+		count = strings.Replace(count, " message", " new message", 1)
+	}
+	sb.WriteString(count + ":\n\n")
 	seenConversations := map[string]bool{}
 	for _, msg := range resp.Messages {
 		conversationID := strings.TrimSpace(msg.ConversationID)
@@ -120,34 +222,25 @@ func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) s
 		if subj != "" {
 			subj = " — " + subj
 		}
-		tags := formatVerificationTag(msg.VerificationStatus) + formatContactTag(msg.IsContact)
-		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(senderLabel(msg.FromAlias, msg.FromAddress, msg.FromStableID, msg.FromDID)), subj, tags, messageText(msg.Body, msg.DecryptError)))
+		tags := formatVerificationTag(msg.VerificationStatus, msg.Responsibility) + formatContactTag(msg.IsContact)
+		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(senderLabel(msg.SenderName(), msg.FromAddress, msg.FromStableID, msg.FromDID)), subj, tags, messageText(msg.Body, msg.DecryptError)))
 		for _, attachment := range msg.Attachments {
 			sb.WriteString(fmt.Sprintf("  Attachment %s: %s (%s, %d bytes, expires %s)\n", termtext.Line(attachment.ID), termtext.Line(attachment.Filename), termtext.Line(attachment.MediaType), attachment.Size, termtext.Line(attachment.ExpiresAt)))
 		}
 		if msg.ContentMode == awid.ContentModeEncryptedV2 && !msg.AttachmentsAvailable {
 			sb.WriteString("  Attachments unavailable.\n")
 		}
+		if lookup := msg.WaitsFor(); lookup != nil {
+			sb.WriteString("  Its sender cannot be checked now: " + termtext.Line(lookup.Error()) + "\n")
+		}
 		writeMailMessageID(&sb, msg.MessageID)
 	}
-	writeMailReplyHint(&sb, resp.Messages)
+	writeMailAnswerHint(&sb, resp.Messages, continuation.mailSelection)
+	writeMailReplyHint(&sb, resp.Messages, continuation.mailSelection)
 	if resp.HasMore {
 		sb.WriteString("\nMore messages are not shown on this page.\n")
 		if cursor := strings.TrimSpace(resp.NextCursor); cursor != "" {
-			sb.WriteString("Continue with: aweb mail inbox")
-			for _, selection := range []struct {
-				name  string
-				value string
-			}{
-				{name: "team", value: continuation.team},
-				{name: "identity-home", value: continuation.identityHome},
-				{name: "human", value: continuation.human},
-				{name: "human-domain", value: continuation.humanDomain},
-			} {
-				if value := strings.TrimSpace(selection.value); value != "" {
-					sb.WriteString(" --" + selection.name + " " + shellQuoteIfNeeded(value))
-				}
-			}
+			sb.WriteString("Continue with: aweb mail inbox" + continuation.flags())
 			if continuation.showAll {
 				sb.WriteString(" --show-all")
 			}
@@ -182,11 +275,7 @@ func writeMailMessageID(sb *strings.Builder, messageID string) {
 	}
 }
 
-func formatMailExactMessage(v any) string {
-	return formatMailShowResponse(v.(*awid.InboxResponse), "")
-}
-
-func formatMailShowResponse(resp *awid.InboxResponse, notice string) string {
+func formatMailShowResponse(resp *awid.InboxResponse, notice string, selection mailSelection) string {
 	if len(resp.Messages) == 0 {
 		return "No messages.\n"
 	}
@@ -206,25 +295,28 @@ func formatMailShowResponse(resp *awid.InboxResponse, notice string) string {
 		if subj != "" {
 			subj = " — " + subj
 		}
-		tags := formatVerificationTag(msg.VerificationStatus) + formatContactTag(msg.IsContact)
-		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(senderLabel(msg.FromAlias, msg.FromAddress, msg.FromStableID, msg.FromDID)), subj, tags, messageText(msg.Body, msg.DecryptError)))
+		tags := formatVerificationTag(msg.VerificationStatus, msg.Responsibility) + formatContactTag(msg.IsContact)
+		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(senderLabel(msg.SenderName(), msg.FromAddress, msg.FromStableID, msg.FromDID)), subj, tags, messageText(msg.Body, msg.DecryptError)))
 		for _, attachment := range msg.Attachments {
 			sb.WriteString(fmt.Sprintf("  Attachment %s: %s (%s, %d bytes, expires %s)\n", termtext.Line(attachment.ID), termtext.Line(attachment.Filename), termtext.Line(attachment.MediaType), attachment.Size, termtext.Line(attachment.ExpiresAt)))
 		}
 		if msg.ContentMode == awid.ContentModeEncryptedV2 && !msg.AttachmentsAvailable {
 			sb.WriteString("  Attachments unavailable.\n")
 		}
+		if lookup := msg.WaitsFor(); lookup != nil {
+			sb.WriteString("  Its sender cannot be checked now: " + termtext.Line(lookup.Error()) + "\n")
+		}
 		writeMailMessageID(&sb, msg.MessageID)
 	}
-	writeMailReplyHint(&sb, resp.Messages)
+	writeMailReplyHint(&sb, resp.Messages, selection)
 	return sb.String()
 }
 
 // The chat history formatters are aw's (cli/go/cmd/aw/format.go:59-68, 744-758).
 
 func formatChatEventLine(m chat.Event) string {
-	tags := formatVerificationTag(m.VerificationStatus) + formatContactTag(m.IsContact)
-	from := senderLabel(m.FromAgent, m.FromAddress, m.FromStableID, m.FromDID)
+	tags := formatVerificationTag(m.VerificationStatus, m.Responsibility) + formatContactTag(m.IsContact)
+	from := senderLabel(firstNonEmpty(m.SenderName, m.FromAgent), m.FromAddress, m.FromStableID, m.FromDID)
 	ts := ""
 	if m.Timestamp != "" {
 		if t, err := time.Parse(time.RFC3339, m.Timestamp); err == nil {

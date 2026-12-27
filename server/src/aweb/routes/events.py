@@ -31,6 +31,7 @@ from aweb.app_events import (
     AppEventRecord,
     AppEventSubscription,
     current_app_events_for_agent,
+    delete_app_event_subscription,
     emit_app_event,
     list_app_event_subscriptions,
     upsert_app_event_subscription,
@@ -1233,6 +1234,29 @@ async def upsert_app_event_subscription_route(
                 resource_ref=payload.resource_ref,
                 delivery_intent=payload.delivery_intent,
             )
+    except ServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return _subscription_response(subscription)
+
+
+@router.delete("/subscriptions", response_model=AppEventSubscriptionResponse)
+async def delete_app_event_subscription_route(
+    request: Request,
+    type: str = Query(..., min_length=1, max_length=256),
+    resource_ref: str | None = Query(None, max_length=1024),
+    db=Depends(get_db),
+) -> AppEventSubscriptionResponse:
+    """The caller's own subscription, and no other: one that isn't theirs is
+    404, as one that isn't there."""
+    identity = await get_team_identity(request, db)
+    try:
+        subscription = await delete_app_event_subscription(
+            db.get_manager("aweb"),
+            team_id=identity.team_id,
+            agent_id=identity.agent_id,
+            event_type=type,
+            resource_ref=resource_ref,
+        )
     except ServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     return _subscription_response(subscription)

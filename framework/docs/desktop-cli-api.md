@@ -182,6 +182,7 @@ see the [official catalog](official-catalog.md) for current pins.
 | `instance-background` | background instances (awebai/oats#1579): `soul.yaml` `background:`; `oats spawn … --background\|--no-background`, whose preview and result carry `background` and `backgroundFrom`; `oats instance background <instance> on\|off`, local and `--server`; `background: true` on `oats status --json` instance rows, `oats server roster --json` rows, `oats inspect --home` `instance` and `oats souls --json` soul rows, absent otherwise ([Background instances](#background-instances-oats-instance-background)). Gate on the probe, locally or in the host's `probe.features`: an older kernel refuses the flags and the verb, and its rows have no `background`. A routed spawn with either flag needs the host's feature (`E_REMOTE_INCOMPATIBLE`, nothing sent) | `instanceBackgroundApi: 1` (payload only) |
 | `instance-pin` | pinned instances: `oats instance pin <instance> on\|off`, local and `--server`; `pinned: true` on `oats status --json` instance rows, `oats server roster --json` rows and `oats inspect --home` `instance`, absent otherwise ([Pinned instances](#pinned-instances-oats-instance-pin)). The pin is the home's, so it is shared by every client of that machine. Gate on the probe, locally or in the host's `probe.features`: an older kernel refuses the verb, and its rows have no `pinned` | `instancePinApi: 1` (payload only) |
 | `session-resume` | sessions come back after a shutdown, OATS 0.69 (#1559): `sessionEnd` on `oats status --json` instance rows ([`sessionEnd`](#row-session-end)); `oats session start --resume --home <abs>` and its `resume` answer ([Resume a lost session](#resume-a-lost-session---resume)); the machine sweep `oats session resume [--deployment <dir>] [--plan] --json` ([`oats session resume`](#the-machine-sweep-oats-session-resume)); `E_RESUME_BUSY`, `E_RESUME_NOT_LOST`. Local only: `--server` is `E_BAD_ARGS`. Gate a client's resume-on-open on the probe: a kernel without it has no `session resume` | |
+| `session-continue` | a stopped home goes on in its own last conversation: `oats session start --continue --home <abs>` and `oats start <instance> --continue`, with the `resume` answer of `--resume`, and `E_CONTINUE_UNAVAILABLE` ([Continue a stopped home](#continue-a-stopped-home---continue)). Local only: `--server` is `E_BAD_ARGS`. Gate on the probe: a kernel without it refuses the flag | |
 | `warm-reader` | `oats reader --stdio`, the warm reader: a child process a client starts, which answers `oats status --json` and `oats workspace status --json` on its stdin and stdout, many times, with the CLI's own answers ([The warm reader](#the-warm-reader)). Gate on the probe, never by trying: a kernel without it has no `oats reader` | `readerApi: 1` |
 | `status-liveness` | the local liveness on `oats status --json` instance rows is complete: `running` and `runtimeState` are read live at every call, from the row's recorded tmux server under the pane and shell-descendant rule, with `false` for a shell only on positive evidence and `null` when the reading is inconclusive ([The roster](#the-roster-oats-status---json)). A client needs no liveness probe of its own beside the roster where the probe lists it, whether the read goes through the warm reader or the CLI. Independent of `warm-reader` | |
 | `wake-hold` | a scheduled wake sends no key while the home has a live `permission`, `question` or unknown-reason claim, or a claims read that can't be trusted: the run is `skipped`, `reason: "waiting-on-you"`, `pending: true`, with `held` ([A held wake](schedules.md#a-held-wake)); the `wake-held` event ([the event kinds](#events)); `wakeHold` on every successful `session inspect --json` ([Inspect, input and attach](execution-targets.md#inspect-input-and-attach)), from the hook answer `dialogClaims` ([Commands and hooks](capabilities.md#commands-and-hooks)). Gate on the feature, then on `wakeHold`: the feature says this kernel holds, `wakeHold` whether this home's dialogs become claims, and `unknown` is not covered | |
@@ -195,7 +196,7 @@ see the [official catalog](official-catalog.md) for current pins.
 | `session-providers` | session backends a capability supplies ([Session providers](#session-providers-feature-session-providers)): `--backend <provider>` on `oats spawn` (a schedule's `backend`, a trigger's `spawn.backend`); a provider home's `backend`, `session` and `open` on its status row (the endpoint only on its local inspect, spawn and start answers; nothing of it relayed); `backend: "tmux"` on a tmux home's status row; `sessionProviders` in `oats inspect` and `oats capabilities show`; a provider's readiness in `oats readiness`; `backends` on a capability's `requires` row; the codes `E_BACKEND_UNKNOWN`, `E_BACKEND_AMBIGUOUS`, `E_BACKEND_HARNESS`, `E_BACKEND_LAUNCH_ARG`, `E_BACKEND_NOT_READY`, `E_SESSION_NO_TERMINAL`, `E_SESSION_PROMPT_OPEN`, `E_SESSION_INPUT_QUEUED`; `backend` on the sweep's rows of provider homes; `oats session resume --plan --without-provider-inspect`, which is `oats host run`'s own switch for its shutdown listing, not a client's. A routed `--backend <provider>` is sent only to a host that lists it. |
 | `provider-outside-oats` | a harness that runs in a provider home an operator stopped is reported: `outsideOats: {code: "running-outside-oats", backend, message}` on that home's `oats status --json` row and its `oats server roster --json` row, present only when it applies: a home an operator stopped ([`outsideOats`](#row-outside-oats)). The row's `running`, `runtimeState` and `sessionEnd` stay what OATS recorded. A home stopped with the host whose harness runs again has no key: it reads running, and the sweep adopts it. The provider's `stop` input carries `reason: "host"` for every stop of a recorded session after which the home stays stopped with the host: the host shutdown's, the stop after a failed resume notice of such a home, and the stop after an input that crossed a stop with the host; never a stop with `endpoint: null`. A row from a kernel or a host without the feature never carries the key, so its absence says nothing there. `oats instance upgrade` refuses such a home (`E_SESSION_RUNNING`). |
 | `launch-model-and-check-warnings` | a session provider's `check` is handed the model of the launch that is planned, `launch.model`, present only when the launch names one; and what a `ready` check warned of is relayed, one string per warning, in the `warnings` of `oats spawn --preview`, `oats launch-config preview --home`, and the answers of `oats spawn`, `oats session start` and `oats session restart` ([Relayed check warnings](#relayed-check-warnings)). The lines are text for a person: show them, never parse them. A kernel without the feature hands no model and drops those warnings; nothing else differs, so a client needs no gate, and a provider gates on it what it can judge only from the model | |
-| `status-activity` | the turn fact: `activity` (`"working"`, `"idle"` or `null`) on `oats status --json` instance rows and `oats server roster --json` rows, present only on a row whose session is there ([`activity`](#row-activity)). A tmux row reads it from the turn boundaries its harness's hooks write (oats.core for Claude Code, `@awebai/oats-pi` for pi; a Codex row reads `null`); a provider row carries its provider's answer, the optional `activity` key of `inspect` and `inspectMany` ([capabilities.md](capabilities.md#inspect-and-inspectmany)). Display only: no act reads it. A row from a kernel or a host without the feature never carries the key, so its absence says nothing there. |
+| `status-activity` | the turn fact: `activity` (`"working"`, `"idle"` or `null`) on `oats status --json` instance rows and `oats server roster --json` rows, present only on a row whose session is there ([`activity`](#row-activity)). A tmux row reads it from the turn boundaries its harness's hooks write (oats.core for Claude Code, `@awebai/oats-pi` for pi; for Codex, the turn events of its own rollout); a provider row carries its provider's answer, the optional `activity` key of `inspect` and `inspectMany` ([capabilities.md](capabilities.md#inspect-and-inspectmany)). Display only: no act reads it. A row from a kernel or a host without the feature never carries the key, so its absence says nothing there. |
 | `session-input-permission-refusal` | `oats session input` to a tmux home whose session holds a `permission` claim is refused `E_SESSION_PROMPT_OPEN`, with nothing typed, as a session provider refuses it ([Input](#input)). On a kernel without the feature that input is typed and its Enter answers the prompt, so read the code as "a prompt is open, nothing was sent" for a tmux home only where the feature is listed | |
 | `wake-starts-provider-home` | a due `wake` starts a home on a session provider that OATS stopped, at its due minute, in a new session, as it starts a stopped tmux home; its message is delivered once the session runs ([schedules.md](schedules.md#kinds)). The run's record is a tmux start's (`action: "started"`, then `delivered`), with no new field. A kernel without the feature never starts such a home: the run stays `skipped`, `errorCode: "E_SESSION_NOT_RUNNING"`, until a person starts it. A client that tells a person what a wake to a provider home will do reads this feature | |
 | `launch-choices` | provider-declared launch choices: `--launch-choice <name>=<value>` (repeatable) on `oats spawn`, `oats session start` and `oats session restart`, for a name the home's session provider declares in its manifest (`sessionProviders.<name>.launchChoices`); refused `E_BAD_ARGS`, never dropped, for any other name, on a tmux home, and for a recorded choice the provider no longer declares ([Launch choices](#launch-choices-feature-launch-choices)). No answer gains a key: a recorded choice is in no row, receipt or inspect answer. A routed command with the flag needs the host's feature (`E_REMOTE_INCOMPATIBLE`, nothing sent). `launchOptions` in the probe is the kernel's own list and is unchanged | |
@@ -344,7 +345,7 @@ for `--no-recursive`) is never ignored.
 | Command | Arguments | Flags that take a value | Switches | Refused in their own words | Its own answers |
 |---|---|---|---|---|---|
 | `oats retire` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir`, `--server` | `--plan`, `--self`, `--discard-worktree`, `--keep-dir`, `--force`, `--json` | `--delete-branch` | none |
-| `oats spawn` | `<soul>`, `[<task>]` | `--agents-root`, `--backend`, `--base`, `--branch`, `--dir`, `--doing`, `--expect-decision`, `--for-task`, `--for-thread`, `--harness`, `--herdr-socket`, `--idempotency-key`, `--instance`, `--launch-choice`, `--launch-config`, `--made-by-automation`, `--max-age`, `--model`, `--name`, `--parent`, `--permanent`, `--provider` (2 words), `--purpose`, `--relation`, `--relative-root`, `--relative-to`, `--repo`, `--runtime`, `--server`, `--task`, `--task-file`, `--team`, `--thread-title`, `--trigger-event`, `--wake-cron`, `--wake-every`, `--wake-file`, `--wake-json`, `--wake-message`, `--wake-message-file`, `--wake-tz`, `--work`, `--work-dir` | `--allow-child-spawns`, `--background`, `--json`, `--no-background`, `--no-child-spawns`, `--no-launch`, `--no-yolo`, `--preview`, `--related-work`, `--same-work`, `--suggest-name`, `--yolo` | `--instructions-file`, `--def-file`, `--ephemeral` | an unknown flag, an argument after the last |
+| `oats spawn` | `<soul>`, `[<task>]` | `--agents-root`, `--answers-to`, `--backend`, `--base`, `--branch`, `--dir`, `--doing`, `--expect-decision`, `--for-task`, `--for-thread`, `--harness`, `--herdr-socket`, `--idempotency-key`, `--instance`, `--launch-choice`, `--launch-config`, `--made-by-automation`, `--max-age`, `--model`, `--name`, `--owner-act`, `--parent`, `--permanent`, `--provider` (2 words), `--purpose`, `--relation`, `--relative-root`, `--relative-to`, `--repo`, `--runtime`, `--server`, `--task`, `--task-file`, `--team`, `--thread-title`, `--trigger-event`, `--wake-cron`, `--wake-every`, `--wake-file`, `--wake-json`, `--wake-message`, `--wake-message-file`, `--wake-tz`, `--work`, `--work-dir` | `--allow-child-spawns`, `--background`, `--json`, `--no-background`, `--no-child-spawns`, `--no-launch`, `--no-yolo`, `--preview`, `--related-work`, `--same-work`, `--suggest-name`, `--yolo` | `--instructions-file`, `--def-file`, `--ephemeral` | an unknown flag, an argument after the last |
 | `oats sync` | none | `--dir` | `--plan`, `--json` | `--approve` | none |
 | `oats instance stop` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--grace-ms`, `--home`, `--dir`, `--server` | `--plan`, `--apply`, `--no-recursive`, `--json` | none | none |
 | `oats instance upgrade` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir` | `--undo`, `--plan`, `--json` | `--server` | none |
@@ -362,10 +363,10 @@ for `--no-recursive`) is never ignored.
 | `oats instance suggest-name` | none | `--soul`, `--task`, `--task-file`, `--harness`, `--model`, `--launch-config`, `--dir` | `--json` | `--server` | none |
 | `oats worktree add` | none | `--purpose`, `--branch`, `--base`, `--repo` | `--preview`, `--json` | `--server`, `--dir`, `--home` | none |
 | `oats worktree remove` | none | `--purpose` | `--json` | `--server`, `--dir`, `--home` | none |
-| `oats start` | `<instance>` | `--home`, `--dir`, `--launch-config`, `--harness`, `--model`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume` | none | none |
+| `oats start` | `<instance>` | `--home`, `--dir`, `--launch-config`, `--harness`, `--model`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume`, `--continue` | none | none |
 | `oats stop` | `<instance>` | `--home`, `--dir` | `--no-recursive`, `--json` | none | none |
-| `oats session start` | none | `--home`, `--instance`, `--launch-config`, `--harness`, `--runtime`, `--model`, `--server`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume` | `--native-record` | none |
-| `oats session restart` | none | `--home`, `--instance`, `--launch-config`, `--harness`, `--runtime`, `--model`, `--server`, `--launch-choice`, `--stop-grace` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json` | `--native-record`, `--resume` | none |
+| `oats session start` | none | `--home`, `--instance`, `--launch-config`, `--harness`, `--runtime`, `--model`, `--server`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume`, `--continue` | `--native-record` | none |
+| `oats session restart` | none | `--home`, `--instance`, `--launch-config`, `--harness`, `--runtime`, `--model`, `--server`, `--launch-choice`, `--stop-grace` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json` | `--native-record`, `--resume`, `--continue` | none |
 | `oats session resume` | none | `--deployment` | `--plan`, `--without-provider-inspect`, `--json` | `--native-record`, `--server` | none |
 | `oats session input` | none | `--home`, `--text-file` | `--json` | `--native-record` | none |
 | `oats session receive` | none | `--home`, `--name` | `--json` | `--native-record` | none |
@@ -2889,7 +2890,8 @@ this machine's cache:
   launch the fall-through would have given; `E_HARNESS_UNAVAILABLE`,
   `E_LAUNCH_CONFIG_UNKNOWN`,
   `E_LAUNCH_CONFIG_AMBIGUOUS` with `effective.launchConfig` `null`, or
-  `E_LAUNCH_EXECUTABLE` for a configuration whose own executable is missing). Only reports carry it;
+  `E_LAUNCH_EXECUTABLE` for a configuration whose own executable is missing, for
+  a harness whose file cannot be run, and for a pi older than 0.85.1). Only reports carry it;
   spawn and preview refuse instead. A `fix`, here and in a refusal's
   `details`, is a sentence for a person: its wording may change between
   releases, so a client shows it and never parses it. A report states a
@@ -3833,12 +3835,12 @@ organisation's directory also records `teamTopLevelThreads` in
 them does. The agent's team is its start's team (`defaultTeam`). There is no
 key outside an organisation's directory, for a team that `aweb-org.yaml`
 does not list, and when a soul the team offers could not be read on this
-host (a list read in part would be a guess). `oats instance upgrade
---members` (`aweb refresh`) writes the list again whenever it is not what
-the file and the souls say now, also when nothing else moved, and takes it
-away when the team is no longer listed; when a soul of the team cannot be
-read, it keeps the record as it is ([upgrading.md](upgrading.md)). The aweb
-client reads it beside `topLevelThreads`
+host (a list read in part would be a guess). Only the spawn writes it:
+`oats instance upgrade --members` (`aweb refresh`) leaves it as it is, and
+a home spawned before the record has none. The aweb client reads it beside
+`topLevelThreads`, and refuses a new thread with the person that names no
+parent (`thread_needs_parent`) for an agent whose record says `false` while
+this list names a soul
 ([Who may hold a top-level thread](aweb-threads.md#who-may-hold-a-top-level-thread)).
 No status row carries it.
 
@@ -4296,7 +4298,7 @@ its absence.
     |---|---|---|---|
     | Claude Code (oats.core's hooks) | `UserPromptSubmit`, a launch prompt's included | `Stop`; `StopFailure`; the `idle_prompt` notification, for a turn whose end no hook reported | with an oats.core from before the record; from 30 minutes after a turn start with no end |
     | pi (`@awebai/oats-pi`) | the agent's start, a launch prompt's included | the agent's end, an abort included | with a bridge from before the record |
-    | Codex | never | never | always, whatever stands in the file: its notify hook reports turn ends only, which would read `"idle"` while it works |
+    | Codex (its own rollout, never the file) | the rollout's `task_started` | `task_complete`, or `turn_aborted` for an interrupted turn | when the conversation since `startedAt` has no turn event to read (no rollout yet, or one of another shape) |
 
     **The first turn of a start reads `"working"`:** the launch prompt
     (`TASK.md`, or a wake's or an input's text) is a turn start like any
@@ -4340,7 +4342,10 @@ its absence.
     reads `"idle"` while the home's own turn goes on, until the next prompt
     there: a second Claude Code started inside a Claude Code home with the
     home's environment (a nested `claude -p`), and a pi started inside a
-    home whose harness is not pi (a Codex row reads `null` all the same).
+    home whose harness is not pi. A Codex row reads Codex's own rollout,
+    never the file, so neither moves it; nor does a helper Codex runs in
+    the home (`codex exec`, Codex serving MCP, a subagent), whose rollout
+    Codex marks as such and the kernel passes over.
   - **How it stands beside the row's other session fields:**
 
     | field | means | source | which acts read it |
@@ -4452,8 +4457,14 @@ its absence.
   file has `threads.topLevel`. A home without the record (a soul with no
   `threads.topLevel`, or a home spawned before the feature), or whose record
   is not a boolean, has no `topLevelThreads` key on its row: not known, which
-  a client must not read as `false`. A fact for the apps, never a permission: no client enforces
-  it. The text rows do not show it.
+  a client must not read as `false`. The kernel enforces nothing with it.
+  The aweb client refuses a new thread with the person that names no parent
+  (`aweb mail send --to <the person> --subject` or `aweb mail ask --subject`
+  with no `--parent`: `thread_needs_parent`) for an agent whose record says
+  `false` while its team has a soul that says `true`, which it reads from
+  the home's `teamTopLevelThreads`
+  ([A spawn tied to a thread](#a-spawn-tied-to-a-thread)). The text rows do
+  not show it.
 - <a id="row-for-thread"></a>**`forThread`** (feature `thread-tie`): the
   thread the agent works for, as its spawn's `--for-thread` recorded it
   ([A spawn tied to a thread](#a-spawn-tied-to-a-thread)):
@@ -5709,6 +5720,9 @@ oats instance attention [--message=<text>] [--clear] --json
     on a turn an API error ended, or `question` for an error class that can
     open a menu, cleared when the session moves on). See
     [capabilities.md](capabilities.md), "oats.core: needs input".
+  - `aweb.messaging`: an aweb agent that cannot hear its mail (`attention`, with
+    the reason): `aweb channel stdio` in the agent, or the wake service for it,
+    while its event stream is away for 20 seconds or refused.
   - `oats.pi`: the `@awebai/oats-pi` bridge (`question` while a dialog an
     extension opened is open, its title as the message; `attention` on a turn
     a provider error ended, once pi has stopped retrying, cleared by the next
@@ -6636,6 +6650,18 @@ oats retire <instance> --plan [--home <abs>] [--dir <d>] --json
 - The plan changes nothing except appending a `retire-planned` event to the
   workspace log. `pullRequest` is always `"unknown"`. Branch actions use the
   worktree's branch, never `recordedBranch`.
+- `facts.rollbackIncomplete` is the home's quarantine marker, the object
+  its [status row](#row-retire) shows under the same key, when a rollback or
+  a retire of the home did not complete, and `null` for every other home. It
+  is always present. It is what tells one quarantined home from another that
+  has taken its name and its path: a caller that decides from the marker
+  (which start left the home, whether it ever ran) applies with the revision
+  of the plan it read the marker in, and the apply is refused `E_PLAN_STALE`
+  when the home under the claim has another marker or none. The marker is
+  part of the revision only when there is one, so the plan of a home that
+  has none keeps the revision it had before the plan showed this key. A
+  spawn in progress, whose marker a status row does not show either, is
+  `null`.
 - `facts.ownWorktree` (0.53.0, #988, feature `retire-plan-own-worktree`) is
   a fact: a boolean, `true` exactly when `work/` is the instance's own work
   tree, the one this retire retains (moved, as described below) or removes
@@ -6755,6 +6781,8 @@ oats retire <instance> --plan [--home <abs>] [--dir <d>] --json
     the record's launch and endpoint decide where the session's receipt
     does not;
   - the home's extra trees (`facts.extraWorktrees`, whole);
+  - the home's quarantine marker (`facts.rollbackIncomplete`, whole), when
+    it has one;
   - where a recovery would be written and the declared roots it leaves
     out, as the spawn's receipt gives them: the roots with their owners,
     not the note made from them, which is shortened past its budget and
@@ -8738,8 +8766,8 @@ answer is the ordinary start answer plus one object:
   `resumed: false` with `reason` when it started fresh on `TASK.md` instead:
   `no-conversation` (no transcript of this incarnation whose cwd is the
   home), `no-receipts` (no native-record receipt of this incarnation names
-  where the harness writes), `resume-unproven` (Codex, until a resume of it
-  is proven end to end on a signed-in host).
+  where the harness writes), `resume-unproven` (Antigravity, until a resume
+  of it is proven end to end on a signed-in host).
 - `waiting: "resume-confirmation"`: the start **succeeded** (exit 0, the
   session runs and is kept) and Claude is waiting for its human to choose how
   to resume a long conversation (its resume-cost dialog). No key was sent.
@@ -8782,6 +8810,29 @@ answer is the ordinary start answer plus one object:
 - What is persisted is the ordinary launch: `instance.json` `command`, the
   pending receipt and the recipe never carry the selector or the notice, so a
   later ordinary start opens a fresh conversation.
+
+#### Continue a stopped home (`--continue`)
+
+`oats session start --continue --home <abs> --json`, and `oats start <instance>
+--continue` (feature `session-continue`), start a home that does not run in the
+harness's own last conversation, however its session ended (`stopped`, `exited`
+or `lost`). It is the start of `--resume` above, with its `resume` object, its refusals and
+`E_LAUNCH_ENV_CHANGED`, and with these differences:
+
+- It is never refused `E_RESUME_NOT_LOST`.
+- It never starts fresh. Without a conversation to continue it is refused
+  `E_CONTINUE_UNAVAILABLE`, with the reason in `details.reason`
+  (`no-conversation`, `no-receipts`, `resume-unproven`, or
+  `provider-unsupported` for a home on a session provider); nothing was
+  started. When the lookup itself failed, the reason is `no-conversation` and
+  the message says what failed.
+- It holds the home's lifecycle claim as an ordinary start
+  ([Commands that meet on one home](#lifecycle-pairs)): beside a running resume
+  it answers `E_SESSION_START_BUSY`, where `--resume` answers
+  `E_LIFECYCLE_BUSY`.
+- The conversation gets a notice of its own: that the session ended and was
+  continued, and that its instructions and skills were read from disk again.
+- `--continue` with `--resume` is `E_BAD_ARGS`.
 
 ### The machine sweep (`oats session resume`)
 

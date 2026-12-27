@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 from hermes_output import HermesTestCase, use_temp_hermes_home
@@ -24,6 +25,8 @@ spec.loader.exec_module(adapter_module)
 
 class HermesLifecycleTests(HermesTestCase):
     async def test_initial_and_reconnect_reach_adapter_validation(self):
+        # Hermes probes requirements before it reads the platform config.
+        self.enterContext(patch.dict("os.environ", AWEB_PLATFORM_AW_BIN=sys.executable))
         # Register with Hermes itself: this checks the real PlatformEntry kwargs too.
         from hermes_cli.plugins import PluginContext, PluginManifest, PluginManager
 

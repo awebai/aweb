@@ -36,7 +36,17 @@ func newOrgCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if o, err = atHolder(cmd, o); err != nil {
+			return answer(cmd, orgcreate.Result{}, err)
+		}
+		keyNotice := ""
+		o.OwnKey = func(directory string) error {
+			notice := foundercli.DomainKeyNotice(directory, o.Holder != "")
+			keyNotice = notice.Loss
+			return notice.Say(cmd.Context(), cmd, foundercli.AskAtTerminal(cmd))
+		}
 		out, err := orgcreate.Prepare(o)
+		out.KeyNotice = keyNotice
 		return answer(cmd, out, err)
 	}}
 	foundercli.AddFlags(prepare, false)
@@ -47,12 +57,18 @@ func newOrgCommand() *cobra.Command {
 		return nil
 	}, RunE: func(cmd *cobra.Command, args []string) error {
 		if !cmd.Flags().Changed("root-domain") {
-			return foundercli.RunHostedCreate(cmd, args[0], func(ctx context.Context, id, domain, teamID string) bool {
+			connect := func(ctx context.Context, id, domain, teamID string) bool {
 				person := &personSelection{ID: id, Domain: domain, Show: cmd.ErrOrStderr()}
 				personAt(person)
 				defer askPassphraseOnce(person)()
 				return connectJoined(ctx, person, "", teamID, teamServiceResolver, cmd.ErrOrStderr())
-			})
+			}
+			// An organization the person already has at the service gets
+			// its directory here; any other name is a creation.
+			if handled, err := connectServedOrganization(cmd, args[0], connect); handled || err != nil {
+				return err
+			}
+			return foundercli.RunHostedCreate(cmd, args[0], teamServiceResolver, connect)
 		}
 		for _, flag := range []string{"auth-home", "timeout"} {
 			if cmd.Flags().Changed(flag) {
@@ -71,7 +87,7 @@ func newOrgCommand() *cobra.Command {
 		} else if !noHome(home) {
 			return usage("an agent's identity is selected here (%s); run own-domain founding outside that identity", home.Root)
 		}
-		if prior, err := personlocal.Selected(); err == nil && prior.Kind == "hosted" {
+		if prior, err := personlocal.SignedIn(); err == nil && prior.Kind == "hosted" {
 			o.PriorLogin = &prior
 		}
 		if cmd.Flags().Changed("service") {
@@ -79,6 +95,9 @@ func newOrgCommand() *cobra.Command {
 			if o.Service, _, err = awid.CanonicalTeamServerURL(strings.TrimSpace(given)); err != nil {
 				return usage("--service: %v", err)
 			}
+		}
+		if o, err = atHolder(cmd, o); err != nil {
+			return answer(cmd, orgcreate.Result{}, err)
 		}
 		o.Resolver = teamServiceResolver
 		o.Serve = func(ctx context.Context, out *orgcreate.Result) error {
@@ -95,4 +114,18 @@ func newOrgCommand() *cobra.Command {
 	foundercli.AddHostedOrgFlags(create)
 	org.AddCommand(prepare, create, newOrgCheckCommand(), newOrgPlanCommand(), newOrgApplyCommand(), newOrgSetDeliveryOriginCmd(), newOrgAppliedCommand())
 	return org
+}
+
+// atHolder has o found an organisation whose key the key holder named by
+// --holder keeps, when the flag is given: the holder is read once, now.
+func atHolder(cmd *cobra.Command, o orgcreate.Options) (orgcreate.Options, error) {
+	if !cmd.Flags().Changed("holder") {
+		return o, nil
+	}
+	given, _ := cmd.Flags().GetString("holder")
+	origin, err := awid.CanonicalServerOrigin(strings.TrimSpace(given))
+	if err != nil {
+		return o, usage("the server that keeps your organization's key: %q is not an address: %v", given, err)
+	}
+	return orgcreate.AtHolder(cmd.Context(), o, origin)
 }

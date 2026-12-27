@@ -16,11 +16,11 @@ import json
 import logging
 
 import asyncpg
+from request_signing import team_auth
 import pytest
 import pytest_asyncio
 from pgdbm import AsyncDatabaseManager, DatabaseConfig
 from test_dashboard_privacy import TEAM, _request, privacy_stack
-from test_messages_http import _signed_team_headers
 
 from aweb.connection_scope import ConnectionScopeMiddleware
 from aweb.embedding import OutboxRecoveryOwnership
@@ -120,7 +120,7 @@ async def test_a_team_key_read_on_a_lost_connection_answers_503_not_a_registry_e
         return env.client.get(
             "/v1/events/stream",
             params={"deadline": "1970-01-01T00:00:00+00:00"},
-            headers=_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate),
+            auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
         )
 
     caplog.clear()

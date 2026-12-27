@@ -9,6 +9,7 @@ from enum import StrEnum
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
+from request_signing import team_auth
 import pytest
 from awid.registry import RegistryClient
 from awid.team_ids import parse_team_id
@@ -32,7 +33,6 @@ from test_messages_http import (
     _encode_certificate,
     _make_certificate,
     _make_keypair,
-    _signed_team_headers,
 )
 
 __all__ = ["privacy_app"]
@@ -67,14 +67,13 @@ async def _send_member_request(
 ):
     actor = env.actors[alias]
     content = json.dumps(body).encode() if body is not None else b""
-    headers = _signed_team_headers(
-        actor.sk, actor.did, team_id, actor.certificate, content
-    )
+    auth = team_auth(actor.sk, actor.did, team_id, actor.certificate)
     return await env.client.request(
         method,
         path,
         content=content,
-        headers={**headers, "Content-Type": "application/json"},
+        auth=auth,
+        headers={"Content-Type": "application/json"},
     )
 
 
@@ -137,10 +136,8 @@ async def _connect_registered_member(
         response = await env.client.post(
             "/v1/connect",
             content=body,
-            headers={
-                **_signed_team_headers(sk, did, team_id, certificate, body),
-                "Content-Type": "application/json",
-            },
+            auth=team_auth(sk, did, team_id, certificate),
+            headers={"Content-Type": "application/json"},
         )
         assert response.status_code == 200, response.text
         connected = response.json()
@@ -176,14 +173,12 @@ async def _send_mcp_heartbeat(env):
                 "params": {"name": "heartbeat", "arguments": {}},
             }
         ).encode()
-        headers = _signed_team_headers(
-            actor.sk, actor.did, TEAM, actor.certificate, body
-        )
+        auth = team_auth(actor.sk, actor.did, TEAM, actor.certificate)
         response = await env.client.post(
             "/liveness-mcp/",
             content=body,
+            auth=auth,
             headers={
-                **headers,
                 "Content-Type": "application/json",
                 "Accept": "application/json, text/event-stream",
             },

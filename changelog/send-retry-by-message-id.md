@@ -1,1 +1,0 @@
-- docs: mail-and-chat.md states how a client retries a held send by its message_id: an exact artifact replays its stored result, an encrypted envelope expires at most five minutes after it is made, and a missing read or bare conflict leaves the outcome unknown (aweb-aegq.4.12.3).

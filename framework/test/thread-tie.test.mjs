@@ -1,6 +1,7 @@
 import "../scripts/test-file-tmpdir.mjs";
 // Feature thread-tie: an agent tied to the thread that it works for, and its live state on a status row
-// (lib/thread-tie.mjs, lib/live-state.mjs).
+// (lib/thread-tie.mjs, lib/live-state.mjs), and the record of the souls of its team that may hold top-level
+// threads (lib/team-souls.mjs), which the aweb client reads beside `topLevelThreads`.
 //
 // What is pinned here:
 // - spawn: `--for-thread <uuid>` with `--thread-title` or `--doing` (and `--for-task` with `--doing` only)
@@ -10,18 +11,23 @@ import "../scripts/test-file-tmpdir.mjs";
 // - status: every row has `forThread`, the checked record or null (a home with none, a record of any
 //   other shape); and `liveState`: working, idle, stopped, failed (a start that failed to launch, a
 //   quarantined home) or null (not known), the failed start's record removed by the next start that
-//   succeeds, and never written by a refusal that tried nothing.
+//   succeeds, and never written by a refusal that tried nothing;
+// - an organisation's spawn records `teamTopLevelThreads`, the sorted souls of the agent's team that say
+//   `threads.topLevel: true` (`[]` for none).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { v2Deployment } from "./helpers/v2-deployment.mjs";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { spawnSync } from "node:child_process";
+import { CLI, git, v2Deployment } from "./helpers/v2-deployment.mjs";
 import { LOST, providerDeployment } from "./helpers/session-provider-fixture.mjs";
 import { startInstanceSession, stopInstanceSession } from "../lib/core.mjs";
 import { KERNEL_FEATURES } from "../lib/kernel-features.mjs";
 import { COMMAND_FLAGS } from "../lib/command-flags.mjs";
 import { THREAD_TIE_FEATURE, THREAD_TIE_FLAGS, forThreadOfFlags, forThreadRow, readForThread, threadText } from "../lib/thread-tie.mjs";
 import { LIVE_STATE, START_FAILED_FILE, isStartFailure, liveStateOf, readStartFailed } from "../lib/live-state.mjs";
+import { recordedTeamTopLevelThreads, sameTeamTopLevelThreads, teamTopLevelThreadsOf, withTeamTopLevelThreads } from "../lib/team-souls.mjs";
 
 const THREAD = "0b5c3f2e-8d41-4c7a-9e6f-1a2b3c4d5e6f";
 const json = (p) => JSON.parse(readFileSync(p, "utf8"));
@@ -119,6 +125,39 @@ test("a row's live state: the session first, then a known failure, then what run
   for (const code of ["E_SESSION_START_FAILED", "E_SPAWN_LAUNCH_FAILED", "E_LAUNCH_PREPARATION", "E_HARNESS_UNAVAILABLE", "E_BACKEND_NOT_READY", "E_BACKEND_VERSION"]) assert.equal(isStartFailure(code), true, code);
   for (const code of ["E_SESSION_RUNNING", "E_LIFECYCLE_BUSY", "E_BAD_ARGS", "E_RETIRE_PENDING", undefined, null, "E_BACKEND_"]) assert.equal(isStartFailure(code), false, String(code));
 });
+
+test("the souls of a team that may hold top-level threads, from a discovery", () => {
+  const soul = (name, topLevel) => ({ name, definition: topLevel === undefined ? {} : { threads: { topLevel } } });
+  const discovery = (over = {}) => ({
+    workspace: {
+      organisation: "acme.example",
+      teams: { admin: {}, product: {}, quiet: {}, empty: {}, design: {} },
+      souls: { "souls/helper": { teams: ["product", "quiet"] }, "souls/coord": { teams: ["product"] }, "souls/lead": { teams: ["product", "admin"] }, "souls/plain": { teams: ["quiet"] }, "later/other": { teams: ["design"] } },
+    },
+    members: [{ key: "local/souls", confirmed: true, souls: [soul("helper"), soul("coord", true), soul("lead", true), soul("plain", false)] }, { key: "local/later", confirmed: false, reason: "not fetched" }],
+    packageSouls: [],
+    ...over,
+  });
+  assert.deepEqual(teamTopLevelThreadsOf(discovery(), "product"), ["coord", "lead"]);
+  assert.deepEqual(teamTopLevelThreadsOf(discovery(), "quiet"), []);
+  assert.deepEqual(teamTopLevelThreadsOf(discovery(), "empty"), [], "a team that offers no soul");
+  assert.equal(teamTopLevelThreadsOf(discovery(), "design"), null, "a soul of the team was not read");
+  assert.equal(teamTopLevelThreadsOf(discovery(), "admin"), null);
+  assert.equal(teamTopLevelThreadsOf(discovery(), "elsewhere"), null, "a team the file does not list");
+  assert.equal(teamTopLevelThreadsOf(discovery(), null), null);
+  assert.equal(teamTopLevelThreadsOf(discovery({ workspace: { ...discovery().workspace, organisation: undefined } }), "product"), null, "no organisation");
+  assert.equal(teamTopLevelThreadsOf(undefined, "product"), null);
+
+  assert.deepEqual(recordedTeamTopLevelThreads({ teamTopLevelThreads: ["a"] }), ["a"]);
+  assert.deepEqual(recordedTeamTopLevelThreads({ teamTopLevelThreads: [] }), []);
+  for (const meta of [undefined, {}, { teamTopLevelThreads: "a" }, { teamTopLevelThreads: [1] }, { teamTopLevelThreads: [""] }, { teamTopLevelThreads: null }]) assert.equal(recordedTeamTopLevelThreads(meta), null, JSON.stringify(meta));
+  assert.deepEqual(withTeamTopLevelThreads({ a: 1 }, ["x"]), { a: 1, teamTopLevelThreads: ["x"] });
+  assert.deepEqual(withTeamTopLevelThreads({ a: 1, teamTopLevelThreads: ["x"] }, null), { a: 1 });
+  assert.equal(sameTeamTopLevelThreads(null, undefined), true);
+  assert.equal(sameTeamTopLevelThreads([], null), false);
+  assert.equal(sameTeamTopLevelThreads(["a", "b"], ["a", "b"]), true);
+});
+
 
 test("spawn records the tie, both forms; refuses each wrong use before anything is written; a preview records nothing; status says the record", (t) => {
   const fx = v2Deployment({ t, souls: { dev: {} } });
@@ -262,3 +301,70 @@ test("live state of a home that never launched is stopped, and of a quarantined 
   const unreadable = rowOf(fx, "quiet");
   assert.deepEqual([unreadable.running, unreadable.liveState, unreadable.forThread], [null, null, null]);
 });
+
+test("an organisation's spawn records the souls of its team that may hold top-level threads", (t) => {
+  const fx = v2Deployment({ t });
+  fx.env.OATS_PACKAGE_CATALOG = pairCatalog(fx.base);
+  const dir = join(fx.base, "acme");
+  mkdirSync(dir);
+  const souls = repository(fx.base, "souls", {
+    souls: ["helper"],
+    files: { "souls/coord/soul.yaml": soulFile("coord", true), "souls/coord/AGENTS.md": "# coord\n", "souls/plain/soul.yaml": soulFile("plain", false), "souls/plain/AGENTS.md": "# plain\n", "souls/lead/soul.yaml": soulFile("lead"), "souls/lead/AGENTS.md": "# lead\n" },
+  });
+  const orgFile = (product) => writeFileSync(join(dir, "aweb-org.yaml"), `organization: acme.example\nrepositories: [${souls.ref}]\nteams:\n  admin: {}\n  product: { souls: [${product.join(", ")}] }\n  quiet: { souls: [helper, plain] }\n`);
+  orgFile(["helper", "coord", "lead"]);
+  const cli = (...args) => {
+    const r = spawnSync(process.execPath, [CLI, ...args, "--json"], { cwd: dir, env: fx.env, encoding: "utf8" });
+    return JSON.parse(r.stdout.trim().split("\n").pop());
+  };
+  const spawn = (soul, team, ...rest) => {
+    const answer = cli("spawn", soul, "--team", team, "--no-launch", "--harness", "claude", ...rest);
+    assert.equal(answer.ok, true, JSON.stringify(answer));
+    return answer.result;
+  };
+  const product = spawn("helper", "product", "--for-thread", THREAD, "--thread-title", "Product work");
+  assert.deepEqual(metaOf(product.home).teamTopLevelThreads, ["coord"]);
+  assert.equal(metaOf(product.home).topLevelThreads, undefined, "helper's soul has no key");
+  assert.deepEqual(metaOf(product.home).forThread, { conversationId: THREAD, opensThread: true, title: "Product work", doing: null, task: null });
+  const quiet = spawn("plain", "quiet");
+  assert.deepEqual(metaOf(quiet.home).teamTopLevelThreads, [], "a team with no soul that says true");
+  assert.equal(metaOf(quiet.home).topLevelThreads, false);
+  const statusRow = JSON.parse(spawnSync(process.execPath, [CLI, "status", "--json"], { cwd: dir, env: fx.env, encoding: "utf8" }).stdout).agents.flatMap((a) => a.instances).find((i) => i.home === product.home);
+  assert.equal(Object.hasOwn(statusRow, "teamTopLevelThreads"), false, "not on a row");
+});
+
+// ------------------------------------------------------------------- an organisation's directory
+const OATS_PACKAGE = fileURLToPath(new URL("../oats-package", import.meta.url));
+/** A bare repository of souls (with no messaging), and `files` beside them. */
+function repository(base, name, { souls = [], files = {} }) {
+  const bare = join(base, "repos", `${name}.git`), seed = join(base, "seeds", name);
+  mkdirSync(bare, { recursive: true }); mkdirSync(seed, { recursive: true });
+  git(bare, "init", "-q", "--bare");
+  git(seed, "init", "-q", "-b", "main");
+  const write = (rel, text) => { mkdirSync(join(seed, rel, ".."), { recursive: true }); writeFileSync(join(seed, rel), text); };
+  for (const soul of souls) {
+    write(`souls/${soul}/soul.yaml`, `schemaVersion: 2\nname: ${soul}\ndescription: ${soul} in ${name}.\nwork: directory\nmessaging: none\n`);
+    write(`souls/${soul}/AGENTS.md`, `# ${soul}\n`);
+  }
+  for (const [rel, text] of Object.entries(files)) write(rel, text);
+  write("README.md", name);
+  git(seed, "add", "-A"); git(seed, "commit", "-qm", "souls"); git(seed, "push", "-q", bare, "HEAD:main");
+  git(bare, "symbolic-ref", "HEAD", "refs/heads/main");
+  const commit = (more) => {
+    for (const [rel, text] of Object.entries(more)) write(rel, text);
+    git(seed, "add", "-A"); git(seed, "commit", "-qm", "more"); git(seed, "push", "-q", bare, "HEAD:main");
+  };
+  return { ref: pathToFileURL(bare).href, key: `local/${bare}`, commit };
+}
+/** A pair's package catalog: oats.framework, this checkout's own. */
+function pairCatalog(base) {
+  const bare = join(base, "aweb.git"), seed = join(base, "aweb"), file = join(base, "catalog.json");
+  git(base, "init", "-q", "--bare", bare);
+  git(base, "init", "-q", "-b", "main", seed);
+  cpSync(OATS_PACKAGE, join(seed, "framework", "oats-package"), { recursive: true, verbatimSymlinks: true });
+  git(seed, "add", "-A"); git(seed, "commit", "-qm", "pair"); git(seed, "push", "-q", bare, "HEAD:main");
+  const commit = git(seed, "rev-parse", "HEAD");
+  writeFileSync(file, JSON.stringify({ packages: { "oats.framework": { url: pathToFileURL(bare).href, ref: "framework/v1.32.0", path: "framework/oats-package", pair: { version: `1.32.0+${commit.slice(0, 12)}`, commit } } } }));
+  return file;
+}
+const soulFile = (name, topLevel) => `schemaVersion: 2\nname: ${name}\ndescription: ${name}.\nwork: directory\nmessaging: none\n${topLevel === undefined ? "" : `threads: { topLevel: ${topLevel} }\n`}`;

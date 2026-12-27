@@ -9,6 +9,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
@@ -111,6 +112,9 @@ func executeIDNamespaceSetDeliveryOrigin(ctx context.Context, home standinghome.
 		return idNamespaceSetDeliveryOriginOutput{}, usage("--origin: %v", err)
 	}
 	var controllerKey ed25519.PrivateKey
+	// holder performs the write when the organisation's key holder keeps
+	// the controller key.
+	var holder *orgcreate.HolderAsker
 	var controllerDID, pin string
 	var recheck func() error
 	if req.FounderHome != "" {
@@ -122,7 +126,7 @@ func executeIDNamespaceSetDeliveryOrigin(ctx context.Context, home standinghome.
 			return idNamespaceSetDeliveryOriginOutput{}, err
 		}
 		defer opened.Close()
-		controllerKey, controllerDID, pin = opened.Key, opened.DID, opened.Registry
+		controllerKey, controllerDID, pin, holder = opened.Key, opened.DID, opened.Registry, opened.Holder
 		if err := verifyIDCreateRecord(ctx, req.Resolver, domain, controllerDID, pin); err != nil {
 			return idNamespaceSetDeliveryOriginOutput{}, err
 		}
@@ -159,7 +163,12 @@ func executeIDNamespaceSetDeliveryOrigin(ctx context.Context, home standinghome.
 	if err := recheck(); err != nil {
 		return idNamespaceSetDeliveryOriginOutput{}, err
 	}
-	if _, err := registry.UpdateNamespaceDeliveryOriginAt(ctx, pin, domain, controllerKey, origin); err != nil {
+	if holder != nil {
+		err = holder.SetDeliveryOrigin(ctx, origin)
+	} else {
+		_, err = registry.UpdateNamespaceDeliveryOriginAt(ctx, pin, domain, controllerKey, origin)
+	}
+	if err != nil {
 		return idNamespaceSetDeliveryOriginOutput{}, fmt.Errorf("set delivery origin for %s at %s: %w", domain, pin, err)
 	}
 	updated, err := registeredNamespace(ctx, registry, pin, domain, controllerDID)

@@ -2,54 +2,35 @@
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
+from request_signing import team_auth
 import pytest
 import pytest_asyncio
 import test_app_manifest_fetch as manifest_fixture
 from test_verified_installations import fetched
 
-from awid.signing import canonical_json_bytes, sign_message
 from aweb.app_registry import get_installation_on
 from aweb.installations import install_verified_manifest_on
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 from test_identity_grants import _grant_headers
-from test_messages_http import _make_keypair, _signed_team_headers
+from test_messages_http import _make_keypair
 
 origin = manifest_fixture.origin
 __all__ = ["origin", "privacy_app"]
 
 
-async def _request(env, method, path, body=None, *, version=1):
+async def _request(env, method, path, body=None):
     actor = env.actors["alice"]
-    content = json.dumps(body).encode() if body is not None else b""
-    headers = _signed_team_headers(
-        actor.sk, actor.did, TEAM, actor.certificate, content
+    return await env.client.request(
+        method,
+        path,
+        content=json.dumps(body).encode() if body is not None else b"",
+        auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
+        headers={"Content-Type": "application/json"},
     )
-    if version == 2:
-        payload = canonical_json_bytes(
-            {
-                "v": 2,
-                "aud": str(env.client.base_url).rstrip("/"),
-                "method": method,
-                "path": path,
-                "team_id": TEAM,
-                "timestamp": headers["X-AWEB-Timestamp"],
-                "body_sha256": hashlib.sha256(content).hexdigest(),
-            }
-        )
-        headers["X-AWEB-Signed-Payload"] = (
-            base64.urlsafe_b64encode(payload).rstrip(b"=").decode()
-        )
-        headers["Authorization"] = (
-            f"DIDKey {actor.did} {sign_message(actor.sk, payload)}"
-        )
-    headers["Content-Type"] = "application/json"
-    return await env.client.request(method, path, content=content, headers=headers)
 
 
 async def _audit_rows(env):
@@ -86,14 +67,13 @@ UNINSTALL = "/v1/apps/fixture/uninstall"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [1, 2])
 async def test_sensitive_success_writes_one_attributed_row_per_operation(
-    privacy_app, installed, version
+    privacy_app, installed
 ):
     env = privacy_app
     env.app.state.public_origin = str(env.client.base_url).rstrip("/")
     uninstalled = await _request(
-        env, "POST", UNINSTALL, {"expected_generation": installed}, version=version
+        env, "POST", UNINSTALL, {"expected_generation": installed}
     )
     assert uninstalled.status_code == 200, uninstalled.text
     assert uninstalled.json()["state"] == "uninstalled"
@@ -105,9 +85,7 @@ async def test_sensitive_success_writes_one_attributed_row_per_operation(
         assert row["team_id"] == TEAM
         assert row["actor_did_key"] == env.actors["alice"].did
         assert row["actor_user_id"] is None and row["actor_grant_id"] is None
-        assert (
-            row["principal_type"] == "c" and row["auth_mode"] == f"team_auth_v{version}"
-        )
+        assert row["principal_type"] == "c" and row["auth_mode"] == "team_auth_v2"
         assert row["outcome"] == "success" and row["created_at"] <= datetime.now(
             timezone.utc
         )

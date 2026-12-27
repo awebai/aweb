@@ -28,7 +28,7 @@ type machineTickOutput struct {
 func (o machineTickOutput) lines() string {
 	text := ""
 	if o.Installed {
-		text = fmt.Sprintf("The automations of the organisation in %s now run here, as %s.\n", o.Directory, o.Machine)
+		text = fmt.Sprintf("The automations of the organization in %s now run here, as %s.\n", o.Directory, o.Machine)
 	} else if o.Reason != "" {
 		text = upperFirst(o.Reason) + ".\n"
 	}
@@ -68,8 +68,8 @@ func frameworkUnavailable(err error) bool {
 	return errors.As(err, &not) && not.code == codeFrameworkRefused
 }
 
-// frameworkTick runs the proved framework's private `tick-install` or
-// `tick-remove` in dir and decodes its one JSON line into answer.
+// frameworkTick runs the proved framework's private `tick-install`,
+// `tick-renew` or `tick-remove` in dir and decodes its one JSON line into answer.
 func frameworkTick(ctx context.Context, framework frameworkbundle.Framework, command, dir string, answer any) error {
 	proof, interpreter, err := framework.Prove()
 	if err != nil {
@@ -86,7 +86,7 @@ func frameworkTick(ctx context.Context, framework frameworkbundle.Framework, com
 		} `json:"error"`
 	}
 	if json.Unmarshal(stdout.Bytes(), &failed) == nil && failed.Error != nil {
-		return &refusal{code: "machine_tick", message: "the timer that runs the organisation's automations: " + failed.Error.Message, exit: 1}
+		return &refusal{code: "machine_tick", message: "the timer that runs the organization's automations: " + failed.Error.Message, exit: 1}
 	}
 	if runErr != nil {
 		return &refusal{code: "machine_tick", message: fmt.Sprintf("the framework could not run %s: %v %s", command, runErr, strings.TrimSpace(stderr.String())), exit: 1}
@@ -117,6 +117,28 @@ func installMachineTick(ctx context.Context, framework frameworkbundle.Framework
 		return machineTickOutput{Reason: answer.Reason}, nil
 	}
 	return machineTickOutput{Installed: true, Directory: *answer.Directory, Machine: *answer.Machine, Warnings: answer.Warnings}, nil
+}
+
+// machineTickRenewal is what an update did to the host timer: whether the
+// timer ran an earlier version and now names this one, and whether it is on,
+// which the update leaves as it was (nil without a timer of aweb's); or why it
+// still names the earlier one,
+// with the organisations' directories in which an add installs it again.
+type machineTickRenewal struct {
+	Renewed       bool     `json:"renewed"`
+	Active        *bool    `json:"active"`
+	Warnings      []string `json:"warnings"`
+	Failed        string   `json:"failed"`
+	Organisations []string `json:"organisations"`
+}
+
+// renewMachineTick has the host timer that an earlier version installed run
+// this one, while a directory is registered with it. Where there is no such
+// timer it does nothing. It runs from "/", as removeIdleMachineTick does.
+func renewMachineTick(ctx context.Context, framework frameworkbundle.Framework) (machineTickRenewal, error) {
+	var answer machineTickRenewal
+	err := frameworkTick(ctx, framework, "tick-renew", "/", &answer)
+	return answer, err
 }
 
 // removeIdleMachineTick removes the host timer when no organisation's

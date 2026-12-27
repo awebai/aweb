@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -59,6 +60,8 @@ func newMailDraftCmd() *cobra.Command {
 			"stored and nothing is signed: a reader with an open event stream sees it, and\n" +
 			"the mail sent with the same message ID replaces it\n" +
 			"(aweb mail reply <message-id> --draft-message-id <id>).\n\n" +
+			"A draft is plaintext to the server, so a conversation that is end-to-end\n" +
+			"encrypted, or whose encryption cannot be read, gets none.\n\n" +
 			"With --stdin, read one draft for each line, as a JSON object with the fields\n" +
 			"conversation_id, message_id, in_reply_to, seq, kind, text and final, until the\n" +
 			"input ends. When drafts arrive faster than the server takes them, only the\n" +
@@ -80,7 +83,7 @@ func newMailDraftCmd() *cobra.Command {
 					return err
 				}
 				defer c.Close()
-				return sendDraftLines(ctx, cmd.InOrStdin(), cmd.ErrOrStderr(), awid.MessageDraftMinInterval, c.Client.SendMessageDraft)
+				return sendDraftLines(ctx, cmd.InOrStdin(), cmd.ErrOrStderr(), awid.MessageDraftMinInterval, plaintextDrafts(c.Client.MailConversationEncryption, c.Client.SendMessageDraft))
 			}
 			kind = strings.TrimSpace(kind)
 			text, err := draftBody(kind, body, bodyFile)
@@ -101,7 +104,7 @@ func newMailDraftCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
-			if err := c.Client.SendMessageDraft(ctx, draft); err != nil {
+			if err := plaintextDrafts(c.Client.MailConversationEncryption, c.Client.SendMessageDraft)(ctx, draft); err != nil {
 				return err
 			}
 			return printOutput(cmd, map[string]any{"status": "accepted", "message_id": draft.MessageID, "seq": draft.Seq}, func(any) string {
@@ -119,6 +122,67 @@ func newMailDraftCmd() *cobra.Command {
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read the whole text so far from this file")
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "Read drafts from standard input, one JSON object for each line")
 	return cmd
+}
+
+// errDraftWithheld is the answer for a later draft of a mail whose drafts
+// were refused: plaintextDrafts said why once.
+var errDraftWithheld = errors.New("draft withheld")
+
+// plaintextDrafts sends a draft only into a conversation that reads as
+// plaintext. A draft is plaintext to the server, so a conversation that is
+// end-to-end encrypted, or whose encryption cannot be read, gets none: the
+// same reading `mail send` uses for a continuation
+// (awid.Client.MailConversationEncryption), taken once for each conversation
+// and message ID, at its first draft. An encrypted mail that arrives later
+// makes the server refuse the next draft (409); the conversation is then read
+// again, and if it no longer reads as plaintext the drafts stop there. Either
+// refusal says so once; the later drafts of that mail are withheld
+// (errDraftWithheld), and sendDraftLines reports nothing more for them.
+func plaintextDrafts(read func(context.Context, string) (awid.ConversationEncryptionReading, error), send func(context.Context, awid.MessageDraft) error) func(context.Context, awid.MessageDraft) error {
+	var mu sync.Mutex
+	plain := map[string]bool{}
+	withhold := func(draft awid.MessageDraft, key string) error {
+		reading, err := read(context.WithoutCancel(context.Background()), draft.ConversationID)
+		if err == nil && reading.State == awid.ConversationPlaintext {
+			return nil
+		}
+		mu.Lock()
+		plain[key] = false
+		mu.Unlock()
+		why := "the conversation is end-to-end encrypted"
+		switch {
+		case err != nil:
+			why = "whether the conversation is end-to-end encrypted could not be read (" + err.Error() + ")"
+		case reading.State == awid.ConversationEncryptionUnknown:
+			why = "whether the conversation is end-to-end encrypted could not be read (" + reading.Reason + ")"
+		}
+		return fmt.Errorf("no draft of message %s is sent: %s, and a draft is plaintext to the server", draft.MessageID, why)
+	}
+	return func(ctx context.Context, draft awid.MessageDraft) error {
+		key := draft.ConversationID + "\x00" + draft.MessageID
+		mu.Lock()
+		allowed, known := plain[key]
+		mu.Unlock()
+		if known && !allowed {
+			return errDraftWithheld
+		}
+		if !known {
+			if refused := withhold(draft, key); refused != nil {
+				return refused
+			}
+			mu.Lock()
+			plain[key] = true
+			mu.Unlock()
+		}
+		err := send(ctx, draft)
+		var apiErr *awid.APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict {
+			if refused := withhold(draft, key); refused != nil {
+				return refused
+			}
+		}
+		return err
+	}
 }
 
 // draftBody is the text of the one draft that the flags describe, for its
@@ -239,7 +303,7 @@ func sendDraftLines(ctx context.Context, in io.Reader, errOut io.Writer, interva
 			}
 			err := send(ctx, draft)
 			lastEnded = time.Now()
-			if err != nil && ctx.Err() == nil {
+			if err != nil && ctx.Err() == nil && !errors.Is(err, errDraftWithheld) {
 				fmt.Fprintf(errOut, "aweb mail draft: draft %d of message %s: %v\n", draft.Seq, draft.MessageID, err)
 			}
 		}

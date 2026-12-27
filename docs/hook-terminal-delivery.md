@@ -465,6 +465,64 @@ requires. It meets each condition:
   other acts; activation still needs the producer and receiver packages that
   carry this catalog.
 
+A fifth adds three `post-secret-use-hook` refusal codes, `run_expired`,
+`run_withdrawn` and `member_removed` (aweb-aeir item 3; seat secrets' ruling
+`46c24e83`, on aweb-fable's `c66c78ce`). Secrets uses them when it closes an
+admitted run that no runner has claimed: the run's claim lifetime lapsed, its
+requester withdrew it, or its requester is no longer a team member at claim.
+It meets each condition as far as this was verified, with this reach:
+
+- Deployment, as verified by seat secrets from the repositories on
+  2026-12-22: no hosted descriptor exists for Secrets or Logs. The only
+  servers install is pinned to naapp `ee3666aa`, and upgrading it is not
+  supported. The only tags, `secrets-v0.1.0` and `logs-v0.1.0`, are at that
+  same commit. Secrets and Logs images are always built from one naapp commit.
+  This is weaker than the earlier "no deployed consumer" findings: a
+  `logs-v0.1.0` build carrying the 33-code catalog exists, but no Secrets
+  build that emits the new codes can reach it. From this amendment on, Logs
+  is upgraded with or before Secrets (naapp `naapp/secrets/deploy/RELEASE.md`).
+  If a v1 consumer is found that a newer Secrets can reach, stop, and the codes
+  go to the next catalog version with Juan's decision.
+- No previously accepted payload is refused: the refusal-code enum only gains
+  three values. No field, rule, type, envelope, signature format or existing
+  case changes.
+- The public catalog and naapp's copies (the packaged naapp-lib catalog and
+  naapp's `docs/vectors` copy) are byte-identical to naapp `92b7a854`. Logs'
+  acceptance of each new code is tested in naapp
+  (`test_a_run_closed_before_claim_is_accepted_with_its_refusal_code`).
+
+A sixth adds the optional payload field `answering_person` to
+`post-secret-use-hook` and `post-governance-hook` (aweb-aeka; Protocol's ruling `b41aeb42`):
+the person who answers for a member actor, or one of three words
+([hook events](hook-events.md#the-person-who-answers-for-a-member-actor)).
+It meets each condition with this reach:
+
+- Deployment, as verified again by seat secrets on 2026-12-23, after hosted 0.5.1 (`22163fe6`, `f09fb8ab`):
+  the hosted names for Secrets, its console and Logs do not resolve, so there
+  is no hosted Secrets or Logs. No Secrets or Logs release has been cut since
+  the tags `secrets-v0.1.0` and `logs-v0.1.0`. The servers seat runs no
+  Secrets, and the team bundle that vendors both is unreleased, with producer
+  and receiver at one pin. Not checked: whether a lab host still runs that
+  old pair; there both sides are at the same pin. A consumer that does not
+  know the field refuses an event that carries it (`unknown_field`), so the
+  rule of the fifth holds here too: Logs is upgraded with or before Secrets.
+  If a v1 consumer is found that a newer Secrets can reach, stop, and the
+  field goes to the next catalog version with Juan's decision.
+- No previously accepted payload is refused: the field is optional, and the
+  two hooks' field sets and the type list only gain one entry each. No rule,
+  enum, envelope, signature format or existing case changes.
+- The catalog reader needs no change: the new type is a string with a
+  pattern, as the others are. naapp's strict reader
+  (`aweb_naapp.hooks.catalog`) loads this file and gives every case its
+  expected result.
+- naapp's byte-identical copies (the packaged naapp-lib catalog and naapp's
+  `docs/vectors` copy) follow at one naapp commit, at its next pin move to an
+  awid-service release that contains this commit; owner aweb-aeka. Until
+  then no build can emit the field: the only producer is Secrets, in naapp,
+  which reads the same packaged catalog as Logs, and Logs refuses the field.
+  Secrets is not built or released with the field before both copies are at
+  that one commit.
+
 This delta updates the public catalog and its byte-identical packaged copy,
 adds positive and single-fault payload cases for the new act and exact core
 range lists, and preserves

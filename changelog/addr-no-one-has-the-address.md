@@ -1,1 +1,0 @@
-- Mail to an address no registry holds now says "No one has the address X (asked: R). A person has no address outside the teams that admit them: to write to them, be in a team with them (aweb team invite). Nothing was sent", instead of "no registry holds address ... recipient_identity_not_found".

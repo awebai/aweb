@@ -9,10 +9,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from vm_gate.cli import parser
 from vm_gate.config import select_target
 from vm_gate.errors import Refused
-from vm_gate.merak import endpoint, requested_slot, run_guest
-from vm_gate import merak_egress, merak_host
+from vm_gate.merak import endpoint, requested_slot, run_guest, validate_memory_class
+from vm_gate import aweb, merak_egress, merak_host
 
 # RFC 7526 deprecated the 6to4 relay anycast prefix. The Merak operator
 # separately denies the entire prefix in addition to the federation ranges.
@@ -68,6 +69,117 @@ class MerakTests(unittest.TestCase):
             with self.subTest(selected=selected), self.assertRaises(Refused):
                 requested_slot(config, selected)
 
+    def test_cli_accepts_a_third_slot_only_when_configured(self):
+        args = parser().parse_args(
+            [
+                "run",
+                "--repo",
+                ".",
+                "--sha",
+                "a" * 40,
+                "--merak-slot",
+                "3",
+                "--merak-memory-class",
+                "package",
+            ]
+        )
+        self.assertEqual(args.merak_memory_class, "package")
+        with self.assertRaises(Refused):
+            requested_slot({"slots": {}}, args.merak_slot)
+        limits = {"cpus": 4, "memory_mib": 14 * 1024}
+        self.assertEqual(
+            requested_slot({"slots": {"3": limits}}, args.merak_slot),
+            {"number": 3, **limits},
+        )
+
+    def test_unclassified_and_whole_host_classes_refuse_a_slot_before_ssh(self):
+        for name, policy, error in (
+            (None, {"package": "bounded"}, "requires a Merak memory class"),
+            ("package", None, "unknown Merak memory class"),
+            ("missing", {"package": "bounded"}, "unknown Merak memory class"),
+            ("package", {"package": "unexpected"}, "unknown Merak memory class"),
+            (
+                "image-journey",
+                {"image-journey": "whole-host"},
+                "requires the whole host",
+            ),
+        ):
+            runtime = SimpleNamespace(
+                config={
+                    "merak": {
+                        "base_sha256": "a" * 64,
+                        "launcher_image_id": "sha256:" + "b" * 64,
+                        "slots": {"1": {"cpus": 4, "memory_mib": 14336}},
+                        "memory_classes": policy,
+                    }
+                },
+                args=SimpleNamespace(merak_slot=1, merak_memory_class=name),
+                command="make test-one-package",
+                run_id="vm-" + "a" * 32,
+                directory=None,
+            )
+            with (
+                self.subTest(name=name, policy=policy),
+                patch("vm_gate.merak.subprocess.Popen") as create,
+                self.assertRaisesRegex(Refused, error),
+            ):
+                run_guest(runtime, Mock())
+            create.assert_not_called()
+
+    def test_whole_host_accepts_legacy_and_declared_image_journey_requests(self):
+        validate_memory_class({}, None, None)
+        validate_memory_class(
+            {"memory_classes": {"image-journey": "whole-host"}}, "image-journey", None
+        )
+
+    def test_direct_guest_admission_refuses_a_slot_for_full_and_journey_gates(self):
+        config = {
+            "merak": {
+                "base_sha256": "a" * 64,
+                "launcher_image_id": "sha256:" + "b" * 64,
+                "memory_classes": {"package": "bounded"},
+                "slots": {"1": {"cpus": 4, "memory_mib": 14336}},
+            }
+        }
+        full = aweb.command()
+        integration = aweb.command(stages="integration")
+        installed = aweb.command(stages=aweb.INSTALLED, named=(aweb.INSTALLED,))
+        single_case = aweb.one_case(
+            installed, "ox", lambda _: 'REQUIRED_CASES = ["ox"]'
+        )
+        for stages, command, reason in (
+            (None, full, "full candidate gate"),
+            ("unit", full, "full candidate gate"),
+            ("integration", integration, "candidate journey stages"),
+            (aweb.INSTALLED, installed, "candidate journey stages"),
+            ("unit", integration, "candidate journey stages"),
+            (None, installed, "candidate journey stages"),
+            (
+                "unit",
+                aweb.command(stages="unit integration"),
+                "candidate journey stages",
+            ),
+            (None, single_case, "candidate journey stages"),
+        ):
+            runtime = SimpleNamespace(
+                config=config,
+                args=SimpleNamespace(
+                    merak_slot=1,
+                    merak_memory_class="package",
+                    stages=stages,
+                    command="make test-one-package",
+                ),
+                command=command,
+                run_id="vm-" + "a" * 32,
+                directory=None,
+            )
+            with (
+                self.subTest(stages=stages, command=command),
+                patch("vm_gate.merak.endpoint", side_effect=AssertionError("admitted")),
+                self.assertRaisesRegex(Refused, reason),
+            ):
+                run_guest(runtime, Mock())
+
     def test_capacity_refusal_does_not_reconcile_against_a_live_neighbor(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -90,6 +202,7 @@ class MerakTests(unittest.TestCase):
                     "launcher_image_id": "sha256:" + "b" * 64,
                     "package_delta": str(delta),
                     "slots": {"2": {"cpus": 6, "memory_mib": 22528}},
+                    "memory_classes": {"package": "bounded"},
                 },
                 "public_key": "fixture",
                 "ssh_host_private": "fixture",
@@ -100,7 +213,10 @@ class MerakTests(unittest.TestCase):
                 run_id=run,
                 directory=root,
                 source={"sha": "a" * 40},
-                args=SimpleNamespace(action="run", merak_slot=2, timeout=60),
+                command="make test-one-package",
+                args=SimpleNamespace(
+                    action="run", merak_slot=2, merak_memory_class="package", timeout=60
+                ),
             )
             proc = Mock()
             proc.stdout.readline.return_value = json.dumps(
@@ -120,6 +236,7 @@ class MerakTests(unittest.TestCase):
             self.assertEqual(result["state"], "closed")
             self.assertTrue(result["admission_refused"])
             self.assertEqual(result["infrastructure"], "refused")
+            self.assertEqual(result["memory_class"], "package")
             self.assertEqual(
                 json.loads(proc.stdin.write.call_args.args[0])["slot"],
                 {
@@ -337,6 +454,109 @@ class MerakSlots(unittest.TestCase):
                         self.fail("over-capacity guest was admitted")
                 self.assertFalse(merak_host.claim_path(2).exists())
                 self.assertEqual(merak_host.claims()[1]["run"], self.first["run"])
+
+    def test_three_configured_slots_fit_but_a_fourth_large_allocation_does_not(self):
+        first, second, third = (
+            self.spec(letter, number, cpus=4, memory_mib=14 * 1024)
+            for number, letter in enumerate("abc", 1)
+        )
+        with (
+            merak_host.guest_slot(first, None),
+            merak_host.guest_slot(second, None),
+            merak_host.guest_slot(third, None),
+        ):
+            self.assertEqual(set(merak_host.claims()), {1, 2, 3})
+            with self.assertRaisesRegex(merak_host.SlotRefused, "reserve"):
+                with merak_host.guest_slot(self.spec("d", 4, cpus=1), None):
+                    self.fail("over-capacity fourth guest was admitted")
+            self.assertFalse(merak_host.claim_path(4).exists())
+
+    def test_a_removed_slot_is_counted_until_its_run_is_reconciled(self):
+        fourth = self.spec("d", 4, cpus=4, memory_mib=14 * 1024)
+        with merak_host.guest_slot(fourth, None):
+            pass
+        with merak_host.guest_slot(self.first, None):
+            with self.assertRaisesRegex(merak_host.SlotRefused, "reserve"):
+                with merak_host.guest_slot(self.second, None):
+                    self.fail("ignored an allocation outside the new profile")
+            with (
+                patch.object(merak_host, "docker", FakeDocker({})),
+                patch.object(merak_host, "firewall", return_value={"present": False}),
+            ):
+                self.assertTrue(
+                    merak_host.reconcile(fourth["run"], None)["exact_ids_absent"]
+                )
+            with merak_host.guest_slot(self.second, None) as allocation:
+                self.assertEqual(allocation[1:], (6, 22 * 1024))
+
+    def test_an_allocation_with_a_noncanonical_filename_refuses_admission(self):
+        fourth = self.spec("d", 4, cpus=4, memory_mib=14 * 1024)
+        merak_host.write_receipt(
+            self.root / "slot-04.claim.json", {"run": fourth["run"], **fourth["slot"]}
+        )
+        with merak_host.admission_lock():
+            with (
+                patch.object(Path, "open") as path_open,
+                patch("builtins.open") as file_open,
+            ):
+                with self.assertRaisesRegex(merak_host.SlotRefused, "invalid recorded"):
+                    merak_host.claims()
+            path_open.assert_not_called()
+            file_open.assert_not_called()
+
+    def test_nonregular_claim_entries_are_refused_before_opening(self):
+        claim = merak_host.claim_path(3)
+        regular = self.root / "unused.json"
+        regular.write_text("{}")
+        for kind, create in (
+            ("fifo", lambda: os.mkfifo(claim)),
+            ("symlink", lambda: claim.symlink_to(regular)),
+        ):
+            with self.subTest(kind=kind), merak_host.admission_lock():
+                create()
+                try:
+                    with (
+                        patch.object(
+                            Path,
+                            "open",
+                            side_effect=AssertionError("opened nonregular claim"),
+                        ),
+                        patch(
+                            "builtins.open",
+                            side_effect=AssertionError("opened nonregular claim"),
+                        ),
+                        self.assertRaisesRegex(
+                            merak_host.SlotRefused, "invalid recorded"
+                        ),
+                    ):
+                        merak_host.claims()
+                finally:
+                    claim.unlink()
+
+    def test_claim_file_type_is_rechecked_after_opening(self):
+        claim = merak_host.claim_path(3)
+        claim.write_text("{}")
+        fifo = self.root / "replacement"
+        os.mkfifo(fifo)
+        open_file = os.open
+
+        def open_replacement(path, flags):
+            self.assertEqual(Path(path), claim)
+            self.assertTrue(flags & os.O_NONBLOCK)
+            self.assertTrue(flags & os.O_NOFOLLOW)
+            return open_file(fifo, flags)
+
+        with (
+            merak_host.admission_lock(),
+            patch.object(merak_host.os, "open", side_effect=open_replacement),
+            patch.object(
+                merak_host.json,
+                "load",
+                side_effect=AssertionError("read nonregular claim"),
+            ),
+            self.assertRaisesRegex(merak_host.SlotRefused, "invalid recorded"),
+        ):
+            merak_host.claims()
 
     def test_a_stale_legacy_job_prevents_unaccounted_capacity(self):
         self.owned_job(self.first)

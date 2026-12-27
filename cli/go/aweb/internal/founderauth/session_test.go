@@ -34,19 +34,153 @@ func testOptions(t *testing.T, origin string) Options {
 	return Options{Origin: origin, Address: "alice@example.test", Home: filepath.Join(home, "login"), IssuerDomain: "aweb.ai"}
 }
 
-func TestIssuanceRefusalsExplainTheCustodyLimit(t *testing.T) {
-	for code, action := range map[string]string{
-		"subject_mismatch":          "original protected sign-in home",
-		"issued_to_another_key":     "cannot issue a replacement identity",
-		"address_issued_by_sign_in": "existing identity and custody",
-		"request_conflict":          "original protected sign-in home and request",
+// The service's refusals say what the person can do, grouped by it, with
+// their own email in the command, and never the code (the first-run
+// analysis, J8, J9, J10 and rule 7). An ID whose key is kept elsewhere
+// says so, and that this cannot be changed from here yet (D3).
+func TestServiceRefusalsSayWhatToDo(t *testing.T) {
+	const (
+		ended     = "This sign-in has ended. Run this to start a new one:\n\n  aweb auth login alice@example.test"
+		otherKey  = "This sign-in was started with another key on this machine, and only that key can finish it, so this aweb cannot. Finish it where you started it."
+		elsewhere = "This email address already has an ID whose key is kept somewhere else: on another machine, or by the sign-in in your browser. Use it there; signing in here cannot make a second ID for the same address, and this cannot be changed from here yet."
+	)
+	for code, want := range map[string]string{
+		"code_wrong":                    "That code was not accepted. A code expires after a few minutes, and a newer email replaces it. Run this, and enter the code from the newest email:\n\n  aweb auth login alice@example.test",
+		"expired":                       ended,
+		"consumed":                      ended,
+		"session_gone":                  ended,
+		"no_bound_person":               ended,
+		"scope_unknown":                 "This version of aweb and the service do not match. Update aweb and sign in again. If aweb is up to date, the service is older than it.",
+		"scope_missing":                 "This sign-in does not allow this step. It allows only what was asked for when it was started, and signing in again keeps that, so this cannot be done with it from here yet.",
+		"wrong_key":                     otherKey,
+		"subject_mismatch":              otherKey,
+		"throttled":                     "There have been too many sign-in attempts for this address. Wait a minute, then run this:\n\n  aweb auth login alice@example.test",
+		"account_holds_an_id":           elsewhere,
+		"already_creating":              "You are making this organization already, under another name of yours in it, or in your browser. Finish it where you began it, or run the same command with the --member-name you gave first.",
+		"founding_another_organisation": "Your ID is being issued by an organization you began on another machine or in the browser. Finish that one first, then run the same command again.",
+		"request_conflict":              "You are already joining another organization or team, which gives you your ID. Finish that first, then run the same command again.",
+		"id_bound_other":                "This ID belongs to another account. Sign in with that account's email address, in place of EMAIL:\n\n  aweb auth login EMAIL",
+		"something_new":                 "aweb's service refused this request (HTTP 409, something_new). This is not something you caused or can fix here. Run the same command again in a minute; if it is refused again, report that line.",
 	} {
-		message := (&Error{Status: 409, Code: code}).Error()
-		if !strings.HasPrefix(message, code+": ") || !strings.Contains(message, action) {
-			t.Errorf("%s lacks its distinct recovery limit/action: %s", code, message)
+		if got := (&Error{Status: 409, Code: code, Login: "aweb auth login alice@example.test"}).Error(); got != want {
+			t.Errorf("%s says %q, want %q", code, got, want)
 		}
 	}
+	if got := (&Error{Status: 409, Code: "code_wrong"}).Error(); !strings.HasSuffix(got, "\n\n  aweb auth login EMAIL") {
+		t.Errorf("with no address known: %q", got)
+	}
+	// Inside a command that signs in on its way (a join), the way on is that
+	// command again, not aweb auth login, which cannot resume it.
+	const again = "the same aweb join command again, with the same invitation and flags"
+	for code, want := range map[string]string{
+		"code_wrong": "That code was not accepted. A code expires after a few minutes, and a newer email replaces it. Run " + again + ", and enter the code from the newest email.",
+		"expired":    "This sign-in has ended. Run " + again + " to start a new one.",
+		"throttled":  "There have been too many sign-in attempts for this address. Wait a minute, then run " + again + ".",
+	} {
+		if got := (&Error{Status: 409, Code: code, Login: "aweb auth login alice@example.test", Again: again}).Error(); got != want {
+			t.Errorf("in a join, %s says %q, want %q", code, got, want)
+		}
+	}
+	if got := (&Error{Status: 202, Code: "sign_in_pending", Message: "said"}).Error(); got != "said" {
+		t.Errorf("a pending refusal says its code: %q", got)
+	}
 }
+
+// A sign-in's own refusals say what happened and the command to type with
+// the person's email (the first-run analysis, J6, J7, J8, T4b): a code that
+// is not 8 digits, a code the service did not accept, no terminal to type
+// it at, the command's own wait running out, and a service that does not
+// answer, which is the connection's and says so with its detail.
+func TestSignInRefusalsInWords(t *testing.T) {
+	const attempt = "AbCdefghijklmnop_QRSTUVWXYZ0123-4"
+	var origin string
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		checkSigned(t, r, origin)
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/v1/cli/sign-in/start":
+			w.WriteHeader(202)
+			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai", "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
+		case "GET /api/v1/cli/sign-in/attempts/" + attempt:
+			json.NewEncoder(w).Encode(map[string]any{"state": "pending", "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
+		case "POST /api/v1/cli/sign-in/complete":
+			w.WriteHeader(400)
+			json.NewEncoder(w).Encode(map[string]any{"code": "code_wrong"})
+		default:
+			t.Errorf("unexpected operation: %s %s", r.Method, r.URL)
+			w.WriteHeader(500)
+		}
+	}))
+	defer peer.Close()
+	origin = peer.URL
+	o := testOptions(t, origin)
+	o.Client = peer.Client()
+	// The sign-in's own service and home are not what aweb auth login
+	// assumes, so its command names both, quoted (aweb-expert-reviewer's
+	// return of PR 564, item 1).
+	command := "aweb auth login --service " + origin + " --auth-home " + o.Home + " alice@example.test"
+	login := func(ctx context.Context, read func(context.Context) (string, error)) error {
+		t.Helper()
+		p, err := Open(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		return p.LoginSession(ctx, read)
+	}
+	typed := func(code string) func(context.Context) (string, error) {
+		return func(context.Context) (string, error) { return code, nil }
+	}
+	for name, c := range map[string]struct {
+		read func(context.Context) (string, error)
+		code string
+		want string
+	}{
+		"J7, not 8 digits": {typed("1234"), "sign_in_code_malformed", "That is not an 8-digit code. Check the email, then run this:\n\n  " + command},
+		"J8, not accepted": {typed("68195342"), "code_wrong", "That code was not accepted. A code expires after a few minutes, and a newer email replaces it. Run this, and enter the code from the newest email:\n\n  " + command},
+		"J6, no terminal":  {nil, "sign_in_pending", "aweb needs you to type the emailed code at a terminal. Open a terminal and run this:\n\n  " + command},
+		"J6, no terminal to read from": {func(context.Context) (string, error) { return "", ErrNoTerminal }, "sign_in_pending",
+			"aweb needs you to type the emailed code at a terminal. Open a terminal and run this:\n\n  " + command},
+	} {
+		err := login(t.Context(), c.read)
+		var refused *Error
+		if !errors.As(err, &refused) || refused.Code != c.code || err.Error() != c.want {
+			t.Errorf("%s: %v, want %s: %q", name, err, c.code, c.want)
+		}
+	}
+
+	// The late code (PR 535) names the command too.
+	ctx := &expiring{Context: t.Context(), done: make(chan struct{})}
+	err := login(ctx, func(context.Context) (string, error) { close(ctx.done); return "68195342", nil })
+	if want := "The code was entered after this command stopped waiting, so it was not sent. Signing in again asks for the code from the email again while that code is valid, or sends a new one. Run this:\n\n  " + command; err == nil || err.Error() != want {
+		t.Errorf("a late code: %v", err)
+	}
+
+	// The command's own wait has run out before the service answered.
+	gone := &expiring{Context: t.Context(), done: make(chan struct{})}
+	close(gone.done)
+	p, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = p.do(gone, http.MethodGet, "/api/v1/cli/sign-in/attempts/"+attempt, nil, false, nil)
+	p.Close()
+	if want := "This command stopped waiting before aweb answered (its --timeout ran out), so it did not finish. Run the same command again."; err == nil || err.Error() != want || !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("the command's wait ran out: %v", err)
+	}
+
+	// A service that does not answer at all.
+	peer.Close()
+	p, err = Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	err = p.do(t.Context(), http.MethodGet, "/api/v1/cli/sign-in/attempts/"+attempt, nil, false, nil)
+	if want := "aweb could not reach " + origin + ". Check your connection, then run the same command again.\nDetail: "; err == nil || !strings.HasPrefix(err.Error(), want) || strings.Contains(err.Error(), "can't reach") {
+		t.Errorf("an unreachable service: %v, want it to start %q", err, want)
+	}
+}
+
 func checkSigned(t *testing.T, r *http.Request, origin string) []byte {
 	t.Helper()
 	raw, err := io.ReadAll(r.Body)
@@ -109,7 +243,7 @@ func TestEmailSessionRecoversLostAnswerWithoutRetainingCode(t *testing.T) {
 				t.Error("start lost original address/scopes")
 			}
 			w.WriteHeader(202)
-			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai", "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 		case "POST /api/v1/cli/sign-in/complete":
 			complete++
 			var body map[string]string
@@ -193,7 +327,7 @@ func TestEmailSessionRefusesCrossedAudienceAndIdentity(t *testing.T) {
 				checkSigned(t, r, origin)
 				if strings.HasSuffix(r.URL.Path, "/start") {
 					w.WriteHeader(202)
-					json.NewEncoder(w).Encode(map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+					json.NewEncoder(w).Encode(map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai", "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 					return
 				}
 				got := answer(origin)
@@ -338,10 +472,7 @@ func TestSignInLockErrorsSayTheirCause(t *testing.T) {
 	}
 }
 
-func TestTeamAcceptIsAnAdditiveScopeNotADefault(t *testing.T) {
-	if strings.Contains(DefaultScope, "cli.team_accept") {
-		t.Fatal("the founder default scopes request team acceptance")
-	}
+func TestARepeatedScopeIsRefused(t *testing.T) {
 	o := testOptions(t, "https://cloud.example.test")
 	o.Scopes = []string{"cli.team_accept", "cli.team_accept"}
 	if p, err := Open(o); err == nil {
@@ -350,8 +481,91 @@ func TestTeamAcceptIsAnAdditiveScopeNotADefault(t *testing.T) {
 	}
 }
 
-// A new sign-in learns the issuer domain, where the service issues people's
-// IDs, from the service's start answer, before the code is asked for, and
+// What a sign-in allows is said in the service's own words, before the code
+// is asked for, on a new sign-in and on one taken up again. A sign-in that
+// asks to read the person's teams, to add agents to them or, as a join does,
+// to accept a team invitation is refused when the service says nothing; one
+// that asks for none of these goes on. A line that is not one line of plain
+// text is always refused.
+func TestSignInShowsWhatTheServiceSaysItAllows(t *testing.T) {
+	join := []string{"cli.person_bind", "cli.team_accept"}
+	see, add := "This code lets the computer that asked see who is in your teams.", "This code lets the computer that asked add your agents to your teams."
+	for _, tc := range []struct {
+		name    string
+		scopes  []string
+		answer  any // nil leaves the field out
+		refused string
+		shown   string
+	}{
+		{"both", nil, []string{see, add}, "", see + "\n" + add + "\n"},
+		{"unsaid", nil, nil, "permissions_unsaid", ""},
+		{"an empty list", nil, []string{}, "permissions_unsaid", ""},
+		{"a join, unsaid", join, nil, "permissions_unsaid", ""},
+		{"a join, an empty list", join, []string{}, "permissions_unsaid", ""},
+		{"only teams read, unsaid", []string{"cli.team_read"}, nil, "permissions_unsaid", ""},
+		{"only agents added, unsaid", []string{"cli.agent_invite"}, nil, "permissions_unsaid", ""},
+		{"nothing to say, unsaid", []string{"cli.machine_add", "cli.person_bind"}, nil, "", ""},
+		{"nothing to say, an empty list", []string{"cli.machine_add", "cli.person_bind"}, []string{}, "", ""},
+		{"a join, said", join, []string{see}, "", see + "\n"},
+		{"two lines", nil, []string{add + "\nType it now."}, "permissions_invalid", ""},
+		{"a control character", join, []string{"\x1b[2J" + add}, "permissions_invalid", ""},
+		{"text that turns around", nil, []string{"\u202e" + add}, "permissions_invalid", ""},
+		{"too long", nil, []string{strings.Repeat("a", 201)}, "permissions_invalid", ""},
+		{"an empty line", nil, []string{" "}, "permissions_invalid", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const attempt = "AbCdefghijklmnop_QRSTUVWXYZ0123-4"
+			var origin string
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				checkSigned(t, r, origin)
+				answer := map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"}
+				if r.Method == http.MethodGet {
+					answer = map[string]any{"state": "pending", "expires_at": answer["expires_at"]}
+				} else {
+					w.WriteHeader(202)
+				}
+				if tc.answer != nil {
+					answer["permissions"] = tc.answer
+				}
+				json.NewEncoder(w).Encode(answer)
+			}))
+			defer peer.Close()
+			origin = peer.URL
+			o := testOptions(t, origin)
+			o.Client, o.Scopes = peer.Client(), tc.scopes
+			var shown bytes.Buffer
+			o.Show = &shown
+			stopped := errors.New("stopped at the prompt")
+			// The second run takes up the first one's attempt.
+			for run := 1; run <= 2; run++ {
+				shown.Reset()
+				p, err := Open(o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				asked := false
+				err = p.LoginSession(t.Context(), func(context.Context) (string, error) { asked = true; return "", stopped })
+				p.Close()
+				if tc.refused != "" {
+					if !isCode(err, tc.refused) || asked || shown.Len() != 0 {
+						t.Fatalf("run %d: %v, code asked %v, shown %q; want %s before both", run, err, asked, shown.String(), tc.refused)
+					}
+					continue
+				}
+				_, said, _ := strings.Cut(shown.String(), "aweb.ai.\n")
+				if run == 2 {
+					said, _, _ = strings.Cut(said, "We emailed a code")
+				}
+				if !errors.Is(err, stopped) || said != tc.shown {
+					t.Fatalf("run %d: %v; before the code the person read %q, want %q", run, err, said, tc.shown)
+				}
+			}
+		})
+	}
+}
+
+// A new sign-in learns the issuer domain, the one the service makes
+// organisations under, from the service's start answer, before the code is asked for, and
 // keeps it for the person's later commands. A service that names none, or
 // something that is no domain name, is refused before any code is asked for.
 func TestSignInLearnsTheIssuerDomainFromTheService(t *testing.T) {
@@ -375,7 +589,7 @@ func TestSignInLearnsTheIssuerDomainFromTheService(t *testing.T) {
 				switch r.Method + " " + r.URL.Path {
 				case "POST /api/v1/cli/sign-in/start":
 					w.WriteHeader(202)
-					json.NewEncoder(w).Encode(map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": named})
+					json.NewEncoder(w).Encode(map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": named, "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 				case "POST /api/v1/cli/sign-in/complete":
 					json.NewEncoder(w).Encode(answer(origin))
 				default:
@@ -405,7 +619,7 @@ func TestSignInLearnsTheIssuerDomainFromTheService(t *testing.T) {
 			})
 			p.Close()
 			if tc.refused != "" {
-				if !isCode(err, tc.refused) || asked || shown.Len() != 0 {
+				if !isCode(err, tc.refused) || asked || strings.Contains(shown.String(), "your ID is under") {
 					t.Fatalf("a service naming %q: %v, code asked %v, shown %q; want %s before both", named, err, asked, shown.String(), tc.refused)
 				}
 				return
@@ -418,8 +632,10 @@ func TestSignInLearnsTheIssuerDomainFromTheService(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer again.Close()
-			if again.Domain() != named {
-				t.Fatalf("the person's issuer domain is %q, want the service's %q", again.Domain(), named)
+			// The service's domain is where organisations made there are; the
+			// sign-in itself has no ID, so no domain of its own.
+			if again.state.IssuerDomain != named || again.Domain() != "" {
+				t.Fatalf("the sign-in's issuer domain is %q and its person's %q, want the service's %q and none", again.state.IssuerDomain, again.Domain(), named)
 			}
 		})
 	}
@@ -442,7 +658,7 @@ func TestResumedSignInKeepsItsOriginalIssuerDomain(t *testing.T) {
 				attempt, domain = second, "other.example"
 			}
 			w.WriteHeader(202)
-			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": domain})
+			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": domain, "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 		case "GET /api/v1/cli/sign-in/attempts/" + first:
 			w.WriteHeader(410)
 			json.NewEncoder(w).Encode(map[string]any{"code": "expired"})
@@ -484,8 +700,8 @@ func TestResumedSignInKeepsItsOriginalIssuerDomain(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer again.Close()
-	if again.Domain() != "pilot.example" {
-		t.Fatalf("the sign-in's issuer domain became %q", again.Domain())
+	if again.state.IssuerDomain != "pilot.example" {
+		t.Fatalf("the sign-in's issuer domain became %q", again.state.IssuerDomain)
 	}
 }
 
@@ -503,9 +719,9 @@ func TestACodeEnteredAfterTheWaitSaysSo(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /api/v1/cli/sign-in/start":
 			w.WriteHeader(202)
-			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai", "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 		case "GET /api/v1/cli/sign-in/attempts/" + attempt:
-			json.NewEncoder(w).Encode(map[string]any{"state": "pending"})
+			json.NewEncoder(w).Encode(map[string]any{"state": "pending", "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 		case "POST /api/v1/cli/sign-in/complete":
 			completes++
 			w.WriteHeader(500)
@@ -527,6 +743,7 @@ func TestACodeEnteredAfterTheWaitSaysSo(t *testing.T) {
 	}{
 		{"a code typed late", "68195342", nil, "sign_in_out_of_time"},
 		{"input closed late", "", pending, "sign_in_pending"},
+		{"no code before the deadline", "", context.DeadlineExceeded, "sign_in_out_of_time"},
 	} {
 		p, err := Open(o)
 		if err != nil {
@@ -543,8 +760,13 @@ func TestACodeEnteredAfterTheWaitSaysSo(t *testing.T) {
 		if !errors.As(err, &refused) || refused.Code != c.want || strings.Contains(err.Error(), "can't reach") {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		if c.want == "sign_in_out_of_time" && !strings.Contains(err.Error(), "Run this again") {
+		if c.want == "sign_in_out_of_time" && !strings.Contains(err.Error(), "Run this:\n\n  aweb auth login ") {
 			t.Fatalf("%s says no rerun: %v", c.name, err)
+		}
+		// Each says which happened: a code that came late, or none at all.
+		late, none := strings.Contains(err.Error(), "The code was entered after"), strings.Contains(err.Error(), "No code was entered before")
+		if c.want == "sign_in_out_of_time" && late == none || none != (c.err == context.DeadlineExceeded) {
+			t.Fatalf("%s says %v", c.name, err)
 		}
 	}
 	if completes != 0 {
@@ -581,9 +803,9 @@ func TestAResumedSignInSaysTheEarlierCodeStillWorks(t *testing.T) {
 		case "POST /api/v1/cli/sign-in/start":
 			starts++
 			w.WriteHeader(202)
-			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai", "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 		case "GET /api/v1/cli/sign-in/attempts/" + attempt:
-			json.NewEncoder(w).Encode(map[string]any{"state": "pending", "expires_at": time.Now().Add(9 * time.Minute).UTC().Format(time.RFC3339)})
+			json.NewEncoder(w).Encode(map[string]any{"state": "pending", "expires_at": time.Now().Add(9 * time.Minute).UTC().Format(time.RFC3339), "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 		default:
 			t.Errorf("unexpected operation: %s %s", r.Method, r.URL)
 			w.WriteHeader(500)

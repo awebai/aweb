@@ -42,30 +42,22 @@ type foundedTeam struct {
 
 // teams are the founding's teams, in the order they are made.
 func (op *operation) teams() []foundedTeam {
-	teams := []foundedTeam{op.adminTeam()}
-	if s := op.state; s.MainDID != "" {
-		teams = append(teams, foundedTeam{name: MainTeam, id: awid.BuildTeamID(s.Domain, MainTeam), did: s.MainDID, certificate: s.MainCertificate, key: 3})
+	s := op.state
+	return []foundedTeam{
+		{name: "admin", id: "admin:" + s.Domain, did: s.AdminDID, certificate: s.AdminCertificate, key: 2},
+		{name: MainTeam, id: awid.BuildTeamID(s.Domain, MainTeam), did: s.MainDID, certificate: s.MainCertificate, key: 3},
 	}
-	return teams
 }
 
-func (op *operation) adminTeam() foundedTeam {
-	s := op.state
-	return foundedTeam{name: "admin", id: "admin:" + s.Domain, did: s.AdminDID, certificate: s.AdminCertificate, key: 2}
-}
+func (op *operation) adminTeam() foundedTeam { return op.teams()[0] }
 
 func (op *operation) mainTeamID() string {
-	if op.state.MainDID == "" {
-		return ""
-	}
 	return awid.BuildTeamID(op.state.Domain, MainTeam)
 }
 
-// memberName is the founder's name in the founding's teams.
+// memberName is the founder's name in the founding's teams, and the name of
+// their address in the organisation.
 func (op *operation) memberName() string {
-	if op.state.MainDID == "" {
-		return defaultMemberName
-	}
 	return op.state.MemberName
 }
 
@@ -104,7 +96,12 @@ func (op *operation) establish(ctx context.Context, c *awid.RegistryClient, auth
 		if team.name == "admin" {
 			display += " administrators"
 		}
-		if _, err := registryoperations.CreateTeam(ctx, op.options.Resolver, s.Registry, s.Domain, team.name, display, team.did, keys[0]); err != nil {
+		if holder := op.asker(keys[1], false); holder != nil {
+			err = holder.RegisterTeam(ctx, team.name, display, team.did)
+		} else {
+			_, err = registryoperations.CreateTeam(ctx, op.options.Resolver, s.Registry, s.Domain, team.name, display, team.did, keys[0])
+		}
+		if err != nil {
 			return fmt.Errorf("create initial %s team: %w", team.name, err)
 		}
 		// Only this founding holds the new team's key: nobody is in it yet.

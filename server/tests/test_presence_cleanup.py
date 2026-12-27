@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from urllib.parse import quote
 from uuid import uuid4
 
+from request_signing import team_auth
 import pytest
 import pytest_asyncio
 from fastapi import Depends, Request
@@ -378,7 +379,6 @@ async def test_native_heartbeat_writes_presence_once(
     from aweb.deps import get_db
     from aweb.presence import HostedHeartbeatPresence
     from test_dashboard_privacy import TEAM
-    from test_messages_http import _signed_team_headers
     from test_team_auth_deps import _admitted_cert_info
 
     env = privacy_app
@@ -441,13 +441,7 @@ async def test_native_heartbeat_writes_presence_once(
         patch.setattr(env.redis, "execute_command", observe)
         response = await env.client.post(
             "/v1/agents/heartbeat",
-            headers=_signed_team_headers(
-                member.sk,
-                member.did,
-                TEAM,
-                member.certificate,
-                b"",
-            ),
+            auth=team_auth(member.sk, member.did, TEAM, member.certificate),
         )
     assert response.status_code == 200, response.text
     assert [command for command, args in calls if key in args] == ["EVAL"]

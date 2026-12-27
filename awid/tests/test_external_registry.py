@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 from awid.external_authority import DNSLookup, OriginContext, compare_claim_to_evidence
-from awid.external_registry import StrictExternalRegistry
+from awid.external_registry import MAX_ANSWER_BYTES, StrictExternalRegistry
 from awid.federation_errors import FederationAuthorityError
 from awid.identity_log_verify import IdentityCheckpoint
 
@@ -241,6 +242,53 @@ async def test_namespace_or_address_mismatch_never_falls_back() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("delivery", "refused", "refused_when_required"),
+    [
+        (None, None, "sender_route_missing"),
+        ({"origin": None}, None, "sender_route_missing"),
+        ({"origin": ""}, None, "sender_route_missing"),
+        ({"origin": "  "}, *["sender_registry_protocol_invalid"] * 2),
+        ({"origin": 7}, *["sender_registry_protocol_invalid"] * 2),
+        (
+            {"origin": "https://Aweb.example/"},
+            *["sender_registry_protocol_invalid"] * 2,
+        ),
+    ],
+)
+async def test_only_an_absent_delivery_origin_is_evidence_without_a_route(
+    delivery, refused, refused_when_required
+) -> None:
+    unrouted = responses()
+    path = "/v1/namespaces/alpha.example.com/addresses/Alice"
+    unrouted[path] = {**unrouted[path], "delivery": delivery}
+    unrouted[path].pop("delivery_origin", None)
+    resolver = StrictExternalRegistry(
+        txt_resolver=DNS(),
+        host_resolver=Hosts(),
+        http_factory=lambda *_args: HTTP(unrouted),
+    )
+
+    async def fetch(**role):
+        return await resolver.fetch_evidence(
+            "alpha.example.com/Alice", authority_generation=9, **role
+        )
+
+    with pytest.raises(FederationAuthorityError) as raised:
+        await fetch()
+    assert raised.value.reason == refused_when_required
+    if refused is None:
+        evidence = await fetch(require_delivery=False)
+        assert evidence.delivery_origin == ""
+        assert evidence.current_did_key == unrouted[path]["current_did_key"]
+        assert evidence.verified_log is not None
+    else:
+        with pytest.raises(FederationAuthorityError) as raised:
+            await fetch(require_delivery=False)
+        assert raised.value.reason == refused
+
+
+@pytest.mark.asyncio
 async def test_resolver_chain_has_one_absolute_deadline() -> None:
     class SlowDNS:
         async def lookup_txt(self, _name: str) -> DNSLookup:
@@ -363,3 +411,26 @@ async def test_namespace_delegation_authority(case, accepted):
             assert evidence.did_aw == vector["mapping"]["did_aw"]
     finally:
         await resolver.aclose()
+
+
+@pytest.mark.asyncio
+async def test_an_answer_of_another_registry_is_read_up_to_its_bound() -> None:
+    """The bound itself is held by test_pinned_transport_bounds_identity_encoded_json."""
+    resolver = StrictExternalRegistry(txt_resolver=DNS(), host_resolver=Hosts())
+    client = resolver.http_factory("https://registry-a.example", ("93.184.216.34",), 1)
+    try:
+        assert client.max_response_bytes == 128 * 1024
+    finally:
+        await client.aclose()
+
+
+def test_the_channel_reads_as_much_of_a_log_as_the_server() -> None:
+    """Whoever is over the limit hears it at the send, and is not accepted by a
+    server whose readers can never check them."""
+    source = (
+        _ROOT / "packages/channel-core/src/identity/registry_reads.ts"
+    ).read_text()
+    [channel] = re.findall(
+        r"^const OTHERS_LOG_MAX_BYTES = (\d+) \* 1024;$", source, re.M
+    )
+    assert int(channel) * 1024 == MAX_ANSWER_BYTES

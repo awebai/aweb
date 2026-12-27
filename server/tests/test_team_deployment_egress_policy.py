@@ -1,6 +1,7 @@
 """deploy/team/egress_policy.py: the agents' egress policy, derived from the deployment."""
 
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -349,10 +350,15 @@ def test_a_resolver_cannot_be_one_of_the_deployment_s_own_addresses():
 
 
 SERVICES = ["postgres", "redis", "aweb", "secrets", "logs", "front"]
+SCHEMA = json.loads((TEAM / "config.schema.json").read_text(encoding="utf-8"))
+# A file that names no registry, as render_env.normalize fills it in.
 PUBLIC_REGISTRY = {
     **CONFIG,
     "team": {
         "id": "devteam:example.com",
+        "registryUrl": SCHEMA["properties"]["team"]["properties"]["registryUrl"][
+            "default"
+        ],
         "namespaceAuthorities": CONFIG["team"]["namespaceAuthorities"],
     },
 }

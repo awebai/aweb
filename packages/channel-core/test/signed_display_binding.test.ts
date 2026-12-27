@@ -114,10 +114,10 @@ describe("displayed fields are bound to the signed claims", () => {
     expect(message.verification_status).toBe("unverified");
   });
 
-  test("an encrypted message is not compared with its outer body", async () => {
+  test("a row that carries both an encrypted and a plaintext form is failed", async () => {
     const signed = { type: "mail", from_did: did, to_did: did, body: "", message_id: "message", conversation_id: "conversation" };
     const { raw } = signedResponse(signed, { message_id: "message", conversation_id: "conversation", from_did: did, to_did: did, subject: "", body: "ciphertext placeholder", content_mode: "encrypted_v2" });
-    expect((await read("mail", raw)).verification_status).toBe("verified");
+    expect((await read("mail", raw)).verification_status).toBe("failed");
   });
 });
 

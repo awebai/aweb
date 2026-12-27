@@ -9,6 +9,7 @@ from awid.registry import IDTreeEnrollment
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
+from request_signing import signed_request_headers
 import pytest
 from test_mcp_mail_conversation_parity import mail_server as mail_server
 import httpx
@@ -35,6 +36,7 @@ from aweb.mcp.signing import (
 from aweb.mcp.tools import contacts as contacts_tools
 from aweb.mcp.tools import chat as chat_tools
 from aweb.mcp.tools import mail as mail_tools
+from aweb.messaging.verification import message_verification_status
 from did_key_fixtures import named_did_key, named_signing_key
 from test_messages_http import _encrypted_mail_envelope
 from team_facts_fixtures import legacy_registry
@@ -324,7 +326,6 @@ async def test_mcp_auth_accepts_raw_manager(aweb_cloud_db, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_mcp_auth_retains_the_shared_identity_member_context(privacy_app):
-    from test_messages_http import _signed_identity_headers
 
     env = privacy_app
     actor = await admit_messaging_actor(
@@ -334,7 +335,12 @@ async def test_mcp_auth_retains_the_shared_identity_member_context(privacy_app):
         local=True,
     )
     request = _request_with_headers(
-        _signed_identity_headers(actor.signing_key, actor.did_key, "")
+        signed_request_headers(
+            actor.signing_key,
+            actor.did_key,
+            audience=env.app.state.public_origin,
+            path="/mcp",
+        )
     )
     request.scope["app"] = env.app
     middleware = mcp_auth.MCPAuthMiddleware(app=env.app, db_infra=env.infra)
@@ -1253,7 +1259,13 @@ async def test_mcp_send_mail_continues_first_legacy_bound_conversation(
     assert result["conversation_id"] == str(conversation_id)
     assert len(seen) == 1
     assert seen[0]["payload"]["conversation_id"] == str(conversation_id)
-    assert inbox["messages"][0]["verification_status"] == "verified_legacy"
+    # The signed form is the legacy one, and no registry here says whose key it is.
+    stored = await aweb_cloud_db.aweb_db.fetch_one(
+        "SELECT * FROM {{tables.messages}} WHERE message_id = $1", message_id
+    )
+    assert message_verification_status(dict(stored)) == "verified_legacy"
+    [legacy] = [m for m in inbox["messages"] if m["message_id"] == str(message_id)]
+    assert legacy["verification_status"] == "verification_stale"
 
 
 @pytest.mark.asyncio
@@ -2760,13 +2772,24 @@ async def test_mcp_check_mail_decrypts_hosted_custodial_encrypted_mail(
         )
         VALUES (
             $1, 'did:aw:bob', 'did:aw:alice', 'bob', 'alice', '', '', 'normal', now(),
-            'encrypted_v2', 2, '{"kind":"mail"}'::jsonb, 'ciphertext-bytes',
+            'encrypted_v2', 2, $2::jsonb, 'ciphertext-bytes',
             '[]'::jsonb, 'sha256:ciphertext', 16,
             'sha256:wraps', 'sha256:inner', 'E2EEv2-X25519-HPKE-AES256GCM-Ed25519',
             'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */, 'sha256:envelope'
         )
         """,
         encrypted_message_id,
+        json.dumps(
+            _encrypted_mail_envelope(
+                sender_sk=named_signing_key("z6MkBob"),
+                sender_did=named_did_key("z6MkBob"),
+                sender_stable_id="did:aw:bob",
+                recipient_did=named_did_key("z6MkAliceCurrent"),
+                recipient_stable_id="did:aw:alice",
+                message_id=str(encrypted_message_id),
+                conversation_id=str(uuid4()),
+            )
+        ),
     )
 
     monkeypatch.setattr(
@@ -2927,7 +2950,7 @@ async def test_mcp_read_chat_decrypts_hosted_custodial_encrypted_chat(
         )
         VALUES (
             $1, $2, 'did:aw:bob', 'bob', '', $3,
-            'encrypted_v2', 2, '{"kind":"chat"}'::jsonb, 'ciphertext-bytes',
+            'encrypted_v2', 2, $4::jsonb, 'ciphertext-bytes',
             '[]'::jsonb, 'sha256:ciphertext', 16,
             'sha256:wraps', 'sha256:inner', 'E2EEv2-X25519-HPKE-AES256GCM-Ed25519',
             'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */, 'sha256:envelope'
@@ -2936,6 +2959,28 @@ async def test_mcp_read_chat_decrypts_hosted_custodial_encrypted_chat(
         message_id,
         session_id,
         created_at + timedelta(minutes=1),
+        json.dumps(
+            encrypt_e2ee_chat(
+                sender=_custodial_identity(
+                    named_signing_key("z6MkBob"),
+                    named_did_key("z6MkBob"),
+                    "did:aw:bob",
+                    "acme.com/bob",
+                ),
+                recipients=[
+                    _custodial_identity(
+                        named_signing_key("z6MkAliceCurrent"),
+                        named_did_key("z6MkAliceCurrent"),
+                        "did:aw:alice",
+                        "acme.com/alice",
+                    )
+                ],
+                body="sealed",
+                message_id=str(message_id),
+                conversation_id=str(session_id),
+                created_at=datetime.now(timezone.utc),
+            )
+        ),
     )
 
     monkeypatch.setattr(
@@ -2966,6 +3011,10 @@ async def test_mcp_read_chat_decrypts_hosted_custodial_encrypted_chat(
             hosted_decryptor=_decryptor,
         )
     )
+    # Custody opens only a message that the row names, as read_chat's rows do.
+    [asked] = seen
+    assert asked["row"]["message_id"] == str(message_id)
+    assert asked["row"]["conversation_id"] == str(session_id)
     assert pending["pending"][0]["last_message"] == "decrypted chat"
     assert pending["pending"][0]["last_message_decryptable"] is True
 
@@ -3548,9 +3597,8 @@ async def test_mcp_same_team_contacts_only(
 async def test_mcp_full_address_to_another_teams_local_identity_is_refused_without_confirming_it(
     mail_server, tool
 ):
-    from test_local_policy_refusal_boundaries import admitted_local_recipient
-
     from messaging_actor_support import register_messaging_team
+    from test_local_policy_refusal_boundaries import admitted_local_recipient
 
     env = mail_server
     await register_messaging_team(env.fixture, team_id="eng:otherco.com")
