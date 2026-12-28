@@ -1,5 +1,11 @@
-// The shape of the shared base of the work. Seven kinds: Person, Agent, Area, Goal, Project,
-// Task, Note.
+// The shape of the shared base of the work. Seven kinds for the work: Person, Agent, Area, Goal,
+// Project, Task, Note. Four kinds for what is known of a product: Part, Source, Snap, Fact.
+//
+// What can change later, in a base that holds rows (Omnigraph 0.18.0): a new optional field; an
+// optional field to a required one, when each row has it; a field that goes; a link that asks for
+// less. Refused: a required field to an optional one, a link that asks for more, a @check that
+// comes or goes. These need a new base, loaded from an export. So a Snap and a Fact are strict
+// from the start (the server refuses the rest), and every field that can wait is optional.
 
 node Person @instruction("A human who works in this base. What it is not: an Agent. The slug is per-<x>, and the key of that person signs in as the actor act-<x>. holds_hosted is true for the ONE person who holds the hosted service: only that person's yes makes a decision of the part hosted (omitted for everybody else). mail_address is the address that takes mail from the other teams (omitted when not known). Only the admin adds a Person or moves holds_hosted.") {
     slug: String @key
@@ -109,6 +115,47 @@ node Note @instruction("A decision or an idea about the work, or a remark: one l
     body: String?
     createdAt: DateTime
     updatedAt: DateTime
+}
+
+node Part @instruction("One piece of a product, with no end: a server, a program, an app. PartUsesPart says which piece uses which. What it is not: an Area (Tasks and Projects do not hang under a Part), nor work. does says in one line what it does (omitted when nobody said it). archived is true for a piece that is gone (omitted otherwise).") {
+    slug: String @key
+    name: String @index
+    does: String?
+    archived: Bool?
+    createdAt: DateTime
+    updatedAt: DateTime
+}
+
+node Source @instruction("The whole thing that something comes from: a file of a repository, a page, a talk. What it is not: a Snap (the exact part of it). For a file, repository (owner/name) and path say which one, and its text is NOT copied here. where says how to find any other one.") {
+    slug: String @key
+    kind: enum(file, page, talk) @index
+    repository: String?
+    path: String?
+    where: String?
+    createdAt: DateTime
+    updatedAt: DateTime
+}
+
+node Snap @instruction("The exact part of ONE Source (SnapOfSource) that proves something, copied and never changed. text is the copy, and place says where in the Source it stands (lines 12-14; omitted when there is no such place, as in a talk). version says of which state: the full commit of a file, the day when a page was read, the day when words were said, or `added YYYY-MM-DD` when nobody knows that day. One Snap can prove several Facts and decisions. The words of a person link that person (SnapSaidByPerson), and only the key of that person adds them. No private talk, no secret.") {
+    slug: String @key
+    text: String
+    place: String?
+    version: String
+    createdAt: DateTime
+    updatedAt: DateTime
+    @check(text, "[^\\s]")
+    @check(place, "[^\\s]")
+}
+
+node Fact @instruction("One sentence about a Part that is true now. What it is not: a decision (a choice that persons made; that is a Note), nor work. name is the sentence. It stands on at least one Snap. checked_at is when somebody last saw that it is true. A Fact that is no longer true is archived, never deleted, and why_archived says why; the newer one that takes its place links it (LinkedFact).") {
+    slug: String @key
+    name: String @index
+    checked_at: DateTime
+    archived: Bool?
+    why_archived: String?
+    createdAt: DateTime
+    updatedAt: DateTime
+    @check(name, "[^\\s]")
 }
 
 edge GoalForArea: Goal -> Area {
@@ -227,5 +274,47 @@ edge NoteByAgent: Note -> Agent @instruction("The agent that had the idea.") {
 }
 
 edge LinkedNote: Note -> Note @instruction("The source Note replaces the target Note.") {
+    @unique(@src, @dst)
+}
+
+edge PartOfArea: Part -> Area @card(1..) @instruction("The product that this Part is a piece of.") {
+    @unique(@src, @dst)
+}
+
+edge PartUsesPart: Part -> Part @instruction("The source Part needs the target Part to do its work; how says for what.") {
+    how: String?
+    @unique(@src, @dst)
+}
+
+edge SnapOfSource: Snap -> Source @card(1..1) {
+    @unique(@src, @dst)
+}
+
+edge SnapSaidByPerson: Snap -> Person @card(0..1) @instruction("Whose words these are, when a person said them.") {
+    @unique(@src, @dst)
+}
+
+edge FactAboutPart: Fact -> Part @card(1..) {
+    @unique(@src, @dst)
+}
+
+edge FactFromSnap: Fact -> Snap @card(1..) @instruction("What proves the Fact. A newer Snap comes beside the older one when the Source changed and the Fact is still true: the newest by `at` is the one that counts.") {
+    at: DateTime
+    @unique(@src, @dst)
+}
+
+edge FactByPerson: Fact -> Person @card(1..1) @instruction("The person whose key added this Fact.") {
+    @unique(@src, @dst)
+}
+
+edge LinkedFact: Fact -> Fact @instruction("The source Fact replaces the target Fact.") {
+    @unique(@src, @dst)
+}
+
+edge NoteAboutPart: Note -> Part @instruction("The Part that a decision or an idea is about.") {
+    @unique(@src, @dst)
+}
+
+edge NoteFromSnap: Note -> Snap @instruction("The exact words or lines that a decision or an idea stands on.") {
     @unique(@src, @dst)
 }

@@ -19,6 +19,7 @@ import { dayOf } from './day.ts';
 import { WorkClient, WorkError, UsageError, normalizeIso, type PersonRow } from './client.ts';
 import { inOneLine } from './plain.ts';
 import type { CommandOutput } from './commands.ts';
+import { noteSnaps, snapLines } from './facts.ts';
 import { textMark } from './plan.ts';
 import { noLeadLine, planGaps, type PlanGaps } from './plan-gaps.ts';
 import { EXIT_OK } from './verbs.ts';
@@ -2018,6 +2019,7 @@ export async function cmdWorkShow(client: WorkClient, slugInput: string): Promis
       ...authorsAgent.map((a) => a.agent_name || a.agent),
     ];
 
+    const snaps = await noteSnaps(client, slug);
     const lines: string[] = [`${slug}  Note  ${name}`];
     if (kindVal) lines.push(`  kind: ${kindVal}`);
     if (date) lines.push(`  date: ${date}`);
@@ -2035,6 +2037,7 @@ export async function cmdWorkShow(client: WorkClient, slugInput: string): Promis
       lines.push('  body:');
       for (const sub of body.split('\n')) lines.push(`    ${sub}`);
     }
+    if (snaps.length > 0) lines.push('', 'Stands on', ...snaps.flatMap(snapLines));
     if (replaces.length > 0) {
       lines.push('');
       lines.push('Replaces');
@@ -2046,6 +2049,7 @@ export async function cmdWorkShow(client: WorkClient, slugInput: string): Promis
       for (const r of replacedBy) lines.push(`  ${r.slug}  ${r.date ?? ''}  ${r.name}`.replace(/\s{3,}/g, '  '));
     }
     const json: Record<string, unknown> = { kind: 'Note', slug, name };
+    if (snaps.length > 0) json.snaps = snaps;
     if (kindVal) json.note_kind = kindVal;
     if (date) json.date = date;
     if (part) json.part = part;
