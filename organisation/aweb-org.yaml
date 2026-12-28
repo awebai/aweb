@@ -16,6 +16,15 @@ rules:
 teams:
   admin: {}
   main: {souls: []}
-  joan: {souls: []}
+  joan:
+    warm-coordinator: aweb.team/kingsley
+    souls:
+      - aweb.team/kingsley
+      - aweb.team/aweb-expert
+      - aweb.team/ui-expert
+      - aweb.team/coordination-expert
+      - aweb.team/weasley
+      - aweb.team/luna
+      - aweb.team/moody
   juan: {souls: [aweb-agent]}
   pepe: {souls: []}
