@@ -1,4 +1,7 @@
 # aweb
+#
+# Each person's team is changed only with that person's yes. This file never
+# names a computer, a key, an address or a start setting of anybody.
 organization: aweb.pilot.aweb.ai
 repositories: []
 packages: {}
