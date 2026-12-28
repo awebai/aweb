@@ -1,3 +1,7 @@
+-- An older server finds its own backfill done, and does not read the threads in
+-- its way any more. First of all: it waits here for a batch of that backfill, and
+-- holds no lock that the batch needs.
+UPDATE {{tables.mail_thread_state_backfill}} SET done = true WHERE singleton;
 -- What waits in a thread of a person and an agent (docs/mail-and-chat.md): the
 -- newest mail of each fact and sender (aweb/messaging/thread_newest.py). detail
 -- is the act of a message, or the message that a receipt answers. A fact of the
@@ -35,12 +39,10 @@ FOR EACH STATEMENT EXECUTE FUNCTION {{tables.count_unfolded_mail}}();
 ALTER TABLE {{tables.conversations}} ADD COLUMN unfolded_mail integer NOT NULL DEFAULT 0;
 -- The stored threads get theirs, and the pointers of migration 033, in one backfill
 -- before readiness (aweb/migrations/mail_thread_state_evidence.py). Its place is
--- a row of its own: an older server that starts now finds the old one done, and
--- does not read the threads in its own way.
+-- a row of its own.
 CREATE TABLE {{tables.mail_thread_backfill}} (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     conversation_after uuid,
     done boolean NOT NULL DEFAULT false
 );
 INSERT INTO {{tables.mail_thread_backfill}} (singleton) VALUES (true);
-UPDATE {{tables.mail_thread_state_backfill}} SET done = true WHERE singleton;
