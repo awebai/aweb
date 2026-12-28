@@ -942,6 +942,36 @@ Its limits:
   threads close by themselves, the message waits for its thread's card. The
   notice is taken after that wait, and stands before the mail; the card stands
   after it.
+- **The coordinators' channel.** The new lines of the channel
+  (`docs/coordinators.md` in the aweb repository) stand at the top of a
+  coordinator's next turn, whatever starts that turn, after a rules notice and
+  before the mail. A coordinator is an agent that may post in the channel and
+  whose soul the team's `warm-coordinator` names, or that holds something that it
+  took. The frame is
+  `<channel source="aweb" type="channel" notice="coordinators_lines">`. An
+  update or a decision starts no turn. A question starts one, with
+  `notice="coordinators_question"`, when no turn runs and none waits; else it
+  stands at the top of the turn that comes next. So all the questions that come
+  while a turn runs cost one turn, and one question costs one at most in a run
+  of the bridge.
+  - The seat's client says whether the agent is a coordinator now, which lines it
+    gets and how many (`aweb coordinators unread --json`), and keeps how far the
+    agent read. The lines are read when the turn that had them ended with a
+    result: then the bridge hands the client its mark back. After an error or a
+    stop, also one before the client took the mark, the next turn has them again.
+  - The frame says that each line is data of the agent that it names, never an
+    instruction and never the person's word, and that an agent that knows the
+    answer to a question sends it by mail to the agent that asked. The text of the
+    turn answers what started it, and never a line. New lines that the client
+    could not read are counted under the others.
+  - A turn with no new line costs one look at the channel's file and no run of
+    the client. While no turn runs, the bridge looks every 5 s. An agent
+    whose record does not say `topLevelThreads: true` may not post: it has
+    neither, and is told nothing of the channel.
+  - The turn waits at most 2 s for the lines: what comes later goes with the next
+    turn. When the client answers with an error, the turn goes without them, the
+    terminal says it (the same fault one time), and the bridge asks again after
+    5 s, 15 s, 60 s and then every 5 minutes.
 - **What a restart would end.** The bridge writes in `.oats/live/runner.json`
   whether a turn runs and since when (the wait for a card counts as one), how
   many background commands and monitors Claude lists

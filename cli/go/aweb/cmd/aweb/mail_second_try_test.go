@@ -139,6 +139,7 @@ func TestARefusedSecondTryDoesNotSayThatNothingWasSent(t *testing.T) {
 	}
 
 	sync := startMailSync(t, asFounder...)
+	sync.limit = outageAnswerLimit
 	sync.until("synced line", lineIs("synced"))
 	op, err := json.Marshal(syncOp{Op: "send", ID: "once", ConversationID: thread, Body: "By sync", MessageID: newMessageID(t)})
 	if err != nil {

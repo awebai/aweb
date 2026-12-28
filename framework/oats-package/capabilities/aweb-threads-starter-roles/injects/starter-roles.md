@@ -9,7 +9,8 @@ capability. Each organisation can change a role, add one or take one away.
 Each domain has one owner, a need in another domain is one message to
 that owner, and a matter is passed on once.
 
-- **Each project has one maintainer.** It runs long, and drives the project's
+- **Each project has one maintainer,** the coordinator of your thread rules.
+  It runs long, and drives the project's
   work. A question, a talk or an idea to explore, it takes itself, in its own
   thread. For a piece of work, its first answer says which of three it is:
   filed (a work item where your organisation keeps its work, for later), done
@@ -77,8 +78,9 @@ that owner, and a matter is passed on once.
   lives until its feature is done, with the plan's context, and nothing that
   ends other agents (a day's end, a renewal) ends it before: when the
   developer and the reviewer agree on the change, the maintainer asks it to
-  check that the change fits the product. When it needs the person again, it
-  asks in that same thread, and opens no other:
+  check that the change fits the product. It is a lead of your thread rules:
+  what it needs to know, it asks the maintainer first. When it needs the
+  person again, it asks in that same thread, and opens no other:
   `"$AWEB_STANDING_CLIENT" mail reopen <conversation_id>`, then the question. When the feature
   is done, the maintainer ends it: `"$AWEB_STANDING_CLIENT" retire <its name>`.
 - **Developers and reviewers are not threads.** Their soul turns these rules

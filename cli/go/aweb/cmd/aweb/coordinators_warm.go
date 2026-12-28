@@ -146,7 +146,11 @@ func newCoordinatorsTakeCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			line, err := c.post(kindTook, args[0], flags)
+			raw, err := flags.line(cmd, args)
+			if err != nil {
+				return err
+			}
+			line, err := c.post(kindTook, raw, flags)
 			if err != nil {
 				return err
 			}

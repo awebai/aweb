@@ -976,4 +976,11 @@ func TestCoordinatorsHelpNamesTheCommands(t *testing.T) {
 			t.Fatalf("the help does not name %s: %q", name, out.String())
 		}
 	}
+	if !strings.Contains(out.String(), "--kind update|decision|question") {
+		t.Fatalf("the help does not name the kinds: %q", out.String())
+	}
+	// Only the stream bridge runs it.
+	if strings.Contains(out.String(), "unread") {
+		t.Fatalf("the help names unread: %q", out.String())
+	}
 }
