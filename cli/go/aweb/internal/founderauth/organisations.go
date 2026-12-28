@@ -49,7 +49,8 @@ func organisationSlugOf(domain, issuerDomain string) string {
 
 // MadeAtService reports whether domain is an organisation that the service
 // of selection's sign-in made: one under the domain that service makes them
-// under. The service holds the keys of such an organisation's teams.
+// under. The service holds the keys of such an organisation's teams. It says
+// nothing of an organisation of a service the person does not sign in at.
 func MadeAtService(selection personlocal.Selection, domain string) bool {
 	if selection.Kind != "hosted" {
 		return false

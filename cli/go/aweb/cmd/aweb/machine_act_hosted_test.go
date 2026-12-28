@@ -36,6 +36,9 @@ type hostedSeatService struct {
 	// host name as a team's server is.
 	origin, base string
 	rest         atomic.Pointer[httputil.ReverseProxy]
+	// people answers the sign-in and the join of a person, where a test has
+	// one.
+	people atomic.Pointer[http.HandlerFunc]
 
 	mu sync.Mutex
 	// The team it admits to, the machine whose seats it admits, by its ID
@@ -83,9 +86,11 @@ func (s *hostedSeatService) refuses(status int, code string) {
 }
 
 // hostedSeatInvitation is one invitation given with an act: for that act
-// and its name, and for no seat until one accepts it.
+// and its name, and for no seat until one accepts it. One that a member asked
+// for has no act, and is for the seat named and issued under domain.
 type hostedSeatInvitation struct {
 	id, act, name, seat string
+	named, domain       string
 }
 
 // newHostedSeatService serves the stand-in at the origin a stack is then
@@ -94,7 +99,13 @@ func newHostedSeatService(t *testing.T) *hostedSeatService {
 	t.Helper()
 	s := &hostedSeatService{t: t, given: map[string]*hostedSeatInvitation{}, certificates: map[string]bool{}}
 	origin := eventsProxyServing(t, func(rw http.ResponseWriter, r *http.Request) {
+		if people := s.people.Load(); people != nil && strings.HasPrefix(r.URL.Path, "/api/v1/cli/") {
+			(*people)(rw, r)
+			return
+		}
 		switch r.URL.Path {
+		case "/api/v1/spawn/agent-invitations":
+			s.answer(rw, r, func(_ context.Context, body map[string]any) (int, map[string]any) { return s.mint(r.Header, body) })
 		case "/api/v1/spawn/agent-invitations/inspect":
 			s.answer(rw, r, s.inspect)
 		case "/api/v1/spawn/agent-invitations/accept":
@@ -167,6 +178,53 @@ func (s *hostedSeatService) leave(ctx context.Context, body map[string]any) (int
 // invite gives the invitation of the act request, a start of name.
 func (s *hostedSeatService) invite(request, name string) string {
 	s.t.Helper()
+	token := s.token()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.given[token] = &hostedSeatInvitation{id: hostedSeatUUID(s.t), act: request, name: name}
+	return token
+}
+
+// mint gives a member of the team the invitation of an agent of theirs. The
+// request is signed with the member's own key and names their certificate of
+// the team: a machine, which has no such certificate, is refused.
+func (s *hostedSeatService) mint(header http.Header, body map[string]any) (int, map[string]any) {
+	signer, signed, _ := strings.Cut(strings.TrimPrefix(header.Get("Authorization"), "DIDKey "), " ")
+	payload, payloadErr := base64.RawURLEncoding.DecodeString(header.Get(awid.HeaderSignedPayload))
+	signature, signatureErr := signaturewire.DecodeStd(signed)
+	key, keyErr := awid.ExtractPublicKey(signer)
+	certificate, certificateErr := awid.DecodeTeamCertificateHeader(header.Get(awid.HeaderTeamCertificate))
+	if payloadErr != nil || signatureErr != nil || keyErr != nil || certificateErr != nil ||
+		!signaturewire.Verify(signaturewire.Proof{PublicKey: key, Payload: payload, Signature: signature}) {
+		return refusedSeat(http.StatusUnauthorized, "request_unauthenticated")
+	}
+	if certificate.Team != s.team || certificate.MemberDIDKey != signer || certificate.MemberDIDAW != s.owner {
+		return refusedSeat(http.StatusForbidden, "starter_not_a_current_member")
+	}
+	chain, err := awid.DecodeIDChainHeader(header.Get(awid.HeaderIDChain))
+	if err != nil {
+		return refusedSeat(http.StatusBadRequest, "malformed")
+	}
+	owner, err := awid.IDChainFromBundle(chain)
+	seat, _ := body["subject_id"].(string)
+	name, _ := body["alias_hint"].(string)
+	if err != nil || seat == "" || name == "" || body["subject_did_key"] != seat || body["subject_id_chain"] == nil {
+		return refusedSeat(http.StatusBadRequest, "malformed")
+	}
+	token := s.token()
+	invitation := &hostedSeatInvitation{id: hostedSeatUUID(s.t), name: name, named: seat, domain: owner.Leaf().Domain()}
+	s.given[token] = invitation
+	out := s.commitment(invitation)
+	parsed, err := awid.ParseHostedInvitationToken(token)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	out["token"], out["token_prefix"] = token, parsed.DiagnosticPrefix()
+	return http.StatusOK, out
+}
+
+func (s *hostedSeatService) token() string {
+	s.t.Helper()
 	bearer := make([]byte, 32)
 	if _, err := rand.Read(bearer); err != nil {
 		s.t.Fatal(err)
@@ -175,11 +233,7 @@ func (s *hostedSeatService) invite(request, name string) string {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	token := "aw_inv_v1_" + base64.RawURLEncoding.EncodeToString(raw)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.given[token] = &hostedSeatInvitation{id: hostedSeatUUID(s.t), act: request, name: name}
-	return token
+	return "aw_inv_v1_" + base64.RawURLEncoding.EncodeToString(raw)
 }
 
 // seats is the names the service admitted a seat under, in order.
@@ -224,18 +278,34 @@ func (s *hostedSeatService) inspect(_ context.Context, body map[string]any) (int
 	if invitation == nil {
 		return refusedSeat(http.StatusNotFound, "invitation_unknown")
 	}
+	out := s.commitment(invitation)
+	out["status"] = "open"
+	if invitation.seat != "" {
+		out["status"] = "accepted"
+	}
+	if invitation.act != "" {
+		out["act_request_id"] = invitation.act
+		if invitation.seat != "" {
+			domain, _, _ := strings.Cut(strings.SplitN(s.team, ":", 2)[1], "/")
+			out["subject_id"], out["subject_did_key"], out["subject_issuer_domain"] = invitation.seat, invitation.seat, domain
+		}
+	}
+	return http.StatusOK, out
+}
+
+// commitment is what the service says of an invitation, with an act or for the
+// seat that its member named.
+func (s *hostedSeatService) commitment(invitation *hostedSeatInvitation) map[string]any {
 	out := map[string]any{
 		"invite_id": invitation.id, "team_id": s.team, "server_url": s.base, "creator_id": s.machine,
 		"subject_id": nil, "subject_did_key": nil, "subject_issuer_domain": nil, "subject_kind": "agent", "identity_scope": "local",
 		"issuer_kind": "agent", "issuer_did_key": s.machineKey, "issuer_certificate_id": invitation.id, "issuer_did_aw": nil,
 		"alias_hint": invitation.name, "for_human": s.owner, "expires_at": time.Now().Add(time.Hour).UTC().Format("2006-01-02T15:04:05Z"),
-		"status": "open", "act_request_id": invitation.act,
 	}
-	if invitation.seat != "" {
-		domain, _, _ := strings.Cut(strings.SplitN(s.team, ":", 2)[1], "/")
-		out["status"], out["subject_id"], out["subject_did_key"], out["subject_issuer_domain"] = "accepted", invitation.seat, invitation.seat, domain
+	if invitation.act == "" {
+		out["subject_id"], out["subject_did_key"], out["subject_issuer_domain"], out["for_human"] = invitation.named, invitation.named, invitation.domain, nil
 	}
-	return http.StatusOK, out
+	return out
 }
 
 // accept admits the seat the machine states the invitation is for: the
@@ -255,6 +325,12 @@ func (s *hostedSeatService) accept(ctx context.Context, body map[string]any) (in
 		SubjectDIDKey string `json:"subject_did_key"`
 		MadeAt        string `json:"made_at"`
 	}
+	if invitation.act == "" {
+		if seat == "" || seat != invitation.named || text("subject_id") != seat || text("identity_scope") != "local" || body["machine_statement"] != nil {
+			return refusedSeat(http.StatusConflict, "commitment_mismatch")
+		}
+		return s.admits(ctx, invitation, seat, name)
+	}
 	statement := text("machine_statement")
 	key, keyErr := awid.ExtractPublicKey(s.machineKey)
 	signature, signatureErr := signaturewire.DecodeStd(text("machine_signature"))
@@ -269,6 +345,11 @@ func (s *hostedSeatService) accept(ctx context.Context, body map[string]any) (in
 	if made, err := time.Parse(time.RFC3339, stated.MadeAt); err != nil || time.Since(made).Abs() > 5*time.Minute {
 		return refusedSeat(http.StatusUnauthorized, "statement_stale")
 	}
+	return s.admits(ctx, invitation, seat, name)
+}
+
+// admits lets seat in with the team's key, under the name of its invitation.
+func (s *hostedSeatService) admits(ctx context.Context, invitation *hostedSeatInvitation, seat, name string) (int, map[string]any) {
 	if name != invitation.name {
 		return refusedSeat(http.StatusConflict, "commitment_mismatch")
 	}
