@@ -471,9 +471,8 @@ func TestChannelStdioTeachesTheBoundClientInAWithheldNotice(t *testing.T) {
 	if notice == "" {
 		t.Fatalf("no withheld mail awakening on stdout: %q (stderr %q)", stdout, stderr)
 	}
-	quote := func(path string) string { return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'" }
-	want := "To read it deliberately, use " + quote(awebBinary(t)) + " --identity-home " + quote(seat) + " mail "
-	if !strings.Contains(notice, want) || strings.Contains(notice, "use aw ") || strings.Contains(notice, "withheld body") {
+	want := "To read it deliberately, use " + shellQuoteForTest(awebBinary(t)) + " mail "
+	if !strings.Contains(notice, want) || !strings.Contains(notice, " --identity-home "+shellQuoteForTest(seat)+". ") || strings.Contains(notice, "use aw ") || strings.Contains(notice, "withheld body") {
 		t.Fatalf("withheld notice does not teach the bound client and home:\n%s\nwant it to contain %q", notice, want)
 	}
 }

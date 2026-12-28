@@ -20,6 +20,7 @@ import (
 func indexRow(conversation string, a, b threadIdentity) awid.ConversationItem {
 	return awid.ConversationItem{
 		ConversationType: "mail", ConversationID: conversation,
+		ParticipantDIDs: []string{a.id(), b.id()},
 		ParticipantDetails: []awid.ConversationParticipant{
 			{ParticipantRef: &awid.ParticipantRef{Kind: "native", DID: a.id()}},
 			{ParticipantRef: &awid.ParticipantRef{Kind: "native", DID: b.id()}},
@@ -69,6 +70,18 @@ func lineService(t *testing.T, reader threadIdentity, rows []awid.InboxMessage, 
 			}
 			_ = json.NewEncoder(w).Encode(awid.ConversationsResponse{Conversations: out})
 		default:
+			// One conversation by its ID, 404 when the reader has none.
+			if id, one := strings.CutPrefix(r.URL.Path, "/v1/conversations/"); one {
+				reads.add(&reads.index)
+				for _, item := range index {
+					if item.ConversationID == id {
+						_ = json.NewEncoder(w).Encode(item)
+						return
+					}
+				}
+				http.NotFound(w, r)
+				return
+			}
 			t.Errorf("an unexpected request: %s %s", r.Method, r.URL)
 			http.NotFound(w, r)
 		}
@@ -198,8 +211,8 @@ func TestLineClassOfARow(t *testing.T) {
 // inbox --count-only counts each unread row, and takes a row out only when
 // the reader's checked copy of its mail counts as a line: a row whose copy
 // does not verify, a third sender's line in the person's thread, a row whose
-// check fails and a mail between two agents all stay counted (Task
-// task-hermione-100). The person reads their own inbox here.
+// check fails and a mail between two agents all stay counted. The person reads
+// their own inbox here.
 func TestCountUnreadMailChecksEachLine(t *testing.T) {
 	agent := threadIdentity{"did:key:agent", "did:aw:agent"}
 	other := threadIdentity{"did:key:other", "did:aw:other"}
@@ -414,7 +427,7 @@ func TestInboxPageLinesByEachThreadsPair(t *testing.T) {
 // When the client cannot establish the person, nothing is hidden: a question
 // in the thread never names the person for hiding, as an agent's mail can ask
 // another agent, whose read would then hide the asker's line
-// (moody-aweb-pr-62). Plain `mail threads` reads no thread then.
+// from it. Plain `mail threads` reads no thread then.
 func TestAQuestionNeverNamesThePersonForHiding(t *testing.T) {
 	a := threadIdentity{"did:key:a", "did:aw:a"}
 	b := threadIdentity{"did:key:b", "did:aw:b"}

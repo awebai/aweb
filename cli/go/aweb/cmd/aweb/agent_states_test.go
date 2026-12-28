@@ -34,6 +34,11 @@ type sentReport struct {
 	MadeAt     string      `json:"made_at"`
 	Whole      bool        `json:"whole"`
 	Agents     []saidState `json:"agents"`
+	// nil when the report has no such list.
+	Automations []saidAutomation `json:"automations"`
+	Reported    map[string]bool  `json:"automations_reported"`
+	text        string
+	Runs        []saidRun `json:"runs"`
 }
 
 // statesDesk is a stand-in for the service, for what a real one does seldom:
@@ -82,6 +87,7 @@ func (d *statesDesk) serve(w http.ResponseWriter, req *http.Request) {
 	if err != nil || report.Machine.DIDKey != d.key || !signedBy(public, "aweb.agent-states/1\n"+signed.Report, signed.Signature) {
 		d.t.Errorf("the report is not the machine's: %v %s", err, signed.Report)
 	}
+	report.text = signed.Report
 	d.reports = append(d.reports, report)
 	if d.answer != nil {
 		d.answer(w)
@@ -114,6 +120,9 @@ type statesWorld struct {
 	said   []string
 	// private are the domains whose organisation wants nothing reported.
 	private map[string]bool
+	// quiet is that their file has the line of 0.1.11 alone, and away that it
+	// cannot be read now.
+	quiet, away bool
 }
 
 func newStatesWorld(t *testing.T) *statesWorld {
@@ -127,8 +136,13 @@ func newStatesWorld(t *testing.T) *statesWorld {
 	w.loop = &agentStateLoop{
 		home: func() (string, error) { return a.machine.Root, nil }, homes: func() []string { return nil }, resolver: a.acts.resolver,
 		now: now, logf: logf, report: func(states []wake.AgentStatesStatus) { w.status = states },
-		watch:  agentWatch{framework: a.acts.framework, now: now, logf: logf},
-		allows: func(_ context.Context, domain string, _ []string) bool { return !w.private[domain] },
+		watch: agentWatch{framework: a.acts.framework, now: now, logf: logf},
+		allows: func(_ context.Context, domain string, _ []string) reportsAllowed {
+			if w.away {
+				return reportsAllowed{unknown: true}
+			}
+			return reportsAllowed{agents: !w.private[domain], automations: !w.private[domain] && !w.quiet}
+		},
 	}
 	if _, err := writeActService(a.machine.Root, "https://example.org", a.acts.directory, false); err != nil {
 		t.Fatal(err)

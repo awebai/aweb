@@ -333,11 +333,11 @@ func TestTiedAgentsOf(t *testing.T) {
 	if got, err := tiedAgentsOf(context.Background(), agentSeat(t, noFolder), testParentUUID1); err != nil || got != nil || len(read) != 0 {
 		t.Fatalf("no organisation folder: %+v, %v, read %v; want nothing read", got, err, read)
 	}
-	rows = []statusRow{{Instance: "weasley-fix", LiveState: "idle", ForThread: &struct {
+	rows = []statusRow{{Instance: "writer-fix", LiveState: "idle", ForThread: &struct {
 		ConversationID string `json:"conversationId"`
 	}{testParentUUID1}}}
 	got, err := tiedAgentsOf(context.Background(), agentSeat(t, leadRecord()), testParentUUID1)
-	if err != nil || !reflect.DeepEqual(got, []tiedAgent{{"weasley-fix", "idle"}}) || !reflect.DeepEqual(read, []string{"/org"}) {
+	if err != nil || !reflect.DeepEqual(got, []tiedAgent{{"writer-fix", "idle"}}) || !reflect.DeepEqual(read, []string{"/org"}) {
 		t.Fatalf("a lead's thread: %+v, %v, read %v", got, err, read)
 	}
 	readErr = errors.New("the framework\nfailed")

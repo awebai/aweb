@@ -360,7 +360,7 @@ func TestALoopParentGivesACycleCheck(t *testing.T) {
 		if looped.ParentConversationID != loop.parent || looped.ParentSourceID != "m1" {
 			t.Fatalf("%s: the fold reads parent %q, source %q; want %q and m1", loop.name, looped.ParentConversationID, looped.ParentSourceID, loop.parent)
 		}
-		if closes, err := walkThreadParents(ctx, c, loopThread, looped.ParentConversationID, loop.known); !closes || err != nil {
+		if closes, err := walkThreadParents(ctx, c, loopThread, looped.ParentConversationID, loop.known, parentByRow); !closes || err != nil {
 			t.Fatalf("%s: loop %t, %v; want a loop", loop.name, closes, err)
 		}
 		looped.dropLoopParent()

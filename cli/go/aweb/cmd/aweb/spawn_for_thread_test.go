@@ -39,7 +39,7 @@ func fakeSpawnOats(t *testing.T, body string) (oats, taskCopyPath string) {
 
 func TestSpawnForThreadPrependsBlockAndSendsStartingLineWithSameTitle(t *testing.T) {
 	oats, taskCopy := fakeSpawnOats(t, `
-echo '{"ok":true,"result":{"instance":"weasley-auth","agent":"weasley","home":"/tmp/agents/weasley/instances/weasley-auth"}}'
+echo '{"ok":true,"result":{"instance":"writer-auth","agent":"writer","home":"/tmp/agents/writer/instances/writer-auth"}}'
 `)
 	useFramework(t, frameworktest.Write(t, oats))
 
@@ -54,7 +54,7 @@ echo '{"ok":true,"result":{"instance":"weasley-auth","agent":"weasley","home":"/
 
 	var out, errOut bytes.Buffer
 	code := runCLI([]string{
-		"spawn", "weasley", "--team", "main", "--name", "weasley-auth",
+		"spawn", "writer", "--team", "main", "--name", "writer-auth",
 		"--for-thread", testParentConvID,
 		"--thread-title", "Fix login flow",
 		"--task", "Spec: detailed login flow work",
@@ -84,14 +84,14 @@ echo '{"ok":true,"result":{"instance":"weasley-auth","agent":"weasley","home":"/
 	if sentConv != testParentConvID {
 		t.Fatalf("sentConv = %q, want %q", sentConv, testParentConvID)
 	}
-	if sentBody != "starting: weasley-auth | Fix login flow" {
-		t.Fatalf("sentBody = %q, want %q", sentBody, "starting: weasley-auth | Fix login flow")
+	if sentBody != "starting: writer-auth | Fix login flow" {
+		t.Fatalf("sentBody = %q, want %q", sentBody, "starting: writer-auth | Fix login flow")
 	}
 }
 
 func TestSpawnForThreadPreviewShowsBlockAndSendsNothing(t *testing.T) {
 	oats, taskCopy := fakeSpawnOats(t, `
-echo '{"ok":true,"result":{"instance":"weasley-auth","agent":"weasley"}}'
+echo '{"ok":true,"result":{"instance":"writer-auth","agent":"writer"}}'
 `)
 	useFramework(t, frameworktest.Write(t, oats))
 
@@ -105,7 +105,7 @@ echo '{"ok":true,"result":{"instance":"weasley-auth","agent":"weasley"}}'
 
 	var out, errOut bytes.Buffer
 	code := runCLI([]string{
-		"spawn", "weasley", "--team", "main", "--thread-title", "Login page",
+		"spawn", "writer", "--team", "main", "--thread-title", "Login page",
 		"--for-thread", testParentConvID, "--preview",
 	}, &out, &errOut)
 	if code != 0 {
@@ -120,14 +120,14 @@ echo '{"ok":true,"result":{"instance":"weasley-auth","agent":"weasley"}}'
 	got := out.String()
 	if !strings.Contains(got, "## Parent thread") ||
 		!strings.Contains(got, `--subject 'Login page' --parent `+testParentConvID) ||
-		!strings.Contains(got, "would send to thread "+testParentConvID+": starting: weasley-auth | Login page") {
+		!strings.Contains(got, "would send to thread "+testParentConvID+": starting: writer-auth | Login page") {
 		t.Fatalf("preview output = %q, want block with title and would-send line", got)
 	}
 
 	out.Reset()
 	errOut.Reset()
 	code = runCLI([]string{
-		"--json", "spawn", "weasley", "--team", "main", "--thread-title", "Login page",
+		"--json", "spawn", "writer", "--team", "main", "--thread-title", "Login page",
 		"--for-thread", testParentConvID, "--preview",
 	}, &out, &errOut)
 	if code != 0 {
@@ -137,7 +137,7 @@ echo '{"ok":true,"result":{"instance":"weasley-auth","agent":"weasley"}}'
 	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
 		t.Fatalf("parse json preview: %v", err)
 	}
-	if doc["for_thread"] != testParentConvID || doc["title"] != "Login page" || doc["sent"] != false || doc["starting_line"] != "starting: weasley-auth | Login page" {
+	if doc["for_thread"] != testParentConvID || doc["title"] != "Login page" || doc["sent"] != false || doc["starting_line"] != "starting: writer-auth | Login page" {
 		t.Fatalf("unexpected json preview: %+v", doc)
 	}
 }
@@ -175,7 +175,7 @@ exit 1
 
 	t.Run("missing instance name warns and sends nothing", func(t *testing.T) {
 		oats, _ := fakeSpawnOats(t, `
-echo '{"ok":true,"result":{"agent":"weasley"}}'
+echo '{"ok":true,"result":{"agent":"writer"}}'
 `)
 		useFramework(t, frameworktest.Write(t, oats))
 
@@ -189,7 +189,7 @@ echo '{"ok":true,"result":{"agent":"weasley"}}'
 
 		var out, errOut bytes.Buffer
 		code := runCLI([]string{
-			"spawn", "weasley", "--team", "main", "--for-thread", testParentConvID, "--thread-title", "Do work",
+			"spawn", "writer", "--team", "main", "--for-thread", testParentConvID, "--thread-title", "Do work",
 		}, &out, &errOut)
 		if code != 0 {
 			t.Fatalf("exit=%d stderr=%q", code, errOut.String())
@@ -314,7 +314,7 @@ func spawnArgsCapture(t *testing.T, instance string) (argsPath string) {
 	t.Helper()
 	argsPath = filepath.Join(t.TempDir(), "args")
 	oats, _ := fakeSpawnOats(t, `printf '%s\n' "$@" > '`+argsPath+`'
-echo '{"ok":true,"result":{"instance":"`+instance+`","agent":"weasley","home":"/tmp/agents/weasley/instances/`+instance+`"}}'`)
+echo '{"ok":true,"result":{"instance":"`+instance+`","agent":"writer","home":"/tmp/agents/writer/instances/`+instance+`"}}'`)
 	useFramework(t, frameworktest.Write(t, oats))
 	return argsPath
 }
@@ -354,11 +354,11 @@ func captureThreadLine(t *testing.T) (conv, body *string) {
 // to the framework, which records it, gives the task as it was given, and
 // sends the agent line, with its task line, into the thread.
 func TestSpawnForThreadDoingSendsTheAgentLineAndRecordsTheTie(t *testing.T) {
-	argsPath := spawnArgsCapture(t, "weasley-fix")
+	argsPath := spawnArgsCapture(t, "writer-fix")
 	conv, body := captureThreadLine(t)
 	var out, errOut bytes.Buffer
 	code := runCLI([]string{
-		"spawn", "weasley", "--team", "main", "--name", "weasley-fix",
+		"spawn", "writer", "--team", "main", "--name", "writer-fix",
 		"--for-thread", testParentConvID,
 		"--doing", "  The fix of\nthe count ",
 		"--for-task", "task-d13-28",
@@ -374,10 +374,10 @@ func TestSpawnForThreadDoingSendsTheAgentLineAndRecordsTheTie(t *testing.T) {
 	if !hasArgs(args, "--task", "Spec: fix the count") || hasArgs(args, "--task-file") || hasArgs(args, "--thread-title") {
 		t.Fatalf("the task was not given as it was: %q", args)
 	}
-	if *conv != testParentConvID || *body != "agent: weasley-fix | The fix of the count\ntask: task-d13-28" {
+	if *conv != testParentConvID || *body != "agent: writer-fix | The fix of the count\ntask: task-d13-28" {
 		t.Fatalf("sent %q to %q", *body, *conv)
 	}
-	if !strings.Contains(out.String(), "sent to thread "+testParentConvID+": agent: weasley-fix | The fix of the count") {
+	if !strings.Contains(out.String(), "sent to thread "+testParentConvID+": agent: writer-fix | The fix of the count") {
 		t.Fatalf("stdout = %q", out.String())
 	}
 
@@ -389,7 +389,7 @@ func TestSpawnForThreadDoingSendsTheAgentLineAndRecordsTheTie(t *testing.T) {
 	}
 	out.Reset()
 	errOut.Reset()
-	code = runCLI([]string{"spawn", "moody", "--name", "weasley-fix", "--for-thread", testParentConvID, "--doing=Review of the fix", "--task-file", taskFile, "--json"}, &out, &errOut)
+	code = runCLI([]string{"spawn", "reviewer", "--name", "writer-fix", "--for-thread", testParentConvID, "--doing=Review of the fix", "--task-file", taskFile, "--json"}, &out, &errOut)
 	if code != 0 {
 		t.Fatalf("exit=%d stderr=%q", code, errOut.String())
 	}
@@ -397,14 +397,14 @@ func TestSpawnForThreadDoingSendsTheAgentLineAndRecordsTheTie(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &answer); err != nil {
 		t.Fatalf("stdout %q: %v", out.String(), err)
 	}
-	if answer["agent_line"] != "agent: weasley-fix | Review of the fix" || answer["agent_sent"] != true || answer["doing"] != "Review of the fix" ||
+	if answer["agent_line"] != "agent: writer-fix | Review of the fix" || answer["agent_sent"] != true || answer["doing"] != "Review of the fix" ||
 		answer["task"] != nil || answer["for_thread"] != testParentConvID || answer["starting_line"] != nil {
 		t.Fatalf("--json answer %v", answer)
 	}
 	if args := capturedArgs(t, argsPath); !hasArgs(args, "--task-file", taskFile) || hasArgs(args, "--for-task") {
 		t.Fatalf("args %q", args)
 	}
-	if *body != "agent: weasley-fix | Review of the fix" {
+	if *body != "agent: writer-fix | Review of the fix" {
 		t.Fatalf("sent %q", *body)
 	}
 }
@@ -412,16 +412,16 @@ func TestSpawnForThreadDoingSendsTheAgentLineAndRecordsTheTie(t *testing.T) {
 // The agent that opens its own thread: the framework gets the tie with the
 // title, and the starting line goes as before.
 func TestSpawnForThreadTitleHandsTheTieToTheFramework(t *testing.T) {
-	argsPath := spawnArgsCapture(t, "luna-threads")
+	argsPath := spawnArgsCapture(t, "designer-threads")
 	conv, body := captureThreadLine(t)
 	var out, errOut bytes.Buffer
-	if code := runCLI([]string{"spawn", "luna", "--for-thread", testParentConvID, "--thread-title", "Threads in aweb"}, &out, &errOut); code != 0 {
+	if code := runCLI([]string{"spawn", "designer", "--for-thread", testParentConvID, "--thread-title", "Threads in aweb"}, &out, &errOut); code != 0 {
 		t.Fatalf("exit=%d stderr=%q", code, errOut.String())
 	}
 	if args := capturedArgs(t, argsPath); !hasArgs(args, "--for-thread", testParentConvID, "--thread-title", "Threads in aweb") || hasArgs(args, "--doing") {
 		t.Fatalf("args %q", args)
 	}
-	if *conv != testParentConvID || *body != "starting: luna-threads | Threads in aweb" {
+	if *conv != testParentConvID || *body != "starting: designer-threads | Threads in aweb" {
 		t.Fatalf("sent %q to %q", *body, *conv)
 	}
 }
@@ -434,12 +434,12 @@ func TestSpawnForThreadTitleHandsTheTieToTheFramework(t *testing.T) {
 func TestSpawnForThreadTitleWithTaskWritesTheTaskIntoTheBlock(t *testing.T) {
 	argsPath := filepath.Join(t.TempDir(), "args")
 	oats, taskCopy := fakeSpawnOats(t, `printf '%s\n' "$@" > '`+argsPath+`'
-echo '{"ok":true,"result":{"instance":"luna-threads","agent":"luna","home":"/tmp/agents/luna/instances/luna-threads"}}'`)
+echo '{"ok":true,"result":{"instance":"designer-threads","agent":"designer","home":"/tmp/agents/designer/instances/designer-threads"}}'`)
 	useFramework(t, frameworktest.Write(t, oats))
 	conv, body := captureThreadLine(t)
 	var out, errOut bytes.Buffer
 	code := runCLI([]string{
-		"spawn", "luna", "--for-thread", testParentConvID, "--thread-title", "Threads in aweb",
+		"spawn", "designer", "--for-thread", testParentConvID, "--thread-title", "Threads in aweb",
 		"--for-task", " task-d13-28 ", "--task", "Spec: the threads",
 	}, &out, &errOut)
 	if code != 0 {
@@ -462,7 +462,7 @@ echo '{"ok":true,"result":{"instance":"luna-threads","agent":"luna","home":"/tmp
 	if string(data) != want {
 		t.Fatalf("task:\n%s\nwant:\n%s", data, want)
 	}
-	if *conv != testParentConvID || *body != "starting: luna-threads | Threads in aweb" {
+	if *conv != testParentConvID || *body != "starting: designer-threads | Threads in aweb" {
 		t.Fatalf("sent %q to %q", *body, *conv)
 	}
 
@@ -470,7 +470,7 @@ echo '{"ok":true,"result":{"instance":"luna-threads","agent":"luna","home":"/tmp
 	*body = ""
 	out.Reset()
 	errOut.Reset()
-	code = runCLI([]string{"--json", "spawn", "luna", "--for-thread", testParentConvID, "--thread-title", "Threads in aweb", "--for-task", "task-d13-28", "--preview"}, &out, &errOut)
+	code = runCLI([]string{"--json", "spawn", "designer", "--for-thread", testParentConvID, "--thread-title", "Threads in aweb", "--for-task", "task-d13-28", "--preview"}, &out, &errOut)
 	if code != 0 {
 		t.Fatalf("preview exit=%d stderr=%q", code, errOut.String())
 	}
@@ -488,10 +488,10 @@ echo '{"ok":true,"result":{"instance":"luna-threads","agent":"luna","home":"/tmp
 
 // A preview of --doing shows the agent line and sends nothing.
 func TestSpawnForThreadDoingPreviewSendsNothing(t *testing.T) {
-	spawnArgsCapture(t, "weasley-fix")
+	spawnArgsCapture(t, "writer-fix")
 	_, body := captureThreadLine(t)
 	var out, errOut bytes.Buffer
-	code := runCLI([]string{"spawn", "weasley", "--for-thread", testParentConvID, "--doing", "The fix", "--for-task", "task-d13-28", "--preview", "--json"}, &out, &errOut)
+	code := runCLI([]string{"spawn", "writer", "--for-thread", testParentConvID, "--doing", "The fix", "--for-task", "task-d13-28", "--preview", "--json"}, &out, &errOut)
 	if code != 0 {
 		t.Fatalf("exit=%d stderr=%q", code, errOut.String())
 	}
@@ -499,7 +499,7 @@ func TestSpawnForThreadDoingPreviewSendsNothing(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &answer); err != nil {
 		t.Fatalf("stdout %q: %v", out.String(), err)
 	}
-	if answer["agent_line"] != "agent: weasley-fix | The fix\ntask: task-d13-28" || answer["sent"] != false || answer["task"] != "task-d13-28" || answer["task_block"] != nil {
+	if answer["agent_line"] != "agent: writer-fix | The fix\ntask: task-d13-28" || answer["sent"] != false || answer["task"] != "task-d13-28" || answer["task_block"] != nil {
 		t.Fatalf("--json answer %v", answer)
 	}
 	if *body != "" {
@@ -526,7 +526,7 @@ func TestSpawnForThreadDoingUsage(t *testing.T) {
 		{[]string{"--for-thread", testParentConvID}, "--for-thread requires --thread-title <title> or --doing <what it does>"},
 	} {
 		var out, errOut bytes.Buffer
-		code := runCLI(append([]string{"spawn", "weasley"}, tc.args...), &out, &errOut)
+		code := runCLI(append([]string{"spawn", "writer"}, tc.args...), &out, &errOut)
 		if code != 2 || !strings.Contains(errOut.String(), tc.want) {
 			t.Errorf("%q: exit=%d stderr=%q; want exit 2 and %q", tc.args, code, errOut.String(), tc.want)
 		}
@@ -544,17 +544,17 @@ func TestSpawnForThreadSaysThatTheLineWasNotSent(t *testing.T) {
 		name, launched, state, kind, line, sentKey string
 		flags                                      []string
 	}{
-		{"--doing", "true", "runs", "agent line", "agent: weasley-fix | The fix\ntask: task-d13-37", "agent_sent",
+		{"--doing", "true", "runs", "agent line", "agent: writer-fix | The fix\ntask: task-d13-37", "agent_sent",
 			[]string{"--doing", "The fix", "--for-task", "task-d13-37"}},
-		{"--doing, not started", "false", "is spawned and not started", "agent line", "agent: weasley-fix | The fix", "agent_sent",
+		{"--doing, not started", "false", "is spawned and not started", "agent line", "agent: writer-fix | The fix", "agent_sent",
 			[]string{"--doing", "The fix", "--no-launch"}},
-		{"--thread-title", "true", "runs", "starting line", "starting: weasley-fix | The fix", "starting_sent",
+		{"--thread-title", "true", "runs", "starting line", "starting: writer-fix | The fix", "starting_sent",
 			[]string{"--thread-title", "The fix"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			argsPath := filepath.Join(t.TempDir(), "args")
 			oats, _ := fakeSpawnOats(t, `printf '%s\n' "$@" > '`+argsPath+`'
-echo '{"ok":true,"result":{"instance":"weasley-fix","agent":"weasley","home":"/h/weasley-fix","launched":`+tc.launched+`}}'`)
+echo '{"ok":true,"result":{"instance":"writer-fix","agent":"writer","home":"/h/writer-fix","launched":`+tc.launched+`}}'`)
 			useFramework(t, frameworktest.Write(t, oats))
 			var sendErr error
 			var sent []string
@@ -568,7 +568,7 @@ echo '{"ok":true,"result":{"instance":"weasley-fix","agent":"weasley","home":"/h
 				t.Helper()
 				sent = nil
 				var out, errOut bytes.Buffer
-				args := append([]string{"spawn", "weasley", "--name", "weasley-fix", "--task", "Fix it", "--for-thread", testParentConvID}, tc.flags...)
+				args := append([]string{"spawn", "writer", "--name", "writer-fix", "--task", "Fix it", "--for-thread", testParentConvID}, tc.flags...)
 				if code := runCLI(append(args, more...), &out, &errOut); code != 0 {
 					t.Fatalf("exit %d: %s", code, errOut.String())
 				}
@@ -591,7 +591,7 @@ echo '{"ok":true,"result":{"instance":"weasley-fix","agent":"weasley","home":"/h
 
 			// The line went: as before.
 			stdout, stderr := spawn()
-			if want := "spawned weasley-fix (/h/weasley-fix)\nsent to thread " + testParentConvID + ": " + tc.line + "\n"; stdout != want || stderr != "" {
+			if want := "spawned writer-fix (/h/writer-fix)\nsent to thread " + testParentConvID + ": " + tc.line + "\n"; stdout != want || stderr != "" {
 				t.Fatalf("a line that was sent: stdout %q, want %q; stderr %q", stdout, want, stderr)
 			}
 			stdout, stderr = spawn("--json")
@@ -603,9 +603,9 @@ echo '{"ok":true,"result":{"instance":"weasley-fix","agent":"weasley","home":"/h
 
 			// The line was refused.
 			sendErr = errors.New(refused)
-			message := "weasley-fix " + tc.state + ", and its tie to thread " + testParentConvID + " holds, but its " + tc.kind + " was not sent there: " + why
+			message := "writer-fix " + tc.state + ", and its tie to thread " + testParentConvID + " holds, but its " + tc.kind + " was not sent there: " + why
 			warning := "warning: thread_line_not_sent: " + message + "\n"
-			if stdout, stderr = spawn(); stdout != "spawned weasley-fix (/h/weasley-fix)\n" || stderr != warning {
+			if stdout, stderr = spawn(); stdout != "spawned writer-fix (/h/writer-fix)\n" || stderr != warning {
 				t.Fatalf("a refused line: stdout %q; stderr %q, want %q", stdout, stderr, warning)
 			}
 			stdout, stderr = spawn("--json")
@@ -644,10 +644,10 @@ func TestSpawnReportWithNoName(t *testing.T) {
 func TestThreadLineWarning(t *testing.T) {
 	const why = "mail: http 404: {\"detail\":\"Conversation not found\"}\nCheck the conversation."
 	for _, tc := range []struct{ name, result, says string }{
-		{"started", `{"instance":"weasley-fix","launched":true}`, "weasley-fix runs"},
-		{"not started", `{"instance":"weasley-fix","launched":false}`, "weasley-fix is spawned and not started"},
-		{"the framework does not say", `{"instance":"weasley-fix"}`, "weasley-fix is spawned"},
-		{"the framework says it is not known", `{"launched":"unknown","instance":"weasley-fix"}`, "weasley-fix is spawned"},
+		{"started", `{"instance":"writer-fix","launched":true}`, "writer-fix runs"},
+		{"not started", `{"instance":"writer-fix","launched":false}`, "writer-fix is spawned and not started"},
+		{"the framework does not say", `{"instance":"writer-fix"}`, "writer-fix is spawned"},
+		{"the framework says it is not known", `{"launched":"unknown","instance":"writer-fix"}`, "writer-fix is spawned"},
 		{"no name", `{}`, "the agent is spawned"},
 	} {
 		var spawned spawnJSONResult

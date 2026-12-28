@@ -129,9 +129,11 @@ function readDefinition(root, refuse, written) {
   const organization = text(root.organization, "/organization", "a domain in lower case, like acme.com", isDomain);
 
   // Whether the organization's computers tell its teams' services which agents run (docs/agent-state.md of
-  // aweb). A file that says nothing says no.
-  let everyAgentAnswersToAPerson = true, reportAgents = false, threadsCloseByThemselves = false;
-  if (root.rules !== undefined && map(root.rules, "/rules", ["every-agent-answers-to-a-person", "report-agents", "threads-close-by-themselves"])) {
+  // aweb), and which automations and how each run went (docs/automation-runs.md). A file that says nothing says
+  // no to each: a yes covers what its line named when it was given. report-automations counts only beside
+  // report-agents: true, so that whoever wants quiet needs to change that line alone.
+  let everyAgentAnswersToAPerson = true, reportAgents = false, reportAutomations = false, threadsCloseByThemselves = false;
+  if (root.rules !== undefined && map(root.rules, "/rules", ["every-agent-answers-to-a-person", "report-agents", "report-automations", "threads-close-by-themselves"])) {
     const rule = (name, absent) => {
       const found = root.rules[name] === undefined ? absent : root.rules[name];
       if (typeof found !== "boolean") refuse(`/rules/${name}`, `${name} must be true or false.`);
@@ -139,6 +141,7 @@ function readDefinition(root, refuse, written) {
     };
     everyAgentAnswersToAPerson = rule("every-agent-answers-to-a-person", true);
     reportAgents = rule("report-agents", false);
+    reportAutomations = rule("report-automations", false);
     // Off without the key: the client and the stream bridge read it (docs/mail-and-chat.md of the aweb repository,
     // "Threads that close by themselves"). It is local: `aweb org apply` sends it nowhere.
     threadsCloseByThemselves = rule("threads-close-by-themselves", false);
@@ -251,5 +254,5 @@ function readDefinition(root, refuse, written) {
     }
     teams.push({ name, teamId: `${name}:${organization}`, repositories: repositories(value.repositories, `${at}/repositories`), souls, machines, permanentAgents, automations, operations, warmCoordinator: warmCoordinators[0] ?? null, warmCoordinators });
   }
-  return { organization, everyAgentAnswersToAPerson, reportAgents, threadsCloseByThemselves, repositories: repositories(root.repositories, "/repositories"), packages, defaultCapabilities, sessionReader, taskReader, teams };
+  return { organization, everyAgentAnswersToAPerson, reportAgents, reportAutomations, threadsCloseByThemselves, repositories: repositories(root.repositories, "/repositories"), packages, defaultCapabilities, sessionReader, taskReader, teams };
 }

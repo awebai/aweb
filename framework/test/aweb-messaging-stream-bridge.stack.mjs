@@ -335,10 +335,13 @@ test("a reply that the service refuses is kept in the home, the next start tells
 test("mails that wait across a stop are read again by the client, and Claude gets them as from the channel; the home holds no text of them", async (t) => {
   const first = ask("What is 2 + 2?");
   const plain = ask("And 3 + 3?"), sealed = ask("Is it secret?", ["--e2ee"]);
-  // The first turn runs until both other mails wait in the home, and the stop cuts it.
-  const r = await bridge(t, { turns: [[START, text(0, "It is"), { wait: LIMIT_MS }]], stopWhen: (home) => kept(home, "waiting").length === 2 && kept(home, "cut").length === 1 });
+  const records = (home) => kept(home, "waiting").map((name) => readFileSync(join(home, ".aweb-stream", "waiting", name), "utf8")).join("");
+  const bothWait = (home) => [plain, sealed].every((mail) => records(home).includes(mail.message_id));
+  // The first turn runs until both other mails wait in the home, and the stop cuts it. The record of the first
+  // mail can be there too, until the client marked that mail read.
+  const r = await bridge(t, { turns: [[START, text(0, "It is"), { wait: LIMIT_MS }]], stopWhen: (home) => bothWait(home) && kept(home, "cut").length === 1 });
   assert.equal(r.given.length, 1, r.shown);
-  const waiting = kept(r.home, "waiting").map((name) => readFileSync(join(r.home, ".aweb-stream", "waiting", name), "utf8")).join("");
+  const waiting = records(r.home);
   for (const mail of [plain, sealed]) assert.ok(waiting.includes(mail.message_id), r.shown);
   assert.doesNotMatch(waiting, /3 \+ 3|secret|verified/);
 

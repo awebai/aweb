@@ -4,9 +4,9 @@ import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { delimiter, dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CLI, git, v2Deployment, writeFixtureExecutable } from "./helpers/v2-deployment.mjs";
 import { waitUntil } from "./helpers/host-fixture.mjs";
@@ -25,7 +25,6 @@ import { keepHomeOut, keysAtStart, trackedKeys } from "../lib/keys-in-git.mjs";
 const OATS_PACKAGE = fileURLToPath(new URL("../oats-package", import.meta.url));
 
 test("organisation start admits from the founder home on this machine, and else asks an own-domain team's key holder", (t) => {
-  // This fork's rule; upstream (1915daa8) asks the key holder also when the founder home is here.
   const state = mkdtempSync(join(tmpdir(), "admission-"));
   t.after(() => rmSync(state, { recursive: true, force: true }));
   const founder = { founder_home: join(state, "founding") };
@@ -35,8 +34,8 @@ test("organisation start admits from the founder home on this machine, and else 
   assert.equal(existsSync(join(state, "invitations")), false);
 });
 
-// Upstream's test (1915daa8), as it stands there, out until this line takes its rule.
-test("organisation start selects delegated admission for an own-domain team", { skip: "this line still admits from a founder home on its machine; it moves to the team's key holder in a step of its own (lib/seat-settings.mjs, admissionSettings)" }, (t) => {
+// Out until a founder's start on this machine asks the key holder too.
+test("organisation start selects delegated admission for an own-domain team", { skip: "a start still admits from a founder home on its machine; it moves to the team's key holder in a step of its own (lib/seat-settings.mjs, admissionSettings)" }, (t) => {
   const state = mkdtempSync(join(tmpdir(), "admission-"));
   t.after(() => rmSync(state, { recursive: true, force: true }));
   const founder = { founder_home: join(state, "founding") };
@@ -1039,6 +1038,33 @@ test("each start records with Claude that its agent's own folder is trusted, and
   assert.equal(second.result.warnings.some((w) => w.includes("trust")), false, JSON.stringify(second.result.warnings));
 });
 
+test("a pi that is older than aweb supports is refused by name before anything is made, and one that cannot be told is not", async (t) => {
+  const w = await beside(t), homes = join(w.dir, "agents", "helper", "instances");
+  /** A pi as npm installs it: a link on PATH to a file of its package. */
+  const install = (name, version) => {
+    const pkg = join(w.fx.base, "pis", `${name.split("/")[0].slice(1)}-${version}`, "node_modules", name), bin = join(w.fx.base, "pis", `${name.split("/")[0].slice(1)}-${version}`, "bin");
+    mkdirSync(join(pkg, "dist"), { recursive: true }); mkdirSync(bin);
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name, version }));
+    writeFileSync(join(pkg, "dist", "cli.js"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    symlinkSync(join(pkg, "dist", "cli.js"), join(bin, "pi"));
+    return bin;
+  };
+  const spawn = (bin) => w.aweb(["spawn", "helper", "--team", "product", "--no-launch", "--harness", "pi"], { env: { PATH: [bin, w.fx.env.PATH].join(delimiter) } });
+  for (const [name, version] of [["@earendil-works/pi-coding-agent", "0.80.3"], ["@earendil-works/pi-coding-agent", "0.85.0"], ["@earendil-works/pi-coding-agent", "0.85.1-rc.1"], ["@mariozechner/pi-coding-agent", "0.73.1"]]) {
+    const bin = install(name, version), { error } = spawn(bin);
+    assert.equal(error?.code, "E_LAUNCH_EXECUTABLE", version);
+    assert.equal(error.message, `the pi here is ${version}, and agents need 0.85.1 or newer: update pi (npm install -g @earendil-works/pi-coding-agent), then run the same command. It is ${join(bin, "pi")}`);
+    assert.equal(existsSync(homes) ? readdirSync(homes).length : 0, 0, "nothing was made");
+  }
+  const newest = install("@earendil-works/pi-coding-agent", "1.12.0"), oldest = install("@earendil-works/pi-coding-agent", "0.85.1"), other = install("@acme/pi-wrapper", "0.1.0");
+  for (const bin of [oldest, newest, other]) assert.equal(spawn(bin).error, undefined, bin);
+  // An agent whose own pi went back since is refused at its start too, and nothing of it is started.
+  writeFileSync(join(w.fx.base, "pis", "earendil-works-0.85.1", "node_modules", "@earendil-works", "pi-coding-agent", "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "0.80.3" }));
+  const said = w.aweb(["start", "helper-1"]);
+  assert.equal(said.error?.code, "E_LAUNCH_EXECUTABLE", JSON.stringify(said));
+  assert.match(said.error.message, /the pi here is 0\.80\.3, and agents need 0\.85\.1 or newer/);
+});
+
 test("spawn and status say nothing that means something only to OATS", async (t) => {
   const w = await beside(t);
   const run = (...args) => { const r = spawnSync(process.execPath, [LAUNCHER, ...args], { cwd: w.dir, env: w.fx.env, encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout; };
@@ -1047,12 +1073,13 @@ test("spawn and status say nothing that means something only to OATS", async (t)
   assert.equal(run("status"), "  helper\n      helper in souls.\n      • helper-1  idle\n");
   const said = run("spawn", "helper", "--team", "product");
   const home = join(w.dir, "agents", "helper", "instances", "helper-2");
-  const { startId, tmux } = JSON.parse(readFileSync(join(home, "instance.json"), "utf8"));
+  const UNASKED = (program) => `\nIt reads and sends its aweb messages without asking you. Before any other command, ${program} asks as you have set it.\n`;
+  const { startId, tmux, harness } = JSON.parse(readFileSync(join(home, "instance.json"), "utf8"));
   // Spawn returns when the pane is allocated. Let the native recorder and the
   // inert harness finish before the fixture takes down tmux.
   await waitUntil(() => readStartExited(home) !== null, "the spawned fixture harness to exit");
   assert.deepEqual(readStartExited(home), { startId, status: 0 });
-  assert.equal(said, `helper-2 is running. To talk to it, run:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\n(To leave it running, press Ctrl-b, then d.)\nTo message it from here, run:\n\n  aweb mail send --team product:acme.example --to helper-2 --subject Hello --body "What can you do?"\n\nIf it does not answer, aweb status says why.\n`);
+  assert.equal(said, `helper-2 is running. To talk to it, run:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\n(To leave it running, press Ctrl-b, then d.)\nTo message it from here, run:\n\n  aweb mail send --team product:acme.example --to helper-2 --subject Hello --body "What can you do?"\n${{ claude: UNASKED("Claude Code"), codex: UNASKED("Codex") }[harness] ?? ""}\nIf it does not answer, aweb status says why.\n`);
 });
 
 test("a spawn that an agent runs does not tell it to mail the new agent", async (t) => {
@@ -1446,4 +1473,41 @@ test("the key of a permanent agent's run is said as what it is", async (t) => {
   mkdirSync(join(home, ".aweb-permanent-grant")); writeFileSync(join(home, ".aweb-permanent-grant", "session.key"), "a key\n");
   fx.git("add", "-f", "--", home);
   assert.match(trackedKeys(home), /^Git has the key of a run of helper-1: .*\/session\.key\. Take it out .* ended with this start\.$/);
+});
+
+// Card aweb-aeld.134: an agent that an earlier version started runs under a name that says nothing of it, and
+// `retire` ended whichever was named.
+test("retire with an agent's identity directory ends that agent and no other, and status says who each is", async (t) => {
+  const w = await beside(t);
+  const bound = (n, name) => {
+    const { result } = spawnHelper(w), file = join(result.home, "instance.json"), meta = JSON.parse(readFileSync(file, "utf8"));
+    assert.equal(result.instance, `helper-${n}`);
+    meta.capabilityMeta = { ...meta.capabilityMeta, "aweb.messaging": { kind: "permanent-run", v: 1, binding: { name, address: `acme.example/${name}`, did_aw: `did:aw:${name}` } } };
+    writeFileSync(file, JSON.stringify(meta));
+    return result.home;
+  };
+  const desk = bound(1, "desk"), other = bound(2, "other");
+  const { result: { home: ordinary } } = spawnHelper(w);
+  const status = spawnSync(process.execPath, [LAUNCHER, "status"], { cwd: w.dir, env: w.fx.env, encoding: "utf8" });
+  assert.equal(status.status, 0, status.stderr);
+  assert.match(status.stdout, /• helper-1 .*\n {10}permanent agent acme\.example\/desk\n {6}• helper-2 .*\n {10}permanent agent acme\.example\/other\n {6}• helper-3 .*\n$/);
+
+  const as = (name, did, ...rest) => w.aweb(["retire", name, ...rest], { env: { AWEB_RETIRE_AGENT: did } });
+  const before = [desk, other, ordinary].map((home) => readFileSync(join(home, "instance.json"), "utf8"));
+  for (const [name, did, said] of [
+    ["helper-2", "did:aw:desk", "helper-2 is the permanent agent acme.example/other. The one whose identity directory you gave is helper-1 here."],
+    ["helper-3", "did:aw:desk", "helper-3 is no permanent agent. The one whose identity directory you gave is helper-1 here."],
+    ["helper-1", "did:aw:elsewhere", "helper-1 is the permanent agent acme.example/desk. The one whose identity directory you gave has no working home here."],
+  ]) {
+    const { error } = as(name, did);
+    assert.deepEqual([error?.code, error?.message], ["E_ANOTHER_AGENT", `Nothing was ended: ${said}`]);
+  }
+  // Nor by the path of its home.
+  assert.equal(as("helper-2", "did:aw:desk", "--home", other).error?.code, "E_ANOTHER_AGENT");
+  assert.deepEqual([desk, other, ordinary].map((home) => readFileSync(join(home, "instance.json"), "utf8")), before);
+
+  // Its own is ended, and the others stand.
+  const ended = spawnSync(process.execPath, [LAUNCHER, "retire", "helper-1"], { cwd: w.dir, env: { ...w.fx.env, AWEB_RETIRE_AGENT: "did:aw:desk" }, encoding: "utf8" });
+  assert.doesNotMatch(ended.stdout + ended.stderr, /E_ANOTHER_AGENT|Nothing was ended/);
+  assert.deepEqual([desk, other, ordinary].map((home) => existsSync(home)), [false, true, true], ended.stdout + ended.stderr);
 });

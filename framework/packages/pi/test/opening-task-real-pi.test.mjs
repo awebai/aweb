@@ -22,7 +22,8 @@ function run(t, scenario) {
   const home = mkdtempSync(join(tmpdir(), "oats-pi-opening-real-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   writeFileSync(join(home, "instance.json"), "{}\n");
-  const env = { ...process.env, OATS_PKG_ROOT: REPO_ROOT };
+  // The loader of a real pi keeps a cache in its temporary directory: here, so that it goes with the test's own.
+  const env = { ...process.env, OATS_PKG_ROOT: REPO_ROOT, TMPDIR: home };
   delete env.NODE_TEST_CONTEXT;
   const r = spawnSync(process.execPath, [RUNNER, PI.root, PI.piAiEntry, scenario, home], { env, encoding: "utf8", timeout: 60000 });
   assert.equal(r.status, 0, r.stderr);

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,8 +51,11 @@ type Options struct {
 	Client   *awid.RegistryClient
 	// Serve configures the verified founding's teams before selecting the
 	// founder. PriorLogin is the hosted selection when the CLI began.
-	Serve           func(context.Context, *Result) error
-	PriorLogin      *personlocal.Selection
+	Serve      func(context.Context, *Result) error
+	PriorLogin *personlocal.Selection
+	// OwnKey is called before a founding makes its founder's key, with the
+	// directory that will hold the keys; an error of it stops there.
+	OwnKey          func(directory string) error
 	registryDerived bool
 	// holder is what Holder said of itself when this call began a founding.
 	holder *HolderDescription
@@ -91,8 +95,14 @@ type Result struct {
 	// Directory is the one given to an organisation the person had already,
 	// which nothing was made of.
 	Directory string `json:"directory,omitempty"`
+	// TeamsNotTakenUp is each team made after the founding that the founder is
+	// in and whose membership could not be put on this computer, with why.
+	TeamsNotTakenUp []TeamNotTakenUp `json:"teams_not_taken_up,omitempty"`
 	// KeysDirectory holds an own-domain organisation's keys.
 	KeysDirectory string `json:"keys_directory,omitempty"`
+	// KeyNotice is what losing the key of the person's ID means, when this
+	// call made it theirs.
+	KeyNotice string `json:"key_notice,omitempty"`
 	// Holder is the key holder that keeps the organisation's namespace key,
 	// when one does.
 	Holder         string `json:"holder_url,omitempty"`
@@ -106,6 +116,12 @@ type Result struct {
 	Organisation     map[string]any                 `json:"organisation,omitempty"`
 	Selection        *personlocal.SelectionAdvisory `json:"selection,omitempty"`
 	startedHere      bool
+}
+
+// TeamNotTakenUp is one team whose membership is not on this computer.
+type TeamNotTakenUp struct {
+	TeamID string `json:"team_id"`
+	Reason string `json:"reason"`
 }
 
 type Error struct {
@@ -406,6 +422,13 @@ func (op *operation) initial(prepare bool) (*state, error) {
 	paths := []*string{&s.ControllerKey, &s.FounderKey, &s.AdminKey}
 	inputs := []string{o.ControllerKey, o.FounderKey, o.AdminKey}
 	names := []string{"controller", "founder", "admin"}
+	if prepare && o.FounderKey == "" && o.OwnKey != nil {
+		if _, err := os.Lstat(filepath.Join(op.home, "founder.key")); errors.Is(err, os.ErrNotExist) {
+			if err := o.OwnKey(op.home); err != nil {
+				return nil, err
+			}
+		}
+	}
 	for i, target := range paths {
 		if i == 0 && s.Holder != "" {
 			continue
@@ -522,9 +545,9 @@ func Definition(name, domain string, main bool) []byte {
 }
 
 // WithReports is file, a definition that this package wrote without it, with
-// report-agents.
+// report-agents and report-automations.
 func WithReports(file []byte) []byte {
-	return bytes.Replace(file, []byte("\nteams:\n"), []byte("\n"+reportAgentsLine+"teams:\n"), 1)
+	return bytes.Replace(file, []byte("\nteams:\n"), []byte("\n"+reportAgentsLine+reportAutomationsLine+"teams:\n"), 1)
 }
 
 // reportAgentsLine is the switch that docs/agent-state.md describes.
@@ -535,10 +558,33 @@ const reportAgentsLine = `  # Each computer of the organization tells the servic
   report-agents: true
 `
 
-// IsDefinition is whether held is definition, or what an aweb before 0.1.11
-// wrote in its place: the same without report-agents.
+// reportAutomationsLine is the switch that docs/automation-runs.md describes,
+// off until an administrator takes the sign away: an aweb before 0.1.12 refuses
+// a file that has the line, whatever it says. The comment names all that is
+// sent: what goes beyond it needs a line of its own again.
+const reportAutomationsLine = `  # Turn this on to share each team's automation details with its members.
+  # Computers report to the team's service. Members can see automation names,
+  # schedules, run times, triggers and results. They can also see the owner,
+  # the soul's name and description, the tool used and the commit.
+  # This includes the full names of watched repositories and links to pull requests.
+  # To turn it on, remove the # in front of the line. While it is off, no new
+  # automation details are sent; runs that were reported stay visible for up to
+  # 90 days. It needs report-agents: true. An aweb before 0.1.12 cannot read a
+  # file in which this line is turned on: update every computer first.
+  # report-automations: true
+`
+
+// Generations is definition, a file as Definition or WithReports writes it, and
+// what older awebs wrote in its place: 0.1.11 without report-automations, and
+// those before it without report-agents too.
+func Generations(definition []byte) [][]byte {
+	of0111 := bytes.Replace(definition, []byte(reportAutomationsLine), nil, 1)
+	return [][]byte{definition, of0111, bytes.Replace(of0111, []byte(reportAgentsLine), nil, 1)}
+}
+
+// IsDefinition is whether held is definition as any aweb wrote it.
 func IsDefinition(held, definition []byte) bool {
-	return bytes.Equal(held, definition) || bytes.Equal(held, bytes.Replace(definition, []byte(reportAgentsLine), nil, 1))
+	return slices.ContainsFunc(Generations(definition), func(one []byte) bool { return bytes.Equal(held, one) })
 }
 
 // TeamDefinition is the aweb-org.yaml of somebody in an organisation's team:
@@ -983,6 +1029,7 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	case !s.Completed && !IsDefinition(raw, definition):
 		return result, refuse("definition_conflict", "The target definition changed during founding; it was not overwritten.")
 	}
+	takenUp := s.Completed
 	s.Completed = true
 	if err := op.save(); err != nil {
 		return result, err
@@ -993,6 +1040,11 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	// The first team is the one the founder acts in from now on.
 	for _, team := range op.teams() {
 		if err := personlocal.InstallMembership(s.FounderID, s.Domain, s.FounderDID, s.Registry, s.Registry, team.id, s.Chain, team.certificate, team.name == MainTeam); err != nil {
+			return result, err
+		}
+	}
+	if takenUp {
+		if result.TeamsNotTakenUp, err = op.takeUpOtherTeams(ctx, c, keys[1]); err != nil {
 			return result, err
 		}
 	}

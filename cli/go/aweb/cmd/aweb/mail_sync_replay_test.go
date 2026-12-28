@@ -33,7 +33,7 @@ func TestMailSyncSaysReplayWhenItStartsFromNothing(t *testing.T) {
 		want        []string
 	}{
 		{"a cursor of another team", syncCursor(syncScope{current: "fedcba9876543210"}, syncTime(syncTestTime(1))), append([]string{"replay"}, whole...)},
-		{"a cursor of upstream's sync", "s2." + s.scope.current + ".abc", append([]string{"replay"}, whole...)},
+		{"a cursor of another form", "s2." + s.scope.current + ".abc", append([]string{"replay"}, whole...)},
 		{"its own cursor", syncCursor(s.scope, syncTime(syncTestTime(1))), whole},
 		{"a cursor that names no service", "s3." + strings.TrimPrefix(syncCursor(syncScope{current: s.scope.older}, syncTime(syncTestTime(1))), "s4."), whole},
 		{"a cursor of before quiet lines", "s1." + strings.TrimPrefix(syncCursor(syncScope{current: s.scope.older}, syncTime(syncTestTime(1))), "s4."), append([]string{"replay"}, whole...)},

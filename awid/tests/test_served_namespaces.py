@@ -13,7 +13,7 @@ from redis.asyncio import Redis
 
 from awid.did import did_from_public_key, generate_keypair
 from awid_service.main import create_app
-from awid_service.testing_dns import names
+from awid_service.testing_dns import NO_RECORD, names
 from conftest import controller_request_headers
 
 _SETTING = "AWID_SERVED_NAMESPACES"
@@ -162,6 +162,7 @@ async def test_legacy_out_of_scope_row_refuses_readiness_until_retired(
         readiness = await client.get("/ready")
         assert readiness.status_code == 503
         assert readiness.json()["checks"]["namespace_scope"] == "error"
+        zone.otherwise = NO_RECORD
         retired = await _write(
             client,
             "DELETE",

@@ -83,6 +83,9 @@ func newMailDraftCmd() *cobra.Command {
 			if stdin && single {
 				return errors.New("--stdin reads every field from its lines; it takes no other draft flag")
 			}
+			if stdin && fileInSession(cmd.InOrStdin()) {
+				return refuse("file_outside_agent", "Nothing was sent: in an agent's session --stdin takes the lines of a program, not a file. Give a file with --body-file.")
+			}
 			ctx := commandContext(cmd)
 			kind = strings.TrimSpace(kind)
 			if local {

@@ -130,7 +130,7 @@ func (o permanentRunOwner) readApplied(ctx context.Context, declaration permanen
 	}
 	commit, _ := plan.current["definition_commit"].(string)
 	if commit == "" {
-		return permanentRunBinding{}, refuse("permanent_definition_unavailable", "The applied organization has no definition_commit.")
+		return permanentRunBinding{}, refuse("permanent_definition_unavailable", "%s can't start yet: aweb-org.yaml isn't in effect from a commit. Commit it, run aweb org apply, then run this again.", declaration.Name)
 	}
 	resolved, err := namespaceAddress(ctx, plan.client, plan.registryURL, domain, declaration.Name, nil)
 	if err != nil {

@@ -6,11 +6,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { STANDING_PLUGIN } from "../lib/launch-prompt-fixtures.mjs";
+import { claudeOptions, MESSAGES } from "../oats-package/capabilities/aweb-messaging/lib/unasked.mjs";
 
 const BIN = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging/bin/aweb-messaging.mjs", import.meta.url));
 const sha = (b) => createHash("sha256").update(b).digest("hex");
@@ -106,7 +107,8 @@ test("on Claude the start ends at the connect: its launch loads the capability's
   const { env, launch } = JSON.parse(r.out);
   assert.deepEqual(env, { AWEB_STANDING_CLIENT: join(w.root, "aweb"), AWEB_STANDING_IDENTITY_HOME: join(w.home, ".aweb-standing-seat"), AWEB_DELIVERY: "channel" });
   const plugin = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging/plugin", import.meta.url));
-  assert.deepEqual(launch, { claude: `--plugin-dir '${plugin}' --dangerously-load-development-channels ${STANDING_PLUGIN}` });
+  assert.deepEqual(launch, { claude: `${claudeOptions(env.AWEB_STANDING_CLIENT, w.home)} --plugin-dir '${plugin}' --dangerously-load-development-channels ${STANDING_PLUGIN}` });
+  assert.equal(statSync(join(w.home, MESSAGES)).mode & 0o777, 0o700);
   // What that directory loads: the plugin of that name, whose server file is there.
   assert.equal(`plugin:${JSON.parse(readFileSync(join(plugin, ".claude-plugin", "plugin.json"), "utf8")).name}@inline`, STANDING_PLUGIN);
   const [file] = JSON.parse(readFileSync(join(plugin, ".mcp.json"), "utf8")).mcpServers["aweb-channel-standing"].args;
@@ -126,7 +128,8 @@ test("on Claude behind the stream bridge the launch loads no channel: the bridge
   const r = await runSpawnHook({ ...w.env, OATS_HARNESS: "claude", OATS_HARNESS_EXECUTABLE: bridge });
   assert.equal(r.code, 0, r.err);
   const answer = JSON.parse(r.out);
-  assert.deepEqual(answer, { env: { AWEB_STANDING_CLIENT: join(w.root, "aweb"), AWEB_STANDING_IDENTITY_HOME: join(w.home, ".aweb-standing-seat"), AWEB_DELIVERY: "stream" } });
+  assert.deepEqual(answer, { env: { AWEB_STANDING_CLIENT: join(w.root, "aweb"), AWEB_STANDING_IDENTITY_HOME: join(w.home, ".aweb-standing-seat"), AWEB_DELIVERY: "stream" },
+    launch: { claude: claudeOptions(join(w.root, "aweb"), w.home) } });
   // The seat is bound as on every Claude start, and no wake is registered: two would deliver each mail twice.
   const { binding, steps } = r.frames.at(-1).receipt;
   assert.deepEqual([binding.team.delivery.mode, binding.team.delivery.runtime_owner], ["native-channel", "native-channel"]);

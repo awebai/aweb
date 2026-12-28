@@ -455,21 +455,22 @@ func TestMailSyncNoticeFollowerOpensAgain(t *testing.T) {
 
 // syncAgentWorld is a founded world whose service is behind a syncProxy, with
 // an agent of the founder in the team. asFounder are the flags of the
-// founder's commands, run runs one, and agent runs a mail command of the agent.
+// founder's commands, run runs one, and agent runs a mail command of the agent,
+// whose home is seat.
 type syncAgentWorld struct {
-	proxy              *syncProxy
-	founderID, seatKey string
-	asFounder          []string
-	run, agent         func(args ...string) commandRun
-	world              foundedWorld
+	proxy                    *syncProxy
+	founderID, seatKey, seat string
+	asFounder                []string
+	run, agent               func(args ...string) commandRun
+	world                    foundedWorld
 }
 
-func newSyncAgentWorld(t *testing.T, ctx context.Context) syncAgentWorld {
+func newSyncAgentWorld(t *testing.T, ctx context.Context, env ...string) syncAgentWorld {
 	t.Helper()
 	var backend string
 	proxy := &syncProxy{}
 	origin := proxy.serve(t, &backend)
-	w := newFoundedWorld(t, ctx, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))
+	w := newFoundedWorld(t, ctx, append([]string{"AW_COMMAND_SERVER_PUBLIC_ORIGIN=" + strings.Replace(origin, "127.0.0.1", "localhost", 1)}, env...)...)
 	backend = strings.TrimSuffix(w.stack.ServerListenerURL, "/api")
 	founder, team, run := w.mailing(t, ctx)
 	resolver := w.stack.TXTResolver()
@@ -502,7 +503,7 @@ func newSyncAgentWorld(t *testing.T, ctx context.Context) syncAgentWorld {
 	agent := func(args ...string) commandRun {
 		return run(append([]string{"--identity-home", seat.Root, "mail"}, args...)...)
 	}
-	return syncAgentWorld{proxy: proxy, founderID: founder.ID, seatKey: seatKey, asFounder: asFounder, run: run, agent: agent, world: w}
+	return syncAgentWorld{proxy: proxy, founderID: founder.ID, seatKey: seatKey, seat: seat.Root, asFounder: asFounder, run: run, agent: agent, world: w}
 }
 
 // On the real service: an agent's resolve and reopen of a child thread reach

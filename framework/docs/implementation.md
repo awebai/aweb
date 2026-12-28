@@ -11,7 +11,7 @@ reference pages ([workspaces](workspaces.md), [souls and instances](souls-and-in
   (`bin/oats.mjs`), the bootstrap skills, the docs and the official package
   catalog (`package-catalog.json`). The same tarball carries two
   dependency-free packages of this repository, the turn record
-  (`packages/record/`, behind `oats capture`, `recall` and `setup`) and the
+  (`packages/record/`, behind `oats capture` and `recall`) and the
   terminal client (`packages/tui/`, behind `oats tui`, a preview:
   [tui.md](tui.md)), and the directory of readers the terminal client shares
   with the Desktop (`packages/client/`, below), which has no dependency
@@ -91,7 +91,7 @@ and the rules its tests pin.
 | `oats-package/` | the `oats.framework` package |
 | `souls/` | this repository's own souls (a workspace member) |
 | `docs/` | the reference pages, schemas, design records and release notes |
-| `packages/` | the pi adapter, the Desktop, the terminal client (`tui/`), the readers both clients share (`client/`), the turn-record package and experiments |
+| `packages/` | the pi adapter, the Desktop, the terminal client (`tui/`), the readers both clients share (`client/`), the turn-record package |
 | `scripts/` | the test runner (`run-tests.mjs`), its reporter of unasserted warnings and the preload that gives each test file a temporary directory of its own, the session-inheritance check (`test-session-inheritance.mjs`), validators, packaging checks, the release lane, the assembly of release-notes entries, and the hand-started named test runs on macOS and Linux (`named-test-run.mjs`, with `macos-tests.mjs` and `linux-tests.mjs`: [named test runs](named-test-runs.md)), and the naming call's isolation proof (`naming-isolation-proof.mjs`, run by hand against real harnesses) |
 | `test/` | the kernel and CLI suites, with their fixtures |
 
@@ -130,7 +130,6 @@ and the rules its tests pin.
 | `version-range.mjs` | the semver subset of `compatibility.oats`: `parseVersion`, `compareVersions`, `satisfiesRange`, and `rangeAdmitsBelow` (does a range admit a version below a floor) |
 | `soul-composition.mjs` | the instructions a spawn of a soul would write, composed without a spawn (kernel half + materialize into a scratch home): the one path behind `doctor --soul`, `inspect --soul --instructions` and `--composed-skills` (its `inScratch` reads the scratch home before it is removed, so the two flags share one materialization) |
 | `instance-naming.mjs` | the suggested instance name of `spawn --suggest-name` (a preview's or an apply's) and of `oats instance suggest-name`: the prompt, the name in a reply (`nameFromReply`: the model's whole `<work>-<role>`, the last word the role, always kept; nothing reads the soul's name), each harness's proven naming call (`NAMING_CALLS`) and the isolated call itself. Two drivers in `core.mjs`, both reusing it unchanged: `spawnBody`, after the spawn's harness checks, where a suggested name is then placed as `--name` would place it (a preview's call within its preflight budget, an apply's within its own 20 s); and `suggestSpawnName`, for a spawn elsewhere, which resolves the launch configuration and executable the way a spawn here would but places nothing and passes a `taken` that is always false. The test seam `OATS_TEST_NAMING_TIMEOUT_MS` shortens the call's 20 s limit |
-| `doctor-capture.mjs` | one fixed bounded package health child for deployment doctor, excluded from `--soul`; package-owned envelope validation and existing warning-row mapping. No kernel status/DB/freshness parser. Command failures become `capture-health-unavailable`; see [the package boundary](../packages/record/docs/capture-service.md#kernel-doctor-delegation) |
 | `teams.mjs`, `teams-verbs.mjs` | the team model and the `oats teams` verbs |
 | `local-edit.mjs` | the one way a verb rewrites `oats-local.yaml` in place (`editLocal`): the file as it is now, the deployment's local lock, compare-and-swap, the local schema and the caller's check before the rename, and the permission bits of the file it replaces on the new one (a link at that path is replaced by a regular file with its target's bits, and the target is not written). Every kernel command that rewrites that file writes through it (`grep editLocal` lists them; this row does not), and a new writer does too, so that no two drop each other's change. An edit changes the parsed document, which is then rendered, or returns the text to write when the command has a writer of its own for its block (`oats launch-config set\|remove`, whose write leaves every byte outside `launch-configs` as it was) |
 | `launch-preference.mjs` | a soul's launch preference, pure: the layers a new launch reads, the `Launch` report, and `launchKeysUnmatched`, the one function that decides which keys of `souls.launch` name no soul. It decides from a description of one read of the workspace (`soulsOffered` in `instance-resolution.mjs`, built from the discovery and its `soulsUnread`); a reader never computes the answer itself. The same discipline decides `souls.disabled`: `disabledEntriesUnmatched` in `instance-resolution.mjs` is the one function that decides which entries name no soul, by spawn's own rule (`disabledEntry`) over the offered souls, with `soulsOffered`'s reasons as the proof boundary; both checks share the reason sentences (`uncheckedSentences`, said of a key or an entry) and the ranking of the nearest souls (`nearestSoulKeys`), and `oats doctor` reads this machine's cache once for both (`doctorDiscovery`). What a read did not record, it did not establish: a discovery with no `soulsUnread` leaves every key unchecked (`unrecorded`), and a member's enumeration with no `soulsSkipped` counts as one with a soul skipped (`skippedSome` in `workspace.mjs`). `launchLayers` takes that description and carries the unmatched keys, so every caller that has layers has the fact, and `launchPreferenceUnmatched` is the one constructor of `E_LAUNCH_PREFERENCE_UNMATCHED` (its code and the bound of its texts are the exported `LAUNCH_PREFERENCE_UNMATCHED` and `LAUNCH_PROBLEM_TEXT_MAX`): `selectNewLaunch` throws it and `launchReportFor` reports it, both in `core.mjs`, before the refusals that describe the fall-through launch. `soulLaunchCommand` is the one place the command an answer suggests (`oats soul launch set\|remove …`) is rendered: the `fix` of a launch refusal (`harnessFix`, `launchConfigUnknownFix`, `launchConfigAmbiguous`), the texts about an unmatched key and `oats doctor`'s `remedy` all call it, and none tells a person to edit `souls.launch` in the file. The one exception is made there too: a key that holds a character the kernel never prints (`REFUSED_TEXT`) cannot be written into a command line, so the function gives no command and says the key is deleted from the file by hand; `launchKeyQuoted` is the one quoting of a key in a sentence, with such a character replaced (`safeText`). No sentence checks its key itself |
@@ -666,6 +665,19 @@ It takes each team's souls from `lib/team-souls.mjs` (`teamSouls`), which a
 spawn and `oats instance upgrade --members` also read, from the discovery they
 already made, for the home's `teamTopLevelThreads` (`teamTopLevelThreadsOf`).
 
+`lib/pi-version.mjs` tells which pi package an executable is part of and
+whether it is older than the oldest that agents run in (`OLDEST_PI`), for the
+check before a launch and for the tests with a real pi.
+
+`lib/spawn-program.mjs` is what `aweb spawn --permanent` asks before it makes
+an agent (`spawnProgramProblem(dir, args)`): why this computer cannot run the
+program that a spawn with those words would start, as the `problem` of its
+`Launch` report, or `null`: the harness is looked up as that spawn looks it up,
+on the `PATH` of its launch configuration, else of the pane it would get
+(`launchReportFor` with `cwd`). It needs neither the lock nor `agents/`, which
+an organisation has only after its first start. The launcher's private
+`permanent-spawn-program` command prints its answer as one JSON line.
+
 `lib/thread-tie.mjs` (feature `thread-tie`) reads `oats spawn`'s
 `--for-thread`, `--thread-title`, `--doing` and `--for-task` into the home's
 `forThread` record (`forThreadOfFlags`, which the CLI calls before anything
@@ -697,6 +709,7 @@ the removed opt-ins and source checks, with their reasons.
 | `npm test` | every suite under `test/` (`node --test`), through `scripts/run-tests.mjs`, which also fails the run when an `oats: warning:` line is left in a test file's output, or a test file leaves something in its temporary directory |
 | `npm run test:session` | the suites that have followed a variable of the session that runs them, with every such variable set to a value that cannot work (`scripts/test-session-inheritance.mjs`) |
 | `npm run check` | syntax of every shipped file |
+| `npm run check:installed` | after each install from `package-lock.json`: the package that brings a list of its own, and each package that this list names with no checksum, are the archives whose checksums the lock holds, file by file. It works from the installed files, the lock and npm's cache, with no network, and refuses what it cannot compare. After an install with `--omit=dev`: `node scripts/check-installed-packages.mjs --omit=dev` |
 | `npm run check:pi` | the pi adapter's TypeScript |
 | `npm run validate` | the JSON schemas, the example manifests and configs, every local link and anchor in the public docs (a release-notes entry under `docs/release-notes/next/` has its links read from `docs/release-notes/`, where its text is moved), the repository's own `oats-workspace.yaml` and `package-catalog.json` read by the kernel's readers, and no unresolved merge-conflict marker in a tracked text file (`scripts/check-workspace-files.mjs`) |
 | `npm run pack:check` | an `npm pack` dry run of both packages: nothing missing, nothing leaked |

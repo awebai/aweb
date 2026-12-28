@@ -657,15 +657,18 @@ for file in sorted(pathlib.Path("src").rglob("*.py")):
 
 
 def installs_of(plan: Plan) -> list[list[str]]:
-    """What a fresh work tree has to install first."""
+    """What a fresh work tree has to install first, and the check of what the framework's lock installed."""
     installs = []
     if plan.packages and not (ROOT / "packages/pi-standing/node_modules").is_dir():
         installs.append(["make", "test-node-deps"])
     # The client's tests run the framework from this tree.
     runs_the_framework = plan.framework or plan.go or plan.named
-    if runs_the_framework and not (ROOT / "framework/node_modules").is_dir():
-        quiet = ["--ignore-scripts", "--no-audit", "--no-fund"]
-        installs.append(["npm", "--prefix", "framework", "ci", *quiet])
+    if runs_the_framework:
+        if not (ROOT / "framework/node_modules").is_dir():
+            quiet = ["--ignore-scripts", "--no-audit", "--no-fund"]
+            installs.append(["npm", "--prefix", "framework", "ci", *quiet])
+        # Each time, not only after an install: a run that it stopped leaves node_modules for the next one.
+        installs.append(["npm", "--prefix", "framework", "run", "check:installed"])
     return installs
 
 
@@ -802,7 +805,12 @@ def main(argv: list[str]) -> int:
         env = environment()
         installs = installs_of(plan)
         tests, red = run_all(
-            [("install what is missing", command(".", env, *installs))]
+            [
+                (
+                    "install what is missing, and check what is installed",
+                    command(".", env, *installs),
+                )
+            ]
             if installs
             else [],
             workers,

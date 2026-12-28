@@ -128,7 +128,7 @@ func newMailReplyCmd() *cobra.Command {
 			// says it by itself, with no read.
 			var decision awid.ContinuationDecision
 			if awid.StoredRowEncrypted(source.ContentMode, source.MessageVersion, source.Encrypted) {
-				decision, err = mailContinuation(cmd, c.Client, awid.ConversationEncryptionReading{State: awid.ConversationEncrypted}, choice)
+				decision, err = mailContinuation(cmd, c, awid.ConversationEncryptionReading{State: awid.ConversationEncrypted}, choice)
 			} else {
 				decision.Encrypt, decision.Inherited, err = continueMailConversation(ctx, cmd, c, req, choice)
 			}
@@ -139,7 +139,7 @@ func newMailReplyCmd() *cobra.Command {
 				return errors.New(draftsWerePlaintext)
 			}
 			if decision.Encrypt {
-				if err := c.prepareToEncrypt(ctx); err != nil {
+				if err := c.prepareToContinue(ctx, decision.Inherited); err != nil {
 					return err
 				}
 			}
@@ -208,8 +208,8 @@ func e2eeFlagChoice(cmd *cobra.Command, e2ee, plaintext bool) awid.E2EEChoice {
 }
 
 // encryptedNeedsKeyCode is the code of a plaintext mail that is refused because
-// its conversation is end-to-end encrypted (mailContinuation, and the sync's
-// continueThread).
+// its conversation is end-to-end encrypted (mailContinuation, and
+// prepareToContinue for a person).
 const encryptedNeedsKeyCode = "encrypted_conversation_needs_key"
 
 // mailContinuation is aw's (cli/go/cmd/aw/mail.go:567-576): the one
@@ -219,8 +219,8 @@ const encryptedNeedsKeyCode = "encrypted_conversation_needs_key"
 // encrypt, the mail is refused, unless --plaintext asks for server-readable
 // text. Only a conversation whose encryption cannot be told is sent
 // plaintext with a notice.
-func mailContinuation(cmd *cobra.Command, c *aweb.Client, conversation awid.ConversationEncryptionReading, choice awid.E2EEChoice) (awid.ContinuationDecision, error) {
-	cannotEncrypt := c.Client.E2EESendUnavailable()
+func mailContinuation(cmd *cobra.Command, c messaging, conversation awid.ConversationEncryptionReading, choice awid.E2EEChoice) (awid.ContinuationDecision, error) {
+	cannotEncrypt := c.cannotEncrypt()
 	if conversation.State == awid.ConversationEncrypted && choice == awid.E2EEInherit && cannotEncrypt != "" {
 		return awid.ContinuationDecision{}, refuse(encryptedNeedsKeyCode, "this conversation is end-to-end encrypted, and %s, so this mail cannot be encrypted; nothing was sent. --plaintext sends server-readable text into it on purpose", cannotEncrypt)
 	}
@@ -245,7 +245,11 @@ func resolveMailBody(bodyArg, bodyFileArg string) (string, error) {
 	if !fileSet {
 		return "", errors.New("missing required flag: --body or --body-file")
 	}
-	contents, err := readFileBounded(bodyFileArg, maxBodyFileBytes)
+	contents, err := readMessageFile(bodyFileArg)
+	var refused *refusal
+	if errors.As(err, &refused) {
+		return "", err
+	}
 	if err != nil {
 		return "", fmt.Errorf("read body file %q: %w", bodyFileArg, err)
 	}
@@ -261,6 +265,11 @@ func readFileBounded(path string, max int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return readBounded(f, max)
+}
+
+// readBounded reads f whole, up to max bytes, and closes it.
+func readBounded(f *os.File, max int64) ([]byte, error) {
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, max+1))
 	if err != nil {

@@ -87,8 +87,8 @@ test("room instructions retain each receiving binding and the default-home neigh
       expect(text).toContain("Read it: aw room read");
       expect(text).not.toContain("--identity-home");
     } else {
-      const quoted = "'" + home.replace(/'/g, "'\\''") + "'";
-      expect(text).toContain(`Recovery: aw --identity-home ${quoted} room read`);
+      const written = home === "/joined-team/.aw" ? home : "'" + home.replace(/'/g, "'\\''") + "'";
+      expect(text).toContain(`Recovery: aw room read --identity-home ${written}`);
     }
   }
 });
@@ -114,7 +114,7 @@ test("joined-identity room notice retries at idle with its framed content and ro
   expect(input).toHaveBeenCalledTimes(1);
   const text = input.mock.calls[0][1];
   expect(text).toContain("Message:\nNew team room post from alice:");
-  expect(text).toContain("Recovery: aw --identity-home '/joined team/.aw' room read");
+  expect(text).toContain("Recovery: aw room read --identity-home '/joined team/.aw'");
   expect(text).not.toContain("events stream");
   expect(f.client.post).toHaveBeenCalledTimes(1);
 });
@@ -141,7 +141,7 @@ test.each([["a signature that is wrong", "signature"], ["a sender who cannot be 
   if (fault === "gone") f.client.get.mockImplementation(async () => { if (bad) throw new APIError(404, "not found"); return { ...f.row }; });
   const applied: boolean[] = [];
   async function* events() { yield f.event; await new Promise((resolve) => setTimeout(resolve, 60)); bad = false; f.row.signature = good; await new Promise((resolve) => setTimeout(resolve, 500)); }
-  await consumeAgentEvents({ ...f.options, roomReader: "", setAside: { command: "aweb", everyMs: 5, now: () => Date.now() * 10_000 } } as never, new Set(), events() as never, () => {}, { track: (delivery) => { void delivery.then((ok) => applied.push(ok)); } });
+  await consumeAgentEvents({ ...f.options, roomReader: "", setAside: { command: (words) => `aweb ${words}`, everyMs: 5, now: () => Date.now() * 10_000 } } as never, new Set(), events() as never, () => {}, { track: (delivery) => { void delivery.then((ok) => applied.push(ok)); } });
   expect(applied).toEqual([true]);
   expect(f.presented[0]).toMatchObject({ kind: "channel", content: expect.stringMatching(/1 (whose sender|refused).*; 1 of them in the team room\.$/) });
   expect(f.presented.filter(({ kind }) => kind === "room")).toHaveLength(1);
@@ -163,7 +163,7 @@ test.each([["a_status_nobody_has_defined", "refused"], ["identity_mismatch", "re
     yield { type: "mail_message", message_id: mail, conversation_id }; yield { type: "chat_message", session_id: conversation_id, message_id: chat }; yield f.event;
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  await consumeAgentEvents({ ...f.options, roomReader: "", setAside: { command: "aweb", everyMs: 5, now: () => Date.now() * 10_000 } } as never, new Set(), events() as never, () => {});
+  await consumeAgentEvents({ ...f.options, roomReader: "", setAside: { command: (words) => `aweb ${words}`, everyMs: 5, now: () => Date.now() * 10_000 } } as never, new Set(), events() as never, () => {});
   expect(f.presented.map(({ kind }) => kind)).not.toEqual(expect.arrayContaining(["mail", "chat", "room"]));
   expect(f.presented.at(-1)?.content).toMatch(new RegExp(`: 3 ${said}`));
 });

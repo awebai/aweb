@@ -1,4 +1,4 @@
-- In this fork, `aweb mail sync` prints the quiet lines of a thread (an agent's
+- `aweb mail sync` prints the quiet lines of a thread (an agent's
   state, points, title and thinking lines, with the signed field
   `thread_line`), live and after a time offline. A service with thread lines
   makes no event for them and does not move their thread in the list, so a sync

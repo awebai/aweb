@@ -42,7 +42,6 @@ from aweb.certificate_registration import (
 from aweb.identity_scope import IdentityScope
 from aweb.member_status import MemberStatus as MemberStatus
 from aweb.request_evidence import EvidenceMiss, active_request_evidence
-from aweb.service_errors import NotFoundError
 from aweb.team_registry import refresh_certificate_standing, revoked_certificates
 from aweb.team_scope import member_team_scope as member_team_scope
 
@@ -79,14 +78,6 @@ GRANT_ISSUER_RECOVERY_DETAIL = (
 )
 
 
-def recipient_not_found(*, label: str | None = None) -> NotFoundError:
-    """Tell the sender how to restore a missing current-member recipient."""
-    detail = "Recipient name does not identify a current member of the team"
-    if label:
-        detail += f": {label}"
-    return NotFoundError(detail + ". " + RECIPIENT_RECONNECT_DETAIL)
-
-
 _MEMBER_COLUMNS = (
     "agent_id",
     "team_id",
@@ -105,6 +96,7 @@ _MEMBER_COLUMNS = (
     "inbound_mode",
     "answers_to_did_aw",
     "answers_to_certificate_id",
+    "answers_to_machine_id",
 )
 
 

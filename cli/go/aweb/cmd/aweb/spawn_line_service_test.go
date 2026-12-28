@@ -89,11 +89,11 @@ func TestAgentAndStartingLinesOnTheService(t *testing.T) {
 	t.Setenv(standinghome.EnvVar, seat.Root)
 	spawns := func(name string, forThread ...string) (answer map[string]any, warning string) {
 		t.Helper()
-		oats, _ := fakeSpawnOats(t, `echo '{"ok":true,"result":{"instance":"`+name+`","agent":"weasley"}}'`)
+		oats, _ := fakeSpawnOats(t, `echo '{"ok":true,"result":{"instance":"`+name+`","agent":"writer"}}'`)
 		useFramework(t, frameworktest.Write(t, oats))
 		// No --identity-home: spawn --for-thread refuses it before spawn.
 		var stdout, stderr bytes.Buffer
-		exit := runCLI(append([]string{"--json", "spawn", "weasley", "--team", "main", "--name", name, "--task", "The fix."}, forThread...), &stdout, &stderr)
+		exit := runCLI(append([]string{"--json", "spawn", "writer", "--team", "main", "--name", name, "--task", "The fix."}, forThread...), &stdout, &stderr)
 		if exit != 0 || json.Unmarshal(stdout.Bytes(), &answer) != nil {
 			t.Fatalf("spawn %s: exit %d: %s %s", name, exit, stdout.String(), stderr.String())
 		}
@@ -107,13 +107,13 @@ func TestAgentAndStartingLinesOnTheService(t *testing.T) {
 		}
 		return answer
 	}
-	doing := spawned("weasley-fix", "--for-thread", thread, "--doing", "The fix of the count", "--for-task", "task-d13-28")
-	agentLine := "agent: weasley-fix | The fix of the count\ntask: task-d13-28"
+	doing := spawned("writer-fix", "--for-thread", thread, "--doing", "The fix of the count", "--for-task", "task-d13-28")
+	agentLine := "agent: writer-fix | The fix of the count\ntask: task-d13-28"
 	if doing["agent_sent"] != true || doing["agent_line"] != agentLine {
 		t.Fatalf("spawn --doing: %v", doing)
 	}
-	titled := spawned("luna-threads", "--for-thread", thread, "--thread-title", "Threads in aweb")
-	startingLine := "starting: luna-threads | Threads in aweb"
+	titled := spawned("designer-threads", "--for-thread", thread, "--thread-title", "Threads in aweb")
+	startingLine := "starting: designer-threads | Threads in aweb"
 	if titled["starting_sent"] != true || titled["starting_line"] != startingLine {
 		t.Fatalf("spawn --thread-title: %v", titled)
 	}

@@ -14,7 +14,9 @@ not replace the full run.
 
 - **It runs** the format, the vet and the builds of the client, for Windows and
   macOS too, and the tests of each changed Go package and of the packages that
-  import it; the framework's validate and check, and the tests with the changed
+  import it; the framework's validate and check, the check of what its lock
+  installed (`npm run check:installed`; red for older packages: run
+  `npm ci --ignore-scripts` in `framework`), and the tests with the changed
   file's or capability's name, or else the one or two that name the file; the
   changed package in `packages/`, with all that build `channel-core` in; the
   imports of a changed Python part and of the parts that import it; the

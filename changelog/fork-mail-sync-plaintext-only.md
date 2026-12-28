@@ -1,3 +1,4 @@
-- In this fork, `aweb mail sync` sends into a thread only when the service says
-  that the thread is plaintext, as upstream's does. Any other send is answered
-  `not_sent`, where it was sent before with a notice on stderr or with none.
+- `aweb mail sync` sends into a thread only when the service says
+  whether the thread is encrypted, and it sends as the thread is. When it
+  cannot tell, the send is answered `not_sent`, where it was sent before
+  with a notice on stderr or with none.

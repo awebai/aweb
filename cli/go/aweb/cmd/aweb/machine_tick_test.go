@@ -197,7 +197,8 @@ func TestAnUpdateHasTheTimerRunThisVersion(t *testing.T) {
 	}
 	asBefore()
 
-	timerPath := os.Getenv("PATH")
+	// The timer's managers are tickerWorld's, not the service's.
+	tickerPath := os.Getenv("PATH")
 	take := wakeServiceWorld(t, ctx)
 	service := take(runtime.GOOS)
 	install := func(renew func(context.Context) (machineTickRenewal, error), args ...string) string {
@@ -216,10 +217,11 @@ func TestAnUpdateHasTheTimerRunThisVersion(t *testing.T) {
 		return out.String()
 	}
 	renew := func(ctx context.Context) (machineTickRenewal, error) {
-		// The timer's managers are tickerWorld's, not the service's, which come
-		// first on the PATH by now.
-		defer t.Setenv("PATH", os.Getenv("PATH"))
-		t.Setenv("PATH", timerPath)
+		servicePath := os.Getenv("PATH")
+		if err := os.Setenv("PATH", tickerPath); err != nil {
+			return machineTickRenewal{}, err
+		}
+		defer os.Setenv("PATH", servicePath)
 		return renewMachineTick(ctx, c.framework)
 	}
 	if out := install(renew); !strings.HasSuffix(out, "The organization's automations run with this version of aweb too.\n") {
@@ -231,6 +233,24 @@ func TestAnUpdateHasTheTimerRunThisVersion(t *testing.T) {
 	if out := install(renew); strings.Contains(out, "automations") {
 		t.Fatalf("a second install says %q", out)
 	}
+	// Turned off by hand, it moves too and stays off.
+	loaded := filepath.Join(timerHome, ".ticker", "loaded")
+	if err := os.Remove(loaded); err != nil {
+		t.Fatal(err)
+	}
+	asBefore()
+	if out := install(renew); !strings.Contains(out, "is off on this machine and stays off.") {
+		t.Fatalf("the update with the timer off says %q", out)
+	}
+	if content, err := os.ReadFile(command); err != nil || string(content) != mended {
+		t.Fatalf("the timer that was off: %v\n%s", err, content)
+	}
+	if _, err := os.Stat(loaded); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the update turned the timer on: %v", err)
+	}
+	if out := install(renew); !strings.Contains(out, "is off on this machine and stays off.") {
+		t.Fatalf("an install that has nothing to renew says %q of a timer that is off", out)
+	}
 
 	failed := func(context.Context) (machineTickRenewal, error) {
 		return machineTickRenewal{Failed: "launchctl bootstrap failed", Organisations: []string{org}}, nil
@@ -241,12 +261,10 @@ func TestAnUpdateHasTheTimerRunThisVersion(t *testing.T) {
 	unrunnable := func(context.Context) (machineTickRenewal, error) {
 		return machineTickRenewal{}, refuse(codeFrameworkRefused, "no framework.")
 	}
-	before := 0
-	if runtime.GOOS == "linux" { // That the service stops with the login: fakeLoginctl.
-		before = 1
-	}
 	var answer wakeServiceInstallOutput
-	if out := install(unrunnable, "--json"); json.Unmarshal([]byte(out), &answer) != nil || answer.TickRenewed || len(answer.Warnings) != before+1 || !strings.Contains(answer.Warnings[before], "no framework. Run this in your organization's directory:") {
+	if out := install(unrunnable, "--json"); json.Unmarshal([]byte(out), &answer) != nil || answer.TickRenewed || !slices.ContainsFunc(answer.Warnings, func(w string) bool {
+		return strings.Contains(w, "no framework. Run this in your organization's directory:")
+	}) {
 		t.Fatalf("no framework, --json: %s", out)
 	}
 }

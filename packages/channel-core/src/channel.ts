@@ -16,7 +16,7 @@ import { fetchHistory, markRead, type ChatMessage } from "./api/chat.js";
 import { fetchRoomMessage, ackRoomNotice, RoomPostRefusedError } from "./api/room.js";
 import { ROUND_MS, SetAside, senderKey, type HeldMessage } from "./set_aside.js";
 import { terminalInputSafeText } from "./terminal.js";
-import { TEAM_NOT_KNOWN, messageTrustMetadata, presentMessageAwakening } from "./message_presentation.js";
+import { TEAM_NOT_KNOWN, messageTrustMetadata, presentMessageAwakening, type TaughtCommand } from "./message_presentation.js";
 import { PinStore, type PinStoreWriter } from "./identity/pinstore.js";
 import { RegistryResolver, type EarlyReceivedKeyRead, type ResolveTxt } from "./identity/registry.js";
 import { SenderTrustManager, type SenderMembership, type TrustResult } from "./identity/trust.js";
@@ -104,7 +104,7 @@ export interface ChannelLoopOptions {
    * the client that the agent lists it with. For a receiver that shows nothing
    * of such a message, as the wake.
    */
-  setAside?: { command: string; everyMs?: number; now?: () => number };
+  setAside?: { command: TaughtCommand; everyMs?: number; now?: () => number };
   client: APIClient;
   pinStore: PinStore;
   pinStorePath?: string;
@@ -715,7 +715,7 @@ function setMessagesAside(options: Omit<ChannelLoopOptions, "signal" | "log"> & 
   const aside: SetAside = new SetAside({
     record: deliveryStore,
     command: options.setAside!.command,
-    roomCommand: options.roomReader === "" ? undefined : `${options.setAside!.command} room read`,
+    readsRoom: options.roomReader !== "",
     now: options.setAside!.now,
     log,
     async attempt({ kind, conversationID, messageID, sender }) {

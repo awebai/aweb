@@ -31,7 +31,7 @@ const { seatSettings } = await import("file://" + pair + "/lib/seat-settings.mjs
 const { HOOK_BUDGET_MS, startSeat } = await import(module);
 enterFrameworkPair();
 const { settings } = seatSettings({ slots: { messaging: "aweb.messaging" }, defaultTeam: { team } });
-// This fork admits a start from a founder home on its machine; askHolder makes the start ask the team's
+// A founder home on this machine admits the start; askHolder makes the start ask the team's
 // holder instead, to run that protocol with the founder's fixture.
 if (askHolder === "true") { delete settings.team_founder_home; settings.team_key_holder = true; }
 const env = {
@@ -57,7 +57,7 @@ console.log(JSON.stringify({ result, receipt, raw: receipt, commands }));
 // founderRetireScript retires the seat a start left in home, as the kernel
 // does: the receipt as OATS_META and the start's settings, with the real client.
 // askHolder is the start's: a seat admitted through the holder leaves through
-// the holder, and never through this fork's founder home.
+// the holder, and never through the founder home.
 const founderRetireScript = `
 const [pair, module, team, home, receipt, askHolder] = process.argv.slice(1);
 const { enterFrameworkPair } = await import("file://" + pair + "/lib/framework-pair.mjs");
@@ -70,17 +70,16 @@ console.log(JSON.stringify(retireSeat({ OATS_SETTINGS: JSON.stringify(settings),
 `
 
 // A start on the founder's computer admits from the founder home there, with
-// no holder running: this fork keeps that, where upstream (1915daa8) asks the
-// holder on that computer too. The holder's protocol is then run with the same
-// fixture, as a start from a member's other computer takes it.
+// no holder running. The holder's protocol is then run with the same fixture,
+// as a start from a member's other computer takes it.
 func TestFoundersFirstOrganisationStartAdmitsFromTheFounderHome(t *testing.T) {
 	foundersFirstOrganisationStart(t, routeKeyHolder)
 }
 
-// Upstream's test (1915daa8), out until this line takes its rule: the same
+// Out until a start on the founder's computer asks the holder too: the same
 // starts, which ask the holder by themselves, and none from the founder home.
 func TestFoundersFirstOrganisationStartUsesTheHolder(t *testing.T) {
-	t.Skip("this line still admits from a founder home on its machine; it moves to the team's key holder in a step of its own (framework/lib/seat-settings.mjs, admissionSettings)")
+	t.Skip("a start still admits from a founder home on its machine; it moves to the team's key holder in a step of its own (framework/lib/seat-settings.mjs, admissionSettings)")
 	foundersFirstOrganisationStart(t, routeOwnKeyHolder)
 }
 

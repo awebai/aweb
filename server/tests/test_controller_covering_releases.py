@@ -23,7 +23,7 @@ from nacl.signing import SigningKey
 from aweb_naapp_testing.production_registry import running_production_registry
 from awid.controller_signing import ControllerDescriptor, parse_controller_request
 from awid.did import did_key_from_signing_key
-from awid.dns_verify import DnsVerificationError, DomainAuthority
+from awid.dns_verify import DnsRecordAbsentError, DomainAuthority
 from awid.registry import RegistryClient, RegistryError
 from awid_service.deps import get_domain_verifier
 from awid_service.testing import REGISTRY_URL, running_registry
@@ -101,7 +101,7 @@ class World:
 
         async def verify(domain: str) -> DomainAuthority:
             if domain not in self.dns:
-                raise DnsVerificationError(f"No TXT records found for _awid.{domain}")
+                raise DnsRecordAbsentError(f"No TXT records found for _awid.{domain}")
             return DomainAuthority(self.dns[domain], REGISTRY_URL, "_awid." + domain)
 
         self.registry.app.dependency_overrides[get_domain_verifier] = lambda: verify
@@ -302,6 +302,7 @@ async def _typed_namespace_update(world, client):
 
 async def _typed_namespace_delete(world, client):
     await world.namespace()
+    del world.dns[world.domain]
     return await _typed(client, world, "namespace_delete", _namespace_signer(world))
 
 

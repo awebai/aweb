@@ -1,10 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -20,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/internal/appmanifest"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/testhome"
 )
@@ -91,11 +91,22 @@ func (l *fixtureTLS) serve(t *testing.T, handler http.Handler) *http.Server {
 // and recording the paths asked of it.
 type hookOrigin struct {
 	version int
+	// appID is the served app's, "fixture" when empty.
+	appID string
 	// other answers the app origin's requests that are not for a manifest.
 	other    http.Handler
 	mu       sync.Mutex
 	manifest []byte
-	seen     []string
+	// newer is a manifest of the next version the origin serves beside it.
+	newer []byte
+	seen  []string
+}
+
+// offer serves newer as the next version, beside the manifest published.
+func (o *hookOrigin) offer(newer []byte) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.newer = newer
 }
 
 // publish serves manifest from now on; with nil, the catalog and the manifest
@@ -120,10 +131,10 @@ func (o *hookOrigin) requests() []string {
 
 func (o *hookOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	o.mu.Lock()
-	manifest, other := o.manifest, o.other
+	manifest, newer, other := o.manifest, o.newer, o.other
 	o.seen = append(o.seen, r.URL.Path)
 	o.mu.Unlock()
-	variant := fmt.Sprintf("/.well-known/aweb-app-v%d.json", o.version)
+	path := func(version int) string { return fmt.Sprintf("/.well-known/aweb-app-v%d.json", version) }
 	w.Header().Set("Content-Type", "application/json")
 	if manifest == nil && strings.HasPrefix(r.URL.Path, "/.well-known/aweb-app") {
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -131,13 +142,18 @@ func (o *hookOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/.well-known/aweb-app-versions.json":
-		sum := sha256.Sum256(manifest)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"catalog_version": 1, "app_id": "fixture",
-			"variants": []any{map[string]any{"manifest_version": o.version, "url": variant, "digest": "sha256:" + hex.EncodeToString(sum[:])}},
-		})
-	case variant:
+		entry := func(version int, body []byte) any {
+			return map[string]any{"manifest_version": version, "url": path(version), "digest": appmanifest.ManifestDigest(body)}
+		}
+		variants := []any{entry(o.version, manifest)}
+		if newer != nil {
+			variants = append(variants, entry(o.version+1, newer))
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"catalog_version": 1, "app_id": cmp.Or(o.appID, "fixture"), "variants": variants})
+	case path(o.version):
 		_, _ = w.Write(manifest)
+	case path(o.version + 1):
+		_, _ = w.Write(newer)
 	default:
 		if other != nil {
 			other.ServeHTTP(w, r)
@@ -188,6 +204,26 @@ func hookedManifest(t *testing.T, origin, version string) []byte {
 		t.Fatal(err)
 	}
 	return append(data, '\n')
+}
+
+// withoutHooks is manifest as an app that works with no other one.
+func withoutHooks(t *testing.T, manifest []byte) []byte {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(manifest, &doc); err != nil {
+		t.Fatal(err)
+	}
+	delete(doc, "hooks")
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(data, '\n')
+}
+
+func plainManifest(t *testing.T, origin, version string) []byte {
+	t.Helper()
+	return withoutHooks(t, hookedManifest(t, origin, version))
 }
 
 // grantInstallAdmin makes member an install admin of team with the server's
@@ -418,6 +454,13 @@ func TestTheOwnerActivatesAndRevokesHookBindingsOnTheRealServer(t *testing.T) {
 	if err := json.Unmarshal(out.stdout, &activated); err != nil || activated.BindingID != registration.BindingID || activated.State != "active" {
 		t.Fatalf("activation answered %s (%v)", out.stdout, err)
 	}
+	// A new version would end it, so it isn't taken: what is on stays on.
+	origin.publish(hookedManifest(t, w.appOrigin, "2.0.0"))
+	refused(run(owner, "plugin", "install", w.appOrigin), "app_update_ends_connections")
+	origin.publish(manifest)
+	if state("registration") != "active" {
+		t.Fatal("a refused update ended the binding")
+	}
 
 	// Activation grants only what the origin still declares at the pinned
 	// digest: once it serves other bytes, the owner signs nothing.
@@ -427,6 +470,10 @@ func TestTheOwnerActivatesAndRevokesHookBindingsOnTheRealServer(t *testing.T) {
 		t.Fatal("a mismatched manifest activated the binding")
 	}
 	origin.publish(manifest)
+
+	// An app that offers a newer manifest version still declares the
+	// installed one, and the owner activates by that.
+	origin.offer([]byte(`{"manifest_version":3,"app":{"id":"fixture"}}`))
 	out = must(run(owner, "hooks", "activate", "fixture", production.BindingID, "--yes"))
 	for _, shown := range []string{"post-manifest-command-hook", "workspace-list", "workspace-read"} {
 		if !strings.Contains(string(out.stderr), shown) {

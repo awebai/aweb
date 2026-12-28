@@ -13,12 +13,10 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 )
 
-// These tests were the parent unit's own until the merge of upstream's
-// parent rule (awebai one-organisation, 0cf20ba2). The wire and the fold of
-// the parent are upstream's now (parentLine, foldThreadParents); what stays
-// ours is the hiding of the line in a thread that the person is in, the fast
-// counts and the questions, which these pin. TestParentLineWire pins
-// upstream's parser to the wire of the thread rules, which ours read.
+// These tests pin the hiding of the parent line in a thread that the person is
+// in, the fast counts and the questions. The wire and the fold of the parent
+// are parentLine and foldThreadParents; TestParentLineWire pins that parser to
+// the wire of the thread rules, which the rest reads.
 
 func TestParentLineWire(t *testing.T) {
 	cases := []struct {
@@ -271,7 +269,7 @@ func TestParentLineHiddenFromReaders(t *testing.T) {
 	agentItem := awid.ConversationItem{
 		ConversationID:     "conv-1",
 		LastMessageAt:      personUnread.CreatedAt,
-		LastMessageFrom:    "joan",
+		LastMessageFrom:    "alice",
 		LastMessagePreview: personUnread.Body,
 		UnreadCount:        1,
 	}
@@ -324,7 +322,7 @@ func TestAdjustVisibleThreadSummariesParentFirstUnreadCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The parent line's row counts only once the reader's checked copy of it
-	// does (Task task-hermione-100).
+	// does.
 	useCheckedCopies(t, &lineReads{}, []awid.InboxMessage{parentMsg, visibleMsg})
 	c := messaging{Client: &aweb.Client{Client: raw}, personCache: &personIDCache{done: true, id: personID}}
 	c.Client.SetStableID(personID)
@@ -401,7 +399,7 @@ func TestMailSendAndAskParentArgumentChecks(t *testing.T) {
 	})
 }
 
-// Upstream's opening with a parent (sendMailWithParent): the line first, then
+// An opening with a parent (sendMailWithParent): the line first, then
 // the message in the same conversation, and a failure after the opening names
 // the thread.
 func TestOpeningMailSendParentFirstAndFailureRecovery(t *testing.T) {
@@ -420,7 +418,7 @@ func TestOpeningMailSendParentFirstAndFailureRecovery(t *testing.T) {
 		req := &awid.SendMessageRequest{
 			Subject:         "Child thread",
 			Body:            "Hello world",
-			ToAlias:         "joan",
+			ToAlias:         "alice",
 			NewConversation: true,
 			ConversationID:  childConvID,
 		}
@@ -454,7 +452,7 @@ func TestOpeningMailSendParentFirstAndFailureRecovery(t *testing.T) {
 		req := &awid.SendMessageRequest{
 			Subject:         "Child thread",
 			Body:            "Hello world",
-			ToAlias:         "joan",
+			ToAlias:         "alice",
 			NewConversation: true,
 			ConversationID:  childConvID,
 		}
@@ -497,7 +495,7 @@ func TestOpeningMailSendParentFirstAndFailureRecovery(t *testing.T) {
 		reqNone := &awid.SendMessageRequest{
 			Subject:         "Top",
 			Body:            "Opening",
-			ToAlias:         "joan",
+			ToAlias:         "alice",
 			NewConversation: true,
 			ConversationID:  childConvID,
 		}

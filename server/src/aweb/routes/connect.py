@@ -41,6 +41,7 @@ from aweb.config import require_member_standing
 from aweb.controller_import import VerifiedControllerImportMember
 from aweb.coordination.workspace_registry import ensure_repo
 from aweb.deps import get_db, get_redis
+from aweb.presence_due import note_presence
 from aweb.human_kind import IdentityKindObservation, human_predicate_sql
 from aweb.identity_binding import (
     IdentityBinding,
@@ -1327,9 +1328,7 @@ async def _answering_person(
             person.certificate_id,
         )
         raise person_removed()
-    machine = nearest_machine(
-        request.state.id_chain, did_key=cert_info["did_key"], human_did_aw=human
-    )
+    machine = nearest_machine(request.state.id_chain, human_did_aw=human)
     if machine is None:
         return person
     return replace(person, machine_id=machine[0], machine_domain=machine[1])
@@ -1422,6 +1421,9 @@ async def connect_endpoint(
     except ServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
+    await note_presence(
+        get_redis(request), team_id=cert_info["team_id"], alias=cert_info["alias"]
+    )
     return ConnectResponse(**result)
 
 

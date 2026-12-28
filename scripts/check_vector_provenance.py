@@ -269,6 +269,11 @@ ROOT_CONSUMERS = {
         "trust-web-cases-v1.json",
         'Path(__file__).resolve().parents[2] / "docs/vectors/trust-web-cases-v1.json"',
     ),
+    PurePosixPath("server/tests/test_hook_binding_activate_set.py"): _consumer(
+        "owner-act-set-v1.json",
+        "_ROOT = Path(__file__).resolve().parents[2]",
+        '_ROOT / "docs/vectors/owner-act-set-v1.json"',
+    ),
     PurePosixPath("server/tests/test_human_chat_policy.py"): _consumer(
         "id-certificates-v1.json",
         'Path(__file__).resolve().parents[2] / "docs/vectors/id-certificates-v1.json"',

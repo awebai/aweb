@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -470,7 +471,7 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 	}
 	for i := range answer.Conversations {
 		item := &answer.Conversations[i]
-		if loop, _ := walkThreadParents(ctx, c, item.ConversationID, item.Thread.ParentConversationID, knownParents); loop {
+		if loop, _ := walkThreadParents(ctx, c, item.ConversationID, item.Thread.ParentConversationID, knownParents, parentByRow); loop {
 			item.Thread.dropLoopParent()
 		}
 	}
@@ -500,6 +501,13 @@ func checkThread(ctx context.Context, c messaging, conversationID string, fetche
 		}
 		return nil, threadState{}, mailShowConversationError(err, conversationID)
 	}
+	return messages, stateOfThread(ctx, c, conversationID, messages, indexed), nil
+}
+
+// stateOfThread is the state of the thread whose whole mail is messages, in
+// the server's order. indexed is its item of the conversation index, nil when
+// the caller has none.
+func stateOfThread(ctx context.Context, c messaging, conversationID string, messages []awid.InboxMessage, indexed *awid.ConversationItem) threadState {
 	self := c.identity().id()
 	if indexed == nil {
 		indexed = findThreadParticipants(ctx, c, conversationID, messages)
@@ -512,10 +520,16 @@ func checkThread(ctx context.Context, c messaging, conversationID string, fetche
 	// verified line of the thread's own agent); which mails are lines, and so
 	// no messages, is ours (lineCounts).
 	state := threadStateOfForPerson(conversationID, messages, nativeThreadPair(indexed, conversationID, self), personID)
-	foldThreadParents(ctx, c, conversationID, messages, indexed, &state)
-	foldThreadStateLine(conversationID, messages, personID, c.identity(), &state)
-	foldThreadDropped(conversationID, messages, personID, c.identity(), &state)
-	return messages, state, nil
+	foldThreadLines(ctx, c, conversationID, messages, personID, indexed, &state)
+	return state
+}
+
+// foldThreadLines sets what the lines among messages say: the thread's parent,
+// its state line and why it was dropped.
+func foldThreadLines(ctx context.Context, c messaging, conversationID string, messages []awid.InboxMessage, personID string, indexed *awid.ConversationItem, state *threadState) {
+	foldThreadParents(ctx, c, conversationID, messages, indexed, state)
+	foldThreadStateLine(conversationID, messages, personID, c.identity(), state)
+	foldThreadDropped(conversationID, messages, personID, c.identity(), state)
 }
 
 func notConversationID(conversationID string) error {
@@ -577,6 +591,29 @@ func fetchConversation(ctx context.Context, c messaging, conversationID string) 
 	}
 }
 
+func readConversationPage(ctx context.Context, c messaging, conversationID, cursor string) (*awid.InboxResponse, error) {
+	return c.MailConversationWithParams(ctx, awid.MailConversationParams{ConversationID: conversationID, Limit: 500, Cursor: cursor, KeepUndecryptable: true})
+}
+
+// readOn is the mail of page, which is the start of a conversation, and all
+// that comes after it.
+func readOn(ctx context.Context, c messaging, conversationID string, page *awid.InboxResponse) ([]awid.InboxMessage, error) {
+	messages, seen := slices.Clone(page.Messages), map[string]bool{}
+	for page.HasMore {
+		cursor := strings.TrimSpace(page.NextCursor)
+		if cursor == "" || seen[cursor] {
+			return nil, errInvalidContinuation
+		}
+		seen[cursor] = true
+		var err error
+		if page, err = readConversationPage(ctx, c, conversationID, cursor); err != nil {
+			return nil, err
+		}
+		messages = append(messages, page.Messages...)
+	}
+	return messages, nil
+}
+
 // fetchConversations is fetchConversation of each of items, in their order,
 // wholeThreadReads at a time. Each read writes only its own entry.
 func fetchConversations(ctx context.Context, c messaging, items []awid.ConversationItem) []fetchedConversation {
@@ -605,8 +642,9 @@ func nativeThreadPair(item *awid.ConversationItem, conversationID, self string) 
 	return pair
 }
 
-// findThreadParticipants uses a signed witness only to narrow the index
-// lookup. The index establishes the pair; the witness cannot choose it.
+// findThreadParticipants is the conversation's item of the index when a signed
+// witness is between the reader and another party of it. The index establishes
+// the pair; the witness cannot choose it.
 func findThreadParticipants(ctx context.Context, c messaging, conversationID string, messages []awid.InboxMessage) *awid.ConversationItem {
 	self, peer := c.identity().id(), ""
 	for _, message := range messages {
@@ -637,25 +675,14 @@ func findThreadParticipants(ctx context.Context, c messaging, conversationID str
 	return findConversationWithPeer(ctx, c, conversationID, peer)
 }
 
+// findConversationWithPeer is the conversation's item of the index, or nil
+// when it cannot be read or peer is no participant of it now.
 func findConversationWithPeer(ctx context.Context, c messaging, conversationID, peer string) *awid.ConversationItem {
-	params := awid.ConversationListParams{Limit: 100, ConversationType: "mail", ParticipantDID: peer}
-	seen := map[string]bool{}
-	for {
-		page, err := c.ListConversationsWithParams(ctx, params)
-		if err != nil {
-			return nil
-		}
-		for _, item := range page.Conversations {
-			if item.ConversationID == conversationID {
-				return &item
-			}
-		}
-		cursor := strings.TrimSpace(page.NextCursor)
-		if cursor == "" || seen[cursor] {
-			return nil
-		}
-		seen[cursor], params.Cursor = true, cursor
+	item, err := c.GetConversation(ctx, conversationID, false)
+	if err != nil || !slices.Contains(item.ParticipantDIDs, peer) {
+		return nil
 	}
+	return item
 }
 
 // threadActAnswer is what an act's command answers: the mail it sent, none
@@ -757,18 +784,20 @@ func indented(text string) string {
 }
 
 // refuseActInARun refuses a command whose mail carries an act, in the session
-// of a permanent agent, before anything is read or sent. Its custody signs the
-// mail there, and signs only the fields that it knows: an act isn't one
-// (aweb-aeld.123). what is what the agent can't do; instead gives the way that
-// works.
-func refuseActInARun(c messaging, what string, instead func() string) error {
+// of a permanent agent whose custody doesn't sign one, before anything is read
+// or sent: an earlier aweb still runs it. what is what the agent can't do;
+// instead gives the way that works.
+func refuseActInARun(ctx context.Context, c messaging, what string, instead func() string) error {
 	if c.Home.State != standinghome.StateGrantSeat {
 		return nil
 	}
 	if c.readsAsPerson() {
 		return errReadingSeat // A person's own seat sends no mail at all.
 	}
-	return refuse("act_not_signed_in_a_run", "A permanent agent can't %s yet. %s", what, instead())
+	if signs, err := c.SignsThreadActs(ctx); err != nil || signs {
+		return err
+	}
+	return refuse("act_not_signed_in_a_run", "aweb's background service on this computer is an earlier version, and with it a permanent agent can't %s. %s", what, instead())
 }
 
 // toOwnPerson is the flag that names the person whom c's agent answers to, by
@@ -1182,7 +1211,7 @@ func newMailWithdrawCmd() *cobra.Command {
 			}
 			defer c.Close()
 			questionID := strings.TrimSpace(args[0])
-			if err := refuseActInARun(c, "withdraw a question", func() string {
+			if err := refuseActInARun(ctx, c, "withdraw a question", func() string {
 				return "Say in an ordinary mail that you no longer need the answer: aweb mail reply " + questionID + ` --body "..."`
 			}); err != nil {
 				return err
@@ -1252,7 +1281,7 @@ func newMailAnsweredCmd() *cobra.Command {
 			}
 			defer c.Close()
 			questionID := strings.TrimSpace(args[0])
-			if err := refuseActInARun(c, "close a question", func() string {
+			if err := refuseActInARun(ctx, c, "close a question", func() string {
 				return "Say in an ordinary mail that the person's words answer it: aweb mail reply " + by + ` --body "..."`
 			}); err != nil {
 				return err
@@ -1407,7 +1436,7 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 			}
 			defer c.Close()
 			conversationID := strings.TrimSpace(args[0])
-			if err := refuseActInARun(c, use+" a thread", func() string {
+			if err := refuseActInARun(ctx, c, use+" a thread", func() string {
 				instead := "Say in an ordinary mail that the matter is finished"
 				if reopen {
 					instead = "Go on in an ordinary mail"

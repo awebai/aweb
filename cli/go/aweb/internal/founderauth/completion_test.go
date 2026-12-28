@@ -332,6 +332,12 @@ func (f *completionPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 	case strings.HasPrefix(path, "/v1/namespaces/"+f.domain+"/addresses/"):
 		answer = map[string]any{"address_id": "30000000-0000-4000-8000-000000000001", "domain": f.domain, "name": strings.TrimPrefix(path, "/v1/namespaces/"+f.domain+"/addresses/"),
 			"did_aw": f.p.ID(), "current_did_key": f.p.Key(), "reachability": "public", "created_at": "2026-12-07T00:00:00Z"}
+	case path == "/v1/namespaces/"+f.domain+"/teams":
+		listed := []awid.RegistryTeam{{Domain: f.domain, Name: "admin", TeamDIDKey: f.certificate.TeamDIDKey, Visibility: "private"}}
+		if f.main {
+			listed = append(listed, awid.RegistryTeam{Domain: f.domain, Name: "main", TeamDIDKey: f.mainCertificate.TeamDIDKey, Visibility: "private"})
+		}
+		answer = map[string]any{"teams": listed, "has_more": false}
 	case path == "/v1/namespaces/"+f.domain:
 		answer = map[string]any{"domain": f.domain, "controller_did": f.act.SignerDIDKey, "organisation_record": f.record}
 	default:

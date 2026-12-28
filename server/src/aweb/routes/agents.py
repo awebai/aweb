@@ -54,8 +54,7 @@ from aweb.coordination.workspace_registry import canonicalize_git_url
 from aweb.coordination.workspace_registry import ensure_repo
 from aweb.deps import get_db, get_redis
 from aweb.grant_liveness import (
-    cleanup_expired_grant_liveness,
-    grant_liveness_expiry,
+    record_grant_liveness,
     workspace_grant_liveness_join_sql,
 )
 from aweb.human_kind import (
@@ -64,6 +63,7 @@ from aweb.human_kind import (
     human_predicate_sql,
 )
 from aweb.identity_address import require_address_evidence
+from aweb.identity_auth_deps import resolve_identity_auth
 from aweb.inbound_modes import (
     INBOUND_MODES,
     effective_inbound_mode,
@@ -75,6 +75,7 @@ from aweb.member_team_key import (
     current_member,
     read_member_projection,
 )
+from aweb.own_agents import OWN_AGENTS_PAGE_MAX, own_agents
 from aweb.service_errors import ForbiddenError
 from aweb.team_registry import resolve_team_key
 from aweb.team_auth_deps import (
@@ -595,6 +596,77 @@ async def list_agents(
     )
 
 
+class OwnAgentView(BaseModel):
+    """One member that answers to the reader, in one of their teams or another's.
+
+    ``computer`` is the ID directly under the person in the chain it showed, for
+    an agent that came through one. None for one that the person issued
+    themselves, and while no chain has shown it. ``ran_on`` is each computer that
+    a run of it named: a permanent agent's.
+    """
+
+    team_id: str
+    agent_id: str
+    alias: str
+    did_key: str
+    did_aw: str | None = None
+    certificate_id: str | None = None
+    computer: str | None = None
+    ran_on: list[str]
+    hostname: str | None = None
+    last_seen: datetime | None = None
+
+
+class OwnAgentsResponse(BaseModel):
+    agents: list[OwnAgentView]
+    has_more: bool
+    next_cursor: str | None = None
+
+
+@router.get("/mine", response_model=OwnAgentsResponse)
+async def list_own_agents(
+    request: Request,
+    response: Response,
+    limit: int = Query(default=OWN_AGENTS_PAGE_MAX, ge=1, le=OWN_AGENTS_PAGE_MAX),
+    cursor: Optional[UUID] = Query(default=None),
+    db=Depends(get_db),
+) -> OwnAgentsResponse:
+    """The members, in every team here, whose verified chain names the reader.
+
+    The reader signs as their ID alone, with no team certificate, so a person
+    who has left a team still finds an agent of theirs in it.
+    """
+    reader = await resolve_identity_auth(request)
+    if not reader.did_aw:
+        raise HTTPException(status_code=403, detail={"code": "registered_id_required"})
+    rows, has_more = await own_agents(
+        db.get_manager("aweb"),
+        person_did_aw=reader.did_aw,
+        after=cursor,
+        limit=limit,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return OwnAgentsResponse(
+        agents=[
+            OwnAgentView(
+                team_id=row["team_id"],
+                agent_id=str(row["agent_id"]),
+                alias=row["alias"],
+                did_key=row["did_key"],
+                did_aw=row["did_aw"],
+                certificate_id=row["certificate_id"],
+                computer=row["answers_to_machine_id"],
+                ran_on=row["ran_on"],
+                hostname=row["hostname"],
+                last_seen=row["last_seen_at"],
+            )
+            for row in rows
+        ],
+        has_more=has_more,
+        next_cursor=str(rows[-1]["agent_id"]) if has_more else None,
+    )
+
+
 @router.get("/by-alias/{alias}", response_model=MemberView)
 async def get_member_by_alias(
     alias: str,
@@ -792,36 +864,13 @@ async def heartbeat(
         )
         if workspace is None:
             raise HTTPException(status_code=409, detail="Agent has no active workspace")
-        await cleanup_expired_grant_liveness(aweb_db)
-        row = await aweb_db.fetch_one(
-            """
-            INSERT INTO {{tables.identity_grant_liveness}} (
-                grant_id, team_id, subject_agent_id, workspace_id, alias,
-                session_did_key, last_seen_at, expires_at
-            )
-            VALUES ($1::UUID, $2, $3::UUID, $4::UUID, $5, $6, NOW(), $7)
-            ON CONFLICT (grant_id) DO UPDATE
-            SET team_id = EXCLUDED.team_id,
-                subject_agent_id = EXCLUDED.subject_agent_id,
-                workspace_id = EXCLUDED.workspace_id,
-                alias = EXCLUDED.alias,
-                session_did_key = EXCLUDED.session_did_key,
-                last_seen_at = EXCLUDED.last_seen_at,
-                expires_at = EXCLUDED.expires_at
-            RETURNING last_seen_at
-            """,
-            identity.grant.grant_id,
-            identity.team_id,
-            identity.agent_id,
-            workspace["workspace_id"],
-            identity.alias,
-            identity.grant.session_did_key,
-            grant_liveness_expiry(identity.grant),
+        seen = await record_grant_liveness(
+            aweb_db, redis, identity, workspace_id=workspace["workspace_id"]
         )
         return HeartbeatResponse(
             agent_id=identity.agent_id,
             alias=identity.alias,
-            last_seen_at=row["last_seen_at"].astimezone(timezone.utc).isoformat(),
+            last_seen_at=seen.astimezone(timezone.utc).isoformat(),
         )
 
     # Root/team-certificate heartbeat keeps today's workspace/Redis presence

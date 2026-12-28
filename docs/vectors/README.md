@@ -992,7 +992,7 @@ fresh keys.
 ### `machine-link-agent-states-v1.json`
 
 One report by which a machine tells the app's server which agents it has and
-what they do (task-d13-47; contract in [`machine-link.md`](../machine-link.md)).
+what they do (contract in [`machine-link.md`](../machine-link.md)).
 The file carries the signature's prefix, the seed of the machine's key, the
 fields of the report, and `body`, the call's body: the report's exact text and
 its signature. One agent has every field and one has only those that are always

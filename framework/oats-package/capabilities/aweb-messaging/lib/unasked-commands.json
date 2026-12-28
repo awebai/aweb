@@ -1,0 +1,6 @@
+[
+  "mail inbox", "mail show", "mail threads", "mail send", "mail reply", "mail ack", "mail draft",
+  "mail ask", "mail answered", "mail withdraw", "mail state", "mail resolve", "mail reopen",
+  "chat pending", "chat history", "chat send", "chat send-and-wait", "chat send-and-leave", "chat extend-wait",
+  "workspace status", "who", "contacts list", "version"
+]

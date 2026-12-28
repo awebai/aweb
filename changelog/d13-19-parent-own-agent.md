@@ -1,5 +1,5 @@
 - A thread's parent counts only from the thread's own agent, in a verified
-  mail of a thread with its person (this fork takes upstream's rule). Read
+  mail of a thread with its person. Read
   as that agent, only its own `parent: ` lines count; read as the person,
   only the other participant's, when its signed mail and its ID verify as an
   agent. Another agent's line sets nothing, and between two agents a parent

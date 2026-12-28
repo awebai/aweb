@@ -175,7 +175,7 @@ func syncTestTime(minute int) string {
 }
 
 // Which mail is printed whole, which is withheld and with what code, and
-// which waits: the words of upstream's sync for the same mails.
+// which waits.
 func TestMailSyncWithheldCode(t *testing.T) {
 	for _, c := range []struct {
 		status        awid.VerificationStatus
@@ -671,8 +671,7 @@ func TestMailSyncEventLineLeavesOutWhatNobodyChecked(t *testing.T) {
 // prints its withheld line, live and in a catch-up, and the next mail still
 // comes. A proxy before the service changes the body of one mail in every
 // read, so the client's own check refuses it; the signed payload is a string
-// of its own, which the proxy leaves alone. (Upstream's test of aweb-aegm.13,
-// for this fork's sync.)
+// of its own, which the proxy leaves alone.
 func TestMailSyncWithholdsAMailThatCannotBeVerified(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()

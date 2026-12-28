@@ -444,7 +444,7 @@ func sendThreadLine(ctx context.Context, cmd *cobra.Command, c messaging, conver
 		return nil, err
 	}
 	if encrypt {
-		if err := c.prepareToEncrypt(ctx); err != nil {
+		if err := c.prepareToContinue(ctx, inherited); err != nil {
 			return nil, err
 		}
 	}

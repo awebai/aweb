@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { kernelNodeDir, isolateSessionEnvironment, oatsSocket, systemExecutable, waitUntil } from "./helpers/host-fixture.mjs";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
+import { launchReportFor } from "../lib/core.mjs";
 
 // The probe's rename tool, found on the caller's PATH: the isolated PATH links only the fixture's own tools.
 const MV = systemExecutable("mv");
@@ -156,6 +157,40 @@ test("tmux gives a pane its session's environment over the server's, PATH includ
   assert.equal(pathOf("no-path"), "/usr/bin:/bin:/fixture/global", "no client PATH: the server's");
   assert.equal(pathOf("with-path"), "/usr/bin:/bin:/fixture/client", "a client PATH: the client's");
   assert.equal(pathOf("session-path"), "/usr/bin:/bin:/fixture/session", "no client PATH and a session PATH: the session's");
+});
+
+test("the report of a spawn to come looks its harness up as that spawn would: on the running server's PATH, the login shell's before there is one, and its configuration's over both", async () => {
+  const pi = (version) => {
+    const dir = bin(`pi-${version}`, {}), of = join(dir, "node_modules", "@earendil-works", "pi-coding-agent");
+    mkdirSync(of, { recursive: true });
+    writeFileSync(join(of, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", version }));
+    writeFileSync(join(of, "pi"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    symlinkSync(join(of, "pi"), join(dir, "pi"));
+    return dir;
+  };
+  const old = pi("0.80.3"), supported = pi("0.85.1"), cwd = homeOf("to-come"), contextDir = join(fx.root, "..");
+  /** What it says when the caller has `path`, for the launch configuration `config` or none. */
+  const says = (path, { env = {}, config } = {}) => {
+    const saved = { ...process.env };
+    Object.assign(process.env, { PATH: `${path}:${SYSTEM}`, OATS_TMUX_SESSION: "base", ...env });
+    try {
+      const launchConfigs = config ? { given: { name: "given", harness: "pi", args: [], env: { PATH: config } } } : {};
+      return launchReportFor({ layers: null, flags: config ? { launchConfig: "given" } : { harness: "pi", launchConfig: "none" }, launchConfigs, contextDir, cwd }).problem?.message ?? null;
+    } finally { for (const name of Object.keys(process.env)) if (!Object.hasOwn(saved, name)) delete process.env[name]; Object.assign(process.env, saved); }
+  };
+  const TOO_OLD = /the pi here is 0\.80\.3, and agents need 0\.85\.1 or newer/;
+  await startServer(`${old}:${SYSTEM}`);
+  assert.match(says(supported), TOO_OLD, "the server's pi runs, not the caller's");
+  assert.equal(says(supported, { config: supported }), null, "the configuration's pi runs");
+  await startServer(`${supported}:${SYSTEM}`);
+  assert.equal(says(old), null);
+  assert.match(says(supported, { config: old }), TOO_OLD);
+  await killServer();
+  // The login shell answers here, so the user session is read too, with the caller's own tools: a stand-in that has nothing to say.
+  const session = bin("user-session", { systemctl: "#!/bin/sh\nexit 0\n", launchctl: "#!/bin/sh\nexit 0\n" });
+  assert.match(says(`${supported}:${session}`, { env: { OATS_TEST_LOGIN_SHELL: loginShell(`${old}:${SYSTEM}`) } }), TOO_OLD, "with no server yet, the PATH that the first start gives it");
+  assert.equal(existsSync(cwd), false);
+  assert.throws(() => tmuxOn("list-sessions"), "it starts no server");
 });
 
 test("a fake version-manager wrapper whose PATH arrives without its companion state loops under the old client-PATH handoff, and runs once now that a pane takes the server's PATH", async () => {

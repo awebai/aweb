@@ -3,9 +3,12 @@ import { execFileSync } from "node:child_process";
 import {
   createTerminalAwakeningHandler,
   normalizeTerminalReadiness,
+  quotedAbsolutePath,
   type ChannelAwakening,
   type TerminalSession,
 } from "../src/index.js";
+// @ts-expect-error plain JavaScript of the framework, which declares no types
+import { plain } from "../../../framework/oats-package/capabilities/aweb-messaging/lib/unasked.mjs";
 
 function awakening(overrides: Partial<ChannelAwakening> = {}): ChannelAwakening {
   return {
@@ -37,9 +40,9 @@ describe("receiving identity context", () => {
     const command = text.split("\n\nRecovery: ")[1];
     expect(command).toContain("--identity-home '");
     const args = execFileSync("/bin/sh", ["-c", 'aw() { printf "%s\\n" "$@"; }; ' + command], { encoding: "utf8" }).trimEnd().split("\n");
-    expect(args).toEqual(["--identity-home", identityHome, ...(kind === "mail"
+    expect(args).toEqual([...(kind === "mail"
       ? ["mail", "show", "--message-id", messageID]
-      : ["chat", "history", "--session-id", sessionID, "--message-id", messageID])]);
+      : ["chat", "history", "--session-id", sessionID, "--message-id", messageID]), "--identity-home", identityHome]);
     expect(command).not.toContain("/forged");
     expect(text.indexOf("Message (")).toBeLessThan(text.indexOf("Recovery:"));
   });
@@ -289,18 +292,26 @@ describe("bound executable", () => {
     const text = input.mock.calls[0][1];
     expect(text).toContain(kind === "mail" ? `Answer in the conversation: ${quoted} mail reply <message_id>` : `Answer in this chat, by its session and not by the sender's name: ${quoted} chat send --session-id <session_id>`);
     expect(text).not.toMatch(/(^|[\s:])aw (mail|chat|--identity-home)/m);
-    expect(argv(text.split("\n\nRecovery: ")[1])).toEqual([awCommand, "--identity-home", identityHome, ...(kind === "mail"
+    expect(argv(text.split("\n\nRecovery: ")[1])).toEqual([awCommand, ...(kind === "mail"
       ? ["mail", "show", "--message-id", messageID]
-      : ["chat", "history", "--session-id", sessionID, "--message-id", messageID])]);
+      : ["chat", "history", "--session-id", sessionID, "--message-id", messageID]), "--identity-home", identityHome]);
+  });
+
+  // A harness allows a command of an agent's messages by how its line begins, and Codex not in quotes.
+  test("a path stands without quotes where the start allows its commands", () => {
+    for (const path of ["/opt/aweb/0.1.12/aweb", "/a@b_c%d+e=f:g,h-i", "/opt/my apps/aweb", "/it's", "/a(b)", "/a*", "/$HOME", "/a;b", "/`a`", "/ä", "/a\\b", "/~a", "/a#b", "/a!b", "/{a}"]) {
+      expect(quotedAbsolutePath(path) === path, path).toBe(plain(path));
+      expect(argv(quotedAbsolutePath(path)!)).toEqual([path]);
+    }
   });
 
   test("the ID-only and held notices run the bound executable", async () => {
     const input = vi.fn(async (_home: string, _text: string) => {});
     const handler = handlerWith(input, "idle");
     await handler(awakening({ kind: "app", content: "work", meta: { type: "work_available", event_id: "e1" } }), identityHome);
-    expect(input.mock.calls[0][1]).toContain(`run ${quoted} --identity-home '/joined identity' events stream --json`);
+    expect(input.mock.calls[0][1]).toContain(`run ${quoted} events stream --json --identity-home '/joined identity'`);
     await expect(handler(awakening({ kind: "mail", content: "sender secret", meta: { type: "mail", trust_status: "unverified", decrypted: "false" } }), identityHome)).rejects.toThrow("terminal delivery held");
-    expect(input.mock.calls[1][1]).toBe(`[aweb] 1 message held (could not decrypt). Run: ${quoted} --identity-home '/joined identity' mail inbox`);
+    expect(input.mock.calls[1][1]).toBe(`[aweb] 1 message held (could not decrypt). Run: ${quoted} mail inbox --identity-home '/joined identity'`);
   });
 
   test("a room notice teaches no room command", async () => {
@@ -325,7 +336,7 @@ test("held notice uses registered identity, omits sender content and ambient tex
   await expect(handler(held, "/joined identity")).rejects.toThrow("input refused");
   await expect(handler(held, "/joined identity")).rejects.toThrow("terminal delivery held");
   expect(input).toHaveBeenCalledTimes(2);
-  expect(input.mock.calls[1][1]).toBe("[aweb] 1 message held (unverified sender). Run: aw --identity-home '/joined identity' mail inbox");
+  expect(input.mock.calls[1][1]).toBe("[aweb] 1 message held (unverified sender). Run: aw mail inbox --identity-home '/joined identity'");
   expect(handler.status().ambientQueued).toBe(1);
   await handler(awakening());
   await ambient;

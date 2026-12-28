@@ -21,6 +21,7 @@
     "test:session": "node scripts/test-session-inheritance.mjs",
     "test:provider-lifecycle": "node scripts/test-provider-lifecycle.mjs",
     "check": "node scripts/check-package-dry-runs.mjs --syntax-only",
+    "check:installed": "node scripts/check-installed-packages.mjs",
     "check:pi": "node --experimental-strip-types --check packages/pi/extension/index.ts",
     "validate": "node scripts/validate-project.mjs",
     "pack:check": "node scripts/check-package-dry-runs.mjs",
@@ -61,7 +62,7 @@
     "oats": "./bin/oats.mjs"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "0.80.3",
+    "@earendil-works/pi-coding-agent": "0.85.1",
     "ajv": "8.17.1"
   }
 }

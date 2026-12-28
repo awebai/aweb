@@ -1,4 +1,4 @@
-- In this fork, `aweb mail sync` prints an agent's resolve and reopen of a
+- `aweb mail sync` prints an agent's resolve and reopen of a
   thread at once. A thread-state notice is never unread, so no event says
   it; the sync now also follows the person's passive stream of mail changes,
   and for a verified resolve or reopen notice prints the notice's `mail` line

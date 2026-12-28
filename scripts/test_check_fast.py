@@ -489,5 +489,28 @@ class TheRest(unittest.TestCase):
             self.assertIsNone(check_fast.changed_since("no-such-ref", tree))
 
 
+class TheInstalls(unittest.TestCase):
+    CHECK = ["npm", "--prefix", "framework", "run", "check:installed"]
+
+    def installs(self, *paths, installed):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for part in ["framework", "packages/pi-standing"] if installed else []:
+                (root / part / "node_modules").mkdir(parents=True)
+            with mock.patch.object(check_fast, "ROOT", root):
+                return check_fast.installs_of(plan(*paths, exists=lambda _: True))
+
+    def test_what_the_frameworks_lock_installed_is_checked_each_time(self):
+        for path in ["framework/lib/organisation.mjs", "cli/go/aweb/cmd/aweb/main.go"]:
+            with self.subTest(path=path):
+                install, check = self.installs(path, installed=False)
+                self.assertEqual(install[:4], ["npm", "--prefix", "framework", "ci"])
+                self.assertEqual(check, self.CHECK)
+                self.assertEqual(self.installs(path, installed=True), [self.CHECK])
+
+    def test_a_change_that_does_not_run_the_framework_installs_nothing_of_it(self):
+        self.assertEqual(self.installs("docs/contributing.md", installed=False), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,7 @@ import (
 const threadWalkPages = 10
 
 // threadNewestReads is how many threads' newest mails are read at the same
-// time (Task task-hermione-86: the expert's yes of 19 December 2026; many
+// time (many
 // threads end with a line, such as a points update). Only these reads run
 // side by side. They check no sender and write no state of the client
 // (TestThreadNewestReadsCheckNoSenderAndWriteNothing); a whole read, which
@@ -23,8 +23,7 @@ const threadNewestReads = 8
 // adjustVisibleThreadSummaries gives each row of plain `aweb mail threads`
 // (without --state) the unread count and the last line that a reader of the
 // whole thread sees (applyVisibleThreadSummary): a line (lineCounts) is not
-// unread, and never the last line. It reads as little as that needs (Task
-// task-hermione-86):
+// unread, and never the last line. It reads as little as that needs:
 //   - a row needs work when it has unread mail, or its last line looks like
 //     a parent line, as before (rowsToAdjust);
 //   - its unread lines are counted from one walk of the reader's unread

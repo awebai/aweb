@@ -705,7 +705,7 @@ func TestThreadStateLineUnavailable(t *testing.T) {
 func TestMailStateLineRefusal(t *testing.T) {
 	ctx := context.Background()
 	const other = "1a1a1a1a-2222-4333-8444-555555555555"
-	members := map[string]string{"joan": "did:aw:person", "moody": "did:aw:moody"}
+	members := map[string]string{"alice": "did:aw:person", "reviewer": "did:aw:reviewer"}
 	owner := func(_ context.Context, name string) (string, error) { return members[name], nil }
 	person := "did:aw:person"
 	whoCalls := 0
@@ -713,7 +713,7 @@ func TestMailStateLineRefusal(t *testing.T) {
 		whoCalls++
 		return whoAnswer{IDChainResult: awid.IDChainResult{Outcome: string(awid.IDChainOutcomeNearestHuman), HumanID: &person}}, nil
 	}
-	const alias = "weasley"
+	const alias = "writer"
 	check := func(body, into, self string, who func() (whoAnswer, error)) error {
 		return mailStateLineRefusal(ctx, body, into, self, alias, who, owner)
 	}
@@ -723,13 +723,13 @@ func TestMailStateLineRefusal(t *testing.T) {
 		{"state: waiting for the review\nthe fix", codeWaitingNamesNothing},
 		{"state: waiting\non: task:none", codeWaitingNamesNothing},
 		{"state: waiting\non: ", codeWaitingNamesNothing},
-		{"state: waiting\non: person:joan", codeWaitingOnInvalid},
+		{"state: waiting\non: person:alice", codeWaitingOnInvalid},
 		{"state: waiting\non: task:Fix", codeWaitingOnInvalid},
 		{"state: waiting\non:  task:fix", codeWaitingOnInvalid},
 		{"state: waiting\non: agent:did:aw:other", codeWaitingOnInvalid},
 		{"state: waiting\non: thread:" + stateTestThread, codeWaitingOnItself},
 		{"state: waiting\non: thread:" + strings.ToUpper(stateTestThread), codeWaitingOnInvalid},
-		{"state: waiting\non: agent:joan", codeWaitingOnPerson},
+		{"state: waiting\non: agent:alice", codeWaitingOnPerson},
 		{"state: waiting\non: agent:did:aw:person", codeWaitingOnPerson},
 		{"state: waiting\non: agent:" + alias, codeWaitingOnItself},
 		{"\n  state: waiting\r\n", codeWaitingNamesNothing},
@@ -792,7 +792,7 @@ func TestMailStateLineRefusal(t *testing.T) {
 	if whoCalls != 0 {
 		t.Errorf("who was read %d times for lines that need no person", whoCalls)
 	}
-	if err := check("state: waiting\non: agent:moody", stateTestThread, "did:aw:agent", agentWho); err != nil || whoCalls != 1 {
+	if err := check("state: waiting\non: agent:reviewer", stateTestThread, "did:aw:agent", agentWho); err != nil || whoCalls != 1 {
 		t.Errorf("a wait on another agent: %v, who read %d times", err, whoCalls)
 	}
 
@@ -809,7 +809,7 @@ func TestMailStateLineRefusal(t *testing.T) {
 	if err := check("state: waiting", stateTestThread, "did:aw:agent", failed); !errors.As(err, &r) || r.code != codeWaitingNamesNothing {
 		t.Errorf("a bare wait with who unreadable: %v", err)
 	}
-	if err := check("state: waiting\non: agent:moody", stateTestThread, "did:aw:agent", failed); !errors.As(err, &r) || r.code != codePersonCheckUnavailable || r.exit != exitParentCheckUnavailable {
+	if err := check("state: waiting\non: agent:reviewer", stateTestThread, "did:aw:agent", failed); !errors.As(err, &r) || r.code != codePersonCheckUnavailable || r.exit != exitParentCheckUnavailable {
 		t.Errorf("a wait on an agent with who unreadable: %v", err)
 	}
 	if err := check("state: waiting\non: agent:"+alias, stateTestThread, "did:aw:agent", failed); !errors.As(err, &r) || r.code != codeWaitingOnItself || r.exit != 2 {

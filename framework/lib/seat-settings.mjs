@@ -169,9 +169,8 @@ export const ownTeam = (teams) => chooseTeam(teams.map(({ label, team }) => ({ l
 
 /** How an organisation start's team admits the agent: by the person's founder home on this machine, by its
  *  hosted service's invitation, or by the key holder on its founder's computer. A founder home here admits
- *  locally: this fork keeps that for now, where upstream (1915daa8) sends every own-domain start to the key
- *  holder, also on the founder's machine, which needs a holder that answers there (docs/aweb-messaging.md).
- *  It moves to upstream's way in a step of its own; the tests that wait for it are skipped with that reason. */
+ *  locally, also for an own-domain team, so a start there needs no holder that answers (docs/aweb-messaging.md).
+ *  To ask the holder there too is a step of its own; the tests that wait for it are skipped with that reason. */
 export function admissionSettings(person, state) {
   if (person.founder_home) return { team_founder_home: person.founder_home };
   if (!person.hosted_team) return { team_key_holder: true };

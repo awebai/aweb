@@ -23,7 +23,7 @@ teams:
 `), {
     valid: true, problems: [],
     definition: {
-      organization: "acme.com", everyAgentAnswersToAPerson: true, reportAgents: true, threadsCloseByThemselves: false, repositories: [], packages: [], defaultCapabilities: [], sessionReader: null, taskReader: null,
+      organization: "acme.com", everyAgentAnswersToAPerson: true, reportAgents: true, reportAutomations: false, threadsCloseByThemselves: false, repositories: [], packages: [], defaultCapabilities: [], sessionReader: null, taskReader: null,
       teams: [{ name: "admin", teamId: "admin:acme.com", repositories: [], souls: [], machines: [], permanentAgents: [], automations: [], operations: [], warmCoordinator: null, warmCoordinators: [] }],
     },
   });
@@ -33,6 +33,10 @@ test("a file that does not say report-agents says no, and nothing but true or fa
   const file = (rules) => parse(`organization: acme.com\n${rules}teams:\n  admin: {}\n`);
   assert.equal(file("").definition.reportAgents, false);
   assert.equal(file("rules:\n  report-agents: false\n").definition.reportAgents, false);
+  // A yes to the agents is none to the automations; whoever turns the agents off has a file that still reads.
+  assert.equal(file("rules:\n  report-agents: true\n").definition.reportAutomations, false);
+  assert.equal(file("rules:\n  report-agents: false\n  report-automations: true\n").definition.reportAutomations, true);
+  assert.equal(file("rules:\n  report-automations: \"yes\"\n").valid, false);
   const { valid, problems } = file("rules:\n  report-agents: \"yes\"\n");
   assert.equal(valid, false);
   assert.equal(problems[0].pointer, "/rules/report-agents");
@@ -112,6 +116,43 @@ test("the switch that lets threads close by themselves is on only when the file 
     assert.deepEqual(problems, []);
     assert.equal(definition.threadsCloseByThemselves, on, rules);
   }
+});
+
+// The form of the file that runs this line, each key of it, with invented names: a build that refuses one of
+// them starts none of its agents, and one that reads the switch as off lets no thread close.
+test("a file of the form of the one that runs this line is taken whole, with its threads that close by themselves", () => {
+  const { valid, problems, definition } = parse(`# acme
+organization: acme.com
+repositories:
+  - github.com/acme/universe
+  - github.com/acme/voice
+defaults:
+  capabilities: [oats.core, acme.helper, aweb.memory]   # acme.helper is for one soul only
+memory:
+  reader: [desk, sessions]
+tasks:
+  reader: [desk, work, item]
+rules:
+  every-agent-answers-to-a-person: true
+  threads-close-by-themselves: true
+teams:
+  admin: {}
+  main:
+    warm-coordinator: planner
+    souls:
+      # the organisation's own agent
+      - helper
+      - planner
+      - developer
+`);
+  assert.deepEqual(problems, []);
+  assert.equal(valid, true);
+  assert.equal(definition.threadsCloseByThemselves, true);
+  assert.equal(definition.everyAgentAnswersToAPerson, true);
+  assert.equal(definition.reportAgents, false, "a file that does not say it reports nothing");
+  assert.deepEqual([definition.sessionReader, definition.taskReader], [["desk", "sessions"], ["desk", "work", "item"]]);
+  assert.deepEqual(definition.defaultCapabilities, ["oats.core", "acme.helper", "aweb.memory"]);
+  assert.deepEqual(definition.teams.map((team) => [team.name, team.souls, team.warmCoordinators]), [["admin", [], []], ["main", ["helper", "planner", "developer"], ["planner"]]]);
 });
 
 for (const [name, text, pointer] of [

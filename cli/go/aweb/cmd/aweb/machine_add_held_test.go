@@ -61,6 +61,8 @@ type heldPersonService struct {
 	// memberships is the person's certificate of each team, by team ID, as
 	// the service answers the session's read of it.
 	memberships map[string]string
+	// appsPage is the page that the service names for a team's apps, if any.
+	appsPage string
 	// rosters is each team's members as the registry lists them to one, by
 	// team ID.
 	rosters map[string][]awid.RegistryCertificate
@@ -77,8 +79,14 @@ type heldPersonService struct {
 	mints       []map[string]any
 	mintReads   int
 	mintSettled bool
+	// nobodyYet is an account whose person has not begun in the browser: the
+	// session names none, and every organization is unknown.
+	nobodyYet bool
 	// mail, when set, serves the session's mail (held_mail_test.go).
 	mail *heldMailDoor
+	// door, when set, serves the session's requests about applies and permanent
+	// agents (org_apply_held_test.go).
+	door func(what string, raw []byte, reply func(int, any)) bool
 	// mintStalls has the service never settle the mint it was asked.
 	mintStalls bool
 }
@@ -165,6 +173,22 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 			fingerprint, _ = awid.IDKeyFingerprint(h.key)
 		}
 		reply(http.StatusAccepted, map[string]any{"state": "pending", "approve_url": heldApproveURL, "key_fingerprint": fingerprint, "expires_at": later})
+	}
+	if what, ok := strings.CutPrefix(r.URL.Path, sessionPath); ok && h.door != nil && h.door(r.Method+" "+what, raw, reply) {
+		return
+	}
+	if h.nobodyYet {
+		answer := reply
+		reply = func(status int, body any) {
+			if session, ok := body.(map[string]any); ok && session["person"] != nil {
+				session["person"] = nil
+			}
+			answer(status, body)
+		}
+		if strings.HasPrefix(r.URL.Path, sessionPath+"/organizations/") {
+			reply(http.StatusNotFound, map[string]any{"code": "organisation_unknown"})
+			return
+		}
 	}
 	switch r.Method + " " + r.URL.Path {
 	case "POST /api/v1/cli/sign-in/start":
@@ -281,7 +305,11 @@ func (h *heldPersonService) serveTeam(r *http.Request, raw []byte, sessionPath s
 	case "GET members":
 		reply(http.StatusOK, map[string]any{"members": h.rosters[team]})
 	case "GET apps":
-		reply(http.StatusOK, map[string]any{"team_id": team, "apps": h.apps[team]})
+		answer := map[string]any{"team_id": team, "apps": h.apps[team]}
+		if page := h.appsPage; page != "" {
+			answer["page_url"] = page
+		}
+		reply(http.StatusOK, answer)
 	case "POST agent-invitations":
 		if len(h.mints) > 0 && !h.mintSettled {
 			reply(http.StatusConflict, map[string]any{"code": "already_asking", "id": "asking-1"})

@@ -29,4 +29,4 @@ func takeMachineCustodyLease(string) (*machineCustodyLease, error) {
 func (*machineCustodyLease) release() {}
 
 // No service manager here holds a permanent agent's identity; its start says so.
-func computerForPermanentAgents(context.Context, awid.TXTResolver) error { return nil }
+func computerForPermanentAgents(context.Context, awid.TXTResolver, []string) error { return nil }

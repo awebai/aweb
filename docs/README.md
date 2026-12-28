@@ -185,6 +185,10 @@ presented as shipped.
 - [The link from a machine to the app's server](machine-link.md) — experimental
   contract for the report by which each of a person's machines tells the
   person's own app which agents it has and what they do.
+- [Automation runs](automation-runs.md) — built, not yet released: which
+  automations a team has, when each ran, what started it and how it ended.
+- [The commands an agent runs without asking its person](agent-commands.md) —
+  its mail and chat, and what aweb itself refuses in an agent's session.
 - [Owner-act delivery](owner-act-delivery.md) — specified contract for how a
   client delivers an app's human-role owner act to the app's declared human
   origin; not shipped.

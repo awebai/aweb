@@ -32,9 +32,15 @@ type heldMailDoor struct {
 	mu           sync.Mutex
 	// noScope: the sign-in was not given the scope to read.
 	noScope bool
-	ended   bool
+	// page, when set, is where the person has yet to let this computer read,
+	// and asked counts the reads refused for it. Every second one fails.
+	page  string
+	asked int
+	ended bool
 	// open ends the open streams: with the session's last line, or cut.
 	open map[chan bool]bool
+	// last is the code of a session's last line, session_ended when empty.
+	last string
 	// streams are the queries that a stream was opened with.
 	streams []string
 }
@@ -77,7 +83,11 @@ func (d *heldMailDoor) serve(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	d.mu.Lock()
-	ended, noScope := d.ended, d.noScope
+	ended, noScope, page := d.ended, d.noScope, d.page
+	if !ended && !noScope && team == d.team && page != "" {
+		d.asked++
+	}
+	fails := d.asked%2 == 0
 	d.mu.Unlock()
 	switch {
 	case ended:
@@ -88,6 +98,13 @@ func (d *heldMailDoor) serve(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	case team != d.team:
 		d.refuse(w, http.StatusNotFound, "not_a_member")
+		return true
+	case page != "" && fails:
+		d.refuse(w, http.StatusServiceUnavailable, "mail_unavailable")
+		return true
+	case page != "":
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": "reading_not_allowed", "approve_url": page})
 		return true
 	}
 	if thread, found := strings.CutPrefix(what, "threads/"); found && r.Method == http.MethodGet {
@@ -187,7 +204,13 @@ func (d *heldMailDoor) stream(w http.ResponseWriter, r *http.Request) {
 			return
 		case over := <-stop:
 			if over {
-				give(`{"type":"error","code":"session_ended"}`)
+				d.mu.Lock()
+				code := d.last
+				d.mu.Unlock()
+				if code == "" {
+					code = "session_ended"
+				}
+				give(`{"type":"error","code":"` + code + `"}`)
 			}
 			return
 		case line, more := <-lines:
@@ -271,6 +294,53 @@ func TestAPersonWhoseKeyTheServiceHoldsReadsTheirMailAndSendsNone(t *testing.T) 
 		return exit, out.String(), errs.String()
 	}
 	first, thread := sent("One for Bob", "")
+
+	// ---- the sign-in alone reads nothing: he lets this computer read ----
+	allow := func(page string) {
+		door.mu.Lock()
+		defer door.mu.Unlock()
+		door.page, door.asked = page, 0
+	}
+	asked := func() int {
+		door.mu.Lock()
+		defer door.mu.Unlock()
+		return door.asked
+	}
+	page := h.origin + "/computers/0123/reading?team=crew"
+	allow(page)
+	// A program, or an agent's session, is told the page and not kept waiting.
+	if exit, stdout, stderr := read("mail", "inbox"); exit == 0 || !strings.Contains(stdout+stderr, page) || asked() != 1 {
+		t.Fatalf("a read that is not allowed: exit %d, %d requests, %s%s", exit, asked(), stdout, stderr)
+	}
+	// Whether he is connected asks him nothing.
+	allow(page)
+	if exit, stdout, stderr := read("team", "connect"); exit != 0 || !strings.Contains(stdout, "You are connected") {
+		t.Fatalf("team connect before he allows the reading: exit %d, %s%s", exit, stdout, stderr)
+	}
+	atTerminal, poll := readerAtTerminal, heldReadingPoll
+	readerAtTerminal, heldReadingPoll = func() error { return nil }, 20*time.Millisecond
+	allow(page)
+	waited := make(chan string, 1)
+	go func() {
+		exit, stdout, stderr := read("mail", "inbox", "--count-only")
+		waited <- fmt.Sprintf("%d %s%s", exit, stdout, stderr)
+	}()
+	for deadline := time.Now().Add(30 * time.Second); asked() < 3; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the command at his terminal asked %d times", asked())
+		}
+	}
+	allow("")
+	if said := <-waited; !strings.HasPrefix(said, "0 1 unread message\n") || strings.Count(said, page) != 1 {
+		t.Fatalf("the read that he allowed meanwhile: %s", said)
+	}
+	// A page anywhere else is not shown to him, nor waited for.
+	allow("https://evil.example/computers/0123/reading")
+	if exit, stdout, stderr := read("mail", "inbox"); exit == 0 || strings.Contains(stdout+stderr, "evil") || asked() != 1 {
+		t.Fatalf("a page of another origin: exit %d, %d requests, %s%s", exit, asked(), stdout, stderr)
+	}
+	allow("")
+	readerAtTerminal, heldReadingPoll = atTerminal, poll
 
 	// ---- at the terminal, with nothing named: his one team ----
 	for _, c := range []struct {
@@ -384,6 +454,28 @@ func TestAPersonWhoseKeyTheServiceHoldsReadsTheirMailAndSendsNone(t *testing.T) 
 	if mails, _ := shown["messages"].([]any); len(mails) != 3 {
 		t.Fatalf("the thread has %d mails, want the founder's 3: %v", len(mails), shown)
 	}
+
+	// ---- he takes the reading back, with a stream open ----
+	taken := startMailSync(t, asBob...)
+	taken.until("the open stream", lineIs("connected"))
+	door.mu.Lock()
+	door.last = "reading_not_allowed"
+	door.mu.Unlock()
+	allow(page)
+	// The program's stream ends too: both read on the same right.
+	door.end(true)
+	taken.until("the word that it was taken back", func(line map[string]any) bool { return line["code"] == "reading_not_allowed" })
+	err = <-taken.exit
+	taken.exit <- err
+	if err == nil || !strings.Contains(err.Error(), "taken back in your browser") {
+		t.Fatalf("the sync whose reading was taken back ended with %v", err)
+	}
+	door.mu.Lock()
+	door.last, door.ended = "", false
+	door.mu.Unlock()
+	allow("")
+	program = startMailSync(t, asBob...)
+	program.until("the open stream", lineIs("connected"))
 
 	// ---- the computer is signed out, with the stream open ----
 	if out := run("auth", "logout"); out.exit != 0 {

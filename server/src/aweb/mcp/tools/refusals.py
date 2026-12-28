@@ -24,6 +24,7 @@ from aweb.messaging.refusals import (
     PersonGrantSendsNoChat,
     PersonSignatureRequired,
     RecipientLeftTeam,
+    RecipientNotCurrentMember,
     RecipientRegistryUnavailable,
     SelfSendRefused,
 )
@@ -128,6 +129,7 @@ def send_refusal(
             PersonGrantSendsNoChat,
             PersonSignatureRequired,
             RecipientLeftTeam,
+            RecipientNotCurrentMember,
             SelfSendRefused,
         ),
     ):

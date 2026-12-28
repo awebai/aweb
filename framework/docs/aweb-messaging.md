@@ -109,7 +109,10 @@ order:
    gets `AWEB_STANDING_CLIENT`, the pinned client's path, and
    `AWEB_STANDING_IDENTITY_HOME`, the seat home: what its instructions run
    the client with. A move of the module can set another client there
-   ([Upgrade](#upgrade)).
+   ([Upgrade](#upgrade)). Claude Code also gets the commands of its messages that it
+   runs without a question, and `<home>/.aweb-messages` for their texts;
+   Codex reads the commands in `<home>/.codex/rules/aweb.rules`
+   ([docs/agent-commands.md](../../docs/agent-commands.md)).
 
 Each effect's input is its step's intent file, `NN-intent.json`, under the
 artifact directory. That file is the effect with a new attempt key: the
@@ -248,10 +251,9 @@ selected person's founder home is on this computer: that home admits the seat
 here, and no key holder is asked. Otherwise it uses `team_key_holder` for an
 own-domain team, and the service's invitation for a hosted team. With
 `team_key_holder`, the machine requests admission for its seat, and a refusal
-or unavailable holder ends the attempt through that route. Upstream aweb
-(1915daa8) uses `team_key_holder` for every own-domain start, also on the
-founder's computer; this fork keeps the local admission there for now, so a
-start on the founder's computer needs no holder that answers.
+or unavailable holder ends the attempt through that route. The founder's
+computer keeps the local admission for now, so a start there needs no holder
+that answers.
 
 For the first own-domain start through the key holder, founding must be complete and the ordinary
 team's service and organisation record must be published. The person running the
@@ -360,7 +362,9 @@ or works, waits, and Claude takes it afterwards.
 Where Claude ignores the channel (a telemetry opt-out, or an account with no
 channels), mail and chat stay unread, and the start [warns of it](configuration.md#the-development-channel-confirmation).
 
-On any other harness the wake broker delivers (`session`). The harness of the
+On any other harness the wake broker delivers (`session`). It types a wake
+only while the harness says that it waits for a message ([Input](desktop-cli-api.md#input)):
+during a turn the mail waits, and is tried again. The harness of the
 spawn decides: an agent spawned on Claude and later started on another gets no
 wake there, and one spawned on another and later started on Claude keeps the
 broker's.
@@ -464,7 +468,7 @@ What the bridge does with each thing that arrives:
   `title: `. A system message of an app is no thread either: a mail of the
   person whose first line is one bracketed lowercase word, alone or before a
   space (`^\[[a-z][a-z0-9-]{0,31}\]`, as the aweb app's check mail `[check]`
-  and Hermione's desk `[desk] …`); its turn, reply and read line are as for
+  and a plugin's desk line `[desk] …`); its turn, reply and read line are as for
   any mail of the person. Any other turn has no thread: an act of the person,
   an encrypted mail, an agent's mail, a chat, a notice, a typed line. The
   person is the seat's own person, as below.
@@ -643,7 +647,7 @@ Its limits:
 - Drafts that come faster than the client sends them are not queued: a step
   that ends at once can give way to the `thinking_started` after it.
 - The gate's read reads the whole thread, and the client checks each mail's
-  sender: on our fork that is one read of the team's member list for each
+  sender: that is one read of the team's member list for each
   gated turn. The state counts only a verified line
   ([The state of a thread](../../docs/mail-and-chat.md)): a newer line whose
   sender cannot be checked now is `state_check`, and that turn has no gate.
@@ -1381,7 +1385,8 @@ and says that it handles the undo (`undo: true`).
 When every check passes, the plan adopts the move, and the apply answers the
 seat receipt as it is and `env: {AWEB_STANDING_CLIENT: <client_path>}`
 ([The upgrade event](capabilities.md#the-upgrade-event)). The next start
-launches the agent with that client. A launch that names the kernel and the
+launches the agent with that client, and in Claude Code with the list of the
+commands that run without a question made again for it. A launch that names the kernel and the
 Node with which the agent's channel says that it cannot hear its mail
 (`AWEB_STANDING_KERNEL`, `AWEB_STANDING_NODE`) gets the running build's with
 it; on an undo the kernel puts the earlier ones back. When a check fails, the plan refuses with

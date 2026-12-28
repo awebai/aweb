@@ -139,6 +139,7 @@ func serveResidentCustody(ctx context.Context, expected residentBinding) error {
 		status := custody.status(req.Context(), "running", nil)
 		for _, team := range status.Teams {
 			if team["team_id"] == expected.Team {
+				status.Ops = append(status.Ops, nativeawid.CustodyThreadActOp, nativeawid.CustodyAppEventSubscriptionOp)
 				status.Teams = []map[string]any{team}
 				writeJSON(out, status)
 				return
@@ -149,6 +150,8 @@ func serveResidentCustody(ctx context.Context, expected residentBinding) error {
 	mux.HandleFunc("/sign_plain_message", custody.admitted(custody.handleSignPlainMessage))
 	mux.HandleFunc("/create_e2ee_envelope", custody.admitted(custody.handleCreateE2EEEnvelope))
 	mux.HandleFunc("/unwrap_e2ee_message", custody.admitted(custody.handleUnwrapE2EEMessage))
+	mux.HandleFunc("/"+nativeawid.CustodySignThreadAct, custody.admitted(expected.handleSignThreadAct(custody)))
+	mux.HandleFunc("/"+nativeawid.CustodyAppEventSubscription, custody.admitted(expected.handleAppEventSubscription(custody)))
 	mux.HandleFunc("/sign_app_request", custody.admitted(expected.handleSignAppRequest(custody)))
 	server := &http.Server{Handler: mux}
 	stop := context.AfterFunc(ctx, func() { _ = server.Close() })

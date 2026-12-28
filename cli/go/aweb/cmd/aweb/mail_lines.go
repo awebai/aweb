@@ -14,7 +14,7 @@ import (
 // never a message of a thread. "agent" and "task" are the fourth and the fifth
 // quiet line of "Three quiet lines, v1": "An agent that works for a thread and
 // opens none: `agent: `" and "The Task of a thread: `task: `" (added to the
-// forms on 19 December 2026, for the pins of task-d13-14). "dropped" (its
+// forms on 19 December 2026). "dropped" (its
 // section "A resolve, and the line `dropped: `") says why a thread's matter
 // was dropped, so that a resolve passes over what is still open in it
 // (mail_resolve_open.go). "view" is the thread's view, which an app shows at

@@ -64,7 +64,7 @@ test("TUI tests on macOS: on macos-15, tmux installed before the dependencies an
   assert.ok(Number.isInteger(job["timeout-minutes"]) && job["timeout-minutes"] <= 30, `a bounded job: ${job["timeout-minutes"]}`);
   // The TUI's root tests skip without tmux: a run without it would be green and prove nothing of them.
   // tmux's version is said: Homebrew's moves with no change of ours.
-  assert.deepEqual(runs, ["brew install tmux && tmux -V", "npm ci", TESTS, NO_LEAK]);
+  assert.deepEqual(runs, ["brew install tmux && tmux -V", "npm ci && npm run check:installed", TESTS, NO_LEAK]);
   assert.deepEqual(steps.find((step) => step.run === runs[0]).env, { HOMEBREW_NO_AUTO_UPDATE: "1" });
   // One file at a time, each test within five minutes: the real-tmux files own private servers, and
   // their end checks read the host's default one. The leak check runs whatever the tests did, as a

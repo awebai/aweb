@@ -44,15 +44,29 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 	if err != nil {
 		return err
 	}
+	person, inBrowser := (*personSelection)(nil), false
 	if _, err := os.Lstat(founder); errors.Is(err, os.ErrNotExist) {
-		if record, err := readOrgRecord(ctx, m.resolver, definition.Organization); err == nil && record.hosted {
-			return refuse("permanent_agent_not_declared", "aweb-org.yaml doesn't name %s yet. Nothing was changed. Ask an administrator of %s: a permanent agent can't be made from a terminal in this organization yet.", termtext.Line(agent.Name), termtext.Line(definition.Organization))
+		record, err := readOrgRecord(ctx, m.resolver, definition.Organization)
+		if err != nil || !record.hosted {
+			return byHand("the organization's key, which applies the file, isn't on this computer")
 		}
-		return byHand("the organization's key, which applies the file, isn't on this computer")
+		held, selection, err := heldSignIn(ctx, *agent.Owner, "", m.resolver)
+		if err != nil {
+			return heldRefusal(err)
+		}
+		if held == nil {
+			return refuse("permanent_agent_not_declared", "aweb-org.yaml doesn't name %s yet. Nothing was changed. You hold your own key, and aweb holds the key of %s: a permanent agent can't be made that way yet. An ordinary agent works: aweb spawn %s --team %s", termtext.Line(agent.Name), termtext.Line(definition.Organization), termtext.Line(agent.Soul), termtext.Line(team.Name))
+		}
+		held.Close()
+		// aweb holds the person's key, and they say yes in their browser: so
+		// nothing is asked here, and no terminal is needed.
+		person, inBrowser = &personSelection{ID: selection.ID, Domain: selection.Domain, Address: selection.Address}, true
 	} else if err != nil {
 		return err
 	}
-	person := m.person()
+	if !inBrowser {
+		person = m.person()
+	}
 	if person == nil {
 		return byHand("only you can say yes to that, at your own terminal")
 	}
@@ -141,8 +155,13 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 	if err != nil {
 		return err
 	}
-	yes, err := person.Confirm(question + asWhom(person.ID) + fmt.Sprintf("Create and start %s in %s on this computer, %s? You'll be responsible for what it does. [y/N] ", termtext.Line(agent.Address), termtext.Line(team.Name), strings.TrimSuffix(computer, ".local")))
-	if err != nil {
+	yes := inBrowser
+	if inBrowser {
+		if len(effects) == 0 {
+			question += onlyTheAgent + "\n"
+		}
+		fmt.Fprint(m.out, question)
+	} else if yes, err = person.Confirm(question + asWhom(person.ID) + fmt.Sprintf("Create and start %s in %s on this computer, %s? You'll be responsible for what it does. [y/N] ", termtext.Line(agent.Address), termtext.Line(team.Name), strings.TrimSuffix(computer, ".local"))); err != nil {
 		return err
 	}
 	if !yes {
@@ -174,7 +193,13 @@ func (m permanentAgentMaker) declare(ctx context.Context, definition *orgDefinit
 		return refuse("organization_changed", "aweb-org.yaml changed after it was committed, so %s wasn't created. Run this again.", termtext.Line(agent.Name))
 	}
 	m.agreed, m.effects = with, effects
-	return m.start(ctx, written, team.Name, agent)
+	err = m.start(ctx, written, team.Name, agent)
+	if inBrowser && refusalCode(err) == "declined" {
+		// A no in the browser leaves the file as it was, in a commit of its own.
+		undone := commitDefinition(ctx, with, definition.source, gitPlace{head: "HEAD"}, author, email, fmt.Sprintf("Take permanent agent %s out of team %s again", agent.Name, team.Name))
+		return errors.Join(err, undone)
+	}
+	return err
 }
 
 // permanentAgentAdded says that agent's entry is in the file, and committed.
@@ -285,7 +310,7 @@ func beforeEntry(ctx context.Context, definition *orgDefinition, team string, ag
 	if committed, err := exec.CommandContext(ctx, "git", "cat-file", "blob", "HEAD:./"+orgDefinitionFile).Output(); err == nil {
 		sources = append(sources, committed)
 	} else {
-		sources = append(sources, createdFor(definition, true), createdFor(definition, false))
+		sources = append(orgcreate.Generations(createdFor(definition, true)), orgcreate.Generations(createdFor(definition, false))...)
 	}
 	for _, source := range sources {
 		with, _, err := definitionWithAgent(ctx, source, team, agent)

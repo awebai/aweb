@@ -98,7 +98,7 @@ jobs:
           node-version: 22
 
       - name: Install supported-node dependencies
-        run: npm ci
+        run: npm ci && npm run check:installed
 
       - name: Install desktop package dependencies
         # Root `npm test` discovers packages/desktop suites (jsdom/marked/
@@ -199,7 +199,7 @@ jobs:
 
       - name: Install supported-node dependencies
         if: ${{ !cancelled() }}
-        run: npm ci
+        run: npm ci && npm run check:installed
 
       - name: Kernel and CLI syntax
         if: ${{ !cancelled() }}
@@ -244,7 +244,7 @@ jobs:
 
       - name: Install the framework's runtime closure
         if: ${{ !cancelled() }}
-        run: npm ci --omit=dev --ignore-scripts
+        run: npm ci --omit=dev --ignore-scripts && node scripts/check-installed-packages.mjs --omit=dev
 
       - name: Packager conformance to the bundle digest vector
         if: ${{ !cancelled() }}
@@ -311,7 +311,7 @@ jobs:
       # (Only an explicit "false" skips: a decision that wrote nothing runs every schedule.)
       - name: Install supported-node dependencies
         if: steps.changes.outputs.run != 'false'
-        run: npm ci
+        run: npm ci && npm run check:installed
 
       - name: Every schedule of the session-provider lifecycle
         if: steps.changes.outputs.run != 'false'

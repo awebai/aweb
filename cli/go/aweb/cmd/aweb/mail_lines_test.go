@@ -275,7 +275,7 @@ func TestThreadStateReadsLines(t *testing.T) {
 		// show and threads --state drop a parent that leads back to the
 		// thread (walkThreadParents). The thread itself is such a parent,
 		// found before any read.
-		loop, err := walkThreadParents(context.Background(), messaging{}, testParentUUID2, testParentUUID2, nil)
+		loop, err := walkThreadParents(context.Background(), messaging{}, testParentUUID2, testParentUUID2, nil, parentByRow)
 		if err != nil || !loop {
 			t.Fatalf("a thread that names itself: loop %t, err %v; want a loop, which a reader reads as no parent", loop, err)
 		}
@@ -646,7 +646,7 @@ func TestStoredParentThatCannotBeReadsAsNone(t *testing.T) {
 	for conversation, parent := range want {
 		for who, run := range map[string]commandRun{"agent": h.agent("show", "--conversation-id", conversation), "person": h.person("show", "--conversation-id", conversation)} {
 			if read := run.thread(t); read.Thread.ParentConversationID != parent {
-				// Say what the reader had, as upstream's parent test does.
+				// Say what the reader had, as the parent's own test does.
 				for _, row := range read.Messages {
 					sender, recipient := signedParentParties(row)
 					t.Logf("%s row %s: body=%q status=%s from=%s/%s signed parties=%q,%q chain=%t encrypted=%t", who, row.MessageID, row.Body, row.VerificationStatus, row.FromStableID, row.FromDID, sender, recipient, row.IDChain != nil, row.Encrypted != nil)
@@ -1013,8 +1013,7 @@ func TestThreadSummariesAddNoRead(t *testing.T) {
 	}
 }
 
-// The text of a thread names its parent once, before its questions (the
-// merge of upstream's one-organisation branch had kept both sides' line).
+// The text of a thread names its parent once, before its questions.
 func TestTheTextNamesAThreadsParentOnce(t *testing.T) {
 	text := "Go?"
 	shown := formatThreadState(threadState{

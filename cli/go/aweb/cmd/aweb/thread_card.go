@@ -285,7 +285,7 @@ func cardOf(ctx context.Context, c messaging, conversationID string, rows []awid
 	for _, thread := range threads[1:] {
 		parents[thread.id] = thread.parent
 	}
-	if loop, _ := walkThreadParents(ctx, c, conversationID, state.ParentConversationID, parents); loop {
+	if loop, _ := walkThreadParents(ctx, c, conversationID, state.ParentConversationID, parents, parentByRow); loop {
 		state.dropLoopParent()
 	}
 	tree.readTasks(tree.tasksToRead(root), func(item string) cardTask {

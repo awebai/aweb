@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -484,12 +485,13 @@ func TestBundledSecondaryIdentityFullMessage(t *testing.T) {
 				if !strings.Contains(string(data), teaching) {
 					t.Fatalf("missing the bound executable's teaching %q in %s", teaching, data)
 				}
-				command := bound + " --identity-home " + shellQuoteForTest(canonicalSecondary)
+				command := bound
 				if kind == "mail" {
 					command += " mail show --message-id " + messageID
 				} else {
 					command += " chat history --session-id " + sessionID + " --message-id " + messageID
 				}
+				command += " --identity-home " + shellQuoteForTest(canonicalSecondary)
 				if !strings.HasSuffix(strings.TrimSpace(string(data)), "Recovery: "+command) {
 					t.Fatalf("missing receiving-binding command %q in %s", command, data)
 				}
@@ -563,6 +565,9 @@ func writeFakeAW(t *testing.T, root, logPath string) string {
 }
 
 func shellQuoteForTest(value string) string {
+	if regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`).MatchString(value) {
+		return value
+	}
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
