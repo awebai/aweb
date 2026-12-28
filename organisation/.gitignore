@@ -1,0 +1,5 @@
+# An agent started here gets its home beside the file, and a home holds private
+# keys. Only the file itself is kept in Git.
+*
+!.gitignore
+!aweb-org.yaml
