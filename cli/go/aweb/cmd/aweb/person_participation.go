@@ -553,8 +553,7 @@ func connectPerson(ctx context.Context, p *personSelection, serviceURL, teamID s
 	if err := attachConnectIDStanding(ctx, client, identity, membership.pin); err != nil {
 		return connectOutput{}, err
 	}
-	hostname, _ := os.Hostname()
-	resp, err := sendConnect(ctx, client, connectRequest{Hostname: hostname, WorkspacePath: selected.dir})
+	resp, err := sendConnect(ctx, client, connectRequest{})
 	if err != nil {
 		return connectOutput{}, err
 	}

@@ -245,6 +245,9 @@ func TestWorkspaceStatusPrintsEachFieldAsOneLine(t *testing.T) {
 				return workspaceStatusOutput{Team: []aweb.WorkspaceInfo{alone(value)}}
 			},
 		} {
+			if field == "path" && part != "self" {
+				continue // Only the home's own is printed.
+			}
 			t.Run(field+", "+part, func(t *testing.T) {
 				printsOneLine(t, func(value string) string { return termtext.Body(formatWorkspaceStatus(out(value))) })
 			})

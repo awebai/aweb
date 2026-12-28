@@ -509,7 +509,7 @@ func TestCrossIssuerConnectRecordsTheIDHandle(t *testing.T) {
 	world := newCrossIssuerWorld(t, ctx, "AWEB_MEMBER_STANDING=true")
 	member := world.admitToTeam(t, ctx, "seat")
 	source := newIDStatementSource(member.identity, member.chain, member.key, world.idRegistry, awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil), world.stack.TXTResolver())
-	body := connectRequest{Hostname: "test-host", WorkspacePath: t.TempDir()}
+	body := connectRequest{Hostname: "test-host"}
 
 	if _, err := postConnect(ctx, world.stack.ServerURL, member.key, member.cert, member.chain, body, nil, world.teamRegistry); err != nil {
 		t.Fatalf("connect without the ID statement: %v", err)
@@ -781,7 +781,7 @@ func TestCrossIssuerConnectRefusesAPrivateTeamAtAnotherRegistry(t *testing.T) {
 		t.Fatalf("register the member's certificate: %v", err)
 	}
 
-	body := connectRequest{Hostname: "test-host", WorkspacePath: t.TempDir()}
+	body := connectRequest{Hostname: "test-host"}
 	if _, err := postConnect(ctx, world.stack.ServerURL, key, cert, nil, body, nil, world.idRegistry); err == nil {
 		t.Fatal("connect to a private team at another registry was admitted")
 	}
