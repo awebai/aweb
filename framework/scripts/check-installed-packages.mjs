@@ -111,13 +111,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.error("usage: node scripts/check-installed-packages.mjs [--omit=dev]");
     process.exit(2);
   }
-  const directory = fileURLToPath(new URL("..", import.meta.url));
+  const directory = resolve(fileURLToPath(new URL("..", import.meta.url))), omitDev = options.includes("--omit=dev");
   const cache = process.env.npm_config_cache || execFileSync("npm", ["config", "get", "cache"], { cwd: directory, encoding: "utf8" }).trim();
-  const { same, absent, problems } = checkInstalledPackages({ directory, cache, omitDev: options.includes("--omit=dev") });
+  const { same, absent, problems } = checkInstalledPackages({ directory, cache, omitDev });
   const name = (key) => key.split("node_modules/").at(-1);
   if (problems.length) {
     console.error(`These installed packages are not shown to be the ones of package-lock.json:\n${problems.map((problem) => `  ${problem}`).join("\n")}`);
-    console.error("Do not run this install. Remove node_modules, install again (npm ci --ignore-scripts), and run this check again.");
+    console.error(`The way out: in ${directory}, run \`npm ci ${omitDev ? "--omit=dev " : ""}--ignore-scripts\`, then this check again. If it stays red, do not run this install.`);
     process.exit(1);
   }
   if (same.length) console.log(`Installed packages: ${same.length} are the ones of package-lock.json (${same.map(name).join(", ")}).`);

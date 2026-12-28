@@ -57,7 +57,7 @@ mkdir "$OUT"
 SRC="$OUT/source/framework"
 mkdir -p "$SRC"
 git archive "$TREE" | tar -x -C "$SRC"
-(cd "$SRC" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund >/dev/null && node scripts/check-installed-packages.mjs --omit=dev)
+(cd "$SRC" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund >/dev/null && node scripts/check-installed-packages.mjs --omit=dev >/dev/null)
 (cd "$SRC" && npm pack --dry-run --json --ignore-scripts 2>/dev/null) > "$OUT/source/pack.json"
 # The pair's permanent foreground runs the bundled aweb.messaging hook
 # (framework/lib/permanent-run-foreground.mjs), and so does each later start of

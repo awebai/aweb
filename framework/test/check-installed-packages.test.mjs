@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,7 +20,7 @@ const write = (file, content) => { mkdirSync(dirname(file), { recursive: true })
 
 /** A project whose lock holds `outer`, which brings a list that names `one` and `two` with no checksum and `three` with one. */
 function project(t) {
-  const base = mkdtempSync(join(tmpdir(), "installed-"));
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "installed-")));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const directory = join(base, "project"), cache = join(base, "cache");
   const archived = {}; // the lock's checksum of each package, and where the cache holds its archive
@@ -139,7 +139,8 @@ test("the command says what it compared, and exits 1 on a problem and 2 on an op
   const bad = run();
   assert.deepEqual([bad.status, bad.stdout], [1, ""]);
   assert.ok(bad.stderr.includes(`  ${TWO}: index.js differs\n`), bad.stderr);
-  assert.match(bad.stderr, /Do not run this install/);
+  assert.ok(bad.stderr.endsWith(`The way out: in ${here.directory}, run \`npm ci --ignore-scripts\`, then this check again. If it stays red, do not run this install.\n`), bad.stderr);
+  assert.match(run("--omit=dev").stderr, /run `npm ci --omit=dev --ignore-scripts`, then this check again/);
   assert.equal(run("--omit=optional").status, 2);
   rmSync(here.at("node_modules"), { recursive: true });
   assert.equal(run().status, 1);
@@ -186,5 +187,6 @@ test("each install from this lock by the repository around this one is followed 
   for (const line of made) assert.ok(line.endsWith(` && ${CHECK}`), line);
   const built = lines("scripts/build-aweb-dev-pair.sh", /^[^#]*\bnpm ci\b/);
   assert.equal(built.length, 1);
-  assert.ok(built[0].endsWith(` && ${CHECK_WITHOUT_DEV})`), built[0]);
+  // The builder prints its receipt and nothing else, so what the check says when it is green stays out.
+  assert.ok(built[0].endsWith(` && ${CHECK_WITHOUT_DEV} >/dev/null)`), built[0]);
 });
