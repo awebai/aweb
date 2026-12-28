@@ -5,7 +5,10 @@
 # A change above `teams:` needs the yes of every person.
 organization: aweb.pilot.aweb.ai
 repositories: []
-packages: {}
+# The shared souls and rules, at one full commit: a push there changes nobody's
+# agents. A new version is a change of this one line.
+packages:
+  aweb.team: git:github.com/awebai/aweb@e85f131db177b4756fccb53f98f0029f85fccff2
 defaults:
   capabilities: []
 rules:
