@@ -24,9 +24,7 @@ from awid.signing import VerifyResult, canonical_json_bytes, verify_signature
 
 from aweb.messaging.kinds import ContentMode
 from aweb.messaging.thread_newest import (
-    LAST_READ,
     facts_of,
-    last_read,
     record_newest,
     replace_newest,
 )
@@ -410,11 +408,11 @@ async def _write(db, conversation_id: UUID, state: _Pointers) -> None:
         """
         UPDATE {{tables.conversations}}
         SET state_question_message_id = $2, state_answer_message_id = $3,
-            state_resolve_message_id = $4, state_opaque = $5
+            state_resolve_message_id = $4, state_opaque = $5, unfolded_mail = 0
         WHERE conversation_id = $1
           AND (state_question_message_id, state_answer_message_id,
-               state_resolve_message_id, state_opaque)
-              IS DISTINCT FROM ($2::uuid, $3::uuid, $4::uuid, $5::boolean)
+               state_resolve_message_id, state_opaque, unfolded_mail)
+              IS DISTINCT FROM ($2::uuid, $3::uuid, $4::uuid, $5::boolean, 0)
         """,
         conversation_id,
         state.question.message_id if state.question else None,
@@ -443,7 +441,6 @@ async def rebuild_thread_evidence(db, conversation_id: UUID) -> None:
             _PAGE,
         )
         for row in rows:
-            newest[LAST_READ, ""] = row, None
             if row["content_mode"] != ContentMode.PLAINTEXT:
                 state.opaque = True
                 continue
@@ -470,7 +467,7 @@ async def record_thread_evidence(db, row) -> None:
     stored = await db.fetch_one(
         """
         SELECT state_question_message_id, state_answer_message_id,
-               state_resolve_message_id, state_opaque
+               state_resolve_message_id, state_opaque, unfolded_mail
         FROM {{tables.conversations}}
         WHERE conversation_id = $1 AND conversation_type = 'mail'
         FOR NO KEY UPDATE
@@ -479,24 +476,14 @@ async def record_thread_evidence(db, row) -> None:
     )
     if stored is None:
         return
-    # The thread's order is by receipt time: a writer that took its time before
-    # this one may store behind it. And a server of an older version may have
-    # stored the mail before this one. Then read the whole thread again.
-    last = await db.fetch_all(
-        """
-        SELECT message_id FROM {{tables.messages}}
-        WHERE conversation_id = $1
-        ORDER BY created_at DESC, message_id DESC LIMIT 2
-        """,
-        conversation_id,
-    )
-    before = last[1]["message_id"] if len(last) == 2 else None
-    if last[0]["message_id"] != row["message_id"] or before != await last_read(
-        db, conversation_id
-    ):
+    # Not this mail alone: a server of an older version stored one before it.
+    if stored["unfolded_mail"] != 1:
         await rebuild_thread_evidence(db, conversation_id)
         return
-    await record_newest(db, conversation_id, row, {(LAST_READ, ""): None})
+    await db.execute(
+        "UPDATE {{tables.conversations}} SET unfolded_mail = 0 WHERE conversation_id = $1",
+        conversation_id,
+    )
     if row["content_mode"] != ContentMode.PLAINTEXT:
         if not stored["state_opaque"]:
             await db.execute(
@@ -518,6 +505,20 @@ async def record_thread_evidence(db, row) -> None:
     )
     if mail is None or (mail.act is None and not open_question):
         return
+    # A writer that took its time before this one may store behind it: the
+    # thread's order is by receipt time, so read the whole thread again.
+    if await db.fetch_value(
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM {{tables.messages}}
+            WHERE conversation_id = $1 AND (created_at, message_id) > ($2, $3)
+        )
+        """,
+        conversation_id,
+        *mail.position,
+    ):
+        await rebuild_thread_evidence(db, conversation_id)
+        return
     state = _Pointers(
         answer=stored["state_answer_message_id"],
         resolve=stored["state_resolve_message_id"],
@@ -538,12 +539,12 @@ async def thread_state_evidence(db, threads) -> dict[UUID, list[Any] | None]:
     """The stored rows of each thread's pointed mails, in the thread's order.
 
     threads are conversation rows with their pointers and first_message_id.
-    A thread whose mail the server cannot read has None: its participant
-    reads the thread. A thread with no act has an empty list.
+    A thread whose mail the server cannot read, or did not fold, has None:
+    its participant reads the thread. A thread with no act has an empty list.
     """
     wanted: dict[UUID, set[UUID]] = {}
     for thread in threads:
-        if thread["state_opaque"]:
+        if thread["state_opaque"] or thread["unfolded_mail"]:
             continue
         ids = {
             thread[name]

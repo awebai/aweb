@@ -120,7 +120,7 @@ SELECT p.*, {has_more} AS has_more,
        mail.from_address, mail.to_alias, mail.to_did,
        mail.state_question_message_id, mail.state_answer_message_id,
        mail.state_resolve_message_id, mail.state_opaque, mail.thread_line_ids,
-       mail.team_id, mail.newest_message_id,
+       mail.team_id, mail.unfolded_mail,
        COALESCE(mail.from_alias, chat.from_alias) AS from_alias,
        COALESCE(mail.from_did, chat.from_did) AS from_did,
        COALESCE(mail.preview, chat.preview) AS preview,
@@ -136,9 +136,7 @@ LEFT JOIN LATERAL (
            c.state_question_message_id, c.state_answer_message_id,
            c.state_resolve_message_id, c.state_opaque,
            c.team_id,
-           (SELECT m.message_id FROM {{{{tables.messages}}}} m
-            WHERE p.kind = 'mail' AND m.conversation_id = p.row_id
-            ORDER BY m.created_at DESC, m.message_id DESC LIMIT 1) AS newest_message_id,
+           c.unfolded_mail,
            ARRAY(SELECT line.message_id FROM {{{{tables.conversation_thread_lines}}}} line
                  WHERE p.kind = 'mail' AND line.conversation_id = p.row_id) AS thread_line_ids,
            CASE WHEN first.content_mode = 'encrypted_v2' THEN '' ELSE first.subject END AS title,

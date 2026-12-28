@@ -913,7 +913,8 @@ write so that reads take a page of rows instead of counting history:
   024; [Thread lines](mail-and-chat.md#thread-lines)).
 - `conversation_newest_mail` points, per mail thread, sender and fact, at the
   newest mail that tells [what waits in a thread](mail-and-chat.md#what-waits-in-a-thread)
-  (migration 034).
+  (migration 034). `conversations.unfolded_mail` counts the thread's mail that no
+  server has folded into this and the state pointers.
 - `recipient_change_heads` keeps each recipient's last change sequence number.
 - `recipient_changes` records each recipient's committed changes (mail, chat,
   reads, sessions, control signals, app events and subscriptions, and passive

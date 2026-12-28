@@ -1977,8 +1977,8 @@ later question or resolve shows an older state until the thread is opened,
 and opening the thread is the authoritative read. A client never takes the
 list's state for proof.
 
-An act that the service does not know is ordinary mail to it, and the list does
-not show it.
+An act that the service does not know is ordinary mail to it: `state_evidence`
+does not show it, and `read_whole` ("What waits in a thread") tells of it.
 
 Two limits follow from what the service can see, as instances of this. It points by signatures
 alone, so a mail that every reader's check refuses for another reason (a key
@@ -2013,8 +2013,8 @@ and `first_message_at`, the time of its first mail. "Newest" is by the thread's
 order: `created_at`, then `message_id`.
 
 - **They are the service's word, and nobody signed them.** A reader that acts on
-  the person's message or on their resolve reads that mail by its ID and
-  verifies it. A wrong pointer can hide that a message waits, as a service can
+  one, a turn's end as well as the person's message or resolve, reads that mail
+  by its ID and verifies it. A wrong pointer can hide that a message waits, as a service can
   that leaves a mail out of the list; the thread is the authoritative read.
 - **`read_whole` is `true`** when the service cannot tell the three, which are
   then `null`: the reader reads the thread. It is so in a thread
@@ -2024,9 +2024,9 @@ order: `created_at`, then `message_id`.
     know, of a later version or malformed;
   - that holds mail of an identity that is no participant any more, as after a
     succession;
-  - whose newest mail was stored by a server that knew none of this, as while a
-    new version is deployed. The thread's next mail makes the service read the
-    thread again.
+  - that holds mail stored by a server that knew none of this, as while a new
+    version is deployed. Its `state_evidence` is then `null` too. The thread's
+    next mail makes the service read the thread again.
 - **`null` with `read_whole` `false`** says that the thread holds no such mail.
 - **A mail that the service cannot judge** counts as a message, so that none of
   the person is missed, and never as the end of a turn: one whose signature it

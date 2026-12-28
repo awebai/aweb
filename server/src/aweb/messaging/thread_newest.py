@@ -19,13 +19,12 @@ from aweb.human_kind import human_predicate_sql
 from aweb.messaging.thread_lines import KEYS, thread_line_key
 
 MESSAGE, TURN_END, READ_RECEIPT = "message", "turn_end", "read_receipt"
-# Of the thread, with no sender: a mail with an act that this service does not
-# know, and the last mail that it read for all of these.
-UNKNOWN, LAST_READ = "unknown", "last_read"
+# Of the thread, with no sender: a mail with an act that this service does not know.
+UNKNOWN = "unknown"
 # The acts that end no turn.
 _TURN_GOES_ON = {"answered_by", "withdraw", "reopen", "update"}
 # A line that a client before the typed field wrote into the body alone.
-_OLD_LINE = re.compile(rf"\s*(?:{'|'.join(KEYS)}):")
+_OLD_LINE = re.compile(rf"(?:{'|'.join(KEYS)}):")
 
 
 def facts_of(
@@ -42,14 +41,17 @@ def facts_of(
     }
     if fields is None:
         return message
+    body = str(fields.get("body") or "").strip()
     if "thread_line" in fields:
         key, line = thread_line_key(dict(fields)), fields["thread_line"]
         if key == "state" and line["value"] == "read":
-            return {(READ_RECEIPT, sender_did): line["answers"]}
-        return {} if key == "title" else message
+            return {**message, (READ_RECEIPT, sender_did): line["answers"]}
+        # A rename says nothing more; a title with more lines is a message.
+        rename = body.startswith("title: ") and "\n" not in body
+        return {} if key == "title" and rename else message
     if "thread_act" in fields and act is None:
         return {**message, (UNKNOWN, ""): None}
-    if act is None and _OLD_LINE.match(str(fields.get("body") or "")):
+    if act is None and _OLD_LINE.match(body):
         return message
     if act is None or act["act"] not in _TURN_GOES_ON:
         return {**message, (TURN_END, sender_did): None}
@@ -89,17 +91,6 @@ async def replace_newest(db, conversation_id: UUID, newest) -> None:
         await record_newest(db, conversation_id, row, {fact: detail})
 
 
-async def last_read(db, conversation_id: UUID) -> UUID | None:
-    return await db.fetch_value(
-        """
-        SELECT message_id FROM {{tables.conversation_newest_mail}}
-        WHERE conversation_id = $1 AND fact = $2
-        """,
-        conversation_id,
-        LAST_READ,
-    )
-
-
 @dataclass(frozen=True)
 class Waiting:
     """The rows of a thread's newest mail, or that its reader reads the thread."""
@@ -114,11 +105,9 @@ def _waiting(thread, participants, facts) -> Waiting:
     people = [p["did"] for p in participants if p["human"]]
     here = {p["did"] for p in participants}
     newest = {(row["fact"], row["sender_did"]): row for row in facts}
-    read = newest.pop((LAST_READ, ""), None)
     if (
         thread["state_opaque"]
-        or read is None
-        or read["message_id"] != thread["newest_message_id"]
+        or thread["unfolded_mail"]
         or (UNKNOWN, "") in newest
         # A mail of somebody whose place another identity has taken.
         or {sender for _, sender in newest} - here
@@ -137,7 +126,7 @@ def _waiting(thread, participants, facts) -> Waiting:
 
 
 async def what_waits(db, threads) -> dict[UUID, Waiting]:
-    """For each conversation row, with its newest_message_id and state_opaque."""
+    """For each conversation row, with its unfolded_mail and state_opaque."""
     ids = [thread["row_id"] for thread in threads]
     if not ids:
         return {}

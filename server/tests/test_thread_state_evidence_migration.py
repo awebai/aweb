@@ -74,7 +74,7 @@ async def test_the_stored_threads_are_read_again(aweb_cloud_db):
         "SELECT * FROM {{tables.conversation_newest_mail}} ORDER BY fact, sender_did"
     )
     written = await db.fetch_all(newest)
-    assert {row["fact"] for row in written} == {"last_read", "message", "turn_end"}
+    assert {row["fact"] for row in written} == {"message", "turn_end"}
     # unreachable-state: a database of the version before 033, which took this ask for words.
     await db.execute(
         "UPDATE {{tables.conversations}} SET state_question_message_id = NULL"
@@ -84,6 +84,8 @@ async def test_the_stored_threads_are_read_again(aweb_cloud_db):
     )
     assert await thread.evidence() == []
     await db.execute("DROP TABLE {{tables.conversation_newest_mail}}")
+    await db.execute("DROP FUNCTION {{tables.count_unfolded_mail}} CASCADE")
+    await db.execute("ALTER TABLE {{tables.conversations}} DROP COLUMN unfolded_mail")
 
     await apply_native_migrations(db)
     assert (await pending_native_migrations(db)).ready

@@ -383,7 +383,12 @@ async def test_what_waits_in_a_thread_of_a_person_and_an_agent(privacy_app):
     # A quiet line of either is neither a message nor a turn's end.
     assert await after("state", agent, STATE) == want
     title = {"key": "title", "value": "Two"}
-    assert await after("title", person, title) == want
+    await thread.mail("title", person, agent, "title: Two", title)
+    assert await _facts(thread, person) == want
+    # A title with more lines says more than a rename.
+    await thread.mail("more", person, agent, "title: Two\n\nAnd the logout?", title)
+    want["person"] = ("more", None)
+    assert await _facts(thread, person) == want
     read = {"key": "state", "value": "read", "answers": str(thread.ids["please"])}
     want["receipt"] = ("read", "please")
     assert await after("read", agent, read) == want
@@ -424,7 +429,7 @@ async def test_what_waits_in_a_thread_of_a_person_and_an_agent(privacy_app):
     )
     assert item.first_message_at == first.isoformat()
     names = {str(v): k for k, v in thread.ids.items()}
-    assert [names[m.message_id] for m in item.thread_lines] == ["state", "title"]
+    assert [names[m.message_id] for m in item.thread_lines] == ["state", "more"]
 
 
 @pytest.mark.asyncio
@@ -435,7 +440,7 @@ async def test_a_mail_that_an_older_server_stored_is_not_passed_over(
     agent, person = _agent(env, "alice"), await _person(env, "upgrade-person")
     thread = await _Thread(env, agent, person).open()
     await thread.mail("hello", agent, person, "Hello")
-    # A new version is deployed: the old one stores mail after the threads were read.
+    # A new version is deployed, and the old one still stores mail.
     with monkeypatch.context() as older:
 
         async def knows_no_pointer(db, row):
@@ -444,6 +449,7 @@ async def test_a_mail_that_an_older_server_stored_is_not_passed_over(
         older.setattr(mail_storage, "record_thread_evidence", knows_no_pointer)
         await thread.mail("please", person, agent, "Please look at the login")
     assert await _facts(thread, person) == READ_WHOLE
+    assert (await thread.item(person)).state_evidence is None
     # The next mail makes the service read the thread again.
     await thread.mail("news", agent, person, "Working", act={"act": "update"})
     assert await _facts(thread, person) == {
@@ -451,6 +457,7 @@ async def test_a_mail_that_an_older_server_stored_is_not_passed_over(
         "person": ("please", None),
         "turn": "hello",
     }
+    assert (await thread.item(person)).state_evidence == []
 
 
 @pytest.mark.asyncio
@@ -485,9 +492,8 @@ def test_the_service_tells_only_what_it_knows(people, senders, read_whole):
         {"fact": "message", "sender_did": sender, "message_id": sender}
         for sender in senders
     ]
-    facts.append({"fact": "last_read", "sender_did": "", "message_id": "last"})
     waiting = _waiting(
-        {"state_opaque": False, "newest_message_id": "last"},
+        {"state_opaque": False, "unfolded_mail": 0},
         [{"did": did, "human": did in people} for did in ("ann", "bot")],
         facts,
     )
