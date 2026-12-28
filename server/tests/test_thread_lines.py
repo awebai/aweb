@@ -385,6 +385,10 @@ async def test_what_waits_in_a_thread_of_a_person_and_an_agent(privacy_app):
     title = {"key": "title", "value": "Two"}
     await thread.mail("title", person, agent, "title: Two", title)
     assert await _facts(thread, person) == want
+    # A title whose words are not the signed one is a message.
+    await thread.mail("other", person, agent, "title: Three", title)
+    want["person"] = ("other", None)
+    assert await _facts(thread, person) == want
     # A title with more lines says more than a rename.
     await thread.mail("more", person, agent, "title: Two\n\nAnd the logout?", title)
     want["person"] = ("more", None)

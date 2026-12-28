@@ -16,7 +16,7 @@ from typing import Any
 from uuid import UUID
 
 from aweb.human_kind import human_predicate_sql
-from aweb.messaging.thread_lines import KEYS, thread_line_key
+from aweb.messaging.thread_lines import KEYS, line_words, thread_line_key
 
 MESSAGE, TURN_END, READ_RECEIPT = "message", "turn_end", "read_receipt"
 # Of the thread, with no sender: a mail with an act that this service does not know.
@@ -46,9 +46,8 @@ def facts_of(
         key, line = thread_line_key(dict(fields)), fields["thread_line"]
         if key == "state" and line["value"] == "read":
             return {**message, (READ_RECEIPT, sender_did): line["answers"]}
-        # A rename says nothing more; a title with more lines is a message.
-        rename = body.startswith("title: ") and "\n" not in body
-        return {} if key == "title" and rename else message
+        # A rename says its line and nothing more; else it is a message.
+        return {} if key == "title" and body == line_words(line) else message
     if "thread_act" in fields and act is None:
         return {**message, (UNKNOWN, ""): None}
     if act is None and _OLD_LINE.match(body):

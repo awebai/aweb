@@ -1,4 +1,4 @@
-"""Fold the mail threads stored before migration 034: their state pointers, and
+"""Fold the mail threads stored before migration 035: their state pointers, and
 what waits in them.
 
 Each batch takes up to 100 mail conversations in conversation_id order and

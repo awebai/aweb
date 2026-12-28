@@ -25,7 +25,7 @@ async def test_backfill_resumes_and_matches_the_writer(aweb_cloud_db, monkeypatc
            SET state_question_message_id = NULL, state_answer_message_id = NULL,
                state_resolve_message_id = NULL"""
     )
-    # unreachable-state: the backfill as migration 034 leaves it, before its first run.
+    # unreachable-state: the backfill as migration 035 leaves it, before its first run.
     await db.execute(
         """UPDATE {{tables.mail_thread_backfill}}
            SET done = false, conversation_after = NULL"""
@@ -80,7 +80,7 @@ async def test_the_stored_threads_are_read_again(aweb_cloud_db):
         "UPDATE {{tables.conversations}} SET state_question_message_id = NULL"
     )
     await db.execute(
-        "DELETE FROM {{tables.schema_migrations}} WHERE filename ~ '^03[34]_'"
+        "DELETE FROM {{tables.schema_migrations}} WHERE filename ~ '^03[345]_'"
     )
     assert await thread.evidence() == []
     await db.execute("DROP TABLE {{tables.conversation_newest_mail}}")
