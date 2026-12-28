@@ -3094,7 +3094,9 @@ invitation and accepts it with the person's closed acceptance, through the
 inspect and accept operations below, under the scope
 `cli.team_accept`. The session's request signature is the proof of the key.
 The name is the one the invitation fixes, else `--name`. The same bytes are
-sent again while the admission is `unsettled`. An admitted certificate is
+sent again while the admission is `unsettled`. A join whose `--timeout` ends
+before the service settles it answers `pending`, also when an accept has had no
+answer yet, and the same join goes on from there. An admitted certificate is
 read back active and installed as the fixed-person join does. Answer:
 `{identity: {status: "registered" | "pending", id?, did_key?, domain?},
 admission: {status: "joined" | "already_joined" | "pending" | "refused",

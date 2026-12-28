@@ -36,6 +36,9 @@ type hostedCloud struct {
 	accepts int
 	// unsettled is an acceptance the service has not settled yet.
 	unsettled bool
+	// silentFrom is the first acceptance that gets no answer while the client
+	// waits for one, or 0.
+	silentFrom int
 }
 
 func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
@@ -88,8 +91,12 @@ func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
 			reply(409, map[string]any{"code": "commitment_mismatch"})
 			return
 		}
+		if c.silentFrom > 0 && c.accepts >= c.silentFrom {
+			<-r.Context().Done()
+			return
+		}
 		if c.unsettled {
-			reply(200, map[string]any{"status": "unsettled", "invite_id": "7d3c8a50-0000-4000-8000-000000000001", "retry_after_seconds": 1})
+			reply(200, map[string]any{"status": "unsettled", "invite_id": "7d3c8a50-0000-4000-8000-000000000001", "certificate_id": c.certificateID, "retry_after_seconds": 1})
 			return
 		}
 		if accept["subject_id"] != c.person || accept["subject_did_key"] != c.key || accept["identity_scope"] != "global" || accept["name"] != c.name {
@@ -219,8 +226,10 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 	}
 }
 
-// A join the team has not approved yet says so and how to go on, and exits
-// 1, a step that ran and is not done (the first-run analysis, J30).
+// A join whose time ends before the team has let the person in says that it
+// waits and how to go on, and exits 1, a step that ran and is not done (the
+// first-run analysis, J30). It is no refusal, whether the time ends between
+// two asks or while the service has yet to answer one.
 func TestAHostedJoinWaitingForApprovalSaysSo(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -231,25 +240,48 @@ func TestAHostedJoinWaitingForApprovalSaysSo(t *testing.T) {
 		t.Fatal(err)
 	}
 	teamID := awid.BuildTeamID(w.domain, "admin")
-	cloud := &hostedCloud{t: t, person: selection.ID, key: record.DIDKey, team: teamID, certificateID: "c-1", name: "bob", unnamed: true, unsettled: true}
-	peer := httptest.NewServer(http.HandlerFunc(cloud.serve))
-	defer peer.Close()
-	cloud.origin = peer.URL
-	envelope, _ := json.Marshal(map[string]any{"v": 1, "t": "aw_inv_hostedJoinStackBearer", "a": peer.URL + "/api"})
-	token := "aw_inv_v1_" + base64.RawURLEncoding.EncodeToString(envelope)
 	previous := teamServiceResolver
 	teamServiceResolver = w.stack.TXTResolver()
 	t.Cleanup(func() { teamServiceResolver = previous })
 	noHomeSelected(t)
 
-	var out, errOut bytes.Buffer
-	root := newRootCommand(&out, &errOut)
-	root.SetIn(strings.NewReader(token + "\n12345678\n"))
-	root.SetArgs([]string{"team", "join", "--address", "bob@example.test", "--name", "bob", "--timeout", "3s"})
-	atTerminal(t, nil)
-	err = root.ExecuteContext(ctx)
-	if exit := reportCommandError(root, root.OutOrStdout().(*trackedWriter), err, false); exit != 1 ||
-		out.String() != "Your join to "+teamID+" is waiting for approval. In a minute, run the same command again, with the same invitation.\n" {
-		t.Fatalf("a join waiting for approval: exit %d, %v\n%s%s", exit, err, out.String(), errOut.String())
+	waits := func(t *testing.T, silentFrom int) {
+		cloud := &hostedCloud{t: t, person: selection.ID, key: record.DIDKey, team: teamID, certificateID: "c-1", name: "bob", unnamed: true, unsettled: true, silentFrom: silentFrom}
+		peer := httptest.NewServer(http.HandlerFunc(cloud.serve))
+		defer peer.Close()
+		cloud.origin = peer.URL
+		envelope, _ := json.Marshal(map[string]any{"v": 1, "t": "aw_inv_hostedJoinStackBearer", "a": peer.URL + "/api"})
+		token := "aw_inv_v1_" + base64.RawURLEncoding.EncodeToString(envelope)
+		join := func(flags ...string) string {
+			t.Helper()
+			cloud.accepts = 0
+			var out, errOut bytes.Buffer
+			root := newRootCommand(&out, &errOut)
+			root.SetIn(strings.NewReader(token + "\n12345678\n"))
+			root.SetArgs(append([]string{"team", "join", "--address", "bob@example.test", "--name", "bob", "--timeout", "3s"}, flags...))
+			atTerminal(t, nil)
+			err := root.ExecuteContext(ctx)
+			if exit := reportCommandError(root, root.OutOrStdout().(*trackedWriter), err, len(flags) > 0); exit != 1 {
+				t.Fatalf("a join waiting for approval: exit %d, %v\n%s%s", exit, err, out.String(), errOut.String())
+			}
+			if cloud.accepts < 2 {
+				t.Fatalf("the service was asked %d times", cloud.accepts)
+			}
+			return out.String()
+		}
+		if said := join(); said != "Your join to "+teamID+" is waiting for approval. In a minute, run the same command again, with the same invitation.\n" {
+			t.Fatalf("a join waiting for approval said %q", said)
+		}
+		// The same join, run again as it says.
+		said := join("--json")
+		var answer hostedJoinOutput
+		if err := json.Unmarshal([]byte(said), &answer); err != nil {
+			t.Fatalf("%v: %s", err, said)
+		}
+		if answer.Identity.Status != "registered" || answer.Admission != (hostedJoinAdmission{Status: "pending", TeamID: teamID, CertificateID: "c-1"}) {
+			t.Fatalf("a join waiting for approval answered %s", said)
+		}
 	}
+	t.Run("the time ends between two asks", func(t *testing.T) { waits(t, 0) })
+	t.Run("the time ends during an ask", func(t *testing.T) { waits(t, 2) })
 }

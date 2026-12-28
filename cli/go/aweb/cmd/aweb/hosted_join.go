@@ -407,6 +407,8 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 	if err := join.RecordAcceptance(hostedJoinTarget{InviteID: target.InviteID, TeamID: target.TeamID, Name: target.Name}, accept.Body()); err != nil {
 		return none, err
 	}
+	// waiting is the service's last answer while the acceptance is unsettled.
+	var waiting founderauth.TeamAdmission
 	for {
 		admission, err := profile.AcceptTeamInvitation(ctx, accept.Body(), target)
 		var refused *founderauth.Error
@@ -422,9 +424,15 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 			// reviewer's return of PR 586).
 			return none, refuse(nameTaken, "%s already has a member named %s. Run the same join again with --name and another name in place of that one, and paste the same invitation.", target.TeamID, target.Name)
 		}
+		if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			// The time ended before the service answered. Nobody was refused,
+			// and the recorded acceptance stands, as between two asks.
+			return waiting, nil
+		}
 		if err != nil || admission.Status == "admitted" {
 			return admission, err
 		}
+		waiting = admission
 		wait := time.Duration(max(admission.RetryAfterSeconds, 1)) * time.Second
 		select {
 		case <-ctx.Done():
