@@ -1,0 +1,1 @@
+- `aweb refresh` and `oats instance upgrade` move an agent to a newer commit of a package that an organization's file pins to a commit, whatever the commit's first characters are. They compared the two commits as version numbers: they refused some steps forward as a downgrade, and took some steps back.
