@@ -41,6 +41,7 @@ KEYS = (*POINTED_KEYS, "starting", "thinking")
 # points at beside the lines (docs/mail-and-chat.md, "What waits in a thread").
 FROM_PERSON, TURN_END, READ_RECEIPT = "from_person", "turn_end", "read_receipt"
 UNKNOWN_ACT = "unknown_act"
+FACTS = (FROM_PERSON, TURN_END, READ_RECEIPT, UNKNOWN_ACT)
 # The acts of an agent that end no turn.
 _TURN_GOES_ON = {"answered_by", "withdraw", "reopen", "update"}
 
@@ -341,7 +342,7 @@ async def thread_facts(db, threads) -> dict[UUID, dict[str, Any]]:
         WHERE conversation_id = ANY($1::uuid[]) AND key = ANY($2::text[])
         """,
         list(found),
-        [FROM_PERSON, TURN_END, READ_RECEIPT, UNKNOWN_ACT],
+        list(FACTS),
     )
     for row in rows:
         found[row["conversation_id"]][row["key"]] = row

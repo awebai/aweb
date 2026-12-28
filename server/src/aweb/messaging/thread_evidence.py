@@ -24,6 +24,7 @@ from awid.signing import VerifyResult, canonical_json_bytes, verify_signature
 
 from aweb.messaging.kinds import ContentMode
 from aweb.messaging.thread_lines import (
+    FACTS,
     newest_facts,
     record_thread_line,
     thread_person,
@@ -463,6 +464,15 @@ async def rebuild_thread_evidence(db, conversation_id: UUID) -> None:
         if len(rows) < _PAGE:
             break
         after = (rows[-1]["created_at"], rows[-1]["message_id"])
+    # An act that this version knows, and an older one did not, changes them.
+    await db.execute(
+        """
+        DELETE FROM {{tables.conversation_thread_lines}}
+        WHERE conversation_id = $1 AND key = ANY($2::text[])
+        """,
+        conversation_id,
+        list(FACTS),
+    )
     for key, (row, detail) in newest.items():
         await record_thread_line(
             db,
