@@ -150,7 +150,7 @@ def _own_words(value: Any) -> bool:
         and value == value.strip()
         and len(value) <= _MAX_WORDS_CHARACTERS
         and not any(
-            unicodedata.category(character) == "Cc" and character not in "\n\t"
+            unicodedata.category(character) in ("Cc", "Cs") and character not in "\n\t"
             for character in value
         )
     )
@@ -246,15 +246,17 @@ def _signed_mail(row) -> _Mail | None:
         value = fields.get(name)
         return value if isinstance(value, str) else ""
 
+    # A mail that also carries thread_line carries neither.
+    act = (
+        None if "thread_line" in fields else valid_thread_act(fields.get("thread_act"))
+    )
     return _Mail(
         message_id=row["message_id"],
         position=(row["created_at"], row["message_id"]),
         sender=_Party(text("from_did"), text("from_stable_id")),
         recipient=_Party(text("to_did"), text("to_stable_id")),
-        # A mail that also carries thread_line carries neither.
-        act=None
-        if "thread_line" in fields
-        else valid_thread_act(fields.get("thread_act")),
+        # An update is ordinary mail to a thread's state, as its readers take it.
+        act=None if act == {"act": "update"} else act,
     )
 
 
@@ -294,7 +296,7 @@ def _answers(act: dict[str, Any], question: _Question) -> bool:
             answer["choice"] <= len(choices)
             and choices[answer["choice"] - 1] == answer["text"]
         )
-        for answer, choices in zip(answers, question.choices)
+        for answer, choices in zip(answers, question.choices, strict=True)
     )
 
 
@@ -313,8 +315,6 @@ async def _apply(db, conversation_id: UUID, state: _Pointers, mail: _Mail) -> bo
         state.answer = mail.message_id
         return True
     kind = act["act"]
-    if kind == "update":
-        return False
     if kind == "ask":
         question = _question(mail)
         if (

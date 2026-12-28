@@ -130,6 +130,7 @@ ANSWER = {"act": "answer", "choice": 2, "question": "ask", "text": "Blue"}
 WITHDRAW = {"act": "withdraw", "question": "ask"}
 ANSWERED_BY = {"act": "answered_by", "by": "words", "question": "ask"}
 RESOLVE, REOPEN = {"act": "resolve"}, {"act": "reopen"}
+UPDATE = {"act": "update"}
 
 # Each case: the thread's mail as (name, sender, act), then the names of the
 # mails its summary carries. "A" is the agent, "P" its person.
@@ -197,9 +198,9 @@ CASES = {
         [("ask", "A", _ask()), ("again", "A", _ask())],
         ["ask"],
     ),
-    "an update is no word of the person": (
-        [("ask", "A", _ask(0)), ("news", "P", {"act": "update"})],
-        ["ask"],
+    "an update is ordinary mail, as its readers take it": (
+        [("ask", "A", _ask(0)), ("own", "A", UPDATE), ("news", "P", UPDATE)],
+        ["ask", "news"],
     ),
     "more than the bound": (
         [
@@ -356,6 +357,13 @@ def test_the_acts_of_the_vector_are_the_acts_the_service_knows():
     for mail in source["messages"]:
         act = json.loads(mail["signed_payload"]).get("thread_act")
         assert valid_thread_act(act) == mail["act"], mail["name"]
+
+
+def test_words_that_no_text_can_hold_are_no_answer():
+    answers = [{"text": "\ud800"}, {"text": "x"}]
+    assert (
+        valid_thread_act({"act": "answer", "answers": answers, "question": "q"}) is None
+    )
 
 
 async def _carried(aweb_cloud_db, source):
