@@ -32,12 +32,25 @@ const (
 	coordinatorWarmName    = "warm"
 	coordinatorCursorName  = ".aweb-coordinators-cursor"
 	coordinatorsVersion    = 1
-	coordinatorLineMax     = 200
-	kindTook, kindDone     = "took", "done"
 	codeCoordinatorText    = "coordinator_line_invalid"
 	coordinatorPrivateDir  = 0o700
 	coordinatorPrivateFile = 0o600
 )
+
+// The kinds of a line. What an agent took and what it no longer holds make
+// `holds`; the other three say something to the other coordinators, and change
+// nothing of who holds what. A client that does not know a kind skips its
+// lines and counts them (unreadable), so a new kind needs no new version.
+const (
+	kindTook     = "took"
+	kindDone     = "done"
+	kindUpdate   = "update"
+	kindDecision = "decision"
+	kindQuestion = "question"
+)
+
+// coordinatorLineMax is how many characters the text of each kind has at most.
+var coordinatorLineMax = map[string]int{kindTook: 200, kindDone: 200, kindUpdate: 500, kindDecision: 500, kindQuestion: 500}
 
 // agentNameForm is the form of an agent's name (the framework's
 // INSTANCE_NAME_RE), and of its soul's.
@@ -59,6 +72,7 @@ type coordinatorLine struct {
 // field is printed or compared, so each has its form.
 func (l coordinatorLine) check() error {
 	at, timeErr := time.Parse(time.RFC3339, l.At)
+	most, known := coordinatorLineMax[l.Kind]
 	switch {
 	case l.V != coordinatorsVersion:
 		return fmt.Errorf("version %d", l.V)
@@ -66,33 +80,33 @@ func (l coordinatorLine) check() error {
 		return errors.New("its time is not UTC")
 	case !agentNameForm.MatchString(l.Agent) || !agentNameForm.MatchString(l.Soul):
 		return errors.New("its agent or soul is no name")
-	case l.Kind != kindTook && l.Kind != kindDone:
+	case !known:
 		return errors.New("its kind is not known")
 	case l.Thread != nil && !conversationUUID.MatchString(*l.Thread):
 		return errors.New("its thread is no conversation ID")
 	case l.Task != nil && !taskSlug.MatchString(*l.Task):
 		return errors.New("its Task is no slug")
 	}
-	if text, err := coordinatorText(l.Text); err != nil || text != l.Text {
+	if text, err := coordinatorText(l.Text, most); err != nil || text != l.Text {
 		return errors.New("its text is not one line")
 	}
 	return nil
 }
 
 // coordinatorText is raw as the text of a line: one line, not empty, with no
-// control character, of at most coordinatorLineMax code points.
-func coordinatorText(raw string) (string, error) {
+// control character, of at most most code points.
+func coordinatorText(raw string, most int) (string, error) {
 	text := strings.TrimSpace(raw)
 	switch {
 	case text == "":
-		return "", refuse(codeCoordinatorText, "the line is empty: say in one line what you took; nothing was posted")
+		return "", refuse(codeCoordinatorText, "the line is empty; nothing was posted")
 	case !utf8.ValidString(text):
 		return "", refuse(codeCoordinatorText, "the line is not UTF-8 text; nothing was posted")
 	case strings.IndexFunc(text, func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }) >= 0:
 		return "", refuse(codeCoordinatorText, "the text is one line, with no line break and no control character; nothing was posted")
 	}
-	if n := utf8.RuneCountInString(text); n > coordinatorLineMax {
-		return "", refuse(codeCoordinatorText, "the line has %d characters; at most %d; nothing was posted", n, coordinatorLineMax)
+	if n := utf8.RuneCountInString(text); n > most {
+		return "", refuse(codeCoordinatorText, "the line has %d characters; a line of its kind has at most %d; nothing was posted", n, most)
 	}
 	return text, nil
 }
@@ -107,6 +121,11 @@ type coordinatorStore interface {
 	// does not know (the channel is not the one that it was made for) reads
 	// as "", with known false.
 	After(cursor string) (page coordinatorPage, known bool, err error)
+	// Later tells whether cursor, which the store knows, is after than.
+	Later(cursor, than string) bool
+	// Watch is the file that is changed by each Append, for a program that
+	// looks whether there is a new line. It may not be there yet.
+	Watch() string
 }
 
 type coordinatorPage struct {
@@ -213,6 +232,14 @@ func (f coordinatorFile) After(cursor string) (coordinatorPage, bool, error) {
 	}
 	return page, known, nil
 }
+
+func (f coordinatorFile) Later(cursor, than string) bool {
+	at, err := strconv.Atoi(cursor)
+	before, noPlace := strconv.Atoi(than)
+	return err == nil && (noPlace != nil || at > before)
+}
+
+func (f coordinatorFile) Watch() string { return f.path() }
 
 // makeCoordinatorsDir makes the channel's folder, private, in the
 // organisation's folder, which is there.

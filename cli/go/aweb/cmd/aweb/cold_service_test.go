@@ -14,6 +14,11 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 )
 
+// outageAnswerLimit is how long a test waits for the answer of mail sync while
+// the service cannot check an ID: the client makes such a request again up to
+// six times, and pauses before each.
+const outageAnswerLimit = 2 * time.Minute
+
 // outageSettings are the settings of a stack whose service can lose its registry
 // (loseRegistry), by the file away, and whose registries write down what they
 // answered (feedReads).
@@ -207,6 +212,7 @@ func TestAPersonsSendThroughAColdServiceGoesLater(t *testing.T) {
 		away := filepath.Join(t.TempDir(), "away")
 		proxy, thread, _, asFounder, run := syncBehindIDProxy(t, ctx, append(outageSettings(away), standing)...)
 		sync := startMailSync(t, asFounder...)
+		sync.limit = outageAnswerLimit
 		sync.until("synced line", lineIs("synced"))
 		apart := &secondApart{}
 		viaSync := func(op syncOp) map[string]any {
@@ -282,6 +288,7 @@ func TestMailSyncOutlivesAnOutageOfTheRegistry(t *testing.T) {
 	away := filepath.Join(t.TempDir(), "away")
 	_, thread, _, asFounder, run := syncBehindIDProxy(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_REGISTRY_AWAY_FILE="+away)
 	sync := startMailSync(t, asFounder...)
+	sync.limit = outageAnswerLimit
 	sync.until("synced line", lineIs("synced"))
 	back := loseRegistry(t, away, "refused")
 	time.Sleep(45 * time.Second)
