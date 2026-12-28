@@ -1,0 +1,19 @@
+# aweb
+organization: aweb.pilot.aweb.ai
+repositories: []
+packages: {}
+defaults:
+  capabilities: []
+rules:
+  every-agent-answers-to-a-person: true
+  # Each computer of the organization tells the service of an agent's team, and so
+  # the team's members, which agents run on it, whether they work, and when. It
+  # sends nothing that they write and no names of files. false, or no line: nothing
+  # is sent. It holds once this file is applied.
+  report-agents: true
+teams:
+  admin: {}
+  main: {souls: [aweb-agent]}
+  joan: {souls: []}
+  juan: {souls: [aweb-agent]}
+  pepe: {souls: []}
