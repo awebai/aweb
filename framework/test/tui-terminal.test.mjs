@@ -1196,7 +1196,7 @@ async function bare(t, command, what) {
   tmuxOn("pipe-pane", "-o", "-t", term.pane, `cat > ${shq(record)}`);
   const before = term.flags();
   term.press("Enter");
-  await until(term, () => existsSync(record) && readFileSync(record, "utf8").includes("tui-ended"), `everything the pane received ${what}, to its end`);
+  await until(term, () => existsSync(record) && /tui-ended\r?\n/.test(readFileSync(record, "utf8")), `everything the pane received ${what}, to its end`);
   const received = readFileSync(record);
   assert.equal(received.includes(0x1b), false, `no escape byte reached the terminal ${what}: ${JSON.stringify(received.toString("latin1"))}`);
   assert.deepEqual(term.flags(), before, `no mode of the terminal changed ${what}`);
