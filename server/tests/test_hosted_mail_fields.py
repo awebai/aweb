@@ -49,6 +49,20 @@ def test_fields_that_no_reader_would_read_are_refused(vector):
         mail_fields(**vector["fields"])
 
 
+def test_an_answer_to_several_questions_needs_its_body():
+    # Its words are the sender's to write: the act does not fix them.
+    fields = next(v["fields"] for v in VECTORS["mails"] if v["name"] == "an answer")
+    several = {
+        "act": "answer",
+        "answers": [{"choice": 1, "text": "Red"}, {"text": "In words"}],
+        "question": fields["thread_act"]["question"],
+    }
+    built = mail_fields(**fields | {"thread_act": several, "body": "Red, in words"})
+    assert (built["body"], built["thread_act"]) == ("Red, in words", several)
+    with pytest.raises(MailFieldsRefused, match="needs a body"):
+        mail_fields(**fields | {"thread_act": several, "body": ""})
+
+
 def test_the_words_of_every_line_vector_are_the_clients():
     lines = json.loads((_VECTORS / "thread-line-v1.json").read_text())
     from aweb.messaging.thread_lines import line_begins

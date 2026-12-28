@@ -15,6 +15,7 @@ from aweb.identity_auth_deps import MessagingAuth
 from aweb.messaging.conversations import ConversationParticipant, create_conversation
 from aweb.messaging.kinds import MessagePriority
 from aweb.messaging import mail_storage
+from aweb.messaging.thread_evidence import valid_thread_act
 from aweb.messaging.mail_storage import (
     EncryptedMailContent,
     MailAttestation,
@@ -196,6 +197,10 @@ CASES = {
         [("ask", "A", _ask()), ("again", "A", _ask())],
         ["ask"],
     ),
+    "an update is no word of the person": (
+        [("ask", "A", _ask(0)), ("news", "P", {"act": "update"})],
+        ["ask"],
+    ),
     "more than the bound": (
         [
             ("ask", "A", _ask()),
@@ -322,20 +327,51 @@ async def test_pointers_match_the_public_vector(aweb_cloud_db):
     vector = json.loads((_VECTORS / "thread-state-evidence-v1.json").read_text())
     assert vector["source"] == "thread-act-v2.json"
     source = json.loads((_VECTORS / "thread-act-v2.json").read_text())
+    assert [case["thread"] for case in vector["threads"]] == [
+        thread["name"] for thread in source["threads"]
+    ]
+    assert await _carried(aweb_cloud_db, source) == {
+        case["thread"]: case["evidence"] for case in vector["threads"]
+    }
+
+
+@pytest.mark.asyncio
+async def test_pointers_of_an_ask_of_several_questions(aweb_cloud_db):
+    """A summary carries the mails that the vector's own state of each thread names."""
+    source = json.loads((_VECTORS / "thread-act-v3.json").read_text())
+    names = {mail["message_id"]: mail["name"] for mail in source["messages"]}
+    expected = {}
+    for thread in source["threads"]:
+        ids = {thread["resolved_by"]}
+        for question in thread["questions"]:
+            ids |= {
+                question[key] for key in ("message_id", "closed_by", "answered_by_act")
+            }
+        expected[thread["name"]] = [names[value] for value in sorted(ids - {None})]
+    assert await _carried(aweb_cloud_db, source) == expected
+
+
+def test_the_acts_of_the_vector_are_the_acts_the_service_knows():
+    source = json.loads((_VECTORS / "thread-act-v3.json").read_text())
+    for mail in source["messages"]:
+        act = json.loads(mail["signed_payload"]).get("thread_act")
+        assert valid_thread_act(act) == mail["act"], mail["name"]
+
+
+async def _carried(aweb_cloud_db, source):
+    """Store each thread of the vector; the names of the mails its summary carries."""
     mails = {mail["name"]: mail for mail in source["messages"]}
-    threads = {thread["name"]: thread for thread in source["threads"]}
     agent, person = source["agent"], source["person"]
     viewer = MessagingAuth(
         did_key=person["did"], did_aw=person["stable_id"], address=None
     )
-    assert [case["thread"] for case in vector["threads"]] == list(threads)
     carried = {}
-    for case in vector["threads"]:
+    for thread in source["threads"]:
         try:
             async with aweb_cloud_db.aweb_db.transaction() as tx:
                 db = TransactionInfra(None, tx)
                 stored = set()
-                for entry in threads[case["thread"]]["mail"]:
+                for entry in thread["mail"]:
                     mail = mails[entry["message"]]
                     if mail["name"] in stored:
                         continue  # the server repeats a mail; it stores it once
@@ -385,7 +421,7 @@ async def test_pointers_match_the_public_vector(aweb_cloud_db):
                 )
                 (item,) = page.conversations
                 names = {mail["message_id"]: name for name, mail in mails.items()}
-                carried[case["thread"]] = (
+                carried[thread["name"]] = (
                     None
                     if item.state_evidence is None
                     else [names[mail.message_id] for mail in item.state_evidence]
@@ -393,4 +429,4 @@ async def test_pointers_match_the_public_vector(aweb_cloud_db):
                 raise _Rollback
         except _Rollback:
             pass
-    assert carried == {case["thread"]: case["evidence"] for case in vector["threads"]}
+    return carried

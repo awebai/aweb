@@ -1,0 +1,1 @@
+- **A list of threads shows an ask of several questions.** The service now points at such an ask and at its answer, so that `aweb mail threads --state` tells its state without a read of the thread. It reads the stored threads once more when it is upgraded.

@@ -1977,9 +1977,6 @@ later question or resolve shows an older state until the thread is opened,
 and opening the thread is the authoritative read. A client never takes the
 list's state for proof.
 
-The service does not know an ask of several questions (v3) yet: it does not point at one, so
-the state from the list shows none until the thread is read.
-
 Two limits follow from what the service can see, as instances of this. It points by signatures
 alone, so a mail that every reader's check refuses for another reason (a key
 that its sender no longer has) is still pointed at, and that row is read from

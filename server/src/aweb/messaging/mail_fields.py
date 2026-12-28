@@ -27,7 +27,7 @@ class MailFieldsRefused(ValueError):
 
 def _act_words(act: Mapping[str, Any]) -> str | None:
     """The body of an act that says no more than the act, or None."""
-    if act["act"] == "answer":
+    if "choice" in act:
         return f"{act['choice']}. {act['text']}"
     return _ACT_WORDS.get(act["act"])
 

@@ -1,4 +1,4 @@
-"""Choose the state pointers of mail threads stored before migration 023.
+"""Choose the state pointers of mail threads stored before migrations 023 and 033.
 
 Each batch takes up to 100 mail conversations in conversation_id order and
 reads each one's mail again with the function that a late writer uses

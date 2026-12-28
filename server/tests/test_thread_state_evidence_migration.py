@@ -58,3 +58,27 @@ async def test_backfill_resumes_and_matches_the_writer(aweb_cloud_db, monkeypatc
     assert await db.fetch_all(pointers) == written
     for thread, expected in threads:
         assert await thread.evidence() == expected
+
+
+@pytest.mark.asyncio
+async def test_migration_033_reads_the_stored_threads_again(aweb_cloud_db):
+    db = aweb_cloud_db.aweb_db
+    several = {
+        "act": "ask",
+        "questions": [{"choices": ["Red", "Blue"], "text": "Which one?"}] * 2,
+        "v": 3,
+    }
+    thread = await _Thread(aweb_cloud_db).open()
+    await _write(thread, [("ask", "A", several)])
+    # unreachable-state: a database of the version before 033, which took this ask for words.
+    await db.execute(
+        "UPDATE {{tables.conversations}} SET state_question_message_id = NULL"
+    )
+    await db.execute(
+        "DELETE FROM {{tables.schema_migrations}} WHERE filename LIKE '033_%'"
+    )
+    assert await thread.evidence() == []
+
+    await apply_native_migrations(db)
+    assert (await pending_native_migrations(db)).ready
+    assert await thread.evidence() == ["ask"]

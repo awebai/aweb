@@ -1272,6 +1272,7 @@ reference duplication are mutation-tested failures.
 | `machine-link-agent-states-v1.json` | The aweb client's `machine_app_link_test.go`; the aweb app's server keeps a copy for its own test |
 | `thread-act-v1.json` | Go AWID in the aweb client, `thread_act_test.go`; TypeScript channel-core `thread_act.test.ts` |
 | `thread-act-v2.json` | Go AWID in the aweb client, `thread_act_test.go`; the aweb client's thread state, `mail_question_test.go`; TypeScript channel-core `thread_act.test.ts` |
+| `thread-act-v3.json` | the same as `thread-act-v2.json`; Python aweb `test_thread_state_evidence.py` |
 | `thread-line-v1.json` | Go AWID in the aweb client, `thread_line_test.go`; Python aweb `test_thread_lines.py` |
 | `thread-readers-v1.json` | Its `messages`: Go AWID in the aweb client, `thread_readers_test.go`; Python aweb `test_thread_readers.py`. Its `service` and `reads` cases: none yet, until the service and the client open such threads |
 | `hosted-mail-fields-v1.json` | Python aweb `test_hosted_mail_fields.py`, through the hosted signer; Go AWID in the aweb client, `hosted_mail_fields_test.go` |

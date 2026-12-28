@@ -415,8 +415,9 @@ ROOT_CONSUMERS = {
         '"../../../../../docs/vectors/thread-state-evidence-v1.json"',
     ),
     PurePosixPath("server/tests/test_thread_state_evidence.py"): _consumer(
-        ("thread-act-v2.json", "thread-state-evidence-v1.json"),
+        ("thread-act-v2.json", "thread-act-v3.json", "thread-state-evidence-v1.json"),
         '_VECTORS / "thread-act-v2.json"',
+        '_VECTORS / "thread-act-v3.json"',
         '_VECTORS / "thread-state-evidence-v1.json"',
     ),
     PurePosixPath("server/tests/test_human_channels_participants.py"): _consumer(
