@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/registryoperations"
 )
 
 // hostedCloud is a component double for the hosted service's CLI routes:
@@ -39,6 +42,14 @@ type hostedCloud struct {
 	// silentFrom is the first acceptance that gets no answer while the client
 	// waits for one, or 0.
 	silentFrom int
+	// dropped is how many acceptances lose their connection before any answer.
+	dropped int
+	// denied is the code of a service that lets nobody in.
+	denied string
+	// codes counts the emailed codes entered, and sent holds each distinct
+	// acceptance.
+	codes int
+	sent  map[string]bool
 }
 
 func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
@@ -65,6 +76,7 @@ func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
 			Code string `json:"code"`
 		}
 		json.Unmarshal(body, &asked)
+		c.codes++
 		if asked.Code != "12345678" {
 			c.t.Errorf("the code read after the invitation was %q", asked.Code)
 		}
@@ -83,6 +95,17 @@ func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
 		c.accepts++
 		var accept map[string]any
 		json.Unmarshal(body, &accept)
+		if c.sent == nil {
+			c.sent = map[string]bool{}
+		}
+		c.sent[string(body)] = true
+		if c.accepts <= c.dropped {
+			panic(http.ErrAbortHandler)
+		}
+		if c.denied != "" {
+			reply(403, map[string]any{"code": c.denied})
+			return
+		}
 		if c.taken != "" && accept["name"] == c.taken {
 			reply(409, map[string]any{"code": "name_taken"})
 			return
@@ -226,6 +249,64 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 	}
 }
 
+// joinAt runs the hosted join of cloud's invitation as the person in use, for
+// at most limit, with typed after the invitation. Every call is the same join.
+func (c *hostedCloud) joinAt(t *testing.T, ctx context.Context, limit string) func(typed string, flags ...string) (exit int, out, errOut string) {
+	t.Helper()
+	peer := httptest.NewServer(http.HandlerFunc(c.serve))
+	t.Cleanup(peer.Close)
+	c.origin = peer.URL
+	envelope, _ := json.Marshal(map[string]any{"v": 1, "t": "aw_inv_hostedJoinStackBearer", "a": peer.URL + "/api"})
+	token := "aw_inv_v1_" + base64.RawURLEncoding.EncodeToString(envelope)
+	return func(typed string, flags ...string) (int, string, string) {
+		t.Helper()
+		c.accepts = 0
+		var out, errOut bytes.Buffer
+		root := newRootCommand(&out, &errOut)
+		root.SetIn(strings.NewReader(token + "\n" + typed))
+		root.SetArgs(append([]string{"team", "join", "--address", c.name + "@example.test", "--name", c.name, "--timeout", limit}, flags...))
+		atTerminal(t, nil)
+		exit := 0
+		if err := root.ExecuteContext(ctx); err != nil {
+			exit = reportCommandError(root, root.OutOrStdout().(*trackedWriter), err, slices.Contains(flags, "--json"))
+		}
+		return exit, out.String(), errOut.String()
+	}
+}
+
+// foundedJoiner is the founder in use here and their key: a person who joins
+// at a hostedCloud.
+func foundedJoiner(t *testing.T, w foundedWorld) (personlocal.Selection, string) {
+	t.Helper()
+	selection, _ := selectedFounder(t, w)
+	record, err := awconfig.LoadHumanRecord(selection.Domain, selection.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := teamServiceResolver
+	teamServiceResolver = w.stack.TXTResolver()
+	t.Cleanup(func() { teamServiceResolver = previous })
+	noHomeSelected(t)
+	return selection, record.DIDKey
+}
+
+func waitingFor(teamID string) string {
+	return "Your join to " + teamID + " is waiting for approval. In a minute, run the same command again, with the same invitation.\n"
+}
+
+// checkWaits requires said, a join's --json, to be one that waits for teamID
+// with certificateID.
+func checkWaits(t *testing.T, said, teamID, certificateID string) {
+	t.Helper()
+	var answer hostedJoinOutput
+	if err := json.Unmarshal([]byte(said), &answer); err != nil {
+		t.Fatalf("%v: %s", err, said)
+	}
+	if answer.Identity.Status != "registered" || answer.Admission != (hostedJoinAdmission{Status: "pending", TeamID: teamID, CertificateID: certificateID}) {
+		t.Fatalf("a join waiting for approval answered %s", said)
+	}
+}
+
 // A join whose time ends before the team has let the person in says that it
 // waits and how to go on, and exits 1, a step that ran and is not done (the
 // first-run analysis, J30). It is no refusal, whether the time ends between
@@ -234,54 +315,134 @@ func TestAHostedJoinWaitingForApprovalSaysSo(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	w := newFoundedWorld(t, ctx)
-	selection, _ := selectedFounder(t, w)
-	record, err := awconfig.LoadHumanRecord(selection.Domain, selection.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	person, key := foundedJoiner(t, w)
 	teamID := awid.BuildTeamID(w.domain, "admin")
-	previous := teamServiceResolver
-	teamServiceResolver = w.stack.TXTResolver()
-	t.Cleanup(func() { teamServiceResolver = previous })
-	noHomeSelected(t)
-
 	waits := func(t *testing.T, silentFrom int) {
-		cloud := &hostedCloud{t: t, person: selection.ID, key: record.DIDKey, team: teamID, certificateID: "c-1", name: "bob", unnamed: true, unsettled: true, silentFrom: silentFrom}
-		peer := httptest.NewServer(http.HandlerFunc(cloud.serve))
-		defer peer.Close()
-		cloud.origin = peer.URL
-		envelope, _ := json.Marshal(map[string]any{"v": 1, "t": "aw_inv_hostedJoinStackBearer", "a": peer.URL + "/api"})
-		token := "aw_inv_v1_" + base64.RawURLEncoding.EncodeToString(envelope)
-		join := func(flags ...string) string {
-			t.Helper()
-			cloud.accepts = 0
-			var out, errOut bytes.Buffer
-			root := newRootCommand(&out, &errOut)
-			root.SetIn(strings.NewReader(token + "\n12345678\n"))
-			root.SetArgs(append([]string{"team", "join", "--address", "bob@example.test", "--name", "bob", "--timeout", "3s"}, flags...))
-			atTerminal(t, nil)
-			err := root.ExecuteContext(ctx)
-			if exit := reportCommandError(root, root.OutOrStdout().(*trackedWriter), err, len(flags) > 0); exit != 1 {
-				t.Fatalf("a join waiting for approval: exit %d, %v\n%s%s", exit, err, out.String(), errOut.String())
-			}
-			if cloud.accepts < 2 {
-				t.Fatalf("the service was asked %d times", cloud.accepts)
-			}
-			return out.String()
-		}
-		if said := join(); said != "Your join to "+teamID+" is waiting for approval. In a minute, run the same command again, with the same invitation.\n" {
-			t.Fatalf("a join waiting for approval said %q", said)
+		cloud := &hostedCloud{t: t, person: person.ID, key: key, team: teamID, certificateID: "c-1", name: "bob", unnamed: true, unsettled: true, silentFrom: silentFrom}
+		join := cloud.joinAt(t, ctx, "3s")
+		if exit, out, errOut := join("12345678\n"); exit != 1 || out != waitingFor(teamID) || cloud.accepts < 2 {
+			t.Fatalf("a join waiting for approval: exit %d after %d asks\n%s%s", exit, cloud.accepts, out, errOut)
 		}
 		// The same join, run again as it says.
-		said := join("--json")
-		var answer hostedJoinOutput
-		if err := json.Unmarshal([]byte(said), &answer); err != nil {
-			t.Fatalf("%v: %s", err, said)
+		exit, out, errOut := join("", "--json")
+		if exit != 1 || cloud.accepts < 2 {
+			t.Fatalf("a join waiting for approval: exit %d after %d asks\n%s%s", exit, cloud.accepts, out, errOut)
 		}
-		if answer.Identity.Status != "registered" || answer.Admission != (hostedJoinAdmission{Status: "pending", TeamID: teamID, CertificateID: "c-1"}) {
-			t.Fatalf("a join waiting for approval answered %s", said)
-		}
+		checkWaits(t, out, teamID, "c-1")
 	}
 	t.Run("the time ends between two asks", func(t *testing.T) { waits(t, 0) })
 	t.Run("the time ends during an ask", func(t *testing.T) { waits(t, 2) })
+}
+
+// An acceptance that gets no answer refuses nobody: the join says so once and
+// asks again with the same acceptance, never at once, until the service
+// answers or the time ends. An answer that says no is a refusal.
+func TestAHostedJoinAsksAgainAfterNoAnswer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	person, key := foundedJoiner(t, w)
+	teamID := awid.BuildTeamID(w.domain, "admin")
+	dir, err := awconfig.HumanRecordDir(person.Domain, person.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(dir, teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, one := range []struct {
+		name, limit string
+		dropped     int
+		denied      string
+		exit        int
+		says        string
+	}{
+		{"the service answers later", "1m", 2, "", 0, "You are in " + teamID + " as " + cert.Alias + ".\n"},
+		{"the time ends first", "5s", 1000, "", 1, waitingFor(teamID)},
+		{"the service then says no", "1m", 1, "invitation_expired", 2, "You were not let in to " + teamID + ".\nThis invitation is no longer open."},
+	} {
+		t.Run(one.name, func(t *testing.T) {
+			cloud := &hostedCloud{t: t, person: person.ID, key: key, team: teamID, certificateID: cert.CertificateID, name: cert.Alias, dropped: one.dropped, denied: one.denied}
+			join := cloud.joinAt(t, ctx, one.limit)
+			began := time.Now()
+			exit, out, errOut := join("12345678\n")
+			if exit != one.exit || !strings.HasPrefix(out, one.says) || strings.Count(errOut, "No answer from "+cloud.origin+" yet. Asking again.") != 1 {
+				t.Fatalf("exit %d after %d asks\nOUT %s\nERR %s", exit, cloud.accepts, out, errOut)
+			}
+			asks := cloud.accepts
+			if len(cloud.sent) != 1 || asks < 2 || asks > one.dropped+1 || time.Since(began) < time.Duration(asks-1)*hostedJoinSilentPause {
+				t.Fatalf("%d asks with %d acceptances in %s", asks, len(cloud.sent), time.Since(began))
+			}
+			if one.exit == 1 {
+				exit, out, errOut := join("", "--json")
+				if exit != 1 {
+					t.Fatalf("the same join again: exit %d\n%s%s", exit, out, errOut)
+				}
+				checkWaits(t, out, teamID, "")
+			}
+		})
+	}
+}
+
+// A person the service has let in, whose join's time ends in the install, was
+// refused by nobody: the join waits, and run again it installs the membership
+// with no other code. A refusal of the install stays one.
+func TestAHostedJoinGoesOnWithItsInstall(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	person, key := foundedJoiner(t, w)
+	// A team of another organisation, which holds the person's certificate.
+	domain, controller, teamKey := "globex."+w.person.Domain, newKey(t), newKey(t)
+	registerHostedNamespace(t, w.stack, w.pin, domain, controller, w.person.NamespaceKey)
+	if _, err := registryoperations.CreateTeam(ctx, w.person.Resolver, w.pin, domain, "builders", "Builders", didOf(teamKey), controller); err != nil {
+		t.Fatal(err)
+	}
+	teamID := awid.BuildTeamID(domain, "builders")
+	cert, err := awid.SignTeamCertificate(teamKey, awid.TeamCertificateFields{Team: teamID, MemberDIDKey: key, MemberDIDAW: person.ID, Alias: "bob", IdentityScope: awid.IdentityModeGlobal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := awid.NewAWIDRegistryClient(w.stack.RegistryHTTPClient(t), w.person.Resolver)
+	if err := registry.TrustRegistryOrigin(w.pin); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.RegisterCertificate(ctx, w.pin, domain, "builders", cert, teamKey); err != nil {
+		t.Fatal(err)
+	}
+	cloud := &hostedCloud{t: t, person: person.ID, key: key, team: teamID, certificateID: cert.CertificateID, name: "bob"}
+
+	install := hostedJoinInstall
+	t.Cleanup(func() { hostedJoinInstall = install })
+	hostedJoinInstall = func(ctx context.Context, p *personSelection, encoded string, resolver awid.TXTResolver) (teamJoinOutput, error) {
+		<-ctx.Done()
+		return install(ctx, p, encoded, resolver)
+	}
+	join := cloud.joinAt(t, ctx, "3s")
+	if exit, out, errOut := join("12345678\n"); exit != 1 || out != waitingFor(teamID) {
+		t.Fatalf("a join whose time ended in the install: exit %d\n%s%s", exit, out, errOut)
+	}
+	exit, out, errOut := join("", "--json")
+	if exit != 1 {
+		t.Fatalf("a join whose time ended in the install: exit %d\n%s%s", exit, out, errOut)
+	}
+	checkWaits(t, out, teamID, cert.CertificateID)
+
+	hostedJoinInstall = func(ctx context.Context, _ *personSelection, _ string, _ awid.TXTResolver) (teamJoinOutput, error) {
+		<-ctx.Done()
+		return teamJoinOutput{}, refuse("membership_not_active", "certificate is revoked")
+	}
+	if exit, out, errOut := join(""); exit != 2 || out != "You were not let in to "+teamID+".\ncertificate is revoked\n" {
+		t.Fatalf("a refused install: exit %d\n%s%s", exit, out, errOut)
+	}
+
+	hostedJoinInstall = install
+	t.Chdir(canonicalDir(t))
+	if exit, out, errOut := join("", "--timeout", "1m"); exit != 0 || out != "You are in "+teamID+" as bob.\n" {
+		t.Fatalf("the same join again: exit %d\n%s%s", exit, out, errOut)
+	}
+	if cloud.codes != 1 || len(cloud.sent) != 1 {
+		t.Fatalf("%d codes and %d acceptances, want one of each", cloud.codes, len(cloud.sent))
+	}
 }

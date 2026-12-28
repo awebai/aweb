@@ -188,13 +188,7 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 		return heldRefusal(err)
 	}
 	if admission.Status != "admitted" {
-		// The original acceptance stays pending; the same join resumes it.
-		out.Admission.CertificateID = admission.CertificateID
-		if err := printOutput(cmd, out, formatHostedJoin); err != nil {
-			return err
-		}
-		// A step that ran and is not done yet (the first-run analysis, J30).
-		return &retainedResult{exit: 1, message: "admission pending"}
+		return hostedJoinWaits(cmd, out, admission)
 	}
 
 	// The admission phase has released the invitation, the person's custody
@@ -207,7 +201,7 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 	}
 	registry, err := registrysel.DomainRegistry(ctx, teamServiceResolver, domain, "")
 	if err != nil {
-		return hostedJoinRefused(cmd, out, err)
+		return hostedJoinStopped(ctx, cmd, out, admission, err)
 	}
 	encoded, err := encodeTeamInvitation(teamInvitation{V: 1, TeamID: admission.TeamID, RegistryURL: registry, CertificateID: admission.CertificateID, MemberDIDAW: out.Identity.ID, MemberDomain: out.Identity.Domain})
 	if err != nil {
@@ -224,7 +218,7 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 	}
 	joined, err := hostedJoinInstall(ctx, person, encoded, teamServiceResolver)
 	if err != nil {
-		return hostedJoinRefused(cmd, out, err)
+		return hostedJoinStopped(ctx, cmd, out, admission, err)
 	}
 	if joined.TeamID != admission.TeamID || joined.CertificateID != admission.CertificateID || joined.Alias != admission.Name {
 		return hostedJoinRefused(cmd, out, refuse("admission_target_mismatch", "the installed membership is not the admitted one"))
@@ -407,8 +401,10 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 	if err := join.RecordAcceptance(hostedJoinTarget{InviteID: target.InviteID, TeamID: target.TeamID, Name: target.Name}, accept.Body()); err != nil {
 		return none, err
 	}
-	// waiting is the service's last answer while the acceptance is unsettled.
+	// waiting is the service's last answer while the acceptance is unsettled,
+	// and silent whether the person was told that it gave none.
 	var waiting founderauth.TeamAdmission
+	silent := false
 	for {
 		admission, err := profile.AcceptTeamInvitation(ctx, accept.Body(), target)
 		var refused *founderauth.Error
@@ -424,23 +420,38 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 			// reviewer's return of PR 586).
 			return none, refuse(nameTaken, "%s already has a member named %s. Run the same join again with --name and another name in place of that one, and paste the same invitation.", target.TeamID, target.Name)
 		}
-		if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		pause := time.Second
+		switch {
+		case err == nil && admission.Status == "admitted":
+			return admission, nil
+		case err == nil:
+			waiting = admission
+		case ctx.Err() != nil && errors.Is(err, ctx.Err()):
 			// The time ended before the service answered. Nobody was refused,
 			// and the recorded acceptance stands, as between two asks.
 			return waiting, nil
-		}
-		if err != nil || admission.Status == "admitted" {
+		case founderauth.Unanswered(err):
+			// Nor did a request that got no answer refuse anybody.
+			pause = hostedJoinSilentPause
+			if !silent {
+				silent = true
+				fmt.Fprintf(cmd.ErrOrStderr(), "No answer from %s yet. Asking again. If this goes on, check your connection.\n", origin)
+			}
+		default:
 			return admission, err
 		}
-		waiting = admission
-		wait := time.Duration(max(admission.RetryAfterSeconds, 1)) * time.Second
+		wait := max(time.Duration(waiting.RetryAfterSeconds)*time.Second, pause)
 		select {
 		case <-ctx.Done():
-			return admission, nil
+			return waiting, nil
 		case <-time.After(wait):
 		}
 	}
 }
+
+// hostedJoinSilentPause is the least time a join waits before it asks a
+// service again that gave no answer.
+const hostedJoinSilentPause = 2 * time.Second
 
 // takeInvitedID gives profile's account the ID its invitation carries, and
 // makes that person the one in use here, unless somebody else is. pending is
@@ -494,6 +505,29 @@ func joinName(started *hostedJoinContext, proposed *string, address string) stri
 	local, _, _ := strings.Cut(address, "@")
 	name, _ := orgcreate.PersonName(local)
 	return name
+}
+
+// hostedJoinWaits reports a join whose time ended before the person was in
+// the team here, with admission, the service's last answer. The recorded
+// acceptance stays, and the same join goes on with it.
+func hostedJoinWaits(cmd *cobra.Command, out hostedJoinOutput, admission founderauth.TeamAdmission) error {
+	out.Admission.CertificateID = admission.CertificateID
+	if err := printOutput(cmd, out, formatHostedJoin); err != nil {
+		return err
+	}
+	// A step that ran and is not done yet (the first-run analysis, J30).
+	return &retainedResult{exit: 1, message: "admission pending"}
+}
+
+// hostedJoinStopped reports err, which stopped the install of admission's
+// membership. When the join's time ended it waits, unless err is a refusal
+// that more time would not change.
+func hostedJoinStopped(ctx context.Context, cmd *cobra.Command, out hostedJoinOutput, admission founderauth.TeamAdmission, err error) error {
+	var refused *refusal
+	if ctx.Err() != nil && (!errors.As(err, &refused) || refused.code == string(awid.CurrentCertificateUnavailable)) {
+		return hostedJoinWaits(cmd, out, admission)
+	}
+	return hostedJoinRefused(cmd, out, err)
 }
 
 // hostedJoinRefused reports a refused or failed admission beside the
