@@ -186,7 +186,9 @@ test("the report of a spawn to come looks its harness up as that spawn would: on
   assert.equal(says(old), null);
   assert.match(says(supported, { config: old }), TOO_OLD);
   await killServer();
-  assert.match(says(supported, { env: { OATS_TEST_LOGIN_SHELL: loginShell(`${old}:${SYSTEM}`) } }), TOO_OLD, "with no server yet, the PATH that the first start gives it");
+  // The login shell answers here, so the user session is read too, with the caller's own tools: a stand-in that has nothing to say.
+  const session = bin("user-session", { systemctl: "#!/bin/sh\nexit 0\n", launchctl: "#!/bin/sh\nexit 0\n" });
+  assert.match(says(`${supported}:${session}`, { env: { OATS_TEST_LOGIN_SHELL: loginShell(`${old}:${SYSTEM}`) } }), TOO_OLD, "with no server yet, the PATH that the first start gives it");
   assert.equal(existsSync(cwd), false);
   assert.throws(() => tmuxOn("list-sessions"), "it starts no server");
 });
