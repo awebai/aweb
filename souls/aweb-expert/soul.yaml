@@ -1,9 +1,0 @@
-schemaVersion: 2
-name: aweb-expert
-description: OSS aweb direction, architecture, adoption and integration judgment; takes coordination, implementation, review and investigation assignments as task-purpose instances.
-# workspace by default; an implementation assignment is spawned with
-# `--work worktree` (AGENTS.md, Assignments).
-work: workspace
-# oats.core, oats.okf and oats.aweb come from the workspace defaults. What this
-# soul owns and reads in the aweb knowledge base is okf.json beside this file.
-launch: { harness: claude, model: claude-opus-5-5 }

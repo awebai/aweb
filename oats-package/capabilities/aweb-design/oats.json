@@ -1,0 +1,15 @@
+{
+  "capability": "team.aweb-design",
+  "private": true,
+  "version": "2.0.1",
+  "compatibility": {
+    "oats": ">=0.69.7"
+  },
+  "description": "The aweb design system and the UI threat model of the aweb app: two skills. A copy of framework/capabilities/oats-aweb-design, for the souls of this package: change it there, and copy it again.",
+  "requires": [],
+  "inject": "injects/aweb-design.md",
+  "skills": [
+    "skills/aweb-design",
+    "skills/aweb-ui-threat-model"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "capability": "team.talking",
+  "version": "1.0.1",
+  "compatibility": {
+    "oats": ">=0.30.0"
+  },
+  "description": "How an agent that the person talks to writes in threads: answer at once, one matter for each thread, titles, questions, a plan and its sign-off, the state at the end of a turn, resolve, pictures and visual replies, with the command for each. Its last part, \"Your style\", is each person's own.",
+  "requires": [],
+  "inject": "injects/talking.md"
+}

@@ -1,0 +1,8 @@
+{
+  "capability": "team.reviewing",
+  "version": "1.0.1",
+  "compatibility": { "oats": ">=0.30.0" },
+  "description": "How the reviewer reviews one pull request at each exact head, with three passes by name (security, architecture, simplification), posts its verdict there and aligns with the developer. For the reviewer.",
+  "requires": [],
+  "inject": "injects/reviewing.md"
+}

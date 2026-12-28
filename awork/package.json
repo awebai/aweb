@@ -1,0 +1,20 @@
+{
+  "name": "awork-tests",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "description": "The packages of the tests only: `awork` and the scripts take none.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc",
+    "test": "./run-test.sh && ./run-unit.sh && ./run-backup-test.sh && ./run-admin-test.sh"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.4",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

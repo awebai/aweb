@@ -1,0 +1,10 @@
+{
+  "capability": "team.developing",
+  "version": "1.0.2",
+  "compatibility": {
+    "oats": ">=0.30.0"
+  },
+  "description": "How a developer builds its part from the plan with the fast check, opens the pull request, says \"done\" with the proof, and aligns with the reviewer. For every developer.",
+  "requires": [],
+  "inject": "injects/developing.md"
+}

@@ -1,0 +1,231 @@
+// The shape of the shared base of the work. Seven kinds: Person, Agent, Area, Goal, Project,
+// Task, Note.
+
+node Person @instruction("A human who works in this base. What it is not: an Agent. The slug is per-<x>, and the key of that person signs in as the actor act-<x>. holds_hosted is true for the ONE person who holds the hosted service: only that person's yes makes a decision of the part hosted (omitted for everybody else). mail_address is the address that takes mail from the other teams (omitted when not known). Only the admin adds a Person or moves holds_hosted.") {
+    slug: String @key
+    name: String @index
+    holds_hosted: Bool?
+    mail_address: String?
+    brief: String?
+    createdAt: DateTime
+    updatedAt: DateTime
+}
+
+node Agent @instruction("One role of a person's team of agents, not one session. It raises Tasks (TaskRaisedByAgent) and has ideas (NoteByAgent). What it is not: a Person. An agent writes with the key of its person.") {
+    slug: String @key
+    name: String @index
+    status: enum(active, paused, retired) @index
+    createdAt: DateTime
+    updatedAt: DateTime
+}
+
+node Area @instruction("A product, with no end, and with its repos list. What it is not: work with an end (that is a Project). Few and stable. Goals, Projects, Tasks, decisions and ideas hang under Areas.") {
+    slug: String @key
+    name: String @index
+    kind: enum(product, other) @index
+    status: enum(active, paused, archived) @index
+    repos: [String]?
+    brief: String?
+    body: String?
+    createdAt: DateTime
+    updatedAt: DateTime
+}
+
+node Goal @instruction("An outcome that a person wants. What it is not: a finite Project. It groups the Projects and Tasks that lead to it. A goal is achieved or abandoned, never deleted. said_words, said_on, said_where and said_via hold the person's words for it, when and where they said them, and who recorded them (omitted when unknown).") {
+    slug: String @key
+    name: String @index
+    status: enum(active, achieved, abandoned, paused) @index
+    why: String?
+    target: String?
+    due: Date?
+    achieved_on: Date?
+    said_words: String?
+    said_on: Date?
+    said_where: String?
+    said_via: String?
+    brief: String?
+    body: String?
+    createdAt: DateTime
+    updatedAt: DateTime
+}
+
+node Project @instruction("Work with an end, inside an Area. What it is not: a product (that is an Area) or one step (that is a Task). outcome states what done looks like. urgent is true only when a person called it urgent (never false; omitted otherwise), with urgent_on, urgent_words and urgent_via for when, the words, and who recorded them. hosted is true for a Project of the hosted service: only the person who holds that service hands it over (omitted otherwise).") {
+    slug: String @key
+    name: String @index
+    status: enum(exploring, active, paused, completed, abandoned) @index
+    started: Date?
+    finished: Date?
+    outcome: String?
+    hosted: Bool?
+    urgent: Bool? @index
+    urgent_on: Date?
+    urgent_words: String?
+    urgent_via: String?
+    brief: String?
+    body: String?
+    createdAt: DateTime
+    updatedAt: DateTime
+}
+
+node Task @instruction("A thing that a person or an agent committed to do. What it is not: an epic (Project). status: a new Task lands in inbox, and only its holder moves it to next. doer says who does it: agent, or person, and then TaskAssignedToPerson names them (omitted means not said). TaskHeldByPerson is the person whose team holds it, always exactly one. TaskWaitingOnPerson names each person who owes the next move; waiting_on is a wait on anything else, in words. kind decision is a question to a person; with a slug task-proposal-... it is a proposed decision, part says for which part (product or hosted), standing is true for a standing rule, TaskYesByPerson holds each yes so far, and move_to is the slug of the person that it gives its Task or Project to (omitted when it moves nothing), and replaces is the slug of the decision that stops to bind when this one is made. started_by is the agent that started it, by the name that it gave. An open Task with a started_by is HELD by that agent, also while it waits; started_at is when. produced holds links or slugs of what the Task yielded. urgent as for a Project. A postponed Task keeps original_due. hosted is as for a Project, and a Task in such a Project belongs to the hosted service too.") {
+    slug: String @key
+    name: String @index
+    status: enum(inbox, next, in_progress, waiting, someday, done, cancelled) @index
+    doer: enum(person, agent)? @index
+    kind: enum(action, research, decision, reminder, admin, errand, conversation, chore, activity)?
+    part: enum(product, hosted, team)?
+    standing: Bool?
+    move_to: String?
+    replaces: String?
+    hosted: Bool?
+    urgent: Bool? @index
+    urgent_on: Date?
+    urgent_words: String?
+    urgent_via: String?
+    due: Date? @index
+    original_due: Date?
+    remind_at: DateTime?
+    completed_on: Date?
+    started_by: String?
+    started_at: DateTime?
+    waiting_on: String?
+    produced: [String]?
+    brief: String?
+    body: String?
+    createdAt: DateTime
+    updatedAt: DateTime
+}
+
+node Note @instruction("A decision or an idea about the work, or a remark: one line that a person puts on a Task of any team (NoteAboutTask), beside its text, or the line that a move by a decision leaves on the Task or the Project. What it is not: a Task. A decision links one or more persons who said yes (NoteYesByPerson), and part says which rule it passed: product (two persons), hosted (the one person who holds the hosted service) or team (one person, for the work of that person's own team only). standing is true for a rule that stays in force (omitted otherwise; nothing reads it yet). move_to, on a decision of two persons, is the slug of the person that its Task or Project goes to: only such a decision moves a holder. An idea links who had it (NoteByPerson or NoteByAgent). Each Note is linked to its Project or Area. A decision that a newer one replaced is archived, and the newer one links it (LinkedNote).") {
+    slug: String @key
+    name: String @index
+    kind: enum(decision, idea, remark) @index
+    part: enum(product, hosted, team)?
+    standing: Bool?
+    move_to: String?
+    date: Date @index
+    archived: Bool?
+    brief: String?
+    body: String?
+    createdAt: DateTime
+    updatedAt: DateTime
+}
+
+edge GoalForArea: Goal -> Area {
+    @unique(@src, @dst)
+}
+
+edge ProjectInArea: Project -> Area {
+    @unique(@src, @dst)
+}
+
+edge ProjectHeldByPerson: Project -> Person @instruction("The person whose team holds this Project: the ONE link with no until. The others are the persons who held it before. As TaskHeldByPerson.") {
+    given_by: String?
+    until: DateTime?
+    @key(@src, @dst)
+}
+
+edge ProjectRealisesGoal: Project -> Goal {
+    @unique(@src, @dst)
+}
+
+edge ProjectDependsOnProject: Project -> Project @instruction("The source Project waits for the target Project to complete.") {
+    reason: String?
+    @unique(@src, @dst)
+}
+
+edge TaskForGoal: Task -> Goal {
+    @unique(@src, @dst)
+}
+
+edge TaskForProject: Task -> Project {
+    @unique(@src, @dst)
+}
+
+edge TaskForArea: Task -> Area {
+    @unique(@src, @dst)
+}
+
+edge TaskHeldByPerson: Task -> Person @instruction("The person whose team holds this Task: the ONE link with no until. The links with an until are the persons who held it before, and until when. The key makes a hand-over one write: it puts an until on the old holder's link and adds the new holder's, so a Task is never without a holder. given_by is the slug of the person who handed it over, or who moved it by a decision of two persons: a remark on the Task then names the decision.") {
+    given_by: String?
+    until: DateTime?
+    @key(@src, @dst)
+}
+
+edge TaskRaisedByPerson: Task -> Person @card(0..1) @instruction("The person whose key added this Task. Not who holds it (TaskHeldByPerson). The link travels in the write that makes the Task, and there is one.") {
+    @unique(@src, @dst)
+}
+
+edge TaskRaisedByAgent: Task -> Agent @instruction("The agent that added this Task, when an agent did.") {
+    @unique(@src, @dst)
+}
+
+edge TaskNextProposedByPerson: Task -> Person @instruction("A person who does not hold this Task and proposes to move it to next. The holder's own next takes it. The link stays as the record.") {
+    @unique(@src, @dst)
+}
+
+edge TaskAssignedToPerson: Task -> Person @card(0..1) @instruction("The person who does this Task (doer is person). Not who holds it, and not a wait.") {
+    @unique(@src, @dst)
+}
+
+edge TaskWaitingOnPerson: Task -> Person @instruction("A person who owes the next move. Remove the edge when they deliver.") {
+    @unique(@src, @dst)
+}
+
+edge TaskClosedByPerson: Task -> Person @card(0..1) @instruction("The person whose key closed this Task (done, dropped, refused or decided), and when.") {
+    at: DateTime
+    @unique(@src, @dst)
+}
+
+edge TaskYesByPerson: Task -> Person @instruction("On a proposed decision: a person who said yes to it, and when. The first is the person who proposed it.") {
+    at: DateTime
+    @unique(@src, @dst)
+}
+
+edge TaskAboutTask: Task -> Task @instruction("On a proposed decision: the Task that it is about. The decision then links the same Task (NoteAboutTask).") {
+    @unique(@src, @dst)
+}
+
+edge TaskDependsOnTask: Task -> Task {
+    kind: enum(blocked_by, prerequisite, sequence, waiting_on)?
+    reason: String?
+    @unique(@src, @dst)
+}
+
+edge TaskDependsOnProject: Task -> Project @instruction("A Task waits for a Project to finish.") {
+    reason: String?
+    @unique(@src, @dst)
+}
+
+edge TaskFromNote: Task -> Note @instruction("The decision or the idea that a Task came from; source_locator holds the place in it.") {
+    source_locator: String?
+    @unique(@src, @dst)
+}
+
+edge NoteAboutProject: Note -> Project {
+    @unique(@src, @dst)
+}
+
+edge NoteAboutTask: Note -> Task @instruction("The Task that a remark is on, or that a decision is about when it is not about the whole Project.") {
+    @unique(@src, @dst)
+}
+
+edge NoteAboutArea: Note -> Area {
+    @unique(@src, @dst)
+}
+
+edge NoteYesByPerson: Note -> Person @instruction("On a decision: a person who said yes to it. One or more.") {
+    @unique(@src, @dst)
+}
+
+edge NoteByPerson: Note -> Person @instruction("Who had the idea, who proposed the decision, or whose key wrote the remark.") {
+    @unique(@src, @dst)
+}
+
+edge NoteByAgent: Note -> Agent @instruction("The agent that had the idea.") {
+    @unique(@src, @dst)
+}
+
+edge LinkedNote: Note -> Note @instruction("The source Note replaces the target Note.") {
+    @unique(@src, @dst)
+}

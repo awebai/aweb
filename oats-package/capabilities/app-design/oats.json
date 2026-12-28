@@ -1,0 +1,10 @@
+{
+  "capability": "team.app-design",
+  "version": "1.0.0",
+  "compatibility": {
+    "oats": ">=0.30.0"
+  },
+  "description": "The design rules of the app, for the lead who plans a screen and the UI developer who builds it. It names the two skills of team.aweb-design.",
+  "requires": [],
+  "inject": "injects/app-design.md"
+}

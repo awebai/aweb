@@ -1,0 +1,10 @@
+{
+  "capability": "team.building-ui",
+  "version": "1.1.0",
+  "compatibility": {
+    "oats": ">=0.30.0"
+  },
+  "description": "How the UI developer shows its work to the person live before any review, and fixes the person's comments on a screen. For the UI developer, beside team.developing; the design rules are team.app-design.",
+  "requires": [],
+  "inject": "injects/building-ui.md"
+}

@@ -1,0 +1,10 @@
+{
+  "capability": "team.leading",
+  "version": "1.2.0",
+  "compatibility": {
+    "oats": ">=0.30.0"
+  },
+  "description": "How a lead plans a feature with the person, drives its build in a round (several developers, one full run, one review), and lands it; it is the one place of the merge rule. For each lead; the coordinator's own capability names it for a small change.",
+  "requires": [],
+  "inject": "injects/leading.md"
+}

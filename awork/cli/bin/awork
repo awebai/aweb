@@ -1,0 +1,17 @@
+#!/usr/bin/env node
+import module from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+
+if (Number(process.versions.node.split('.')[0]) < 24) {
+  console.error(`awork: it needs Node 24 or later, and this is ${process.versions.node}.`);
+  process.exit(2);
+}
+
+// `awork` is TypeScript that Node strips and compiles at each start, which takes longer than a
+// short read. Node keeps the result here, checks each file against its source, and starts
+// without it when the folder cannot be written.
+module.enableCompileCache(path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'awork', 'compiled'));
+
+const { runCli } = await import('../src/cli.ts');
+process.exitCode = await runCli(process.argv.slice(2));

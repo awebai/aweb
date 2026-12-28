@@ -1,0 +1,433 @@
+// The writes of `awork`. A thing and the links that it cannot be without go in ONE write, so
+// that a stop between two writes leaves no half thing.
+
+query add_work_item($slug: String, $name: String, $status: String, $doer: String?, $kind: String?, $hosted: Bool?, $urgent: Bool?, $urgent_on: Date?, $urgent_words: String?, $urgent_via: String?, $due: Date?, $original_due: Date?, $remind_at: DateTime?, $brief: String?, $body: String?, $completed_on: Date?, $holder: String, $raised_by: String)
+  @description("Create a Task with the person who holds it and the person whose key added it. doer: person or agent. urgent: true only, never false.") {
+    insert Task { slug: $slug, name: $name, status: $status, doer: $doer, kind: $kind, hosted: $hosted, urgent: $urgent, urgent_on: $urgent_on, urgent_words: $urgent_words, urgent_via: $urgent_via, due: $due, original_due: $original_due, remind_at: $remind_at, brief: $brief, body: $body, completed_on: $completed_on, createdAt: now(), updatedAt: now() }
+    insert TaskHeldByPerson { from: $slug, to: $holder }
+    insert TaskRaisedByPerson { from: $slug, to: $raised_by }
+}
+
+query add_proposal_about_project($slug: String, $name: String, $part: String, $standing: Bool?, $move_to: String?, $replaces: String?, $body: String?, $person: String, $about: String)
+  @description("About a project. Record a proposed decision with its first yes: the person who proposes it, who also holds it.") {
+    insert Task { slug: $slug, name: $name, status: "inbox", doer: "person", kind: "decision", part: $part, standing: $standing, move_to: $move_to, replaces: $replaces, body: $body, createdAt: now(), updatedAt: now() }
+    insert TaskHeldByPerson { from: $slug, to: $person }
+    insert TaskRaisedByPerson { from: $slug, to: $person }
+    insert TaskYesByPerson { from: $slug, to: $person, at: now() }
+    insert TaskForProject { from: $slug, to: $about }
+}
+
+query add_proposal_about_area($slug: String, $name: String, $part: String, $standing: Bool?, $replaces: String?, $body: String?, $person: String, $about: String)
+  @description("About an area. Record a proposed decision with its first yes: the person who proposes it, who also holds it.") {
+    insert Task { slug: $slug, name: $name, status: "inbox", doer: "person", kind: "decision", part: $part, standing: $standing, replaces: $replaces, body: $body, createdAt: now(), updatedAt: now() }
+    insert TaskHeldByPerson { from: $slug, to: $person }
+    insert TaskRaisedByPerson { from: $slug, to: $person }
+    insert TaskYesByPerson { from: $slug, to: $person, at: now() }
+    insert TaskForArea { from: $slug, to: $about }
+}
+
+query add_proposal_about_task($slug: String, $name: String, $part: String, $standing: Bool?, $move_to: String?, $replaces: String?, $body: String?, $person: String, $about: String)
+  @description("About one task. Record a proposed decision with its first yes: the person who proposes it, who also holds it.") {
+    insert Task { slug: $slug, name: $name, status: "inbox", doer: "person", kind: "decision", part: $part, standing: $standing, move_to: $move_to, replaces: $replaces, body: $body, createdAt: now(), updatedAt: now() }
+    insert TaskHeldByPerson { from: $slug, to: $person }
+    insert TaskRaisedByPerson { from: $slug, to: $person }
+    insert TaskYesByPerson { from: $slug, to: $person, at: now() }
+    insert TaskAboutTask { from: $slug, to: $about }
+}
+
+query confirm_proposal_two_about_project($proposal: String, $note: String, $name: String, $part: String, $standing: Bool?, $move_to: String?, $date: Date, $body: String?, $first: String, $second: String, $completed_on: Date, $produced: [String], $about: String, $replaces: String?)
+  @description("About a project. The second yes: the decision with both persons, and the proposal closed, in one write. Send it only with if-graph-commit.") {
+    insert TaskYesByPerson { from: $proposal, to: $second, at: now() }
+    insert TaskClosedByPerson { from: $proposal, to: $second, at: now() }
+    insert Note { slug: $note, name: $name, kind: "decision", part: $part, standing: $standing, move_to: $move_to, date: $date, body: $body, createdAt: now(), updatedAt: now() }
+    insert NoteYesByPerson { from: $note, to: $first }
+    insert NoteYesByPerson { from: $note, to: $second }
+    insert NoteByPerson { from: $note, to: $first }
+    update Task set { status: "done", completed_on: $completed_on, produced: $produced, updatedAt: now() } where slug = $proposal
+    insert NoteAboutProject { from: $note, to: $about }
+    update Note set { archived: true, updatedAt: now() } where slug = $replaces
+}
+
+query confirm_proposal_two_about_area($proposal: String, $note: String, $name: String, $part: String, $standing: Bool?, $date: Date, $body: String?, $first: String, $second: String, $completed_on: Date, $produced: [String], $about: String, $replaces: String?)
+  @description("About an area. The second yes: the decision with both persons, and the proposal closed, in one write. Send it only with if-graph-commit.") {
+    insert TaskYesByPerson { from: $proposal, to: $second, at: now() }
+    insert TaskClosedByPerson { from: $proposal, to: $second, at: now() }
+    insert Note { slug: $note, name: $name, kind: "decision", part: $part, standing: $standing, date: $date, body: $body, createdAt: now(), updatedAt: now() }
+    insert NoteYesByPerson { from: $note, to: $first }
+    insert NoteYesByPerson { from: $note, to: $second }
+    insert NoteByPerson { from: $note, to: $first }
+    update Task set { status: "done", completed_on: $completed_on, produced: $produced, updatedAt: now() } where slug = $proposal
+    insert NoteAboutArea { from: $note, to: $about }
+    update Note set { archived: true, updatedAt: now() } where slug = $replaces
+}
+
+query confirm_proposal_two_about_task($proposal: String, $note: String, $name: String, $part: String, $standing: Bool?, $move_to: String?, $date: Date, $body: String?, $first: String, $second: String, $completed_on: Date, $produced: [String], $about: String, $replaces: String?)
+  @description("About one task. The second yes: the decision with both persons, and the proposal closed, in one write. Send it only with if-graph-commit.") {
+    insert TaskYesByPerson { from: $proposal, to: $second, at: now() }
+    insert TaskClosedByPerson { from: $proposal, to: $second, at: now() }
+    insert Note { slug: $note, name: $name, kind: "decision", part: $part, standing: $standing, move_to: $move_to, date: $date, body: $body, createdAt: now(), updatedAt: now() }
+    insert NoteYesByPerson { from: $note, to: $first }
+    insert NoteYesByPerson { from: $note, to: $second }
+    insert NoteByPerson { from: $note, to: $first }
+    update Task set { status: "done", completed_on: $completed_on, produced: $produced, updatedAt: now() } where slug = $proposal
+    insert NoteAboutTask { from: $note, to: $about }
+    update Note set { archived: true, updatedAt: now() } where slug = $replaces
+}
+
+query confirm_proposal_one_about_project($proposal: String, $note: String, $name: String, $part: String, $standing: Bool?, $date: Date, $body: String?, $proposer: String, $yes: String, $completed_on: Date, $produced: [String], $about: String, $replaces: String?)
+  @description("About a project. The one yes that is enough, on a proposal of another person: the decision, and the proposal closed, in one write. Send it only with if-graph-commit.") {
+    insert TaskYesByPerson { from: $proposal, to: $yes, at: now() }
+    insert TaskClosedByPerson { from: $proposal, to: $yes, at: now() }
+    insert Note { slug: $note, name: $name, kind: "decision", part: $part, standing: $standing, date: $date, body: $body, createdAt: now(), updatedAt: now() }
+    insert NoteYesByPerson { from: $note, to: $yes }
+    insert NoteByPerson { from: $note, to: $proposer }
+    update Task set { status: "done", completed_on: $completed_on, produced: $produced, updatedAt: now() } where slug = $proposal
+    insert NoteAboutProject { from: $note, to: $about }
+    update Note set { archived: true, updatedAt: now() } where slug = $replaces
+}
+
+query confirm_proposal_one_about_area($proposal: String, $note: String, $name: String, $part: String, $standing: Bool?, $date: Date, $body: String?, $proposer: String, $yes: String, $completed_on: Date, $produced: [String], $about: String, $replaces: String?)
+  @description("About an area. The one yes that is enough, on a proposal of another person: the decision, and the proposal closed, in one write. Send it only with if-graph-commit.") {
+    insert TaskYesByPerson { from: $proposal, to: $yes, at: now() }
+    insert TaskClosedByPerson { from: $proposal, to: $yes, at: now() }
+    insert Note { slug: $note, name: $name, kind: "decision", part: $part, standing: $standing, date: $date, body: $body, createdAt: now(), updatedAt: now() }
+    insert NoteYesByPerson { from: $note, to: $yes }
+    insert NoteByPerson { from: $note, to: $proposer }
+    update Task set { status: "done", completed_on: $completed_on, produced: $produced, updatedAt: now() } where slug = $proposal
+    insert NoteAboutArea { from: $note, to: $about }
+    update Note set { archived: true, updatedAt: now() } where slug = $replaces
+}
+
+query confirm_proposal_one_about_task($proposal: String, $note: String, $name: String, $part: String, $standing: Bool?, $date: Date, $body: String?, $proposer: String, $yes: String, $completed_on: Date, $produced: [String], $about: String, $replaces: String?)
+  @description("About one task. The one yes that is enough, on a proposal of another person: the decision, and the proposal closed, in one write. Send it only with if-graph-commit.") {
+    insert TaskYesByPerson { from: $proposal, to: $yes, at: now() }
+    insert TaskClosedByPerson { from: $proposal, to: $yes, at: now() }
+    insert Note { slug: $note, name: $name, kind: "decision", part: $part, standing: $standing, date: $date, body: $body, createdAt: now(), updatedAt: now() }
+    insert NoteYesByPerson { from: $note, to: $yes }
+    insert NoteByPerson { from: $note, to: $proposer }
+    update Task set { status: "done", completed_on: $completed_on, produced: $produced, updatedAt: now() } where slug = $proposal
+    insert NoteAboutTask { from: $note, to: $about }
+    update Note set { archived: true, updatedAt: now() } where slug = $replaces
+}
+
+query add_decision_about_project($slug: String, $name: String, $part: String, $standing: Bool?, $date: Date, $body: String?, $yes: String, $about: String, $replaces: String?)
+  @description("About a project. A decision in one step, where the yes of one person is enough. Send it only with if-graph-commit.") {
+    insert Note { slug: $slug, name: $name, kind: "decision", part: $part, standing: $standing, date: $date, body: $body, createdAt: now(), updatedAt: now() }
+    insert NoteYesByPerson { from: $slug, to: $yes }
+    insert NoteByPerson { from: $slug, to: $yes }
+    insert NoteAboutProject { from: $slug, to: $about }
+    update Note set { archived: true, updatedAt: now() } where slug = $replaces
+}
+
+query add_decision_about_area($slug: String, $name: String, $part: String, $standing: Bool?, $date: Date, $body: String?, $yes: String, $about: String, $replaces: String?)
+  @description("About an area. A decision in one step, where the yes of one person is enough. Send it only with if-graph-commit.") {
+    insert Note { slug: $slug, name: $name, kind: "decision", part: $part, standing: $standing, date: $date, body: $body, createdAt: now(), updatedAt: now() }
+    insert NoteYesByPerson { from: $slug, to: $yes }
+    insert NoteByPerson { from: $slug, to: $yes }
+    insert NoteAboutArea { from: $slug, to: $about }
+    update Note set { archived: true, updatedAt: now() } where slug = $replaces
+}
+
+query add_decision_about_task($slug: String, $name: String, $part: String, $standing: Bool?, $date: Date, $body: String?, $yes: String, $about: String, $replaces: String?)
+  @description("About one task. A decision in one step, where the yes of one person is enough. Send it only with if-graph-commit.") {
+    insert Note { slug: $slug, name: $name, kind: "decision", part: $part, standing: $standing, date: $date, body: $body, createdAt: now(), updatedAt: now() }
+    insert NoteYesByPerson { from: $slug, to: $yes }
+    insert NoteByPerson { from: $slug, to: $yes }
+    insert NoteAboutTask { from: $slug, to: $about }
+    update Note set { archived: true, updatedAt: now() } where slug = $replaces
+}
+
+query add_note($slug: String, $name: String, $kind: String, $date: Date, $body: String?, $brief: String?)
+  @description("Write one idea down. Its author and its Project or Area are links. Send it only with if-graph-commit.") {
+    insert Note { slug: $slug, name: $name, kind: $kind, date: $date, body: $body, brief: $brief, createdAt: now(), updatedAt: now() }
+}
+
+query add_goal($slug: String, $name: String, $said_words: String, $said_on: Date, $said_where: String, $said_via: String, $area: String)
+  @description("Create an active goal in its area, with the words of the person who wants it. Send it only with if-graph-commit.") {
+    insert Goal { slug: $slug, name: $name, status: "active", said_words: $said_words, said_on: $said_on, said_where: $said_where, said_via: $said_via, createdAt: now(), updatedAt: now() }
+    insert GoalForArea { from: $slug, to: $area }
+}
+
+query add_project($slug: String, $name: String, $status: String, $started: Date?, $brief: String?, $body: String?, $outcome: String?, $hosted: Bool?, $area: String, $holder: String)
+  @description("Create a project or epic in its area, with the person who holds it. status: exploring, active, paused, completed, abandoned. outcome states what done looks like.") {
+    insert Project { slug: $slug, name: $name, status: $status, started: $started, outcome: $outcome, hosted: $hosted, brief: $brief, body: $body, createdAt: now(), updatedAt: now() }
+    insert ProjectInArea { from: $slug, to: $area }
+    insert ProjectHeldByPerson { from: $slug, to: $holder }
+}
+
+query link_task_assigned_to_person($task: String, $person: String) @description("The person who does a task.") {
+    insert TaskAssignedToPerson { from: $task, to: $person }
+}
+
+query unlink_task_assigned_to_person($task: String, $person: String)
+  @description("This person no longer does the task.") {
+    delete TaskAssignedToPerson where @src = $task and @dst = $person
+}
+
+query link_task_yes_by_person($task: String, $person: String)
+  @description("A yes to a proposed decision that does not decide it. Send it only with if-graph-commit.") {
+    insert TaskYesByPerson { from: $task, to: $person, at: now() }
+}
+
+query link_note_yes_by_person($note: String, $person: String) @description("One more person who said yes to a decision.") {
+    insert NoteYesByPerson { from: $note, to: $person }
+}
+
+query propose_task_next($task: String, $person: String)
+  @description("A person who does not hold a task proposes to move it to next.") {
+    insert TaskNextProposedByPerson { from: $task, to: $person }
+}
+
+query remove_task_waiting_on($task: String, $person: String)
+  @description("This person delivered: drop their waiting-on link, and leave the links of other persons.") {
+    delete TaskWaitingOnPerson where @src = $task and @dst = $person
+}
+
+query link_note_about_project($note: String, $project: String) @description("A note about a project.") {
+    insert NoteAboutProject { from: $note, to: $project }
+}
+
+query add_remark($slug: String, $line: String, $date: Date, $task: String, $person: String)
+  @description("One line of a person on a task of any team. The task itself does not change. Send it only with if-graph-commit.") {
+    insert Note { slug: $slug, name: $line, kind: "remark", date: $date, createdAt: now(), updatedAt: now() }
+    insert NoteAboutTask { from: $slug, to: $task }
+    insert NoteByPerson { from: $slug, to: $person }
+}
+
+query link_note_about_area($note: String, $area: String) @description("A note about an Area.") {
+    insert NoteAboutArea { from: $note, to: $area }
+}
+
+query link_note_by_person($note: String, $person: String) @description("Who had the idea or said the words of this note (a person).") {
+    insert NoteByPerson { from: $note, to: $person }
+}
+
+query link_note_by_agent($note: String, $agent: String) @description("Which agent had the idea or said the words of this note.") {
+    insert NoteByAgent { from: $note, to: $agent }
+}
+
+query link_notes($note: String, $other: String) @description("The record that a decision replaced another one, which its own write has archived.") {
+    insert LinkedNote { from: $note, to: $other }
+}
+
+query link_task_waiting_on_person($task: String, $person: String) @description("A person who owes the next move on a task.") {
+    insert TaskWaitingOnPerson { from: $task, to: $person }
+}
+
+query link_task_for_project($task: String, $project: String) @description("A task belonging to a project.") {
+    insert TaskForProject { from: $task, to: $project }
+}
+
+query link_task_for_goal($task: String, $goal: String) @description("A task serving a goal.") {
+    insert TaskForGoal { from: $task, to: $goal }
+}
+
+query link_task_for_area($task: String, $area: String) @description("A task in an Area.") {
+    insert TaskForArea { from: $task, to: $area }
+}
+
+query link_task_from_note($task: String, $note: String, $source_locator: String?) @description("The note a task came from; source_locator holds the place in the note.") {
+    insert TaskFromNote { from: $task, to: $note, source_locator: $source_locator }
+}
+
+query link_task_depends_on($task: String, $blocker: String, $kind: String?, $reason: String?)
+  @description("A dependency between tasks. kind: blocked_by, prerequisite, sequence, waiting_on.") {
+    insert TaskDependsOnTask { from: $task, to: $blocker, kind: $kind, reason: $reason }
+}
+
+query link_task_depends_on_project($task: String, $project: String, $reason: String?)
+  @description("Record that a task waits for a blocker project to complete.") {
+    insert TaskDependsOnProject { from: $task, to: $project, reason: $reason }
+}
+
+query add_agent($slug: String, $name: String)
+  @description("Create an active Agent node.") {
+    insert Agent { slug: $slug, name: $name, status: "active", createdAt: now(), updatedAt: now() }
+}
+
+query link_task_raised_by_agent($task: String, $agent: String)
+  @description("Record which Agent raised a task.") {
+    insert TaskRaisedByAgent { from: $task, to: $agent }
+}
+
+query link_project_realises_goal($project: String, $goal: String) @description("A project that realises a goal.") {
+    insert ProjectRealisesGoal { from: $project, to: $goal }
+}
+
+query link_project_depends_on($project: String, $blocker: String, $reason: String?)
+  @description("Record that a project waits for a blocker project to complete.") {
+    insert ProjectDependsOnProject { from: $project, to: $blocker, reason: $reason }
+}
+
+query add_task_proof($slug: String, $produced: [String])
+  @description("The proof links of a task that is done already.") {
+    update Task set { produced: $produced, updatedAt: now() } where slug = $slug
+}
+
+query close_task($slug: String, $completed_on: Date, $produced: [String], $person: String)
+  @description("Mark a task done on a day, with its proof links and the person whose key closes it, in one write.") {
+    insert TaskClosedByPerson { from: $slug, to: $person, at: now() }
+    update Task set { status: "done", completed_on: $completed_on, produced: $produced, updatedAt: now() } where slug = $slug
+}
+
+query cancel_task($slug: String, $body: String?, $person: String)
+  @description("Cancel a task, with the line that says why in its body and the person whose key cancels it, in one write.") {
+    insert TaskClosedByPerson { from: $slug, to: $person, at: now() }
+    update Task set { status: "cancelled", body: $body, updatedAt: now() } where slug = $slug
+}
+
+query start_task($slug: String, $started_by: String)
+  @description("Start a task, with the name of the agent that starts it. Send it only with if-graph-commit.") {
+    update Task set { status: "in_progress", started_by: $started_by, started_at: now(), updatedAt: now() } where slug = $slug
+}
+
+query take_over_task($slug: String, $started_by: String)
+  @description("Another agent of the same person takes a started task. Send it only with if-graph-commit.") {
+    update Task set { started_by: $started_by, updatedAt: now() } where slug = $slug
+}
+
+query hand_over_task($task: String, $from: String, $to: String)
+  @description("The holder of a task hands it to another person, in one write: the old link gets its end, the new one is there. Send it only with if-graph-commit.") {
+    insert TaskHeldByPerson { from: $task, to: $from, until: now() }
+    insert TaskHeldByPerson { from: $task, to: $to, given_by: $from }
+}
+
+query hand_over_project($project: String, $from: String, $to: String)
+  @description("The holder of a project hands it to another person, in one write. Send it only with if-graph-commit.") {
+    insert ProjectHeldByPerson { from: $project, to: $from, until: now() }
+    insert ProjectHeldByPerson { from: $project, to: $to, given_by: $from }
+}
+
+query move_task_by_decision($task: String, $from: String, $to: String, $by: String, $remark: String, $line: String, $date: Date, $status: String, $started_by: String?, $started_at: DateTime?)
+  @description("A decision of two persons moves a task to another holder, in one write: the links, a line that says so, and no agent has it started. started_by and started_at must be null. Send it only with if-graph-commit.") {
+    insert TaskHeldByPerson { from: $task, to: $from, until: now() }
+    insert TaskHeldByPerson { from: $task, to: $to, given_by: $by }
+    insert Note { slug: $remark, name: $line, kind: "remark", date: $date, createdAt: now(), updatedAt: now() }
+    insert NoteAboutTask { from: $remark, to: $task }
+    insert NoteByPerson { from: $remark, to: $by }
+    update Task set { status: $status, started_by: $started_by, started_at: $started_at, updatedAt: now() } where slug = $task
+}
+
+query move_project_by_decision($project: String, $from: String, $to: String, $by: String, $remark: String, $line: String, $date: Date)
+  @description("A decision of two persons moves a project to another holder, in one write: the links, and a line that says so. Send it only with if-graph-commit.") {
+    insert ProjectHeldByPerson { from: $project, to: $from, until: now() }
+    insert ProjectHeldByPerson { from: $project, to: $to, given_by: $by }
+    insert Note { slug: $remark, name: $line, kind: "remark", date: $date, createdAt: now(), updatedAt: now() }
+    insert NoteAboutProject { from: $remark, to: $project }
+    insert NoteByPerson { from: $remark, to: $by }
+}
+
+query update_task_status($slug: String, $status: String)
+  @description("Move a task between inbox, next, in_progress, waiting and someday.") {
+    update Task set { status: $status, updatedAt: now() } where slug = $slug
+}
+
+query set_task_hosted($slug: String, $hosted: Bool?)
+  @description("Mark a task as one of the hosted service: true, or null to take the mark off.") {
+    update Task set { hosted: $hosted, updatedAt: now() } where slug = $slug
+}
+
+query set_project_hosted($slug: String, $hosted: Bool?)
+  @description("Mark a project as one of the hosted service: true, or null to take the mark off.") {
+    update Project set { hosted: $hosted, updatedAt: now() } where slug = $slug
+}
+
+query set_task_urgent($slug: String, $urgent_on: Date, $urgent_words: String, $urgent_via: String)
+  @description("Mark a task urgent with the day that a person said it, their words, and who recorded it.") {
+    update Task set { urgent: true, urgent_on: $urgent_on, urgent_words: $urgent_words, urgent_via: $urgent_via, updatedAt: now() } where slug = $slug
+}
+
+query clear_task_urgent($slug: String, $body: String?, $urgent: Bool?, $urgent_on: Date?, $urgent_words: String?, $urgent_via: String?)
+  @description("Remove the urgent mark from a task and store the trace line in body. Omnigraph GQ has no null literal, so the four urgent params must be null or omitted; any non-null value matches zero rows.") {
+    update Task set { urgent: $urgent, urgent_on: $urgent_on, urgent_words: $urgent_words, urgent_via: $urgent_via, body: $body, updatedAt: now() } where slug = $slug and $urgent is null and $urgent_on is null and $urgent_words is null and $urgent_via is null
+}
+
+query update_task_text($slug: String, $name: String, $brief: String?, $body: String?)
+  @description("Rename or re-describe a task.") {
+    update Task set { name: $name, brief: $brief, body: $body, updatedAt: now() } where slug = $slug
+}
+
+query set_task_waiting($slug: String, $waiting_on: String?, $status: String)
+  @description("The words of a wait (or null at its end) and the status that goes with it, in one write.") {
+    update Task set { waiting_on: $waiting_on, status: $status, updatedAt: now() } where slug = $slug
+}
+
+query set_task_waiting_on($slug: String, $waiting_on: String?)
+  @description("Set or clear non-person waiting context on a task.") {
+    update Task set { waiting_on: $waiting_on, updatedAt: now() } where slug = $slug
+}
+
+query set_task_fields($slug: String, $due: Date?, $original_due: Date?, $remind_at: DateTime?, $kind: String?, $doer: String?)
+  @description("Update optional planning fields on a task (due, original_due, remind_at, kind, doer). Read first and pass current values for fields that stay.") {
+    update Task set { due: $due, original_due: $original_due, remind_at: $remind_at, kind: $kind, doer: $doer, updatedAt: now() } where slug = $slug
+}
+
+query update_note_body($slug: String, $body: String)
+  @description("Replace the body of a note. Read the note first.") {
+    update Note set { body: $body, updatedAt: now() } where slug = $slug
+}
+
+query update_area_status_and_body($slug: String, $status: String, $body: String?)
+  @description("Set an area's status (active, paused, archived) and body.") {
+    update Area set { status: $status, body: $body, updatedAt: now() } where slug = $slug
+}
+
+query update_goal_status_and_body($slug: String, $status: String, $achieved_on: Date?, $body: String?)
+  @description("Set a goal's status, achieved_on date, and body.") {
+    update Goal set { status: $status, achieved_on: $achieved_on, body: $body, updatedAt: now() } where slug = $slug
+}
+
+query update_project_status($slug: String, $status: String, $finished: Date?)
+  @description("Set a project's status: exploring, active, paused, completed, abandoned.") {
+    update Project set { status: $status, finished: $finished, updatedAt: now() } where slug = $slug
+}
+
+query update_project_status_and_body($slug: String, $status: String, $finished: Date?, $body: String?)
+  @description("Set a project's status, finished date, and body.") {
+    update Project set { status: $status, finished: $finished, body: $body, updatedAt: now() } where slug = $slug
+}
+
+query update_project_text($slug: String, $name: String, $outcome: String?, $brief: String?, $body: String?)
+  @description("Rename or re-describe a project, including its outcome and body.") {
+    update Project set { name: $name, outcome: $outcome, brief: $brief, body: $body, updatedAt: now() } where slug = $slug
+}
+
+query set_project_urgent($slug: String, $urgent_on: Date, $urgent_words: String, $urgent_via: String)
+  @description("Mark a project urgent with the day that a person said it, their words, and who recorded it.") {
+    update Project set { urgent: true, urgent_on: $urgent_on, urgent_words: $urgent_words, urgent_via: $urgent_via, updatedAt: now() } where slug = $slug
+}
+
+query clear_project_urgent($slug: String, $body: String?, $urgent: Bool?, $urgent_on: Date?, $urgent_words: String?, $urgent_via: String?)
+  @description("Remove the urgent mark from a project and store the trace line in body. Omnigraph GQ has no null literal, so the four urgent params must be null or omitted; any non-null value matches zero rows.") {
+    update Project set { urgent: $urgent, urgent_on: $urgent_on, urgent_words: $urgent_words, urgent_via: $urgent_via, body: $body, updatedAt: now() } where slug = $slug and $urgent is null and $urgent_on is null and $urgent_words is null and $urgent_via is null
+}
+
+query unlink_project_depends_on($project: String, $blocker: String)
+  @description("Remove a dependency edge between a project and its blocker project.") {
+    delete ProjectDependsOnProject where @src = $project and @dst = $blocker
+}
+
+query unlink_task_depends_on($task: String, $blocker: String)
+  @description("Remove a dependency edge between a task and its blocker task.") {
+    delete TaskDependsOnTask where @src = $task and @dst = $blocker
+}
+
+query unlink_task_depends_on_project($task: String, $project: String)
+  @description("Remove a dependency edge between a task and its blocker project.") {
+    delete TaskDependsOnProject where @src = $task and @dst = $project
+}
+
+query unlink_task_for_project($task: String, $project: String)
+  @description("Remove a TaskForProject edge when moving a task between projects or out of a project.") {
+    delete TaskForProject where @src = $task and @dst = $project
+}
+
+query unlink_project_realises_goal($project: String, $goal: String)
+  @description("Remove a ProjectRealisesGoal edge between a project and a goal.") {
+    delete ProjectRealisesGoal where @src = $project and @dst = $goal
+}
+
+query unlink_task_for_goal($task: String, $goal: String)
+  @description("Remove a TaskForGoal edge between a task and a goal.") {
+    delete TaskForGoal where @src = $task and @dst = $goal
+}

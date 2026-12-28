@@ -1,0 +1,32 @@
+{
+  "package": "aweb.team",
+  "version": "0.1.0",
+  "description": "A draft. The souls and the rules of a shared team, for a product of more than one person. docs/team/README.md says what the set is.",
+  "compatibility": {
+    "oats": ">=0.30.0"
+  },
+  "capabilities": [
+    "capabilities/agents",
+    "capabilities/app-design",
+    "capabilities/aweb-design",
+    "capabilities/building-ui",
+    "capabilities/coordinating",
+    "capabilities/developing",
+    "capabilities/leading",
+    "capabilities/reviewing",
+    "capabilities/shared-work",
+    "capabilities/talking",
+    "capabilities/tasks",
+    "capabilities/tasks-work",
+    "capabilities/teams-craft"
+  ],
+  "souls": [
+    "souls/aweb-expert",
+    "souls/coordination-expert",
+    "souls/kingsley",
+    "souls/luna",
+    "souls/moody",
+    "souls/ui-expert",
+    "souls/weasley"
+  ]
+}

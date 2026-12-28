@@ -1,0 +1,31 @@
+# DRAFT. The form of the organisation's file: one organisation for the product, a team for each
+# person, and the common team. The names in angle brackets are placeholders. The filled file is
+# one for all persons, and it stands in the shared repository, which can be public: so it holds no
+# machine, no key, no address and no start setting (`launch:`) of anybody. Each person's team in it
+# changes only with that person's yes.
+organization: <its domain>
+# The shared souls and rules, at one full commit: a push there changes nobody's agents. A new version
+# is a change of this one line.
+packages:
+  aweb.team: git:github.com/<owner>/<repository>@<full commit>
+# A repository in this list is read at its newest commit. So the list is empty: an agent that works in
+# a repository gets its clone at the start (`--repo`).
+repositories: []
+# Each reader is one command for all persons. Each person's machines have their own program under
+# that name (docs/team/person/TEMPLATE.md).
+tasks:
+  reader: [<command>, <argument>]     # reads one Task of the shared Task system
+memory:
+  reader: [<command>, <argument>]     # reads the session log of that person's own agents
+# The set needs no `defaults:`: each soul names all that it loads in its soul.yaml.
+teams:
+  <person one>:
+    warm-coordinator: aweb.team/kingsley
+    souls: [aweb.team/kingsley, aweb.team/aweb-expert, aweb.team/ui-expert, aweb.team/coordination-expert, aweb.team/weasley, aweb.team/luna, aweb.team/moody]
+  <person two>:
+    warm-coordinator: aweb.team/kingsley
+    souls: [aweb.team/kingsley, aweb.team/aweb-expert, aweb.team/ui-expert, aweb.team/coordination-expert, aweb.team/weasley, aweb.team/luna, aweb.team/moody]
+  <the common team>:
+    # One lasting agent of each person, the seat (team.shared-work, "The coordinators of different
+    # persons"). It has the coordinator's soul, and no warm coordinator: nobody starts one here.
+    souls: [aweb.team/kingsley]

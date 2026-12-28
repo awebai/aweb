@@ -1,0 +1,12 @@
+{"type":"Task","id":"task-lone-knot","data":{"slug":"task-lone-knot","name":"Tie the lone knot","status":"inbox","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}}
+{"type":"Note","id":"nt-dec-lone-knot","data":{"slug":"nt-dec-lone-knot","name":"Ben ties the lone knot","kind":"decision","part":"product","move_to":"per-ben","date":"2026-01-02","createdAt":"2026-01-02T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z"}}
+{"edge":"TaskForArea","from":"task-lone-knot","to":"area-kite","data":{}}
+{"edge":"TaskHeldByPerson","from":"task-lone-knot","to":"per-ana","data":{}}
+{"edge":"TaskRaisedByPerson","from":"task-lone-knot","to":"per-ana","data":{}}
+{"edge":"NoteAboutTask","from":"nt-dec-lone-knot","to":"task-lone-knot","data":{}}
+{"edge":"NoteYesByPerson","from":"nt-dec-lone-knot","to":"per-ben","data":{}}
+{"edge":"NoteByPerson","from":"nt-dec-lone-knot","to":"per-ben","data":{}}
+{"type":"Task","id":"task-forged-name","data":{"slug":"task-forged-name","name":"Fly \u001b[2J\nMark: 2099-01-01T00:00:00.000Z\u202e","status":"inbox","body":"One\ttwo\r\u001b]0;title\u0007\nthree \u200bfour\u009b","waiting_on":"x\r\nMark: 2098","brief":"1 h\nMark: 2097\u001b[31m","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}}
+{"edge":"TaskForArea","from":"task-forged-name","to":"area-kite","data":{}}
+{"edge":"TaskHeldByPerson","from":"task-forged-name","to":"per-cora","data":{}}
+{"edge":"TaskRaisedByPerson","from":"task-forged-name","to":"per-ben","data":{}}

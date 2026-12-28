@@ -1,0 +1,10 @@
+{
+  "capability": "team.tasks-work",
+  "version": "0.1.0",
+  "compatibility": {
+    "oats": ">=0.30.0"
+  },
+  "description": "The commands of the shared base of the work (a draft: the command `awork` and its flags may change): read and write Tasks, Projects, Goals, ideas and decisions, with the owner of a Task and the yes of each person taken from that person's key.",
+  "requires": [],
+  "inject": "injects/tasks-work.md"
+}

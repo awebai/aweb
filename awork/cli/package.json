@@ -1,0 +1,14 @@
+{
+  "name": "awork",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "description": "awork: the command-line interface to the shared base of the work. No npm runtime dependencies.",
+  "type": "module",
+  "bin": {
+    "awork": "./bin/awork"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

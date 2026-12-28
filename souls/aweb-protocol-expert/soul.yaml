@@ -1,8 +1,0 @@
-schemaVersion: 2
-name: aweb-protocol-expert
-description: The open aweb protocol contracts (identity, teams, federation, messaging, events, the aw CLI and runtime integrations); implements and reviews protocol changes as task-purpose instances.
-work: worktree
-# oats.core, oats.okf and oats.aweb come from the workspace defaults. What this
-# soul owns and reads in the aweb knowledge base is okf.json beside this file.
-# Yolo is a host launch setting.
-launch: { harness: claude, model: claude-opus-5-5 }
