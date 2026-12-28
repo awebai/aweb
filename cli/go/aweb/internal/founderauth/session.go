@@ -350,6 +350,14 @@ type unreachable struct {
 
 func (e *unreachable) Error() string { return e.text }
 func (e *unreachable) Unwrap() error { return e.err }
+
+// Unanswered reports whether err is a request that got no answer: it says
+// neither yes nor no, and the service may have received the request.
+func Unanswered(err error) bool {
+	var none *unreachable
+	return errors.As(err, &none)
+}
+
 func isCode(err error, code string) bool {
 	var refusal *Error
 	return errors.As(err, &refusal) && refusal.Code == code
