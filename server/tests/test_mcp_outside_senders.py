@@ -342,8 +342,18 @@ async def _registries_that_hang(pair):
 @pytest.mark.asyncio
 async def test_a_registry_that_hangs_holds_no_page_and_no_teammate(pair, monkeypatch):
     monkeypatch.setattr(sender_reading, "_PAGE_SECONDS", 1.0)
-    async with _registries_that_hang(pair) as (domains, _), asyncio.timeout(6):
-        strangers, below = await _page(pair, domains)
+    async with (
+        _registries_that_hang(pair) as (domains, _),
+        asyncio.timeout(None) as limit,
+    ):
+        # Of the reading alone: a busy machine takes its time to write the mail.
+        strangers, below = await _page(
+            pair,
+            domains,
+            before_reading=lambda: limit.reschedule(
+                asyncio.get_running_loop().time() + 6
+            ),
+        )
     assert {reading.status.value for reading in strangers} == {"verification_stale"}
     assert not any(reading.withheld for reading in strangers)
     assert below.status.value == "verified", below
