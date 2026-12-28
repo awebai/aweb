@@ -1,3 +1,4 @@
+import "../scripts/test-file-tmpdir.mjs";
 // scripts/check-installed-packages.mjs: what it finds, and that it fails closed. Each case is a small
 // project of its own with a lock, a node_modules and a cache laid out as npm lays them out; no network.
 import { test } from "node:test";
