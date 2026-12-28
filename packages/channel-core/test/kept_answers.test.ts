@@ -1,13 +1,21 @@
 import * as ed from "@noble/ed25519";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { computeDIDKey, RegistryResolver } from "../src/index.js";
 import { computeStableID } from "../src/identity/did.js";
 import { Pieces } from "../src/identity/listening.js";
 import { KeptAnswers } from "../src/identity/kept_answers.js";
 import { canonicalDidLogPayload } from "../src/identity/registry.js";
+import { verifyBytes } from "../src/identity/signature_wire.js";
+
+vi.mock("../src/identity/signature_wire.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../src/identity/signature_wire.js")>();
+  return { ...original, verifyBytes: vi.fn(original.verifyBytes) };
+});
 
 // Strangers choose what is asked and answered: what is kept of it has a bound.
+
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 test("all maps together have one bound in number, and the oldest goes first", () => {
   const kept = new KeptAnswers(3), one = kept.map<number>(), other = kept.map<number>();
@@ -48,6 +56,9 @@ function longLog(length: number) {
 
 test("a long log is checked in pieces, others go on in between, and one that does not verify is not checked again at once", async () => {
   const { id, log } = longLog(129);
+  // The reader's clock stands still, so that a busy machine decides nothing here (registry_reads.test.ts has the time).
+  const { setInterval: every, clearInterval: stop } = globalThis;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   expect(JSON.stringify(log).length).toBeLessThan(128 * 1024);
   let logs = 0, bad = false;
   const registry = new RegistryResolver((async (input: RequestInfo | URL) => {
@@ -56,25 +67,31 @@ test("a long log is checked in pieces, others go on in between, and one that doe
     if (pathname.endsWith("/log")) logs += 1;
     return Response.json(pathname.includes("/addresses/") ? { did_aw: id } : pathname.endsWith("/log") ? now : { did_aw: id, current_did_key: log.at(-1)!.new_did_key, log_head: log.at(-1) });
   }) as typeof fetch, async () => [["awid=v1; controller=did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd; registry=https://a.registry.test;"]], undefined, { defaultRegistryURL: null });
+  // What the clock would say of a check that does too much, the work says: a look checks each signature once, and the head's
+  // once more, which comes with the key too; and all of it takes less of the processor than the time that a reader has.
+  const checked = vi.mocked(verifyBytes), pieces = vi.spyOn(Pieces.prototype, "turn"), work = { signatures: 129 + 1, pieces: 17 };
+  const did = () => ({ signatures: checked.mock.calls.length, pieces: pieces.mock.calls.length });
   let ticks = 0;
-  const other = setInterval(() => { ticks += 1; }, 1);
+  const other = every(() => { ticks += 1; }, 1);
   const check = () => registry.verifyStableIdentity("a.example/x", id, log.at(-1)!.new_did_key);
-  expect((await check()).outcome).toBe("OK_VERIFIED");
-  clearInterval(other);
+  const before = process.cpuUsage(), first = await check(), { user, system } = process.cpuUsage(before);
+  stop(other);
+  expect(first.outcome, first.error).toBe("OK_VERIFIED");
+  expect((user + system) / 1000, "ms of processor time for 129 entries").toBeLessThan(5_000);
   expect(ticks).toBeGreaterThan(8);
+  expect(did()).toEqual(work);
 
   bad = true;
   const again = new RegistryResolver((registry as unknown as { reads: { fetchImpl: typeof fetch } }).reads.fetchImpl, async () => [["awid=v1; controller=did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd; registry=https://a.registry.test;"]], undefined, { defaultRegistryURL: null });
   const outcome = async () => (await again.verifyStableIdentity("a.example/x", id, log.at(-1)!.new_did_key)).outcome;
-  const pieces = vi.spyOn(Pieces.prototype, "turn");
   logs = 0;
+  vi.clearAllMocks();
   expect(await outcome()).toBe("HARD_ERROR");
-  const once = pieces.mock.calls.length;
-  expect(once).toBeGreaterThan(8);
+  expect(did()).toEqual(work);
   for (let i = 0; i < 2; i++) expect(await outcome()).toBe("HARD_ERROR");
   // Read each time, since the registry may have mended it, and checked once.
-  expect(pieces.mock.calls.length).toBe(once);
+  expect(did()).toEqual({ signatures: work.signatures + 2, pieces: work.pieces });
   expect(logs).toBe(3);
   bad = false;
   expect(await outcome()).toBe("OK_VERIFIED");
-}, 30_000);
+});

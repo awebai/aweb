@@ -331,9 +331,9 @@ export class RegistryResolver {
       if (claim.allowed) {
         try {
           resolvedAddress = await this.resolveAddress(split.domain, split.name, true);
-          this.recordForcedRead(readKey, false);
+          this.recordForcedRead(readKey);
         } catch (error) {
-          this.recordForcedRead(readKey, true);
+          this.recordForcedRead(readKey, error);
           return notReadAgain(String(error));
         }
       }
@@ -377,9 +377,11 @@ export class RegistryResolver {
     return { allowed: true, lastFailed: false };
   }
 
-  private recordForcedRead(key: string, failed: boolean): void {
+  /** How a claimed read ended. One that was not asked used nothing: it is asked when there is time. */
+  private recordForcedRead(key: string, error?: unknown): void {
     const read = this.forcedReads.get(key);
-    if (read) this.forcedReads.set(key, { ...read, failed });
+    if (error instanceof NotAsked) this.forcedReads.delete(key);
+    else if (read) this.forcedReads.set(key, { ...read, failed: error !== undefined });
   }
 
   /** An addressless sender's key is read at the registry their presented ID
@@ -545,9 +547,9 @@ export class RegistryResolver {
         const staleKey = resolution.current_did_key;
         try {
           resolution = await this.resolveDidKey(registryURL, stableID, true);
-          this.recordForcedRead(readKey, false);
+          this.recordForcedRead(readKey);
         } catch (error) {
-          this.recordForcedRead(readKey, true);
+          this.recordForcedRead(readKey, error);
           return { outcome: "STALE_CACHE", currentDidKey: staleKey, error: String(error), countsForNone: answered(error) || error instanceof NotAsked };
         }
       }

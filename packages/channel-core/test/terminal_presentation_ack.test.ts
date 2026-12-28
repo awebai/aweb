@@ -106,7 +106,7 @@ describe.each(["mail", "chat"] as const)("terminal %s presentation acknowledgmen
       expect(text).toContain(`aweb ${kind} event received.`);
       expect(text).toContain("from: alice");
       expect(text).toContain("trust_status: verified");
-      expect(text).toContain("hello[31m\nactual body\tend");
+      expect(text).toContain("> hello[31m\n> actual body\tend");
       expect(text).not.toMatch(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u0080-\u009F]/);
       expect(text).not.toContain("waiting — run");
       expect(client.post).not.toHaveBeenCalled();

@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -206,8 +207,12 @@ func (w *readingWorld) registry(rw http.ResponseWriter, r *http.Request) {
 	case target == at && body == "silent":
 		<-r.Context().Done()
 		panic(http.ErrAbortHandler)
-	case target == at && body == "500":
-		http.Error(rw, "{}", http.StatusInternalServerError)
+	case target == at && body == "404":
+		http.NotFound(rw, r)
+		return
+	case target == at && (body == "500" || body == "429"):
+		status, _ := strconv.Atoi(body)
+		http.Error(rw, "{}", status)
 		return
 	case how == "drip", target == at && body == "drip":
 		for r.Context().Err() == nil {
@@ -440,8 +445,8 @@ func TestAnAnswerThatNamesNobodyContradictsNobody(t *testing.T) {
 // The reader's own registry is read up to MaxResponseSize, another up to less.
 func TestAnOutsideAnswerIsReadUpToItsLimit(t *testing.T) {
 	w := newReadingWorld(t)
-	w.sender("other", "did:"+strings.Repeat(" ", outsideAnswerMax)+"[]")
-	w.sender("own", "did:"+strings.Repeat(" ", outsideAnswerMax)+"[]")
+	w.sender("other", "did:"+strings.Repeat(" ", outsideAnswerMax)+"[{}]")
+	w.sender("own", "did:"+strings.Repeat(" ", outsideAnswerMax)+"[{}]")
 	registry := w.client.addressRegistry()
 	if _, err := registry.fetchDIDLog(t.Context(), "https://own.registry.test", "did:aw:x"); err != nil {
 		t.Errorf("the own registry: %v", err)
@@ -832,11 +837,12 @@ func TestALiveChatMessageThatWasLeftOutLeavesNothing(t *testing.T) {
 }
 
 // A machine that sleeps while it asks was not listening: the home is not silent
-// for that, whether nothing came, or what came breaks off or does not read, and it is
-// asked again at the next look.
+// for that, whatever came to nothing meanwhile, and it is asked again at the next look.
+// An answer that came all the same counts.
 func TestAReaderThatWasHeldUpHeardNoSilence(t *testing.T) {
-	for i, how := range []string{"did:silent", "did:drip", "did: ", "did:silent", "did:drip", "did: "} {
-		own := i > 2
+	forms := []string{"did:silent", "did:drip", "did: ", "did:500", "did:429", "did:{}", "did:404", ""}
+	for i, how := range slices.Concat(forms, forms) {
+		own := i >= len(forms)
 		if own {
 			t.Setenv(APITimeoutEnvVar, readingLimit.String())
 		}
@@ -863,8 +869,17 @@ func TestAReaderThatWasHeldUpHeardNoSilence(t *testing.T) {
 			}
 			return out.Messages[0].VerificationStatus, out.Messages[0].LeftOut()
 		}
-		if got, leftOut := read(s.key); got != VerificationStale || !leftOut {
+		want, wantLeftOut := VerificationStale, how != "did:404"
+		if how == "" {
+			want, wantLeftOut = IdentityMismatch, false
+		}
+		if got, leftOut := read(s.key); got != want || leftOut != wantLeftOut {
 			t.Errorf("own %v, %q: the replaced key, by a machine that slept: %s, left out %v", own, how, got, leftOut)
+		}
+		if how == "" {
+			if got, leftOut := read(seededKey(201)); got != VerifiedLegacy || leftOut {
+				t.Errorf("own %v: the present key, by a machine that slept: %s, left out %v", own, got, leftOut)
+			}
 		}
 		// Awake, and the home answers: nothing was remembered against it.
 		failures.wall = nil

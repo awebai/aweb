@@ -6278,8 +6278,7 @@ function formatAwakeningForAgent(awakening, cliName = "aw") {
   if (awakening.kind === "channel") {
     return ["aweb channel notice, from the aweb channel itself and not from another agent.", "", awakening.content].join("\n");
   }
-  const rawType = awakening.meta.type || awakening.kind;
-  const type2 = awakening.kind === "app" ? sanitizeSummaryComponent(rawType) || "app" : rawType;
+  const type2 = sanitizeSummaryComponent(awakening.meta.type || "") || awakening.kind;
   const lines = [`aweb ${type2} event received.`];
   const withheld = awakening.meta.content_withheld === "true";
   const warning = !withheld && Object.prototype.hasOwnProperty.call(awakening.meta, "trust_status") ? trustWarningLine(awakening.meta.trust_status) : "";
@@ -6287,7 +6286,7 @@ function formatAwakeningForAgent(awakening, cliName = "aw") {
     lines.push("", warning);
   lines.push("", "Metadata:");
   for (const [key, value] of Object.entries(awakening.meta)) {
-    const displayValue = awakening.kind === "app" ? sanitizeSummaryComponent(value) : value;
+    const displayValue = sanitizeSummaryComponent(value);
     if (displayValue)
       lines.push(`- ${key}: ${displayValue}`);
   }
@@ -6297,8 +6296,10 @@ function formatAwakeningForAgent(awakening, cliName = "aw") {
       lines.push("", "App event:", summary);
   } else if (withheld) {
     lines.push("", awakening.content);
-  } else if (awakening.content) {
+  } else if (awakening.kind === "room") {
     lines.push("", "Message:", awakening.content);
+  } else if (awakening.content) {
+    lines.push("", 'Message (each of its lines begins with ">"):', markedLines(awakening.content));
   }
   if (!withheld)
     lines.push("", awakeningClosingLine(awakening.kind, cliName));
@@ -6314,8 +6315,11 @@ function formatAppEventMetaSummary(meta) {
     parts.push(payload);
   return parts.join(APP_EVENT_SUMMARY_SEPARATOR);
 }
+function markedLines(text) {
+  return text.split(/\r\n|[\n\r\u000B\u000C\u0085\u2028\u2029]/).map((line) => `> ${line}`).join("\n");
+}
 function sanitizeSummaryComponent(value) {
-  return value.replace(/[\u0000-\u001F\u007F]+/g, " ").trim();
+  return value.replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]+/g, " ").trim();
 }
 
 // ../channel-core/dist/terminal.js
