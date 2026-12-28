@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	aweb "github.com/awebai/aw/aweb"
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -304,31 +306,36 @@ func TestWhatIsKeptHoldsForOneReader(t *testing.T) {
 		}
 		return string(data)
 	}
-	aged := func(by time.Duration) func(*keptThreads) {
+	each := func(change func(*keptThread)) func(*keptThreads) {
 		return func(file *keptThreads) {
 			for id, kept := range file.Threads {
-				kept.ReadAt = kept.ReadAt.Add(-by)
+				change(&kept)
 				file.Threads[id] = kept
 			}
 		}
+	}
+	aged := func(by time.Duration) func(*keptThreads) {
+		return each(func(kept *keptThread) { kept.ReadAt = kept.ReadAt.Add(-by) })
 	}
 	for name, c := range map[string]struct {
 		file string
 		want map[int]int
 	}{
-		"as it was":               {string(whole), map[int]int{1: 1, 7: 1}},
-		"of an hour ago":          {changed(aged(time.Hour)), map[int]int{1: 1, 7: 1}},
-		"of a day ago":            {changed(aged(keptThreadLife)), all},
-		"of a time to come":       {changed(aged(-time.Hour)), all},
-		"of another build":        {changed(func(f *keptThreads) { f.Client = "aweb of before" }), all},
-		"of another service":      {changed(func(f *keptThreads) { f.Service = "https://aweb.example" }), all},
-		"of another agent":        {changed(func(f *keptThreads) { f.Agent = "did:aw:other" }), all},
-		"of another person":       {changed(func(f *keptThreads) { f.Person = "did:aw:other" }), all},
-		"written half":            {string(whole[:len(whole)/2]), all},
-		"empty":                   {"", all},
-		"no JSON":                 {"no JSON", all},
-		"JSON that is not a file": {`["threads"]`, all},
-		"a thread that is none":   {strings.Replace(string(whole), `"row":{`, `"row":"{`, 1), all},
+		"as it was":                {string(whole), map[int]int{1: 1, 7: 1}},
+		"of an hour ago":           {changed(aged(time.Hour)), map[int]int{1: 1, 7: 1}},
+		"of a day ago":             {changed(aged(keptThreadLife)), all},
+		"of a time to come":        {changed(aged(-time.Hour)), all},
+		"of another build":         {changed(func(f *keptThreads) { f.Client = "aweb of before" }), all},
+		"of another service":       {changed(func(f *keptThreads) { f.Service = "https://aweb.example" }), all},
+		"of another agent":         {changed(func(f *keptThreads) { f.Agent = "did:aw:other" }), all},
+		"of another person":        {changed(func(f *keptThreads) { f.Person = "did:aw:other" }), all},
+		"written half":             {string(whole[:len(whole)/2]), all},
+		"empty":                    {"", all},
+		"no JSON":                  {"no JSON", all},
+		"JSON that is not a file":  {`["threads"]`, all},
+		"a thread that is none":    {strings.Replace(string(whole), `"row":{`, `"row":"{`, 1), all},
+		"with fewer than 0 points": {changed(each(func(kept *keptThread) { kept.Points = -1 })), all},
+		"with too many points":     {changed(each(func(kept *keptThread) { kept.Points = math.MaxInt })), all},
 	} {
 		if err := os.WriteFile(path, []byte(c.file), 0o600); err != nil {
 			t.Fatal(err)
@@ -452,6 +459,8 @@ func TestKeepThread(t *testing.T) {
 		"points, a Task and a dropped line":  {item(nil, plainMailOf("m2", agent, person, "task: task-1"), plainMailOf("m3", agent, person, "dropped: Not needed.")), true},
 		"a moved line":                       {item(nil, plainMailOf("m2", agent, person, "moved: "+threadID(1))), true},
 		"a message of the person that waits": {item(nil, plainMailOf("m2", person, agent, "And the list?")), false},
+		"as many points as are kept":         {item(func(i *mailThreadItem) { i.counted.points = make([]string, maxKeptPoints) }), true},
+		"more points than are kept":          {item(func(i *mailThreadItem) { i.counted.points = make([]string, maxKeptPoints+1) }), false},
 		"a state that cannot be told":        {item(func(i *mailThreadItem) { i.counted.unknown = "m1 cannot be checked" }), false},
 		"a person who is not known":          {item(func(i *mailThreadItem) { i.counted.messageUnknown = "no person" }), false},
 		"a parent line that waits":           {item(func(i *mailThreadItem) { i.Thread.ParentCheck = unavailableParent("m1") }), false},
@@ -502,9 +511,65 @@ func TestWithoutPerson(t *testing.T) {
 	}
 }
 
+// setLockWaits makes each command of the test wait this long for the lock.
+func setLockWaits(t *testing.T, wait time.Duration) {
+	counts, receipt := countsLockWait, receiptLockWait
+	countsLockWait, receiptLockWait = wait, wait
+	t.Cleanup(func() { countsLockWait, receiptLockWait = counts, receipt })
+}
+
+// A lock that another command does not give back stops no command: a card says
+// what it read and writes nothing, and no count of before a receipt holds, also
+// when the other command writes it after the receipt.
+func TestALockThatDoesNotCome(t *testing.T) {
+	setLockWaits(t, 20*time.Millisecond)
+	w := newKeptWorld(t)
+	w.seven(t)
+	home := agentSeat(t, leadRecord())
+	path := standinghome.BesidePath(home.Root, keptThreadsFile)
+	hold := func() (free func()) {
+		t.Helper()
+		lock, err := awconfig.TryLockExclusive(path + ".lock")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func() { _ = lock.Close() }
+	}
+	free := hold()
+	first, all := w.card(t, home, 1)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("a card without the lock wrote the file: %v", err)
+	}
+	free()
+	if again, reads := w.card(t, home, 1); !maps.Equal(reads, all) || !reflect.DeepEqual(again, first) {
+		t.Errorf("the next card: the whole reads %v; want %v, and the card\n%+v\nwhich was\n%+v", reads, all, again, first)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil || len(newThreadCounts(w.messaging(home), w.person, "root", "").kept.Threads) == 0 {
+		t.Fatalf("a card with the lock kept nothing: %v, %s", err, before)
+	}
+	free = hold()
+	_, _ = w.messaging(home).SendMessageByIdentity(t.Context(), &awid.SendMessageRequest{ConversationID: threadID(3), Body: "state: read", ThreadLine: readReceipt("state: read", threadID(0))})
+	if err := os.WriteFile(path, before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	free()
+	if again, reads := w.card(t, home, 1); !maps.Equal(reads, all) || !reflect.DeepEqual(again, first) {
+		t.Errorf("the card after a receipt without the lock: the whole reads %v; want %v, and the card\n%+v\nwhich was\n%+v", reads, all, again, first)
+	}
+	long := time.Now().Add(-settledAfter - time.Minute)
+	if err := os.Chtimes(standinghome.BesidePath(home.Root, keptStopFile), long, long); err != nil {
+		t.Fatal(err)
+	}
+	if _, reads := w.card(t, home, 1); len(reads) >= len(all) {
+		t.Errorf("a card long after the receipt: the whole reads %v; want fewer than %v", reads, all)
+	}
+}
+
 // Commands that keep their counts at one time lose nothing of each other, nor of
 // a receipt that comes between them.
 func TestCountsKeptAtOneTime(t *testing.T) {
+	setLockWaits(t, time.Minute)
 	w := newKeptWorld(t)
 	home := agentSeat(t, leadRecord())
 	const commands = 12

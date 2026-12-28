@@ -1686,10 +1686,15 @@ rows say these three things. The rules (`cli/go/aweb/cmd/aweb/threads_kept.go`):
   sender was revoked.
 - **In doubt it is read:** a file that is not there, that cannot be read whole, or that is of
   another build of the client, another service, another agent or another person holds nothing.
-  A lock makes two commands write it one after the other, and each write replaces it whole.
+  Nor does a count in it that cannot be one, as one with fewer than 0 points.
+- **Two commands at one time:** a lock makes them write the file one after the other, and each
+  write replaces it whole. A card waits at most 0.2 seconds for the lock, after its `--within`,
+  and a resolve too. Without it they keep nothing. A `state: read` waits at most 5 seconds, and
+  then writes `counted-threads.json.stop` beside the file: no count of before that holds.
 
-So the first card of an agent reads as many threads whole as it has with activity since the
-card's thread began, and each thread again at most one time a day while nothing changes in it.
+So the first card of an agent reads whole each thread with activity since the card's thread
+began. A later one reads whole its own thread, each thread that changed, and each that is not
+kept, as above. A thread that is kept and does not change is read again after a day.
 
 ### Threads that close by themselves
 
@@ -1739,8 +1744,7 @@ nothing sent, nothing started; `cli/go/aweb/cmd/aweb/threads_close.go`):
   organisation that cannot be read, or that `aweb org check` refuses, counts as off.
 
 An agent behind the stream bridge gets the thread's card at the start of its turn on a mail
-of the person, as it was at the end of its last turn there, and one line at the turn's end when
-nothing is owed
+of the person, and one line at the turn's end when nothing is owed
 ([aweb.messaging, "The stream form"](../framework/docs/aweb-messaging.md#the-stream-form)).
 
 ### Thread lines

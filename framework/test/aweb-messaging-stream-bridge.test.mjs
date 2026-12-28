@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import {
   BRIDGE_MARKER, BRIDGE_RULES, BRIDGE_SEND_ENV, MAX_DRAFT_TEXT_BYTES, MAX_STEP_CHARS, ReplyText, awakeningTurn, cardNotice, draftOf, gateOf, isPersonAct, isAppSystemMessage, isLateDraft, isStreamBridge, lostText, markReadArgs, modelThinkingOptions,
   nextTurn, READ_LINE, readAwakening, readBridgeArgs, readMailEvent, repliesByCommand, replyTarget, runBridge, shortNotice, stepText, stepWords, threadOfTurn, WaitingStore, WORKING_LINE,
-  CLOSING_BRIDGE_RULES, LINES_RULE, endOf, lastOf, linesNotice, startOf, threadsClose,
+  CLOSING_BRIDGE_RULES, LINES_RULE, endOf, linesNotice, startOf, threadsClose,
 } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 import { faultOf } from "../oats-package/capabilities/aweb-messaging/lib/service-faults.mjs";
 import { LOST_TEXT } from "../oats-package/capabilities/aweb-messaging/lib/mail-waits.mjs";
@@ -4089,35 +4089,31 @@ test("a card that fails, or that does not come in time, holds the turn no longer
   }
 });
 
-const LAST = `Thread: Fix the count\nWhen your last turn here ended: ${BRIEF}`;
-
-test("what a thread's next turn gets from the card of the last turn's end", () => {
-  const under = { ...cardAnswer(true), text: CARD.replace("\n", "\nUnder thread: 0a\n") };
-  for (const [answer, text, what] of [
-    [cardAnswer(true), LAST, "something is owed"], [cardAnswer(false), LAST, "nothing is owed"],
-    [under, LAST.replace("\n", "\nUnder thread: 0a\n"), "its parent"],
-    [cardAnswer(null), "", "it cannot be told"], [cardAnswer(true, { cannot_tell: [{ kind: "task", why: "down" }] }), "", "a part of it cannot be told"],
-    [{ ...cardAnswer(true), brief: undefined }, "", "no line"], [{ threads_close_by_themselves: true, text: CARD, brief: BRIEF }, "", "the client does not know the person"],
-    [{ ...cardAnswer(true), threads_close_by_themselves: false }, "", "the switch is off"], [null, "", "no answer"],
-  ]) assert.equal(lastOf(JSON.stringify(answer)), text, what);
-  assert.equal(lastOf("no JSON"), "");
+test("what the card could not read in time at a turn's start is said from the end of the last turn in the thread", async (t) => {
+  assert.equal(startOf(JSON.stringify(startCard()), BRIEF), CARD.trim(), "a whole card needs none");
+  assert.equal(startOf(JSON.stringify({ threads_close_by_themselves: false }), BRIEF), "");
+  assert.equal(startOf(null, BRIEF), "");
+  assert.equal(startOf("no JSON", BRIEF), "");
+  assert.equal(startOf(JSON.stringify({ threads_close_by_themselves: true, text: CARD }), BRIEF), `${CARD.trim()}\nWhen your last turn here ended: ${BRIEF}`, "no card: the client does not know the person");
+  const late = { card: startCard("Thread: Fix the count\nNot known now: task (it was not read in time)\n", [{ kind: "task", why: "it was not read in time" }]) };
+  const r = await bridge(t, {
+    awakenings: [mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?")], later: [mail({ ...FROM_PERSON, message_id: SECOND }, "And the list?")], laterWhen: /cannot be told now/,
+    turns: [[START, text(0, "Fixed.")], [START, text(0, "That too.")]], cards: [late, { card: cardAnswer(null) }, late, { card: cardAnswer(true) }],
+  });
+  assert.equal(r.given.length, 2, r.shown);
+  assert.ok(r.given[0].endsWith(asCard("Thread: Fix the count\nNot known now: task (it was not read in time)")), r.given[0]);
+  assert.ok(r.given[1].endsWith(asCard(`Thread: Fix the count\nNot known now: task (it was not read in time)\nWhen your last turn here ended: ${BRIEF}`)), r.given[1]);
 });
 
-test("a thread's next turn starts with the card of the last turn's end, and reads none; a reopen, and a card that could not be told whole, read one", async (t) => {
-  const first = mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?"), second = (body) => mail({ ...FROM_PERSON, message_id: SECOND }, body);
-  const said = (answer) => [START, text(0, answer)], cardRuns = (r) => runs(r).filter((run) => run.startsWith("card"));
-  const closed = { awakenings: [first], laterWhen: /Claude is told that it closes/, turns: [said("Fixed."), said("Noted."), said("That too."), []], stopAtRest: true };
-  const [next, reopened, untold] = await Promise.all([
-    bridge(t, { ...closed, later: [second("And the list?")], cards: [{ card: startCard() }, { card: cardAnswer(false) }, { card: cardAnswer(true) }] }),
-    bridge(t, { ...closed, later: [second("Reopened.")], cards: [{ card: startCard() }, { card: cardAnswer(false) }, { card: startCard() }, { card: cardAnswer(true) }] }),
-    bridge(t, { ...closed, laterWhen: /cannot be told now/, turns: [said("Fixed."), said("That too."), []], later: [second("And the list?")], cards: [{ card: startCard() }, { card: cardAnswer(null) }, { card: startCard() }, { card: cardAnswer(true) }] }),
-  ]);
-  assert.deepEqual(cardRuns(next), ["card start", "card end", "card end"], next.shown);
-  assert.deepEqual([next.given.length, next.given[2]], [3, `${awakeningTurn(second("And the list?"))}\n${asCard(LAST)}`], next.shown);
-  for (const [r, given] of [[reopened, 3], [untold, 2]]) {
-    assert.deepEqual(cardRuns(r), ["card start", "card end", "card start", "card end"], r.shown);
-    assert.equal(r.given.length, given, r.shown);
-    assert.ok(r.given.at(-1).endsWith(asCard(CARD)), r.given.at(-1));
+test("each turn on a thread reads its card again, and after the turn that heard that the thread closes, nothing is said of the turn before it", async (t) => {
+  const first = mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?"), second = mail({ ...FROM_PERSON, message_id: SECOND }, "And the list?");
+  const said = (answer) => [START, text(0, answer)], late = "Thread: Fix the count\nNot known now: task (it was not read in time)";
+  const closed = { awakenings: [first], later: [second], laterWhen: /Claude is told that it closes/, turns: [said("Fixed."), said("I asked you a question."), said("That too."), []], stopAtRest: true };
+  const [whole, untold] = await Promise.all([startCard(), startCard(late, [{ kind: "task", why: "it was not read in time" }])].map((card) =>
+    bridge(t, { ...closed, cards: [{ card: startCard() }, { card: cardAnswer(false) }, { card }, { card: cardAnswer(true) }] })));
+  for (const [r, card] of [[whole, CARD], [untold, late]]) {
+    assert.deepEqual(runs(r).filter((run) => run.startsWith("card")), ["card start", "card end", "card start", "card end"], r.shown);
+    assert.deepEqual([r.given.length, r.given[1], r.given[2]], [3, CLOSES_NOTICE, `${awakeningTurn(second)}\n${asCard(card)}`], r.shown);
   }
 });
 
