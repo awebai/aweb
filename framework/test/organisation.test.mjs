@@ -25,7 +25,6 @@ import { keepHomeOut, keysAtStart, trackedKeys } from "../lib/keys-in-git.mjs";
 const OATS_PACKAGE = fileURLToPath(new URL("../oats-package", import.meta.url));
 
 test("organisation start admits from the founder home on this machine, and else asks an own-domain team's key holder", (t) => {
-  // This fork's rule; upstream (1915daa8) asks the key holder also when the founder home is here.
   const state = mkdtempSync(join(tmpdir(), "admission-"));
   t.after(() => rmSync(state, { recursive: true, force: true }));
   const founder = { founder_home: join(state, "founding") };
@@ -35,8 +34,8 @@ test("organisation start admits from the founder home on this machine, and else 
   assert.equal(existsSync(join(state, "invitations")), false);
 });
 
-// Upstream's test (1915daa8), as it stands there, out until this line takes its rule.
-test("organisation start selects delegated admission for an own-domain team", { skip: "this line still admits from a founder home on its machine; it moves to the team's key holder in a step of its own (lib/seat-settings.mjs, admissionSettings)" }, (t) => {
+// Out until a founder's start on this machine asks the key holder too.
+test("organisation start selects delegated admission for an own-domain team", { skip: "a start still admits from a founder home on its machine; it moves to the team's key holder in a step of its own (lib/seat-settings.mjs, admissionSettings)" }, (t) => {
   const state = mkdtempSync(join(tmpdir(), "admission-"));
   t.after(() => rmSync(state, { recursive: true, force: true }));
   const founder = { founder_home: join(state, "founding") };

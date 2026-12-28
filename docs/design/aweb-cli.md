@@ -645,8 +645,7 @@ The same service admits new agents from members' enrolled machines into the
 ordinary teams whose keys this user's own-domain foundings hold here. This
 includes new agents that the founder starts on another computer. On the
 computer that holds the founder home, an organisation start admits there
-(`team_founder_home`) and asks no holder: this fork keeps that, where upstream
-aweb asks the holder on that computer too. `org create` on an own domain
+(`team_founder_home`) and asks no holder. `org create` on an own domain
 installs the service too. A founding still completes if the service cannot
 run. New ordinary starts through the holder wait for a reachable holder.
 

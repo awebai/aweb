@@ -19,8 +19,8 @@
   for each command.** The `aweb` client checked each mail from a team member
   against a fresh read of the whole team roster. It now reads the roster
   once for each command, and every check of that command uses that read
-  (upstream's roster snapshot). A failed read is never used: it is
+  (the roster snapshot). A failed read is never used: it is
   `verification_stale`, as before. A command that runs for a long time
   (`aweb mail sync`, a chat wait) keeps that read, and a sender that it lacks
-  gets one more read of its own (upstream's). `aw` (`cli/go/awid`) is
+  gets one more read of its own. `aw` (`cli/go/awid`) is
   unchanged.

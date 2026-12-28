@@ -251,10 +251,9 @@ selected person's founder home is on this computer: that home admits the seat
 here, and no key holder is asked. Otherwise it uses `team_key_holder` for an
 own-domain team, and the service's invitation for a hosted team. With
 `team_key_holder`, the machine requests admission for its seat, and a refusal
-or unavailable holder ends the attempt through that route. Upstream aweb
-(1915daa8) uses `team_key_holder` for every own-domain start, also on the
-founder's computer; this fork keeps the local admission there for now, so a
-start on the founder's computer needs no holder that answers.
+or unavailable holder ends the attempt through that route. The founder's
+computer keeps the local admission for now, so a start there needs no holder
+that answers.
 
 For the first own-domain start through the key holder, founding must be complete and the ordinary
 team's service and organisation record must be published. The person running the
@@ -469,7 +468,7 @@ What the bridge does with each thing that arrives:
   `title: `. A system message of an app is no thread either: a mail of the
   person whose first line is one bracketed lowercase word, alone or before a
   space (`^\[[a-z][a-z0-9-]{0,31}\]`, as the aweb app's check mail `[check]`
-  and Hermione's desk `[desk] …`); its turn, reply and read line are as for
+  and a plugin's desk line `[desk] …`); its turn, reply and read line are as for
   any mail of the person. Any other turn has no thread: an act of the person,
   an encrypted mail, an agent's mail, a chat, a notice, a typed line. The
   person is the seat's own person, as below.
@@ -648,7 +647,7 @@ Its limits:
 - Drafts that come faster than the client sends them are not queued: a step
   that ends at once can give way to the `thinking_started` after it.
 - The gate's read reads the whole thread, and the client checks each mail's
-  sender: on our fork that is one read of the team's member list for each
+  sender: that is one read of the team's member list for each
   gated turn. The state counts only a verified line
   ([The state of a thread](../../docs/mail-and-chat.md)): a newer line whose
   sender cannot be checked now is `state_check`, and that turn has no gate.

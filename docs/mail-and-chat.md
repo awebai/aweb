@@ -1249,8 +1249,8 @@ body), and it is the mail of the thread's agent to the person, by the thread's p
 person's rename: a verified mail of the person whose whole body, trimmed, is one `title: `
 line. Any other mail that starts with a key is a message, shown and counted: the person's
 other mail, a mail that is not verified (a service that changed a stored body, a key that no
-longer checks), and a mail of a third sender in a thread that the person is in (Task
-task-hermione-100). The client fails visible: when the person, the pair or a check cannot be
+longer checks), and a mail of a third sender in a thread that the person is in.
+The client fails visible: when the person, the pair or a check cannot be
 had, the mail is shown. Between two agents every mail is a message, also one that starts with
 a key. `mail inbox`, which marks what it shows read, marks read only the mails that it showed
 and the mails that counted as lines (in `--json` it shows every mail), so it never marks a
@@ -2091,7 +2091,7 @@ An older service gives this stream only when it runs with
 `AWEB_MEMBER_STANDING=true` ([self-hosting guide](self-hosting-guide.md)).
 Without it, such a service answers every call with 403 "A current standing
 team person is required", while the person's other calls work. `aweb mail
-sync` (this fork) then prints one `notices_stopped` line, and an agent's
+sync` then prints one `notices_stopped` line, and an agent's
 resolve and reopen come only with a catch-up.
 
 The connection announces `ready` after its listener and authority checks.
@@ -2506,7 +2506,7 @@ after a time offline.
 evidence cannot be read for now (`verification_stale`: the registry was not
 reached) has no line yet. The process holds it and reads it again by itself,
 after 1 second, and after twice the last wait each time that nothing came of
-it, up to 1 minute (upstream's waits for the same mails); at most 20 of them
+it, up to 1 minute; at most 20 of them
 in one retry, first those that the fewest retries read, and of these the
 oldest. So a mail whose read keeps failing keeps no other back. Until its line is printed, the cursor of a
 `synced` line does not pass its time, so a start with that cursor reads it
@@ -2590,7 +2590,7 @@ signed-in browser or app, so one reader works whether the program runs
   `v: 1`: `ready`, `mail`, `withheld`, `waiting`, `thread`, `synced`, `replay`,
   `keepalive`, `sent` and `error`, and the `send` and `sync` operations. A
   reader must not need to know which side produced a line.
-- **What only this fork's client gives, so far:** `thread_act` beside a mail
+- **What only `aweb mail sync` gives, so far:** `thread_act` beside a mail
   ("The act beside a mail"), and an ask of several questions with its `parts`
   and its answer ("Several questions in one mail"). A reader takes a `mail` with
   no `thread_act` as one whose act, if any, is not said.

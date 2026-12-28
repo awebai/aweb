@@ -46,14 +46,14 @@ func readCalls(t *testing.T, logPath string) []string {
 func TestRefreshRefusesSelf(t *testing.T) {
 	oats, logPath := scriptedOats(t, `echo '{"ok":true,"result":{}}'`)
 	useFramework(t, frameworktest.Write(t, oats))
-	t.Setenv("OATS_INSTANCE", "weasley-1")
+	t.Setenv("OATS_INSTANCE", "writer-1")
 
 	var out, errOut bytes.Buffer
-	code := runCLI([]string{"refresh", "weasley-1"}, &out, &errOut)
+	code := runCLI([]string{"refresh", "writer-1"}, &out, &errOut)
 	if code == 0 {
 		t.Fatalf("expected non-zero exit for self-refresh; stdout=%q", out.String())
 	}
-	if !strings.Contains(errOut.String(), "cannot refresh weasley-1 from inside its own turn") {
+	if !strings.Contains(errOut.String(), "cannot refresh writer-1 from inside its own turn") {
 		t.Fatalf("stderr = %q, want self-refresh refusal", errOut.String())
 	}
 	if calls := readCalls(t, logPath); len(calls) != 0 {
@@ -62,7 +62,7 @@ func TestRefreshRefusesSelf(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
-	code = runCLI([]string{"--json", "refresh", "weasley-1"}, &out, &errOut)
+	code = runCLI([]string{"--json", "refresh", "writer-1"}, &out, &errOut)
 	if code == 0 {
 		t.Fatalf("expected non-zero exit for --json self-refresh")
 	}
@@ -625,7 +625,7 @@ exit 1
 // what the organisation's file says is not current, also when nothing else
 // moved: the refresh writes the record.
 func TestRefreshWritesTheRecordOfTheTeamsTopLevelThreads(t *testing.T) {
-	plan := `{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev-team","modules":[],"added":[],"removed":[],"soul":{"name":"dev","repoKey":"org/repo","moved":false,"from":{"commit":"111111111111"},"to":{"commit":"111111111111"}},"teamTopLevelThreads":{"from":[],"to":["aweb-agent","kingsley"]}}}`
+	plan := `{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev-team","modules":[],"added":[],"removed":[],"soul":{"name":"dev","repoKey":"org/repo","moved":false,"from":{"commit":"111111111111"},"to":{"commit":"111111111111"}},"teamTopLevelThreads":{"from":[],"to":["aweb-agent","coordinator"]}}}`
 	oats, logPath := scriptedOats(t, `
 case "$1 $2" in
   "instance upgrade")
@@ -650,7 +650,7 @@ exit 1
 	if code := runCLI([]string{"refresh", "dev-1", "--plan"}, &out, &errOut); code != 0 {
 		t.Fatalf("plan: exit=%d stderr=%q", code, errOut.String())
 	}
-	if want := "refresh plan dev-1 (rev-team):\n  team's top-level threads: none → aweb-agent, kingsley\n"; out.String() != want {
+	if want := "refresh plan dev-1 (rev-team):\n  team's top-level threads: none → aweb-agent, coordinator\n"; out.String() != want {
 		t.Fatalf("plan stdout = %q, want %q", out.String(), want)
 	}
 

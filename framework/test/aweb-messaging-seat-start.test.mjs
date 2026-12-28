@@ -1193,7 +1193,7 @@ test("a key holder that does not answer in time ends the start, saying whose com
 });
 
 test("an own-domain founder's organisation start admits from the founder home on its machine", async (t) => {
-  // This fork's rule (lib/seat-settings.mjs, admissionSettings); upstream (1915daa8) asks the key holder here too.
+  // The rule is admissionSettings (lib/seat-settings.mjs).
   await t.test("the founder home admits the new seat, and it connects", (t) => {
     const w = world(t, { organisationFounder: true, personRead: true });
     completed(startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() }));
@@ -1204,9 +1204,9 @@ test("an own-domain founder's organisation start admits from the founder home on
   });
 });
 
-// Upstream's test (1915daa8), as it stands there, out until this line takes its rule.
-const UPSTREAMS_ADMISSION = "this line still admits from a founder home on its machine; it moves to the team's key holder in a step of its own (lib/seat-settings.mjs, admissionSettings)";
-test("an own-domain founder's first organisation start needs a reachable holder", { skip: UPSTREAMS_ADMISSION }, async (t) => {
+// Out until a founder's start on this machine asks the key holder too.
+const HOLDER_ADMISSION = "a start still admits from a founder home on its machine; it moves to the team's key holder in a step of its own (lib/seat-settings.mjs, admissionSettings)";
+test("an own-domain founder's first organisation start needs a reachable holder", { skip: HOLDER_ADMISSION }, async (t) => {
   await t.test("a holder's answer lets the new seat connect", (t) => {
     const w = world(t, { organisationFounder: true, personRead: true });
     completed(startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() }));

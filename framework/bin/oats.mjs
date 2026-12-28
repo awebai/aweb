@@ -3583,7 +3583,7 @@ async function spawnCmd() {
     let team;
     try { team = JSON.parse(readFileSync(join(r.home, "instance.json"), "utf8")).defaultTeam?.team; } catch { team = undefined; }
     const to = `${typeof team === "string" && team ? `--team ${/^[A-Za-z0-9._:@-]+$/.test(team) ? team : shellQuote(team)} ` : ""}--to ${shellQuote(r.instance)}`;
-    // This fork: an agent that runs it is not told so (AWEB_STANDING_CLIENT is set in its shell). It mails
+    // An agent that runs it is not told so (AWEB_STANDING_CLIENT is set in its shell). It mails
     // with that client alone, and the agent it starts has a task already.
     const message = process.env.AWEB_STANDING_CLIENT ? "" : `\nTo message it from here, run:\n\n  aweb mail send ${to} --subject Hello --body "What can you do?"\n${unaskedLine(r)}\nIf it does not answer, aweb status says why.`;
     if (r.launched) console.log(`${r.instance} is running. To talk to it, run:\n\n  ${r.attach}\n\n(To leave it running, press Ctrl-b, then d.)${message}`);

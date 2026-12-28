@@ -1,6 +1,6 @@
 # The link from a machine to the app's server
 
-Status: round 1, the report. Task task-d13-47.
+Status: round 1, the report.
 
 A person's app runs on one machine, beside a server of its own (the app's
 server). The person's agents run on several machines. Each machine runs a small
@@ -47,8 +47,9 @@ machine sends no `Origin` and follows no redirect.
 
 - **The signature** is Ed25519 by `machine.did_key`, standard base64 without
   padding (86 characters). It covers `aweb.machine-link.agent-states/1`, a
-  newline and the exact bytes of the report's text. The prefix is not upstream's
-  (`aweb.agent-states/1`), so a report to the app counts nowhere else.
+  newline and the exact bytes of the report's text. The prefix is not the one
+  of a report to the team's service (`aweb.agent-states/1`), so a report to the
+  app counts nowhere else.
 - **Each report is whole:** it lists every agent of the machine, also the
   stopped ones. The server keeps the last one as it is. An agent that is not in
   it is not on that machine any more.
@@ -76,8 +77,8 @@ machine sends no `Origin` and follows no redirect.
   the agents of the directory that it runs in. Two of them on one machine, to one
   server, would each replace the list of the other.
 
-`state` is upstream's word (awebai/aweb, its page on an agent's state), the first
-that applies:
+`state` is the word of [an agent's state](agent-state.md), the first that
+applies:
 
 | `state` | When |
 |---|---|

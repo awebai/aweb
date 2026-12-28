@@ -17,7 +17,7 @@ import (
 // match"). These tests hold the client to that name for a mail to another
 // organisation, and to today's bytes for a mail inside the organisation.
 
-const organisationTestTeam = "main:reyero.io"
+const organisationTestTeam = "main:example.com"
 
 type capturedMailPosts struct {
 	server *httptest.Server
@@ -52,7 +52,7 @@ func (p *capturedMailPosts) only(t *testing.T) map[string]any {
 	return p.bodies[0]
 }
 
-// newOrganisationMember is a member of main:reyero.io with no address of its
+// newOrganisationMember is a member of main:example.com with no address of its
 // own, as every agent of ours is.
 func newOrganisationMember(t *testing.T, baseURL string, fields TeamCertificateFields) (*Client, string) {
 	t.Helper()
@@ -70,7 +70,7 @@ func newOrganisationMember(t *testing.T, baseURL string, fields TeamCertificateF
 		fields.Team = organisationTestTeam
 	}
 	if fields.Alias == "" {
-		fields.Alias = "weasley"
+		fields.Alias = "writer-1"
 	}
 	if fields.IdentityScope == "" {
 		fields.IdentityScope = IdentityModeLocal
@@ -135,8 +135,8 @@ func TestExternalMailSignsTeamAddressInFrom(t *testing.T) {
 	}
 	body := posts.only(t)
 	_, signed := signedPayloadOf(t, body)
-	if signed["from"] != "reyero.io/weasley" {
-		t.Fatalf("signed from = %v, want the team address reyero.io/weasley", signed["from"])
+	if signed["from"] != "example.com/writer-1" {
+		t.Fatalf("signed from = %v, want the team address example.com/writer-1", signed["from"])
 	}
 	if signed["from_did"] != did || body["from_did"] != did {
 		t.Fatalf("from_did = (signed %v, posted %v), want %s", signed["from_did"], body["from_did"], did)
@@ -158,15 +158,15 @@ func TestExternalMailTeamAddressFollowsCertificate(t *testing.T) {
 	posts := newCapturedMailServer(t)
 	// The service lowercases the team's domain and keeps the alias as the
 	// certificate gives it (derive_team_address, parse_team_id).
-	c, _ := newOrganisationMember(t, posts.server.URL, TeamCertificateFields{Team: "Ops:Reyero.IO", Alias: "dumbledore-2026-12-18"})
+	c, _ := newOrganisationMember(t, posts.server.URL, TeamCertificateFields{Team: "Ops:Example.COM", Alias: "coordinator-2026-12-18"})
 	c.SetResolver(fx.resolver)
 
 	if _, err := c.SendMessage(context.Background(), &SendMessageRequest{ToAddress: "alpha.example.com/alice", Body: "body"}); err != nil {
 		t.Fatalf("SendMessage: %v", err)
 	}
 	_, signed := signedPayloadOf(t, posts.only(t))
-	if signed["from"] != "reyero.io/dumbledore-2026-12-18" {
-		t.Fatalf("signed from = %v, want reyero.io/dumbledore-2026-12-18", signed["from"])
+	if signed["from"] != "example.com/coordinator-2026-12-18" {
+		t.Fatalf("signed from = %v, want example.com/coordinator-2026-12-18", signed["from"])
 	}
 }
 
@@ -183,26 +183,26 @@ func TestInternalMailSignedPayloadUnchanged(t *testing.T) {
 	}{
 		{
 			name:     "by alias",
-			req:      SendMessageRequest{ToAlias: "hermione", Subject: "s", Body: "b"},
-			to:       "hermione",
-			wantFrom: func(string) string { return "weasley" },
+			req:      SendMessageRequest{ToAlias: "reviewer-1", Subject: "s", Body: "b"},
+			to:       "reviewer-1",
+			wantFrom: func(string) string { return "writer-1" },
 		},
 		{
 			name:     "by address in the organisation",
-			req:      SendMessageRequest{ToAddress: "reyero.io/hermione", Subject: "s", Body: "b"},
-			to:       "reyero.io/hermione",
+			req:      SendMessageRequest{ToAddress: "example.com/reviewer-1", Subject: "s", Body: "b"},
+			to:       "example.com/reviewer-1",
 			wantFrom: func(did string) string { return did },
 		},
 		{
 			name:     "by address in the organisation, other spelling",
-			req:      SendMessageRequest{ToAddress: "Reyero.IO./hermione", Subject: "s", Body: "b"},
-			to:       "Reyero.IO./hermione",
+			req:      SendMessageRequest{ToAddress: "Example.COM./reviewer-1", Subject: "s", Body: "b"},
+			to:       "Example.COM./reviewer-1",
 			wantFrom: func(did string) string { return did },
 		},
 		{
 			name:     "by team member reference",
-			req:      SendMessageRequest{ToAddress: organisationTestTeam + "/hermione", Subject: "s", Body: "b"},
-			to:       organisationTestTeam + "/hermione",
+			req:      SendMessageRequest{ToAddress: organisationTestTeam + "/reviewer-1", Subject: "s", Body: "b"},
+			to:       organisationTestTeam + "/reviewer-1",
 			wantFrom: func(did string) string { return did },
 		},
 		{
@@ -260,12 +260,12 @@ func TestExternalMailFromUnchangedOutsideTeamAddressCase(t *testing.T) {
 	}{
 		{
 			name:     "member with its own address",
-			fields:   TeamCertificateFields{MemberAddress: "reyero.io/weasley-public", IdentityScope: IdentityModeGlobal},
-			wantFrom: func(string) string { return "reyero.io/weasley-public" },
+			fields:   TeamCertificateFields{MemberAddress: "example.com/writer-public", IdentityScope: IdentityModeGlobal},
+			wantFrom: func(string) string { return "example.com/writer-public" },
 		},
 		{
 			name:     "global member with a did:aw and no address",
-			fields:   TeamCertificateFields{MemberDIDAW: "did:aw:z6MkweasleyGlobalNoAddress", IdentityScope: IdentityModeGlobal},
+			fields:   TeamCertificateFields{MemberDIDAW: "did:aw:z6MkwriterGlobalNoAddress", IdentityScope: IdentityModeGlobal},
 			wantFrom: func(did string) string { return did },
 		},
 	}

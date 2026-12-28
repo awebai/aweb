@@ -279,7 +279,7 @@ func newMailSendCmd() *cobra.Command {
 }
 
 // newThreadText is newThreadSent, but for an agent (AWEB_STANDING_CLIENT is set
-// in its shell), in this fork: its answer comes to it as mail in its session,
+// in its shell): its answer comes to it as mail in its session,
 // and `mail inbox` would mark that mail read before it comes. So an agent is
 // told only that the thread is started.
 func newThreadText(recipient, subject, conversationID, messageID string, selection mailSelection) string {

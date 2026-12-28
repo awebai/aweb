@@ -110,7 +110,7 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
 
 - **Who it writes to.** Only A and B, and with `--with-lifecycle` the
   `scratch-<random>` agent that it spawns itself. Both names must start with
-  `scratch-`, and `joan` is refused. Before the first mail it checks with
+  `scratch-`, and any other name is refused. Before the first mail it checks with
   `workspace status` that each home is the agent named. A and B must not run
   sessions: a running agent's wake reads and answers the mail, and the unread
   counts go wrong (with `--dir`, the script refuses a running A or B).
@@ -122,14 +122,14 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   soul of its list `QUIET_SOULS`, and refuses any other before the first
   mail. A soul joins the list only by a reviewed change, when its own text
   (its `AGENTS.md` and the capabilities of its `soul.yaml`) was read and found
-  quiet. **The list holds one soul, `scratch-quiet`,** a test soul of reyero.io
-  made for this script: its text allows no mail, no thread, no agent and no
+  quiet. **The list holds one soul, `scratch-quiet`,** a test soul made
+  for this script: its text allows no mail, no thread, no agent and no
   command, and one agent of it was checked live (the list's comment says how).
   Every other soul that was read for it can write by itself at its start.
   Scenarios 11 and 12 run with `--with-lifecycle --soul scratch-quiet`. Before each spawn the
   script picks a `scratch-<8 hex>` name that `aweb status` does not list, so
   the retire at the end can only reach an agent of this run.
-- **What it checks.** Scenarios 1 to 10 of Task task-d13-21: open a thread, a
+- **What it checks.** Scenarios 1 to 10: open a thread, a
   child (`--parent`), a thread opened by `mail ask`, re-parent and
   `--parent none`, parents that cannot be (the thread itself, a loop: the
   client must refuse them or read no parent, by "The parent of a thread" in

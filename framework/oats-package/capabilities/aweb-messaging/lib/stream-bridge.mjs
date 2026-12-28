@@ -714,7 +714,7 @@ export function isPersonAct(content) {
  *  address and which is no word of the person (the app's document `docs/mail-forms-v1.md` of
  *  github.com/awebai/aweb-ui, branch `reyero`, "Who the person is"): its first line, after the white
  *  space at the body's start and with the white space at its ends taken off, starts with one bracketed lowercase word, then ends or goes on after a space. The
- *  aweb app's check mail is `[check]`; Hermione's desk is `[desk] …`. No app's name is listed
+ *  aweb app's check mail is `[check]`; a plugin's desk line is `[desk] …`. No app's name is listed
  *  here: the form is the rule. */
 export function isAppSystemMessage(content) {
   const first = String(content ?? "").replaceAll("\r\n", "\n").trimStart().split("\n", 1)[0].trim();

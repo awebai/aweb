@@ -218,8 +218,7 @@ func (f *fakeMailService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // the whole reads give, on the same threads, for the person and for an agent,
 // and makes far fewer requests: one walk of the unread inbox, one read of the
 // newest mails of each thread with an unread row or a last line that may be a
-// line, and a whole read only of what they cannot settle (Task
-// task-hermione-86).
+// line, and a whole read only of what they cannot settle.
 func TestThreadSummariesWalkMatchesWholeReads(t *testing.T) {
 	const person, agent, peer = "did:aw:person", "did:aw:agent", "did:aw:peer"
 	const personKey = "did:key:z6MkPerson"
@@ -227,7 +226,7 @@ func TestThreadSummariesWalkMatchesWholeReads(t *testing.T) {
 	clock := 0
 	keys := map[string]string{person: personKey, agent: "did:key:z6MkAgent", peer: "did:key:z6MkPeer"}
 	// Each mail is signed and verified, as the reader's checked copy of it
-	// is (checkedCopies): a line counts only so (Task task-hermione-100).
+	// is (checkedCopies): a line counts only so.
 	mailTo := func(conversation, from, to, body string, unread bool) awid.InboxMessage {
 		clock++
 		msg := awid.InboxMessage{MessageID: fmt.Sprintf("m%05d", clock), ConversationID: conversation,
@@ -496,7 +495,7 @@ func (r *recordingResolver) Resolve(_ context.Context, identifier string) (*awid
 // read of a thread's newest mail, the client asks its resolver for no
 // identity and writes no pin, and a mail comes back as the service sent it,
 // its signature unchecked (a check would mark this one failed). So the reads
-// side by side share nothing but the transport (Task task-hermione-86).
+// side by side share nothing but the transport.
 func TestThreadNewestReadsCheckNoSenderAndWriteNothing(t *testing.T) {
 	const person, agent = "did:aw:person", "did:aw:agent"
 	const threads = 3*threadNewestReads + 4

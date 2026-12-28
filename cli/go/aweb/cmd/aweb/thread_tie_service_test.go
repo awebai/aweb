@@ -68,13 +68,13 @@ func TestThreadTieOnTheService(t *testing.T) {
 		if deployment != "/org" {
 			t.Errorf("read the agents of %q; want /org", deployment)
 		}
-		return []statusRow{{Instance: "weasley-fix", LiveState: state, ForThread: &struct {
+		return []statusRow{{Instance: "writer-fix", LiveState: state, ForThread: &struct {
 			ConversationID string `json:"conversationId"`
 		}{resolved}}}, nil
 	}
 	refused := lead("resolve", resolved)
 	refused.refused(t, codeOpenAgents)
-	if !strings.Contains(string(refused.stdout), `"agents":[{"name":"weasley-fix","liveState":"working"}]`) {
+	if !strings.Contains(string(refused.stdout), `"agents":[{"name":"writer-fix","liveState":"working"}]`) {
 		t.Fatalf("--json lists no agents: %s", refused.stdout)
 	}
 	state = "stopped"

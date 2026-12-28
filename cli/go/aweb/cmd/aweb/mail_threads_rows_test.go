@@ -16,7 +16,7 @@ import (
 
 // A page of many unread threads, as the person's app lists them. The rows
 // alone (`mail threads --rows-only`) cost one request, whatever the page
-// holds (Task task-hermione-86). The test counts requests, not time.
+// holds. The test counts requests, not time.
 func TestThreadRowsReadNoThread(t *testing.T) {
 	const unread = 40
 	person := "did:aw:person"
