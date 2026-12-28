@@ -51,6 +51,8 @@ SERVICE_TOKEN = "native-federation-probe-service-token-32-bytes"
 # address through it, and refuses an address with no delivery origin as the
 # recipient's route (docs/federation-error-reference.md, aweb-aeeo).
 ABSENT_ROUTE_REASON = "recipient_route_missing"
+# A server reuses an answer for at most 60 seconds; the rest is for the reads.
+STORED_ANSWER_LIMIT = 75
 # While only alpha's namespace has its origin: alpha refuses a send to beta's
 # unrouted member itself; alpha, receiving from beta's unrouted member,
 # refuses the sender, and beta relays that typed reason in its answer.
@@ -1440,6 +1442,26 @@ def delivery_origin(probe, side):
     return dict(updated=updated, again=again, namespace=namespace, address=address)
 
 
+def stored_answer_ended(probe, side, address):
+    """Wait until side's server reuses no stored answer about the address. It
+    keeps one for at most a minute (docs/identity-messaging-contract.md), and
+    refusing the address as a sender does not shorten it, so an answer from
+    before the address had an origin can outlive the origin's setting."""
+    query = (
+        "SELECT scope_key, expires_at FROM aweb.federation_authority_results "
+        "WHERE (scope_key = 'discovery:' || :'v1' "
+        "OR scope_key LIKE 'origin:%:address:' || :'v1') "
+        "AND expires_at > clock_timestamp()"
+    )
+    deadline = time.monotonic() + STORED_ANSWER_LIMIT
+    while kept := probe.rows(side, query, address):
+        expect(
+            time.monotonic() < deadline,
+            f"{side} still keeps an answer about {address}: {kept}",
+        )
+        time.sleep(0.5)
+
+
 def cross_server_mail(probe):
     """With both origins set, alpha's member mails beta's member at its
     address and beta's member replies in the conversation: each reaches the
@@ -1448,6 +1470,7 @@ def cross_server_mail(probe):
     recipient's registered identities."""
     alpha, beta = probe.facts["alpha"], probe.facts["beta"]
     alice, bob = alpha["member"], beta["member"]
+    stored_answer_ended(probe, "alpha", bob["address"])
     subject = f"cross-server {secrets.token_hex(4)}"
     first, second = "across to beta", "back to alpha"
     sent = answer(
