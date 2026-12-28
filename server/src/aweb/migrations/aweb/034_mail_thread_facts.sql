@@ -15,7 +15,7 @@ CREATE TABLE {{tables.conversation_newest_mail}} (
 -- database counts each mail, and only a server that knows them all takes it
 -- back to 0, so mail of an older server is seen while a new version is deployed.
 -- A stored thread starts at 0: no new server is ready before the backfill.
-ALTER TABLE {{tables.conversations}} ADD COLUMN unfolded_mail integer NOT NULL DEFAULT 0;
+-- The trigger comes first: it locks messages, then conversations, as a mail's insert.
 CREATE FUNCTION {{tables.count_unfolded_mail}}() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     UPDATE {{tables.conversations}} c
@@ -32,5 +32,15 @@ CREATE TRIGGER trg_messages_insert_unfolded_mail
 AFTER INSERT ON {{tables.messages}}
 REFERENCING NEW TABLE AS new_mail_rows
 FOR EACH STATEMENT EXECUTE FUNCTION {{tables.count_unfolded_mail}}();
--- The stored threads get theirs in the backfill that migration 033 starts.
-UPDATE {{tables.mail_thread_state_backfill}} SET done = false, conversation_after = NULL;
+ALTER TABLE {{tables.conversations}} ADD COLUMN unfolded_mail integer NOT NULL DEFAULT 0;
+-- The stored threads get theirs, and the pointers of migration 033, in one backfill
+-- before readiness (aweb/migrations/mail_thread_state_evidence.py). Its place is
+-- a row of its own: an older server that starts now finds the old one done, and
+-- does not read the threads in its own way.
+CREATE TABLE {{tables.mail_thread_backfill}} (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    conversation_after uuid,
+    done boolean NOT NULL DEFAULT false
+);
+INSERT INTO {{tables.mail_thread_backfill}} (singleton) VALUES (true);
+UPDATE {{tables.mail_thread_state_backfill}} SET done = true WHERE singleton;

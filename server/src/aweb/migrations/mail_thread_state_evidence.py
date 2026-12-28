@@ -1,4 +1,5 @@
-"""Choose the state pointers of mail threads stored before migrations 023 and 033.
+"""Fold the mail threads stored before migration 034: their state pointers, and
+what waits in them.
 
 Each batch takes up to 100 mail conversations in conversation_id order and
 reads each one's mail again with the function that a late writer uses
@@ -13,7 +14,7 @@ BATCH_SIZE = 100
 
 async def has_pending_thread_evidence(db) -> bool:
     return await db.fetch_value(
-        "SELECT NOT done FROM {{tables.mail_thread_state_backfill}} WHERE singleton"
+        "SELECT NOT done FROM {{tables.mail_thread_backfill}} WHERE singleton"
     )
 
 
@@ -22,7 +23,7 @@ async def backfill_thread_evidence(db) -> None:
         async with db.transaction() as tx:
             progress = await tx.fetch_one(
                 """SELECT conversation_after, done
-                   FROM {{tables.mail_thread_state_backfill}}
+                   FROM {{tables.mail_thread_backfill}}
                    WHERE singleton FOR UPDATE"""
             )
             if progress["done"]:
@@ -38,14 +39,14 @@ async def backfill_thread_evidence(db) -> None:
             )
             if not conversations:
                 await tx.execute(
-                    """UPDATE {{tables.mail_thread_state_backfill}} SET done = true
+                    """UPDATE {{tables.mail_thread_backfill}} SET done = true
                        WHERE singleton"""
                 )
                 return
             for conversation in conversations:
                 await rebuild_thread_evidence(tx, conversation["conversation_id"])
             await tx.execute(
-                """UPDATE {{tables.mail_thread_state_backfill}}
+                """UPDATE {{tables.mail_thread_backfill}}
                    SET conversation_after = $1 WHERE singleton""",
                 conversations[-1]["conversation_id"],
             )
