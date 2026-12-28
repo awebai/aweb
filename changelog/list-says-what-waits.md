@@ -1,0 +1,1 @@
+- **A list of threads says what waits in each.** Each mail item has the thread's newest message of the person, the newest mail that ended the agent's turn and the newest read receipt, with the time of the first mail, so that a reader need not read the thread for them.

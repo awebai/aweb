@@ -875,4 +875,5 @@ async def test_conversations_listing_reads_page_sized_rows_not_whole_history(
 
     # The lookahead decides next_cursor without returning the extra item's
     # history or the two participant rows it would otherwise request.
-    assert counting_db.row_counts == [limit, 2 * limit]
+    # The last read is of the threads' newest facts: this history has none.
+    assert counting_db.row_counts == [limit, 2 * limit, 0]

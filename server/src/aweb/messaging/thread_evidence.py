@@ -23,6 +23,11 @@ from uuid import UUID
 from awid.signing import VerifyResult, canonical_json_bytes, verify_signature
 
 from aweb.messaging.kinds import ContentMode
+from aweb.messaging.thread_lines import (
+    newest_facts,
+    record_thread_line,
+    thread_person,
+)
 
 _MAX_CHOICES = 5
 _MAX_CHOICE_CHARACTERS = 200
@@ -31,7 +36,8 @@ _QUESTIONS = range(2, 6)
 _MAX_QUESTION_CHARACTERS = 500
 _MAX_WORDS_CHARACTERS = 4000
 _MAIL_COLUMNS = (
-    "message_id, conversation_id, created_at, content_mode, signature, signed_payload"
+    "message_id, conversation_id, created_at, content_mode, signature, signed_payload,"
+    " from_did, thread_line_key"
 )
 _PAGE = 500
 MAX_EVIDENCE = 3
@@ -236,9 +242,28 @@ def signed_fields(row) -> dict[str, Any] | None:
     return fields
 
 
-def _signed_mail(row) -> _Mail | None:
+def _act_of(fields: dict[str, Any] | None) -> dict[str, Any] | None:
+    # A mail that also carries thread_line carries neither.
+    if fields is None or "thread_line" in fields:
+        return None
+    return valid_thread_act(fields.get("thread_act"))
+
+
+def thread_facts_of(
+    row, fields: dict[str, Any] | None, person: str | None
+) -> dict[str, str | None]:
+    """The facts of a stored plain mail (thread_lines.newest_facts)."""
+    return newest_facts(
+        person=person,
+        sender_did=row["from_did"],
+        quiet=row["thread_line_key"] is not None,
+        fields=fields,
+        act=_act_of(fields),
+    )
+
+
+def _signed_mail(row, fields: dict[str, Any] | None) -> _Mail | None:
     """The typed fields of a plain mail whose own signature covers this row."""
-    fields = signed_fields(row)
     if fields is None:
         return None
 
@@ -246,10 +271,7 @@ def _signed_mail(row) -> _Mail | None:
         value = fields.get(name)
         return value if isinstance(value, str) else ""
 
-    # A mail that also carries thread_line carries neither.
-    act = (
-        None if "thread_line" in fields else valid_thread_act(fields.get("thread_act"))
-    )
+    act = _act_of(fields)
     return _Mail(
         message_id=row["message_id"],
         position=(row["created_at"], row["message_id"]),
@@ -273,7 +295,7 @@ async def _mail_by_id(db, conversation_id: UUID, message_id: Any) -> _Mail | Non
         key,
         conversation_id,
     )
-    return _signed_mail(row) if row else None
+    return _signed_mail(row, signed_fields(row)) if row else None
 
 
 def _words_to_asker(mail: _Mail, question: _Question) -> bool:
@@ -413,6 +435,8 @@ async def _write(db, conversation_id: UUID, state: _Pointers) -> None:
 async def rebuild_thread_evidence(db, conversation_id: UUID) -> None:
     """Choose the pointers again from the thread's whole mail, in its order."""
     state = _Pointers()
+    person = await thread_person(db, conversation_id)
+    newest: dict[str, tuple[Any, str | None]] = {}
     after: tuple[datetime, UUID] | None = None
     while True:
         rows = await db.fetch_all(
@@ -430,11 +454,24 @@ async def rebuild_thread_evidence(db, conversation_id: UUID) -> None:
         for row in rows:
             if row["content_mode"] != ContentMode.PLAINTEXT:
                 state.opaque = True
-            elif mail := _signed_mail(row):
+                continue
+            fields = signed_fields(row)
+            for key, detail in thread_facts_of(row, fields, person).items():
+                newest[key] = row, detail
+            if mail := _signed_mail(row, fields):
                 await _apply(db, conversation_id, state, mail)
         if len(rows) < _PAGE:
             break
         after = (rows[-1]["created_at"], rows[-1]["message_id"])
+    for key, (row, detail) in newest.items():
+        await record_thread_line(
+            db,
+            conversation_id=conversation_id,
+            key=key,
+            message_id=row["message_id"],
+            created_at=row["created_at"],
+            detail=detail,
+        )
     await _write(db, conversation_id, state)
 
 
@@ -466,7 +503,18 @@ async def record_thread_evidence(db, row) -> None:
                 conversation_id,
             )
         return
-    mail = _signed_mail(row)
+    fields = signed_fields(row)
+    person = await thread_person(db, conversation_id)
+    for key, detail in thread_facts_of(row, fields, person).items():
+        await record_thread_line(
+            db,
+            conversation_id=conversation_id,
+            key=key,
+            message_id=row["message_id"],
+            created_at=row["created_at"],
+            detail=detail,
+        )
+    mail = _signed_mail(row, fields)
     open_question = (
         stored["state_question_message_id"] is not None
         and stored["state_answer_message_id"] is None
@@ -556,7 +604,7 @@ async def thread_state_evidence(db, threads) -> dict[UUID, list[Any] | None]:
     # An answered_by act stands on the person's words that it names.
     named: set[tuple[UUID, UUID]] = set()
     for row in pointed:
-        mail = _signed_mail(row)
+        mail = _signed_mail(row, signed_fields(row))
         if mail and mail.act and mail.act["act"] == "answered_by":
             try:
                 named.add((row["conversation_id"], UUID(mail.act["by"])))

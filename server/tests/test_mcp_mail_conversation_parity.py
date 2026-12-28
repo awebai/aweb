@@ -509,6 +509,11 @@ async def test_mcp_lists_threads_from_the_participant_http_index_without_ack(
         [] if plaintext else None
     ]
     assert [item.pop("thread_lines") for item in over_http["conversations"]] == [[]]
+    for thread in over_http["conversations"]:
+        assert thread.pop("first_message_at")
+        assert thread.pop("unknown_act") is False
+        for name in ("from_person", "turn_end", "read_receipt"):
+            thread.pop(f"newest_{name}")
     # Nor does the tool send in a team that its caller names.
     assert [item.pop("team_id") for item in over_http["conversations"]] == [
         "ops:acme.com"

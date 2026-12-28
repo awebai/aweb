@@ -4,7 +4,14 @@ from aweb.messaging.conversation_index import (
     CONVERSATION_PAGE_SQL,
 )
 from aweb.messaging.thread_evidence import thread_state_evidence
-from aweb.messaging.thread_lines import thread_line_rows
+from aweb.messaging.thread_lines import (
+    FROM_PERSON,
+    READ_RECEIPT,
+    TURN_END,
+    UNKNOWN_ACT,
+    thread_facts,
+    thread_line_rows,
+)
 from aweb.messaging.thread_notices import UNREAD_MAIL_SQL
 from aweb.messaging.thread_team import current_teams
 
@@ -39,6 +46,31 @@ class ParticipantDetail(BaseModel):
     address: str | None = None
 
 
+class NewestMail(BaseModel):
+    message_id: str
+    created_at: str
+
+
+class NewestFromPerson(NewestMail):
+    act: str | None = None
+
+
+class NewestReadReceipt(NewestMail):
+    answers: str
+
+
+# What an item carries for a reader that verifies signatures.
+EVIDENCE_FIELDS = (
+    "state_evidence",
+    "thread_lines",
+    "first_message_at",
+    "newest_from_person",
+    "newest_turn_end",
+    "newest_read_receipt",
+    "unknown_act",
+)
+
+
 class ConversationItem(BaseModel):
     conversation_type: str  # "mail" or "chat"
     conversation_id: str | None = None
@@ -63,6 +95,14 @@ class ConversationItem(BaseModel):
     # The newest quiet line of each key whose newest line holds, in the
     # thread's order, for the reader to verify and fold. None: not asked.
     thread_lines: list[InboxMessage] | None = None
+    # The service's own word, unsigned, on what waits in a thread of a person
+    # and an agent (docs/mail-and-chat.md). None: no such mail, or not asked.
+    first_message_at: str | None = None
+    newest_from_person: NewestFromPerson | None = None
+    newest_turn_end: NewestMail | None = None
+    newest_read_receipt: NewestReadReceipt | None = None
+    # The thread holds an act that this service does not know: read the thread.
+    unknown_act: bool | None = None
     # The team a mail thread was started in, None when the caller is no current
     # member of it. Not on the wire while that is not known, or not asked.
     team_id: str | None = None
@@ -396,6 +436,29 @@ async def get_conversation_for_auth(
     return item
 
 
+def _thread_facts(row, facts: Mapping[str, Any]) -> dict[str, Any]:
+    """The item's fields of thread_lines.thread_facts."""
+
+    def newest(model, key: str, detail: str | None = None):
+        fact = facts.get(key)
+        # An encrypted mail can be any of them.
+        if fact is None or row["state_opaque"]:
+            return None
+        return model(
+            message_id=str(fact["message_id"]),
+            created_at=fact["created_at"].isoformat(),
+            **({detail: fact["detail"]} if detail else {}),
+        )
+
+    return {
+        "first_message_at": row["first_message_at"].isoformat(),
+        "newest_from_person": newest(NewestFromPerson, FROM_PERSON, "act"),
+        "newest_turn_end": newest(NewestMail, TURN_END),
+        "newest_read_receipt": newest(NewestReadReceipt, READ_RECEIPT, "answers"),
+        "unknown_act": UNKNOWN_ACT in facts,
+    }
+
+
 async def _conversation_items(
     db, request: Request | None, viewer_did: str, rows, state_evidence: bool
 ) -> list[ConversationItem]:
@@ -422,6 +485,7 @@ async def _conversation_items(
     threads = [row for row in rows if state_evidence and row["kind"] == "mail"]
     evidence_rows = await thread_state_evidence(aweb_db, threads)
     line_rows = await thread_line_rows(aweb_db, threads)
+    facts_of = await thread_facts(aweb_db, threads)
     in_team = await current_teams(
         request, db, viewer_did, (row["team_id"] for row in threads if row["team_id"])
     )
@@ -482,9 +546,14 @@ async def _conversation_items(
             elif row["team_id"] in in_team:
                 team = {"team_id": row["team_id"] if in_team[row["team_id"]] else None}
 
+        facts = {}
+        if kind == "mail" and state_evidence:
+            facts = _thread_facts(row, facts_of[row["row_id"]])
+
         result.append(
             ConversationItem(
                 **team,
+                **facts,
                 conversation_type="chat" if kind == "chat" else "mail",
                 conversation_id=None if kind == "legacy" else str(row["row_id"]),
                 legacy_message_id=str(row["row_id"]) if kind == "legacy" else None,

@@ -1,6 +1,9 @@
 """Read one participant's ordered conversation page before enriching it."""
 
+from aweb.messaging.thread_lines import POINTED_KEYS
 from aweb.messaging.thread_notices import UNREAD_MAIL_SQL
+
+_POINTED_KEYS = ", ".join(f"'{key}'" for key in POINTED_KEYS)
 
 
 def _chat_participants(session_id: str) -> str:
@@ -116,7 +119,7 @@ def _items(has_more: str) -> str:
     """Each page row's item; the list and the read by id share it."""
     return f"""
 SELECT p.*, {has_more} AS has_more,
-       mail.message_id, mail.first_message_id, mail.status, mail.subject, mail.title,
+       mail.message_id, mail.first_message_id, mail.first_message_at, mail.status, mail.subject, mail.title,
        mail.from_address, mail.to_alias, mail.to_did,
        mail.state_question_message_id, mail.state_answer_message_id,
        mail.state_resolve_message_id, mail.state_opaque, mail.thread_line_ids,
@@ -132,12 +135,13 @@ LEFT JOIN LATERAL (
     SELECT newest.message_id, newest.from_alias, newest.from_did, newest.from_address,
            newest.to_alias, newest.to_did, newest.subject,
            LEFT(COALESCE(newest.body, ''), 100) AS preview,
-           first.message_id AS first_message_id,
+           first.message_id AS first_message_id, first.created_at AS first_message_at,
            c.state_question_message_id, c.state_answer_message_id,
            c.state_resolve_message_id, c.state_opaque,
            c.team_id,
            ARRAY(SELECT line.message_id FROM {{{{tables.conversation_thread_lines}}}} line
-                 WHERE p.kind = 'mail' AND line.conversation_id = p.row_id) AS thread_line_ids,
+                 WHERE p.kind = 'mail' AND line.conversation_id = p.row_id
+                   AND line.key = ANY(ARRAY[{_POINTED_KEYS}])) AS thread_line_ids,
            CASE WHEN first.content_mode = 'encrypted_v2' THEN '' ELSE first.subject END AS title,
            CASE WHEN p.kind = 'mail' THEN own.unread_count
                 WHEN newest.to_did = ANY($1::text[]) AND newest.from_did <> ALL($1::text[])

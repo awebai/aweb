@@ -22,6 +22,7 @@ from aweb.messaging.mail_storage import (
     store_mail,
 )
 from aweb.messaging.thread_lines import thread_line_key
+from aweb.migrations import apply_native_migrations
 from aweb.routes.conversations import list_conversations_for_auth
 from aweb_naapp_testing import Member
 from aweb_naapp_testing.human_members import HumanNamespace
@@ -125,7 +126,9 @@ class _Thread:
         self.id = UUID(created["conversation_id"])
         return self
 
-    async def mail(self, name, sender, recipient, body, line=None, *, signer=None):
+    async def mail(
+        self, name, sender, recipient, body, line=None, *, signer=None, act=None
+    ):
         message_id = uuid4()
         fields = {
             "type": "mail",
@@ -146,6 +149,8 @@ class _Thread:
         fields = {k: v for k, v in fields.items() if v != "" or k in ("from", "to")}
         if line is not None:
             fields["thread_line"] = line
+        if act is not None:
+            fields["thread_act"] = act
         raw = canonical_json_bytes(fields)
         await store_mail(
             self.db,
@@ -335,3 +340,106 @@ async def test_a_read_receipt_is_quiet_and_never_the_state(privacy_app):
     noted = {**receipt, "note": "seen"}
     assert await thread.mail("noted", agent, person, "state: read seen", noted) is None
     assert (await thread.summary(person))["unread_count"] == 2
+
+
+async def _facts(thread, viewer):
+    """What the item says of the thread's newest mail, by the mails' names."""
+    item = await thread.item(viewer)
+    names = {str(v): k for k, v in thread.ids.items()}
+    person, turn, receipt = (
+        item.newest_from_person,
+        item.newest_turn_end,
+        item.newest_read_receipt,
+    )
+    return {
+        "person": person and (names[person.message_id], person.act),
+        "turn": turn and names[turn.message_id],
+        "receipt": receipt and (names[receipt.message_id], names[receipt.answers]),
+        "unknown_act": item.unknown_act,
+    }
+
+
+NOTHING = {"person": None, "turn": None, "receipt": None, "unknown_act": False}
+
+
+@pytest.mark.asyncio
+async def test_what_waits_in_a_thread_of_a_person_and_an_agent(privacy_app):
+    env = privacy_app
+    agent, person = _agent(env, "alice"), await _person(env, "waits-person")
+    thread = await _Thread(env, agent, person).open()
+
+    async def after(name, sender, *args, **kwargs):
+        to = person if sender is agent else agent
+        await thread.mail(name, sender, to, "words", *args, **kwargs)
+        return await _facts(thread, person)
+
+    want = {**NOTHING, "turn": "hello"}
+    assert await after("hello", agent) == want
+    want["person"] = ("please", None)
+    assert await after("please", person) == want
+    # A quiet line of either is neither a message nor a turn's end.
+    assert await after("state", agent, STATE) == want
+    title = {"key": "title", "value": "Two"}
+    assert await after("title", person, title) == want
+    read = {"key": "state", "value": "read", "answers": str(thread.ids["please"])}
+    want["receipt"] = ("read", "please")
+    assert await after("read", agent, read) == want
+    # News ends no turn, nor do the acts that only close a question or open the thread.
+    assert await after("news", agent, act={"act": "update"}) == want
+    question = str(thread.ids["please"])
+    for act in (
+        {"act": "answered_by", "question": question, "by": question},
+        {"act": "withdraw", "question": question},
+        {"act": "reopen"},
+    ):
+        assert await after(act["act"], agent, act=act) == want
+    # A mail that its signature does not cover is no turn's end, and is a message.
+    forged = SigningKey.generate()
+    assert await after("forged", agent, signer=forged) == want
+    want["person"] = ("unsigned", None)
+    assert await after("unsigned", person, signer=forged) == want
+    want["turn"] = "ask"
+    ask = {"act": "ask", "choices": ["Red"], "v": 2}
+    assert await after("ask", agent, act=ask) == want
+    want["person"] = ("resolve", "resolve")
+    assert await after("resolve", person, act={"act": "resolve"}) == want
+    # An act of a later version: the reader has to read the thread.
+    want["unknown_act"] = True
+    assert await after("later", agent, act={"act": "ask", "v": 9}) == want
+
+    item = await thread.item(agent)
+    first = await env.db.fetch_value(
+        "SELECT created_at FROM {{tables.messages}} WHERE message_id = $1",
+        thread.ids["hello"],
+    )
+    assert item.first_message_at == first.isoformat()
+    names = {str(v): k for k, v in thread.ids.items()}
+    assert [names[m.message_id] for m in item.thread_lines] == ["state", "title"]
+
+    # unreachable-state: a database of the version before 034, with no such pointer.
+    await env.db.execute(
+        "DELETE FROM {{tables.conversation_thread_lines}} WHERE key = ANY($1::text[])",
+        ["from_person", "turn_end", "read_receipt", "unknown_act"],
+    )
+    await env.db.execute(
+        "UPDATE {{tables.mail_thread_state_backfill}} SET done = false, conversation_after = NULL"
+    )
+    assert await _facts(thread, person) == NOTHING
+    await apply_native_migrations(env.db)
+    assert await _facts(thread, person) == want
+
+
+@pytest.mark.asyncio
+async def test_nothing_waits_between_agents_and_none_is_told_when_not_asked(
+    privacy_app,
+):
+    env = privacy_app
+    agent, other = _agent(env, "alice"), _agent(env, "bob")
+    thread = await _Thread(env, agent, other).open()
+    await thread.mail("hello", agent, other, "Hello")
+    assert await _facts(thread, other) == NOTHING
+    page = await list_conversations_for_auth(
+        thread.db, other.auth, conversation_type="mail"
+    )
+    (item,) = page.conversations
+    assert (item.first_message_at, item.unknown_act) == (None, None)

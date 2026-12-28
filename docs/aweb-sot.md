@@ -910,7 +910,9 @@ write so that reads take a page of rows instead of counting history:
   readiness waits until it is `done`.
 - `conversation_thread_lines` points, per mail thread and line key, at the
   newest quiet thread line of the keys whose newest line holds (migration
-  024; [Thread lines](mail-and-chat.md#thread-lines)).
+  024; [Thread lines](mail-and-chat.md#thread-lines)), and at the newest mail
+  of each fact of [what waits in a thread](mail-and-chat.md#what-waits-in-a-thread)
+  (migration 034).
 - `recipient_change_heads` keeps each recipient's last change sequence number.
 - `recipient_changes` records each recipient's committed changes (mail, chat,
   reads, sessions, control signals, app events and subscriptions, and passive

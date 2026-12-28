@@ -66,7 +66,7 @@ async def list_threads(
     participant_did: str = "",
     participant_address: str = "",
 ) -> str:
-    from aweb.routes.conversations import list_conversations_for_auth
+    from aweb.routes.conversations import EVIDENCE_FIELDS, list_conversations_for_auth
 
     auth = get_auth()
     try:
@@ -109,7 +109,7 @@ async def list_threads(
     }
     # The evidence is for a reader that verifies signatures; this one does not.
     answer = response.model_dump(
-        exclude={"conversations": {"__all__": {"state_evidence", "thread_lines"}}}
+        exclude={"conversations": {"__all__": set(EVIDENCE_FIELDS)}}
     )
     answer["conversations"] = [
         _thread_told_of_senders(
