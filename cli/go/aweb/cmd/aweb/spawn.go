@@ -56,7 +56,9 @@ var frameworkVerbs = map[string]string{
 	"status": "The agents here, and whether each runs",
 	"stop":   "Stop an agent",
 	"start":  "Start a stopped agent again",
-	"retire": "Retire an agent (its id ends and its home is removed), or end a permanent agent's run and its grant",
+	// Its contract is framework/docs/execution-targets.md, "Restart with the conversation".
+	"restart": "Start an agent's program again, with its conversation",
+	"retire":  "Retire an agent (its id ends and its home is removed), or end a permanent agent's run and its grant",
 	// Only the subcommands in frameworkSubcommands are handed over.
 	"session":     "Type a line into an agent's session, or inspect the session",
 	"schedule":    "List the schedules here, or show or test one: when it runs next and its past runs",
@@ -200,7 +202,7 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 			}
 		}
 	}
-	if verb == "spawn" || verb == "start" {
+	if verb == "spawn" || verb == "start" || verb == "restart" {
 		sayOrganizationKeysTracked(root.ErrOrStderr())
 	}
 	if verb == "spawn" {

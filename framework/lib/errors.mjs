@@ -178,6 +178,11 @@ export function lifecycleBusy(holder, said, remedy, details, ended) {
   return afterEndedSteps(ended, Object.assign(oatsError("E_LIFECYCLE_BUSY", step ? `${said} — ${step}` : said), { details: { ...details, holder } }));
 }
 
+/** The refusal of a restart whose agent ran when it began (`mustRun`), and does not run when it would be
+ *  stopped: somebody stopped it meanwhile, or it ended. A stop is not undone by a restart from before it. */
+export function endedMeanwhile(instance) {
+  return oatsError("E_SESSION_NOT_RUNNING", `${instance} does not run any more: it was stopped, or its program ended, while the restart was at work; nothing was started. \`${clientCommand()} restart ${instance}\` starts it`);
+}
 /** The step that ends a refusal for "this process's start time cannot be read": the check a person
  *  runs in a shell, of the read the refusal's own reason names (lib/worktree-hooks.mjs readStart:
  *  /proc/<pid>/stat where there is a procfs, else the system `ps` with both columns). It sends

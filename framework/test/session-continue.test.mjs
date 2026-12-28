@@ -89,8 +89,8 @@ test("session start --continue: continues a stopped pi home while --resume still
   writeFileSync(history, "{");
   const unread = spawnSync(process.execPath, [CLI, "session", "start", "--continue", "--home", home, "--json"], { cwd: fx.dep, env: fx.env, encoding: "utf8" });
   writeFileSync(history, kept);
-  assert.equal(JSON.parse(unread.stdout).error.details?.reason, "no-conversation");
-  assert.match(JSON.parse(unread.stdout).error.message, /\(no-conversation\): the last conversation of seat could not be looked up \(.+\); nothing was started$/);
+  assert.equal(JSON.parse(unread.stdout).error.details?.reason, "lookup-failed", "a conversation can be there: this is not that there is none");
+  assert.match(JSON.parse(unread.stdout).error.message, /\(lookup-failed\): the last conversation of seat could not be looked up \(.+\); nothing was started$/);
 
   // --resume on a stopped home STILL refuses with E_RESUME_NOT_LOST (contract unchanged).
   const resumeRefused = spawnSync(process.execPath, [CLI, "session", "start", "--resume", "--home", home, "--json"], { cwd: fx.dep, env: fx.env, encoding: "utf8" });

@@ -114,6 +114,11 @@ export function hold(home, now = Date.now()) {
   catch (error) { if (error.code === "EEXIST") return false; throw error; }
   return true;
 }
+/** Holds the runner's next turn for the whole time again: a restart that waits for the end of a turn. */
+export function holdOn(home, now = Date.now()) {
+  const value = read(home, "hold.json");
+  if (value) write(home, "hold.json", { ...value, until: new Date(now + HOLD_MS).toISOString() });
+}
 /** `details.action` of a start that is refused because a quiet restart holds the home (core.mjs startClaimed). */
 export const QUIET_RESTART = "quiet-restart";
 /** Whether a restart holds the home now, and did not start its program yet. */
