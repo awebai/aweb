@@ -499,7 +499,7 @@ func threadItem(t *testing.T, run commandRun, conversation string) mailThreadIte
 	return mailThreadItem{}
 }
 
-// Scenario 5 of scripts/thread-scenarios.sh: a parent that cannot be is
+// A parent that cannot be is
 // refused before any mail goes out.
 func TestParentIsCheckedBeforeItIsSent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
@@ -704,7 +704,7 @@ func explainPersonParent(t *testing.T, h helperWorld, conversation string, read 
 	t.Logf("a minute later the person reads the parent of %s as %q (unknown %q)", conversation, again.Thread.ParentConversationID, again.Thread.Unknown)
 }
 
-// Scenario 8 of scripts/thread-scenarios.sh: an agent's lines are no messages
+// An agent's lines are no messages
 // for a reader: not in the text of show, inbox and threads, not in any unread
 // count, and never a thread's last line; --json keeps them. The person's own
 // words stay messages, and the person's rename is a line.

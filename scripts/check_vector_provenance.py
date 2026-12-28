@@ -981,10 +981,6 @@ NON_CONSUMING_CODE_REFERENCES = {
     PurePosixPath("scripts/test_ci_select.py"): (
         "docs/vectors/framework-bundle-digest-v1.json",
     ),
-    # As the CI selector's: a changed path that selects the fast check's tests.
-    PurePosixPath("scripts/test_check_fast.py"): (
-        "docs/vectors/id-certificates-v1.json",
-    ),
     PurePosixPath("awid/src/awid/external_authority.py"): (
         "federation-origin-ip-v1.json",
     ),
