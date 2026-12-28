@@ -1182,9 +1182,14 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       // The turn's drafts go on under the ID of the mail's `received` mark, when it has one.
       current = { ...turn, thread, workingTimer: null, uuid: randomUUID(), card: "", ready: true, given: false, taken: false, passed: false, text: new ReplyText(), lostText: looksForLost && turn.target ? lostText() : () => "", replyCalls: new Set(), byCommand: false, seq: turn.mark?.seq ?? 0, shown: turn.shown ?? (turn.mark ? { kind: "received", text: "" } : null), mailed: 0, draftId: turn.mark?.draftId ?? randomUUID(), lastDraft: 0, timer: null, sign: null, model: "", calls: new Set(), running: new Set(), calling: 0 };
       say(current.label);
-      // With a mail of the person goes the card of its thread, where threads close by themselves.
+      // With a mail of the person goes the card of its thread, where threads close by themselves. It is read
+      // now: another turn, another agent or the person can have changed what is owed since the last turn here
+      // ended. The line kept from that end is only for what cannot be read in time, and it is for one turn: the
+      // extra turn on a thread that closes can keep it open, and no card is read at that turn's end.
+      const before = briefs.get(thread);
+      briefs.delete(thread);
       const reads = current, waits = [reads.short ? null : newLines()];
-      if (thread && !reads.gateTurn && !reads.short && threadsClose(cwd)) waits.push(readCard(thread, CARD_WITHIN, cardWaitMs).then((answer) => { reads.card = startOf(answer, briefs.get(thread)); }));
+      if (thread && !reads.gateTurn && !reads.short && threadsClose(cwd)) waits.push(readCard(thread, CARD_WITHIN, cardWaitMs).then((answer) => { reads.card = startOf(answer, before); }));
       if (waits.some(Boolean)) {
         reads.ready = false;
         Promise.all(waits).then(() => { reads.ready = true; give(); });
@@ -1427,7 +1432,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       const answer = await readCard(thread, END_CARD_WITHIN, clientTimeoutMs);
       if (answer === null) return;
       const end = endOf(answer);
-      keepBrief(thread, answer);
+      if (!own.late) keepBrief(thread, answer);
       if (end === "off") return gate(turn, own);
       if (end === null) return say(`what is owed in the thread ${thread} cannot be told now`);
       if (end !== "closes" || threadStays(cwd) || ended || stopping || gateGivesWay(thread, own)) return;

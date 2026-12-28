@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -233,19 +234,22 @@ const (
 )
 
 // openChildrenOf are the threads that this client sees, are not resolved, and
-// whose parent is conversationID (walkChildren).
-func openChildrenOf(ctx context.Context, c messaging, conversationID string, since time.Time) ([]openChild, error) {
-	list := func(cursor string) (*awid.ConversationsResponse, error) {
+// whose parent is conversationID (walkChildren), a thread that is itself under
+// parent, if any. person is the person in it.
+func openChildrenOf(ctx context.Context, c messaging, conversationID, parent, person string, since time.Time) ([]openChild, error) {
+	counts := newThreadCounts(c, person, conversationID, parent)
+	defer counts.save()
+	list := counts.noted(func(cursor string) (*awid.ConversationsResponse, error) {
 		return listMailThreads(ctx, c, childPageSize, cursor)
-	}
+	})
 	read := func(page *awid.ConversationsResponse) (mailThreadsAnswer, error) {
-		return readThreads(ctx, c, page)
+		return counts.count(ctx, page)
 	}
 	children, err := walkChildren(conversationID, since, false, list, read)
 	if err != nil {
 		return nil, fmt.Errorf("reading the threads under this one: %w", err)
 	}
-	return children, nil
+	return slices.DeleteFunc(children, func(child openChild) bool { return counts.loops(ctx, child.ConversationID, conversationID) }), nil
 }
 
 // walkChildren walks the client's threads, newest activity first, page by
@@ -358,7 +362,7 @@ func checkResolveMatter(ctx context.Context, c messaging, conversationID string,
 	}
 	matter := matterOf(conversationID, rows, person, state.partyPair(), self)
 	return matterRefusal(matter, func() ([]openChild, error) {
-		return openChildrenOf(ctx, c, conversationID, firstMailTime(rows))
+		return openChildrenOf(ctx, c, conversationID, state.ParentConversationID, person, firstMailTime(rows))
 	}, func() ([]tiedAgent, error) {
 		return tiedAgentsOf(ctx, c.Home, conversationID)
 	})

@@ -521,3 +521,21 @@ test("a retired agent's key is in no recovery copy; a retire that fails keeps it
     }
   }
 });
+
+test("a retire makes no recovery copy for what the client keeps beside the seat, and one for a reply that the bridge could not send", () => {
+  for (const [purpose, path, copied] of [
+    ["counts", [`${SEAT_HOME}-local`, "counted-threads.json"], false],
+    ["unsent", [".aweb-stream", "unsent", "a-mail.a-message.md"], true],
+  ]) {
+    const capability = hookCapability("");
+    capability["acme.hook"].manifest.retirement = RETIREMENT;
+    const f = fixture({ capabilities: capability });
+    const spawned = spawn(f, purpose);
+    write(join(spawned.home, ...path), "{}\n");
+    const retired = cli(f, ["retire", basename(spawned.home), "--json"]);
+    assert.equal(retired.status, 0, `${retired.stdout}${retired.stderr}`);
+    assert.equal(existsSync(spawned.home), false);
+    assert.equal(pathsNamed(recoveryRootOf(spawned.home), path.at(-1)).length > 0, copied, `${path.join("/")}: ${retired.stdout}`);
+    assert.equal("workRecovery" in JSON.parse(retired.stdout), copied, retired.stdout);
+  }
+});

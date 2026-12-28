@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -214,12 +215,32 @@ func TestThreadCardOnTheService(t *testing.T) {
 	}
 	o.answer(t, "rows", []any{tied("dev", "working"), tied("lead", "working"), tied("old", "stopped")})
 
-	card := func(conversation string) threadCard {
+	// Each card takes the counts that the ones before it kept, and says what a
+	// card says that has none.
+	settled := settledAfter
+	t.Cleanup(func() { settledAfter = settled })
+	settledAfter = 0
+	kept := standinghome.BesidePath(seat.Root, keptThreadsFile)
+	read := func(conversation string) (card threadCard) {
 		t.Helper()
 		run := runCommandLine(t, h.w.op.stack.TXTResolver(), seat.Root, "thread", "card", "--conversation-id", conversation)
-		var card threadCard
 		if err := json.Unmarshal(run.stdout, &card); err != nil || run.exit != 0 {
 			t.Fatalf("the card: exit %d, %v: %s %s", run.exit, err, run.stdout, run.stderr)
+		}
+		return card
+	}
+	card := func(conversation string) threadCard {
+		t.Helper()
+		card := read(conversation)
+		counts, err := os.ReadFile(kept)
+		if err != nil || os.Remove(kept) != nil {
+			t.Fatalf("no count was kept: %v", err)
+		}
+		if fresh := read(conversation); !reflect.DeepEqual(card, fresh) {
+			t.Fatalf("the card with the kept counts:\n%+v\nand with none:\n%+v\nkept: %s", card, fresh, counts)
+		}
+		if err := os.WriteFile(kept, counts, 0o600); err != nil {
+			t.Fatal(err)
 		}
 		return card
 	}

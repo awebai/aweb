@@ -19,8 +19,8 @@ const besideSuffix = "-local"
 // A released client refuses a home that holds a name it does not know
 // (entries), so what a later client adds for a home goes here, and every
 // writer, reader and remover of it takes its path from this function. It is
-// for the machine's home only: a released client reports a fault for a file
-// beside a founder's home.
+// for the machine's home and an agent's seat only: a released client reports a
+// fault for a file beside a founder's home.
 func BesidePath(root, name string) string {
 	return filepath.Join(besideDir(root), name)
 }

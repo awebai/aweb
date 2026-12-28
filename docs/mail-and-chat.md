@@ -1434,9 +1434,9 @@ resolve is sent (exit 2, nothing sent;
   the error as `children`, each with `conversation_id` and `title`. The client walks its
   threads newest activity first (`mail threads --state`), in pages of 100, and stops at the
   first thread whose last mail is older than this thread's first mail (a child starts after
-  its parent), and after 20 pages. Each thread of the walk is read whole, so a resolve of an
-  old top thread with much activity under it can take a while; a thread that cannot be read
-  is no child.
+  its parent), and after 20 pages. Each thread of the walk is read whole, or taken from what
+  the client keeps of it ("What a card keeps"), so the first resolve of an old top thread with
+  much activity after it can take a while; a thread that cannot be read is no child.
 - **`open_agents`:** an agent of this agent's organisation folder that works for this
   thread now: its record ties it to the thread (`forThread.conversationId`, "An agent tied to
   a thread"), and its `liveState` is `working` or `idle`. A stopped or failed agent does not
@@ -1626,10 +1626,11 @@ themselves", below. `aweb --help` does not list the command.
   than this thread's first one: `mail send --conversation-id <id> --parent <this thread>`
   with no body puts such a thread under this one, and a quiet line does not move its last
   mail ("Thread lines"). So the walk goes through the list to its end, and reads an older
-  thread only when it has a line since this thread's first mail. A card takes longer with
-  the number of the caller's threads, and with the activity since this one began. It reads
-  four whole threads at the same time, as `mail threads --state` does, and checks the
-  senders of their mail after that, one thread at a time.
+  thread only when it has a line since this thread's first mail. Of an agent's thread that did
+  not change since it was read, the count is kept ("What a card keeps"); every other one is
+  read whole, four at the same time, as `mail threads --state` does, and the senders of its
+  mail are checked after that, one thread at a time. A thread of the caller and one other
+  party, whose row alone says that the person is not in it, is not read.
 - **`owed`** is in the order of the rule. `id` is the question's mail, the Task's item, the
   agent's name or the thread's conversation; a point has only its `name`.
 - **`dropped_or_moved`** is the newest `dropped: ` or `moved: ` line of the thread's agent,
@@ -1650,6 +1651,50 @@ is in `cannot_tell` ("it was not read in time"). Only the thread itself must be 
 The exit is 0 also when something could not be told. Only a thread that cannot be read is an
 error. For an identity with no record of an organisation folder (`instance.json` beside its
 seat), the Task of the thread and its agents cannot be told.
+
+#### What a card keeps
+
+The row of a thread in the list says when its mail changed. It does not say all that the
+count needs: the parent, when an older client sent the line without its typed field; when the
+thread began; and whether a message of the person waits. So a card, and a resolve that looks
+for the threads under its own ("A resolve while its matter is open"), read a thread whole one
+time, keep its count, and read it again only when its row changed. This file can go when the
+rows say these three things. The rules (`cli/go/aweb/cmd/aweb/threads_kept.go`):
+
+- **Where:** `counted-threads.json` in the directory beside the agent's seat (the seat's path
+  with `-local`), private to the user. Only an agent with a record (`instance.json` beside its
+  seat) keeps counts.
+- **What:** for each thread, its row's times, its first message ID and its parties, when it
+  was read, and what a thread above it counts: its parent, when it began, whether it is
+  resolved or archived, the ID of its open question, the name that its `task: ` line gives, how
+  many of its points are open, and the thread that it moved to. It holds no text of a mail, no
+  key and no secret. The thread that a card is of is read whole each time.
+- **What is never kept:** whether a Task is in progress and whether an agent runs. Each card
+  reads both.
+- **Which thread is not kept,** so that each card reads it: one in which a message of the
+  person waits, one whose state or parent line cannot be checked now, and one with a mail that
+  is not verified or not decrypted, as it can be so later.
+- **When a thread is kept:** the client takes the row's time as the time of the newest mail.
+  So a count is kept only when the thread's newest activity is 2 minutes older than the newest
+  in the list, which is longer than any send takes.
+- **When a count is dropped:** when the row has another last mail, another newest line, another
+  first mail or other parties; after a day; and when the agent sends `state: read` into the
+  thread, the one line that can change a count and that no row shows. That is written before
+  the line is sent, and a count that a command began to read before it is not kept either.
+- **What it can miss, for up to a day:** a mail that was verified when it was read stays
+  counted as it was, also when it is not verified any more, as when the certificate of its
+  sender was revoked.
+- **In doubt it is read:** a file that is not there, that cannot be read whole, or that is of
+  another build of the client, another service, another agent or another person holds nothing.
+  Nor does a count in it that cannot be one, as one with fewer than 0 points.
+- **Two commands at one time:** a lock makes them write the file one after the other, and each
+  write replaces it whole. A card waits at most 0.2 seconds for the lock, after its `--within`,
+  and a resolve too. Without it they keep nothing. A `state: read` waits at most 5 seconds, and
+  then writes `counted-threads.json.stop` beside the file: no count of before that holds.
+
+So the first card of an agent reads whole each thread with activity since the card's thread
+began. A later one reads whole its own thread, each thread that changed, and each that is not
+kept, as above. A thread that is kept and does not change is read again after a day.
 
 ### Threads that close by themselves
 
@@ -1683,11 +1728,11 @@ nothing sent, nothing started; `cli/go/aweb/cmd/aweb/threads_close.go`):
 | `aweb spawn ... --for-thread <id>`, also with `--preview` | `thread_closed` | the thread's card has `open: false`. The message says why: nothing is owed, its Task is not in progress or is owed in another thread, its matter moved, or the person archived it |
 | `aweb spawn ... --for-thread <id> --doing ... --for-task <slug>` | `thread_other_task` | the thread names another Task, which the message and `task` in `--json` name. With `--thread-title`, another Task is right: the new thread has its own |
 
-- **`thread_closes_by_itself`** says what is owed now, or that the thread closes by itself
-  when the agent's turn ends, and the two ways to keep it open: a question (`thread ask`), or
-  its Task (`mail send --conversation-id <id> --task <slug>`). With `--json` it has `owed` and
-  `cannot_tell`, as the card gives them, without the person's message that the agent is
-  answering. The checks of "A resolve while its matter is open" are not made.
+- **`thread_closes_by_itself`** says that the thread closes by itself when nothing is owed in
+  it, the two ways to keep it open: a question (`thread ask`), or its Task
+  (`mail send --conversation-id <id> --task <slug>`), and that `aweb thread card` says what is
+  owed now. It counts nothing itself, so it reads no other thread, and with `--json` it has no
+  `owed` and no `cannot_tell`. The checks of "A resolve while its matter is open" are not made.
 - **"Cannot tell" refuses no start.** `aweb spawn` reads the card for at most 15 seconds. When
   the thread cannot be read, or what is owed in it is not known whole, the agent is started.
 - **`thread_needs_parent`** ("A new thread with the person") names one agent in place of the

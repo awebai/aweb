@@ -88,14 +88,27 @@ func agentMayCloseThreads(home standinghome.Home) bool {
 
 // checkAgentCloses refuses what, an agent's own act that would close its
 // thread with the person or keep it open (`mail resolve`, a waiting or an idle
-// line), where threads close by themselves. The refusal lists what is owed. It
-// asks nothing of a person's act, nor of a thread that the person is not in or
-// whose person is not known.
-func checkAgentCloses(ctx context.Context, c messaging, conversationID, what string, rows []awid.InboxMessage, state threadState) error {
+// line), where threads close by themselves. It asks nothing of a person's act,
+// nor of a thread that the person is not in or whose person is not known.
+func checkAgentCloses(ctx context.Context, c messaging, conversationID, what string, rows []awid.InboxMessage) error {
 	if c.person != nil || !agentThreadsClose(ctx, c.Home) || !agentThreadWithPerson(c, rows, resolveThreadPersonID(rows, c.threadPersonID(ctx))) {
 		return nil
 	}
-	return closesByItselfRefusal(what, conversationID, cardOf(ctx, c, conversationID, rows, state, startCardReads(ctx, c)))
+	return closesByItselfRefusal(what, conversationID)
+}
+
+// checkRowCloses is checkAgentCloses from the thread's row alone, before the
+// thread is read. It refuses only when the row names the person: else the whole
+// thread says whether they are in it.
+func checkRowCloses(ctx context.Context, c messaging, conversationID, what string) error {
+	if c.person != nil || !agentThreadsClose(ctx, c.Home) {
+		return nil
+	}
+	person, self := c.threadPersonID(ctx), c.identity()
+	if person == "" || person == self.stableID || person == self.did || findConversationWithPeer(ctx, c, conversationID, person) == nil {
+		return nil
+	}
+	return closesByItselfRefusal(what, conversationID)
 }
 
 // agentThreadWithPerson reports whether rows, the mail of a thread of c, is
@@ -125,35 +138,23 @@ func checkWordCloses(ctx context.Context, c messaging, word, conversationID stri
 	if !closesThread(word) || c.person != nil || !agentThreadsClose(ctx, c.Home) {
 		return nil
 	}
-	rows, state, err := readThread(ctx, c, conversationID, nil)
+	what := "state: " + word
+	if err := checkRowCloses(ctx, c, conversationID, what); err != nil {
+		return err
+	}
+	rows, _, err := readThread(ctx, c, conversationID, nil)
 	if err != nil {
 		return err
 	}
-	return checkAgentCloses(ctx, c, conversationID, "state: "+word, rows, state)
+	return checkAgentCloses(ctx, c, conversationID, what, rows)
 }
 
-// closesByItselfRefusal refuses what in card's thread, and lists what is owed
-// in it. The person's message that the agent answers now is no reason that the
-// agent can act on: it is not listed.
-func closesByItselfRefusal(what, conversationID string, card threadCard) error {
-	owed := []owedThing{}
-	var said []string
-	for _, thing := range card.Owed {
-		if thing.Kind != owedMessage {
-			owed, said = append(owed, thing), append(said, thing.said())
-		}
-	}
-	now := "Nothing more is owed in it, so it closes by itself when your turn ends"
-	switch {
-	case len(owed) > 0:
-		now = "Owed now: " + strings.Join(said, "; ")
-	case len(card.CannotTell) > 0:
-		now = "What is owed in it cannot be told whole now"
-	}
-	r := refuse(codeThreadClosesByItself, "%s is not for a thread with the person. A thread closes by itself when nothing is owed. To keep it open, ask a question (aweb thread ask --conversation-id %s) or name its Task (aweb mail send --conversation-id %s --task <slug>). %s; nothing was sent",
-		what, conversationID, conversationID, now)
-	r.fields = map[string]any{"owed": owed, "cannot_tell": card.CannotTell}
-	return r
+// closesByItselfRefusal refuses what in a thread with the person. It names the
+// command that lists what is owed, and reads none of it: what is owed changes
+// nothing in the refusal.
+func closesByItselfRefusal(what, conversationID string) error {
+	return refuse(codeThreadClosesByItself, "%s is not for a thread with the person. A thread closes by itself when nothing is owed. To keep it open, ask a question (aweb thread ask --conversation-id %s) or name its Task (aweb mail send --conversation-id %s --task <slug>). aweb thread card --conversation-id %s says what is owed now; nothing was sent",
+		what, conversationID, conversationID, conversationID)
 }
 
 // checkStands refuses what, a mail of the agent, in a thread that the person

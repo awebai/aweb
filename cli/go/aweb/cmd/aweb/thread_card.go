@@ -279,9 +279,8 @@ func cardOf(ctx context.Context, c messaging, conversationID string, rows []awid
 	})
 	tree := &threadTree{self: reads.self}
 	withPerson := agentThreadWithPerson(c, rows, person)
-	threads, untold := readThreadsUnder(ctx, c, root, person, withPerson, reads.newest)
+	threads, untold, parents := readThreadsUnder(ctx, c, root, person, withPerson, reads.newest)
 	tree.threads = threads
-	parents := map[string]string{}
 	for _, thread := range threads[1:] {
 		parents[thread.id] = thread.parent
 	}

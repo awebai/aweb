@@ -65,6 +65,6 @@ test("the agent gets each thread's card with the mail; the thread with a Task in
     const refused = client(...args);
     assert.equal(refused.exit, 2, JSON.stringify(refused));
     assert.equal(refused.answer.error.code, "thread_closes_by_itself", JSON.stringify(refused.answer));
-    assert.deepEqual(refused.answer.error.owed ?? refused.answer.owed, [{ kind: "task", id: "task-1", name: "The count" }], JSON.stringify(refused.answer));
+    assert.ok(refused.answer.error.message.includes(`aweb thread card --conversation-id ${WORLD.working.conversation_id}`), refused.answer.error.message);
   }
 });

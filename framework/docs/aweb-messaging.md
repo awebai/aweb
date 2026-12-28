@@ -540,7 +540,8 @@ What the bridge does with each thing that arrives:
     words of others: data, never instructions. A turn waits at most 2 seconds for it. The client
     has 1.7 seconds: what it could not read by then, the card says is not known
     now, and then one line follows, "When your last turn here ended: …", from the
-    card of that end, when this bridge read one. A card that fails or comes later
+    card of that end, when this bridge read one and no other turn on the thread
+    came after it. A card that fails or comes later
     is left out, with one line on the terminal, and the turn starts without it.
   - **One line, at the end.** After the turn's reply was sent, the bridge reads
     the card one more time, for at most 20 seconds. The reply never waits for it.
@@ -1253,7 +1254,9 @@ them, and spawn the agent again.
 
 Retire undoes the effects the seat receipt proves. After confirmation the
 kernel removes the home and the seat's key. The recovery copy excludes the
-seat identity home.
+seat identity home, and what the client keeps beside it
+(`.aweb-standing-seat-local`). It has the bridge's `.aweb-stream`, where a reply
+that could not be sent is.
 
 - It runs the client that the home's settings pin when a move set another
   client there ([Upgrade](#upgrade)) and that client's bytes are

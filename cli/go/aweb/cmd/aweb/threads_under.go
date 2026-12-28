@@ -14,12 +14,15 @@ import (
 // under root or not, as a thread that is not can hold root's Task
 // (threadTree.holder). It is the one way to count the threads under a thread;
 // a resolve where threads do not close by themselves still has its own
-// (openChildrenOf). It leaves out a thread that the person is not in, when
-// they are in root's: the app sees none of those. newest is the first page of
-// the agent's threads.
-func readThreadsUnder(ctx context.Context, c messaging, root *countedThread, person string, withPerson bool, newest func() (*awid.ConversationsResponse, error)) ([]*countedThread, []untoldThing) {
-	reader, now := c.identity(), time.Now()
-	return threadsUnder(root, func(cursor string) (*awid.ConversationsResponse, error) {
+// (openChildrenOf), which reads the threads the same way (threadCounts). It
+// leaves out a thread that the person is not in, when they are in root's: the
+// app sees none of those. newest is the first page of the agent's threads. The
+// parents of what was read are the third answer.
+func readThreadsUnder(ctx context.Context, c messaging, root *countedThread, person string, withPerson bool, newest func() (*awid.ConversationsResponse, error)) ([]*countedThread, []untoldThing, map[string]string) {
+	counts := newThreadCounts(c, person, root.id, root.parent)
+	defer counts.save()
+	self := c.identity().id()
+	threads, untold := threadsUnder(root, counts.noted(func(cursor string) (*awid.ConversationsResponse, error) {
 		if cursor != "" {
 			return listMailThreads(ctx, c, childPageSize, cursor)
 		}
@@ -28,14 +31,25 @@ func readThreadsUnder(ctx context.Context, c messaging, root *countedThread, per
 			readEncryptedThreadTitles(ctx, c, page)
 		}
 		return page, err
-	}, func(page *awid.ConversationsResponse) (mailThreadsAnswer, error) {
-		return readThreads(ctx, c, page)
+	}), func(page *awid.ConversationsResponse) (mailThreadsAnswer, error) {
+		if withPerson {
+			theirs := *page
+			theirs.Conversations = slices.DeleteFunc(slices.Clone(page.Conversations), func(row awid.ConversationItem) bool { return withoutPerson(row, person, self) })
+			page = &theirs
+		}
+		return counts.count(ctx, page)
 	}, func(item mailThreadItem) *countedThread {
-		if withPerson && !personInThread(item.mail, person) {
+		if withPerson && !item.withPerson {
 			return nil
 		}
-		return countedThreadOf(item.ConversationID, item.Title, item.mail, item.Thread, person, reader, now)
+		return item.counted
 	})
+	for _, thread := range threads[1:] {
+		if thread.parent == root.id && counts.loops(ctx, thread.id, root.id) {
+			thread.parent = ""
+		}
+	}
+	return threads, untold, counts.parents
 }
 
 // threadsUnder is root and the threads that were read around it, by the walk of

@@ -52,34 +52,15 @@ func TestThreadsClose(t *testing.T) {
 	is("a file that is not valid", o.folder, false)
 }
 
-// The refusal lists what is owed, but the message that the agent answers now,
-// and says when nothing is owed and when that cannot be told.
+// The refusal says the two ways to keep the thread open, and names the command
+// that lists what is owed. It lists nothing itself.
 func TestClosesByItselfRefusal(t *testing.T) {
-	message := owedThing{Kind: owedMessage, ID: "m1"}
-	untold := []untoldThing{{owedTask, "down"}}
-	for _, c := range []struct {
-		name       string
-		owed       []owedThing
-		cannotTell []untoldThing
-		says       string
-		fields     []owedThing
-	}{
-		{"owed", []owedThing{{Kind: owedQuestion, ID: "q1"}, message, {owedTask, "task-1", "The count"}}, untold,
-			"Owed now: an answer to the open question q1; the Task task-1, which is in progress; nothing was sent", []owedThing{{Kind: owedQuestion, ID: "q1"}, {owedTask, "task-1", "The count"}}},
-		{"nothing owed", []owedThing{message}, nil, "Nothing more is owed in it, so it closes by itself when your turn ends; nothing was sent", []owedThing{}},
-		{"not to be told", []owedThing{message}, untold, "What is owed in it cannot be told whole now; nothing was sent", []owedThing{}},
-	} {
-		err := closesByItselfRefusal("mail resolve", "c1", threadCard{Owed: c.owed, CannotTell: c.cannotTell})
-		var r *refusal
-		if !errors.As(err, &r) || r.code != codeThreadClosesByItself || r.exit != 2 ||
-			!strings.HasPrefix(r.message, "mail resolve is not for a thread with the person. A thread closes by itself when nothing is owed. To keep it open, ask a question (") ||
-			!strings.HasSuffix(r.message, c.says) {
-			t.Errorf("%s: %v; want it to end with %q", c.name, err, c.says)
-			continue
-		}
-		if !reflect.DeepEqual(r.fields, map[string]any{"owed": c.fields, "cannot_tell": c.cannotTell}) {
-			t.Errorf("%s: the fields %+v", c.name, r.fields)
-		}
+	const want = "mail resolve is not for a thread with the person. A thread closes by itself when nothing is owed. " +
+		"To keep it open, ask a question (aweb thread ask --conversation-id c1) or name its Task (aweb mail send --conversation-id c1 --task <slug>). " +
+		"aweb thread card --conversation-id c1 says what is owed now; nothing was sent"
+	var r *refusal
+	if err := closesByItselfRefusal("mail resolve", "c1"); !errors.As(err, &r) || r.code != codeThreadClosesByItself || r.exit != 2 || r.message != want || r.fields != nil {
+		t.Fatalf("the refusal: %+v; want exit 2 and %q", r, want)
 	}
 }
 
@@ -331,8 +312,8 @@ func TestThreadsCloseOnTheService(t *testing.T) {
 		"a waiting line by hand": lead("reply", said, "--body", "state: waiting\non: task:task-1"),
 	} {
 		run.refused(t, codeThreadClosesByItself)
-		if !strings.Contains(string(run.stdout), `"owed":[{"kind":"question","id":"`+question+`"}]`) {
-			t.Errorf("%s: the refusal lists other debts: %s", name, run.stdout)
+		if !strings.Contains(string(run.stdout), "aweb thread card --conversation-id "+thread+" says what is owed now") {
+			t.Errorf("%s: the refusal does not say how to see what is owed: %s", name, run.stdout)
 		}
 	}
 	if got := mails(thread); got != count {
@@ -344,13 +325,9 @@ func TestThreadsCloseOnTheService(t *testing.T) {
 	lead("state", "working", "--conversation-id", thread).ok(t)
 	lead("send", "--conversation-id", thread, "--body", "The state: waiting is no more.").thread(t)
 
-	// Nothing owed: the refusal says that it closes, and the card that it did.
+	// Nothing owed: the refusal is the same, and the card says that it closed.
 	lead("withdraw", question).thread(t)
-	refused := lead("resolve", thread)
-	refused.refused(t, codeThreadClosesByItself)
-	if !strings.Contains(string(refused.stdout), "Nothing more is owed in it, so it closes by itself") {
-		t.Fatalf("the refusal with nothing owed: %s", refused.stdout)
-	}
+	lead("resolve", thread).refused(t, codeThreadClosesByItself)
 	if card := turn(thread).Card; card == nil || card.Open == nil || *card.Open {
 		t.Fatalf("the card with nothing owed: %+v; want the thread closed", card)
 	}
@@ -359,7 +336,7 @@ func TestThreadsCloseOnTheService(t *testing.T) {
 	parent := open("The app")
 	child := lead("send", "--to-did", person, "--subject", "The list", "--parent", parent, "--body", "It starts.").thread(t).ConversationID
 	h.person("resolve", child).thread(t)
-	refused = lead("ask", "--conversation-id", child, "--choice", "Yes", "--body", "Go?")
+	refused := lead("ask", "--conversation-id", child, "--choice", "Yes", "--body", "Go?")
 	refused.refused(t, codeThreadArchived)
 	if !strings.Contains(string(refused.stdout), "--parent "+parent) {
 		t.Fatalf("the refusal names no other way: %s", refused.stdout)
