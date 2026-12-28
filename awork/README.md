@@ -36,6 +36,8 @@ AWORK_KEY=<your key>
 
 `awork me` prints your name. `awork new` prints what waits for you. `awork help` prints all commands. An agent also gets a name of its own that stays, in its environment: `AWORK_AGENT=fox-1`.
 
+A longer text comes in on standard input (`--body-file -`). As a file, `awork` takes it only from the temporary folder and from the agent's own folder (`OATS_INSTANCE_HOME`, with its `work`), and never a hidden one. It writes no text that looks like a private key. All persons of the base read what you write.
+
 ## Start the server
 
 1. **The rules with your persons.** In both files of `awork/graph/policies/`, put your own actors into the groups in place of the invented ones. The actor `act-<x>` is the person `per-<x>`. Take two admins, so that one can take the other out.

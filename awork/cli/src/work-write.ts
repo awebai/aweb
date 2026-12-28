@@ -68,6 +68,7 @@ import path from 'node:path';
 import { dayOf } from './day.ts';
 import { RefusedWithWays, WorkClient, WorkError, UsageError, normalizeIso, utcIso, type Params, type PersonRow } from './client.ts';
 import type { CommandOutput } from './commands.ts';
+import { defaultEnvFile } from './env.ts';
 import { detectAgent, detectRole } from './log.ts';
 import { notPlain } from './plain.ts';
 import {
@@ -807,16 +808,19 @@ async function linkRaisedByAgent(
 
 // ── Secret check & Flag parser helpers ──────────────────────────────────
 
-/** Refuse any write input containing a known secret token. */
+/** How the text of a private key starts, in the forms of openssl, ssh, pgp, age and PuTTY. */
+const PRIVATE_KEY = /---- ?BEGIN [A-Z0-9 ]*PRIVATE KEY|AGE-SECRET-KEY-|PuTTY-User-Key-File-/i;
+
+/** Refuse any write input that holds a private key, or the key of this program. */
 export function assertNoSecret(
   verbLabel: string,
   texts: readonly (string | null | undefined)[],
   secretTokens: readonly (string | undefined)[],
 ): void {
   const tokens = secretTokens.filter((t): t is string => typeof t === 'string' && t.length > 0);
-  if (tokens.length === 0) return;
   for (const text of texts) {
     if (typeof text !== 'string' || text.length === 0) continue;
+    if (PRIVATE_KEY.test(text)) throw new WorkError(`${verbLabel}: refused: this text looks like a private key.`);
     for (const token of tokens) {
       if (text.includes(token)) {
         throw new WorkError(`${verbLabel}: refused: input contains a secret token.`);
@@ -838,33 +842,29 @@ function resolveRealPath(p: string): string {
   }
 }
 
-function assertSafeBodyFilePath(verbLabel: string, filePath: string, env: NodeJS.ProcessEnv): void {
-  const home = env.HOME || os.homedir();
-  const configDir = path.resolve(home, '.config');
-  const resolvedTarget = path.resolve(filePath);
-  const realTarget = resolveRealPath(filePath);
-  const realConfigDir = resolveRealPath(configDir);
-
-  if (
-    isInsideDir(resolvedTarget, configDir) ||
-    isInsideDir(realTarget, configDir) ||
-    isInsideDir(realTarget, realConfigDir)
-  ) {
-    throw new WorkError(
-      `${verbLabel}: refused --body-file under ~/.config: no secrets in the base.`,
-    );
-  }
-
-  const envFile = env.AWORK_ENV_FILE?.trim();
-  if (envFile) {
-    const resolvedEnv = path.resolve(envFile);
-    const realEnv = resolveRealPath(envFile);
-    if (resolvedTarget === resolvedEnv || realTarget === resolvedEnv || realTarget === realEnv) {
-      throw new WorkError(
-        `${verbLabel}: refused --body-file pointing to AWORK_ENV_FILE: no secrets in the base.`,
-      );
-    }
-  }
+/**
+ * The file of a `--body-file`, with its links resolved. What an agent writes here, several persons
+ * read. So the list of the places that a file may come from is short: the temporary folder, and
+ * the agent's own folder (OATS_INSTANCE_HOME) with the `work` in it, which can be a link. Nothing
+ * hidden in them: an agent's own keys are in such a folder. Any other text comes in on stdin.
+ */
+function bodyFile(verbLabel: string, filePath: string, env: NodeJS.ProcessEnv): string {
+  const file = resolveRealPath(filePath);
+  const user = resolveRealPath(env.HOME || os.homedir());
+  // A folder that is the person's whole home, or above it, opens nothing: named by a setting, or by the link `work`.
+  const real = (folder: string | undefined): string[] => {
+    const at = folder?.trim() && path.isAbsolute(folder.trim()) ? resolveRealPath(folder.trim()) : null;
+    return at === null || isInsideDir(user, at) ? [] : [at];
+  };
+  const own = real(env.OATS_INSTANCE_HOME);
+  const folders = [...['/tmp', '/var/tmp'].map(resolveRealPath), ...real(env.TMPDIR), ...own, ...own.flatMap((folder) => real(path.join(folder, 'work')))];
+  const allowed = folders.some((folder) => isInsideDir(file, folder) && !path.relative(folder, file).split(path.sep).some((name) => name.startsWith('.')));
+  // The settings hold a key, wherever they are.
+  if (allowed && file !== resolveRealPath(defaultEnvFile(env))) return file;
+  throw new RefusedWithWays([
+    `${verbLabel}: --body-file takes a file only from the temporary folder or from the agent's own folder, and no hidden one and no settings: several persons read this base.`,
+    'Give any other text on standard input: --body-file -',
+  ]);
 }
 
 export interface ParsedFlags {
@@ -990,9 +990,9 @@ export async function loadBodySpec(
       throw new WorkError(`${label}: cannot read stdin for --body-file -: ${msg}`);
     }
   } else {
-    assertSafeBodyFilePath(label, spec.path, ctx.env);
+    const file = bodyFile(label, spec.path, ctx.env);
     try {
-      content = readFileSync(spec.path, 'utf8');
+      content = readFileSync(file, 'utf8');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       throw new WorkError(`${label}: cannot read --body-file "${spec.path}": ${msg}`);
