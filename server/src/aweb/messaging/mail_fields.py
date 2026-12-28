@@ -53,8 +53,8 @@ def mail_fields(
 
     ``thread_act`` and ``thread_line`` are the signed objects of
     docs/mail-and-chat.md ("Questions in a thread", "Thread lines"); a mail
-    carries at most one. For an answer, a resolve, a reopen and a line, an
-    empty ``body`` is filled with the words the aweb client writes. Raises
+    carries at most one. For an answer of one choice, a resolve, a reopen and a
+    line, an empty ``body`` is filled with the words the aweb client writes. Raises
     MailFieldsRefused for an act or a line that readers would not read as one,
     and for a body that says something else.
     """

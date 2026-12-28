@@ -401,6 +401,9 @@ async def _write(db, conversation_id: UUID, state: _Pointers) -> None:
         SET state_question_message_id = $2, state_answer_message_id = $3,
             state_resolve_message_id = $4, state_opaque = $5
         WHERE conversation_id = $1
+          AND (state_question_message_id, state_answer_message_id,
+               state_resolve_message_id, state_opaque)
+              IS DISTINCT FROM ($2::uuid, $3::uuid, $4::uuid, $5::boolean)
         """,
         conversation_id,
         state.question.message_id if state.question else None,
