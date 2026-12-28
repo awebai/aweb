@@ -351,7 +351,6 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
             "signature": message.attestation.signature,
             "signed_payload": message.attestation.signed_payload,
             "from_did": message.sender.did,
-            "thread_line_key": line_key,
         },
     )
 

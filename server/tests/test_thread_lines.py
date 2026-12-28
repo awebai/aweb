@@ -12,6 +12,7 @@ from awid.signing import canonical_json_bytes, sign_message
 from aweb.db import TransactionInfra
 from aweb.identity_auth_deps import MessagingAuth
 from aweb.messaging.conversations import ConversationParticipant, create_conversation
+from aweb.messaging import mail_storage
 from aweb.messaging.kinds import MessagePriority
 from aweb.messaging.mail_storage import (
     MailAttestation,
@@ -22,7 +23,8 @@ from aweb.messaging.mail_storage import (
     store_mail,
 )
 from aweb.messaging.thread_evidence import rebuild_thread_evidence
-from aweb.messaging.thread_lines import record_thread_line, thread_line_key
+from aweb.messaging.thread_lines import thread_line_key
+from aweb.messaging.thread_newest import _waiting
 from aweb.routes.conversations import list_conversations_for_auth
 from aweb_naapp_testing import Member
 from aweb_naapp_testing.human_members import HumanNamespace
@@ -355,11 +357,12 @@ async def _facts(thread, viewer):
         "person": person and (names[person.message_id], person.act),
         "turn": turn and names[turn.message_id],
         "receipt": receipt and (names[receipt.message_id], names[receipt.answers]),
-        "unknown_act": item.unknown_act,
+        "read_whole": item.read_whole,
     }
 
 
-NOTHING = {"person": None, "turn": None, "receipt": None, "unknown_act": False}
+NOTHING = {"person": None, "turn": None, "receipt": None, "read_whole": False}
+READ_WHOLE = NOTHING | {"read_whole": True}
 
 
 @pytest.mark.asyncio
@@ -403,24 +406,16 @@ async def test_what_waits_in_a_thread_of_a_person_and_an_agent(privacy_app):
     assert await after("ask", agent, act=ask) == want
     want["person"] = ("resolve", "resolve")
     assert await after("resolve", person, act={"act": "resolve"}) == want
-    # The pointers of a version that knew no resolve. A thread that is read again
-    # gets them anew, as in the backfill.
-    for key in ("from_person", "unknown_act"):
-        await record_thread_line(
-            env.db,
-            conversation_id=thread.id,
-            key=key,
-            message_id=thread.ids["resolve"],
-            created_at=datetime.now(UTC),
-        )
-    stale = {**want, "person": ("resolve", None), "unknown_act": True}
-    assert await _facts(thread, person) == stale
+    # A line that the service does not know, or that only the body holds, ends no turn.
+    assert await after("mood", agent, {"key": "mood", "value": "good"}) == want
+    await thread.mail("old-line", agent, person, "state: working")
+    assert await _facts(thread, person) == want
+    # A thread that is read again gets the same, as in the backfill.
     async with env.db.transaction() as tx:
         await rebuild_thread_evidence(tx, thread.id)
     assert await _facts(thread, person) == want
     # An act of a later version: the reader has to read the thread.
-    want["unknown_act"] = True
-    assert await after("later", agent, act={"act": "ask", "v": 9}) == want
+    assert await after("later", agent, act={"act": "ask", "v": 9}) == READ_WHOLE
 
     item = await thread.item(agent)
     first = await env.db.fetch_value(
@@ -433,6 +428,32 @@ async def test_what_waits_in_a_thread_of_a_person_and_an_agent(privacy_app):
 
 
 @pytest.mark.asyncio
+async def test_a_mail_that_an_older_server_stored_is_not_passed_over(
+    privacy_app, monkeypatch
+):
+    env = privacy_app
+    agent, person = _agent(env, "alice"), await _person(env, "upgrade-person")
+    thread = await _Thread(env, agent, person).open()
+    await thread.mail("hello", agent, person, "Hello")
+    # A new version is deployed: the old one stores mail after the threads were read.
+    with monkeypatch.context() as older:
+
+        async def knows_no_pointer(db, row):
+            return None
+
+        older.setattr(mail_storage, "record_thread_evidence", knows_no_pointer)
+        await thread.mail("please", person, agent, "Please look at the login")
+    assert await _facts(thread, person) == READ_WHOLE
+    # The next mail makes the service read the thread again.
+    await thread.mail("news", agent, person, "Working", act={"act": "update"})
+    assert await _facts(thread, person) == {
+        **NOTHING,
+        "person": ("please", None),
+        "turn": "hello",
+    }
+
+
+@pytest.mark.asyncio
 async def test_nothing_waits_between_agents_and_none_is_told_when_not_asked(
     privacy_app,
 ):
@@ -440,9 +461,35 @@ async def test_nothing_waits_between_agents_and_none_is_told_when_not_asked(
     agent, other = _agent(env, "alice"), _agent(env, "bob")
     thread = await _Thread(env, agent, other).open()
     await thread.mail("hello", agent, other, "Hello")
-    assert await _facts(thread, other) == NOTHING
+    assert await _facts(thread, other) == READ_WHOLE
     page = await list_conversations_for_auth(
         thread.db, other.auth, conversation_type="mail"
     )
     (item,) = page.conversations
-    assert (item.first_message_at, item.unknown_act) == (None, None)
+    assert (item.first_message_at, item.read_whole) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("people", "senders", "read_whole"),
+    [
+        (["ann"], ["ann", "bot"], False),
+        # The person is not known as one just now: they may have written.
+        ([], ["ann", "bot"], True),
+        (["ann", "bot"], ["ann", "bot"], True),
+        # The person's mail of before a succession.
+        (["ann"], ["old-ann", "bot"], True),
+    ],
+)
+def test_the_service_tells_only_what_it_knows(people, senders, read_whole):
+    facts = [
+        {"fact": "message", "sender_did": sender, "message_id": sender}
+        for sender in senders
+    ]
+    facts.append({"fact": "last_read", "sender_did": "", "message_id": "last"})
+    waiting = _waiting(
+        {"state_opaque": False, "newest_message_id": "last"},
+        [{"did": did, "human": did in people} for did in ("ann", "bot")],
+        facts,
+    )
+    assert waiting.read_whole is read_whole
+    assert (waiting.from_person is None) is read_whole

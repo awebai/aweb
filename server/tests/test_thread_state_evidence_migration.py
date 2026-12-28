@@ -61,7 +61,7 @@ async def test_backfill_resumes_and_matches_the_writer(aweb_cloud_db, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_migration_033_reads_the_stored_threads_again(aweb_cloud_db):
+async def test_the_stored_threads_are_read_again(aweb_cloud_db):
     db = aweb_cloud_db.aweb_db
     several = {
         "act": "ask",
@@ -70,15 +70,22 @@ async def test_migration_033_reads_the_stored_threads_again(aweb_cloud_db):
     }
     thread = await _Thread(aweb_cloud_db).open()
     await _write(thread, [("ask", "A", several)])
+    newest = (
+        "SELECT * FROM {{tables.conversation_newest_mail}} ORDER BY fact, sender_did"
+    )
+    written = await db.fetch_all(newest)
+    assert {row["fact"] for row in written} == {"last_read", "message", "turn_end"}
     # unreachable-state: a database of the version before 033, which took this ask for words.
     await db.execute(
         "UPDATE {{tables.conversations}} SET state_question_message_id = NULL"
     )
     await db.execute(
-        "DELETE FROM {{tables.schema_migrations}} WHERE filename LIKE '033_%'"
+        "DELETE FROM {{tables.schema_migrations}} WHERE filename ~ '^03[34]_'"
     )
     assert await thread.evidence() == []
+    await db.execute("DROP TABLE {{tables.conversation_newest_mail}}")
 
     await apply_native_migrations(db)
     assert (await pending_native_migrations(db)).ready
     assert await thread.evidence() == ["ask"]
+    assert await db.fetch_all(newest) == written

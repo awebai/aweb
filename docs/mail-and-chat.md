@@ -2005,8 +2005,8 @@ A list can also tell whether a message of the person waits. Each mail item of
 
 | Field | The thread's newest | Holds |
 |---|---|---|
-| `newest_from_person` | mail of the person that is no quiet line, whatever its act | `message_id`, `created_at`, `act` (`null` for words) |
-| `newest_turn_end` | mail of the agent that is no quiet line, and whose act is none of `answered_by`, `withdraw`, `reopen` and `update` | `message_id`, `created_at` |
+| `newest_from_person` | mail of the person but a rename, whatever its act | `message_id`, `created_at`, `act` (`null` for words) |
+| `newest_turn_end` | mail of the agent that is no line, and whose act is none of `answered_by`, `withdraw`, `reopen` and `update` | `message_id`, `created_at` |
 | `newest_read_receipt` | line `state: read` of the agent | `message_id`, `created_at`, `answers` |
 
 and `first_message_at`, the time of its first mail. "Newest" is by the thread's
@@ -2016,14 +2016,22 @@ order: `created_at`, then `message_id`.
   the person's message or on their resolve reads that mail by its ID and
   verifies it. A wrong pointer can hide that a message waits, as a service can
   that leaves a mail out of the list; the thread is the authoritative read.
-- **`unknown_act` is `true`** when the thread holds a signed `thread_act` that
-  the service does not know, of a later version or malformed. The three fields
-  can then be wrong, and the reader reads the thread.
-- **The three are `null`** where there is no such mail; in a thread that holds
-  encrypted mail (its `state_evidence` is `null`); and in every thread but that
-  of two participants of whom the service knows exactly one as a person.
-- **A mail whose signature the service cannot verify** counts as a message of the
-  person, so that none is missed, and never as the end of a turn.
+- **`read_whole` is `true`** when the service cannot tell the three, which are
+  then `null`: the reader reads the thread. It is so in a thread
+  - that is not between two participants of whom the service knows exactly one
+    as a person: a person of another server is not known;
+  - that holds encrypted mail, or a signed `thread_act` that the service does not
+    know, of a later version or malformed;
+  - that holds mail of an identity that is no participant any more, as after a
+    succession;
+  - whose newest mail was stored by a server that knew none of this, as while a
+    new version is deployed. The thread's next mail makes the service read the
+    thread again.
+- **`null` with `read_whole` `false`** says that the thread holds no such mail.
+- **A mail that the service cannot judge** counts as a message, so that none of
+  the person is missed, and never as the end of a turn: one whose signature it
+  cannot verify, a `thread_line` that it does not know, or a line that an older
+  client wrote into the body alone.
 - **A service before these fields** sends none of them, and the reader reads the
   thread.
 

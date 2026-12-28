@@ -37,14 +37,6 @@ POINTED_KEYS = (
 )
 KEYS = (*POINTED_KEYS, "starting", "thinking")
 
-# The facts of a thread of a person and an agent whose newest mail the service
-# points at beside the lines (docs/mail-and-chat.md, "What waits in a thread").
-FROM_PERSON, TURN_END, READ_RECEIPT = "from_person", "turn_end", "read_receipt"
-UNKNOWN_ACT = "unknown_act"
-FACTS = (FROM_PERSON, TURN_END, READ_RECEIPT, UNKNOWN_ACT)
-# The acts of an agent that end no turn.
-_TURN_GOES_ON = {"answered_by", "withdraw", "reopen", "update"}
-
 
 def _text(value: Any, limit: int) -> bool:
     return (
@@ -223,73 +215,20 @@ def holds(fields: dict[str, Any]) -> bool:
     return line.get("key") in POINTED_KEYS
 
 
-async def thread_person(db, conversation_id: UUID) -> str | None:
-    """The one person of a thread of two participants, by their stored DID."""
-    rows = await db.fetch_all(
-        f"""
-        SELECT cp.did,
-               COALESCE(BOOL_OR({human_predicate_sql("a")}), false) AS human
-        FROM {{{{tables.conversation_participants}}}} cp
-        LEFT JOIN {{{{tables.agents}}}} a
-          ON a.deleted_at IS NULL AND (a.did_aw = cp.did OR a.did_key = cp.did)
-        WHERE cp.conversation_id = $1
-        GROUP BY cp.did
-        """,
-        conversation_id,
-    )
-    people = [row["did"] for row in rows if row["human"]]
-    return people[0] if len(rows) == 2 and len(people) == 1 else None
+async def record_thread_line(db, *, conversation_id, key, message_id, created_at):
+    """Point at this line when it is its key's newest in the thread.
 
-
-def newest_facts(
-    *,
-    person: str | None,
-    sender_did: str,
-    quiet: bool,
-    fields: dict[str, Any] | None,
-    act: dict[str, Any] | None,
-) -> dict[str, str | None]:
-    """The facts that a plain mail is the newest of, when no later one is.
-
-    Each has its detail: the act of the person's mail, or the message that a
-    receipt answers. fields are the payload whose signature verified, or None,
-    and act the thread act in it that this service knows. Without a signature
-    the person's mail still counts, so that nothing of theirs is missed, and
-    the other's does not: it would say that nothing waits.
+    The caller checks holds() first.
     """
-    facts: dict[str, str | None] = {}
-    fields = fields or {}
-    unknown = "thread_act" in fields and act is None
-    if unknown:
-        facts[UNKNOWN_ACT] = None
-    if person is None:
-        return facts
-    line = fields.get("thread_line")
-    if quiet:
-        if line == {"key": "state", "value": "read", "answers": line.get("answers")}:
-            facts[READ_RECEIPT] = line["answers"]
-    elif sender_did == person:
-        facts[FROM_PERSON] = act["act"] if act else None
-    elif fields and not unknown and (act or {}).get("act") not in _TURN_GOES_ON:
-        facts[TURN_END] = None
-    return facts
-
-
-async def record_thread_line(
-    db, *, conversation_id, key, message_id, created_at, detail=None
-):
-    """Point at this mail when it is its key's newest in the thread.
-
-    A key is a line's (the caller checks holds() first) or a fact's.
-    """
+    if key not in POINTED_KEYS:
+        return
     await db.execute(
         """
         INSERT INTO {{tables.conversation_thread_lines}}
-            (conversation_id, key, message_id, created_at, detail)
-        VALUES ($1, $2, $3, $4, $5)
+            (conversation_id, key, message_id, created_at)
+        VALUES ($1, $2, $3, $4)
         ON CONFLICT (conversation_id, key) DO UPDATE
-        SET message_id = EXCLUDED.message_id, created_at = EXCLUDED.created_at,
-            detail = EXCLUDED.detail
+        SET message_id = EXCLUDED.message_id, created_at = EXCLUDED.created_at
         WHERE (EXCLUDED.created_at, EXCLUDED.message_id)
               > ({{tables.conversation_thread_lines}}.created_at,
                  {{tables.conversation_thread_lines}}.message_id)
@@ -298,7 +237,6 @@ async def record_thread_line(
         key,
         message_id,
         created_at,
-        detail,
     )
 
 
@@ -327,23 +265,4 @@ async def thread_line_rows(db, threads) -> dict[UUID, list[Any]]:
     )
     for row in rows:
         found[row["conversation_id"]].append(row)
-    return found
-
-
-async def thread_facts(db, threads) -> dict[UUID, dict[str, Any]]:
-    """Each thread's newest mail of each fact: message_id, created_at, detail."""
-    found: dict[UUID, dict[str, Any]] = {thread["row_id"]: {} for thread in threads}
-    if not found:
-        return found
-    rows = await db.fetch_all(
-        """
-        SELECT conversation_id, key, message_id, created_at, detail
-        FROM {{tables.conversation_thread_lines}}
-        WHERE conversation_id = ANY($1::uuid[]) AND key = ANY($2::text[])
-        """,
-        list(found),
-        list(FACTS),
-    )
-    for row in rows:
-        found[row["conversation_id"]][row["key"]] = row
     return found

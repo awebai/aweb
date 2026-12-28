@@ -23,11 +23,12 @@ from uuid import UUID
 from awid.signing import VerifyResult, canonical_json_bytes, verify_signature
 
 from aweb.messaging.kinds import ContentMode
-from aweb.messaging.thread_lines import (
-    FACTS,
-    newest_facts,
-    record_thread_line,
-    thread_person,
+from aweb.messaging.thread_newest import (
+    LAST_READ,
+    facts_of,
+    last_read,
+    record_newest,
+    replace_newest,
 )
 
 _MAX_CHOICES = 5
@@ -38,7 +39,7 @@ _MAX_QUESTION_CHARACTERS = 500
 _MAX_WORDS_CHARACTERS = 4000
 _MAIL_COLUMNS = (
     "message_id, conversation_id, created_at, content_mode, signature, signed_payload,"
-    " from_did, thread_line_key"
+    " from_did"
 )
 _PAGE = 500
 MAX_EVIDENCE = 3
@@ -250,19 +251,6 @@ def _act_of(fields: dict[str, Any] | None) -> dict[str, Any] | None:
     return valid_thread_act(fields.get("thread_act"))
 
 
-def thread_facts_of(
-    row, fields: dict[str, Any] | None, person: str | None
-) -> dict[str, str | None]:
-    """The facts of a stored plain mail (thread_lines.newest_facts)."""
-    return newest_facts(
-        person=person,
-        sender_did=row["from_did"],
-        quiet=row["thread_line_key"] is not None,
-        fields=fields,
-        act=_act_of(fields),
-    )
-
-
 def _signed_mail(row, fields: dict[str, Any] | None) -> _Mail | None:
     """The typed fields of a plain mail whose own signature covers this row."""
     if fields is None:
@@ -439,8 +427,7 @@ async def _write(db, conversation_id: UUID, state: _Pointers) -> None:
 async def rebuild_thread_evidence(db, conversation_id: UUID) -> None:
     """Choose the pointers again from the thread's whole mail, in its order."""
     state = _Pointers()
-    person = await thread_person(db, conversation_id)
-    newest: dict[str, tuple[Any, str | None]] = {}
+    newest: dict[tuple[str, str], tuple[Any, str | None]] = {}
     after: tuple[datetime, UUID] | None = None
     while True:
         rows = await db.fetch_all(
@@ -456,35 +443,21 @@ async def rebuild_thread_evidence(db, conversation_id: UUID) -> None:
             _PAGE,
         )
         for row in rows:
+            newest[LAST_READ, ""] = row, None
             if row["content_mode"] != ContentMode.PLAINTEXT:
                 state.opaque = True
                 continue
             fields = signed_fields(row)
-            for key, detail in thread_facts_of(row, fields, person).items():
-                newest[key] = row, detail
+            for fact, detail in facts_of(
+                row["from_did"], fields, _act_of(fields)
+            ).items():
+                newest[fact] = row, detail
             if mail := _signed_mail(row, fields):
                 await _apply(db, conversation_id, state, mail)
         if len(rows) < _PAGE:
             break
         after = (rows[-1]["created_at"], rows[-1]["message_id"])
-    # An act that this version knows, and an older one did not, changes them.
-    await db.execute(
-        """
-        DELETE FROM {{tables.conversation_thread_lines}}
-        WHERE conversation_id = $1 AND key = ANY($2::text[])
-        """,
-        conversation_id,
-        list(FACTS),
-    )
-    for key, (row, detail) in newest.items():
-        await record_thread_line(
-            db,
-            conversation_id=conversation_id,
-            key=key,
-            message_id=row["message_id"],
-            created_at=row["created_at"],
-            detail=detail,
-        )
+    await replace_newest(db, conversation_id, newest)
     await _write(db, conversation_id, state)
 
 
@@ -506,6 +479,24 @@ async def record_thread_evidence(db, row) -> None:
     )
     if stored is None:
         return
+    # The thread's order is by receipt time: a writer that took its time before
+    # this one may store behind it. And a server of an older version may have
+    # stored the mail before this one. Then read the whole thread again.
+    last = await db.fetch_all(
+        """
+        SELECT message_id FROM {{tables.messages}}
+        WHERE conversation_id = $1
+        ORDER BY created_at DESC, message_id DESC LIMIT 2
+        """,
+        conversation_id,
+    )
+    before = last[1]["message_id"] if len(last) == 2 else None
+    if last[0]["message_id"] != row["message_id"] or before != await last_read(
+        db, conversation_id
+    ):
+        await rebuild_thread_evidence(db, conversation_id)
+        return
+    await record_newest(db, conversation_id, row, {(LAST_READ, ""): None})
     if row["content_mode"] != ContentMode.PLAINTEXT:
         if not stored["state_opaque"]:
             await db.execute(
@@ -517,36 +508,15 @@ async def record_thread_evidence(db, row) -> None:
             )
         return
     fields = signed_fields(row)
-    person = await thread_person(db, conversation_id)
-    for key, detail in thread_facts_of(row, fields, person).items():
-        await record_thread_line(
-            db,
-            conversation_id=conversation_id,
-            key=key,
-            message_id=row["message_id"],
-            created_at=row["created_at"],
-            detail=detail,
-        )
+    await record_newest(
+        db, conversation_id, row, facts_of(row["from_did"], fields, _act_of(fields))
+    )
     mail = _signed_mail(row, fields)
     open_question = (
         stored["state_question_message_id"] is not None
         and stored["state_answer_message_id"] is None
     )
     if mail is None or (mail.act is None and not open_question):
-        return
-    # A writer that took its time before this one may store behind it: the
-    # thread's order is by receipt time, so read the whole thread again.
-    if await db.fetch_value(
-        """
-        SELECT EXISTS (
-            SELECT 1 FROM {{tables.messages}}
-            WHERE conversation_id = $1 AND (created_at, message_id) > ($2, $3)
-        )
-        """,
-        conversation_id,
-        *mail.position,
-    ):
-        await rebuild_thread_evidence(db, conversation_id)
         return
     state = _Pointers(
         answer=stored["state_answer_message_id"],
