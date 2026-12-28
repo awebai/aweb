@@ -10,6 +10,7 @@ defaults:
   capabilities: []
 rules:
   every-agent-answers-to-a-person: true
+  threads-close-by-themselves: true
 teams:
   admin: {}
   main: {souls: []}
