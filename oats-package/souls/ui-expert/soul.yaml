@@ -1,0 +1,19 @@
+schemaVersion: 2
+name: ui-expert
+description: "The lead of the app in the person's team: the screens, the experience and the onboarding, from the first start on. It plans each feature with the person, drives the developers and the reviewer, merges and releases. It decides which screens there are and what each is for; luna builds them."
+work: worktree      # it reads and tries things in its own tree; the developers build
+knowledge: none     # what it learns goes into the app's documents; the log holds what was tried
+capabilities:
+  oats.core: { from: package }              # how it works inside its own home
+  aweb.memory: { from: package }            # what agents of its soul did before
+  team.shared-work: { from: here }          # a product of more than one person: whose word counts, who decides
+  team.talking: { from: here }              # how it writes to the person in threads
+  team.tasks: { from: here }                # the plan inside a Task, the status, the pin
+  team.tasks-work: { from: here }           # the commands of the shared base of the work (a draft)
+  team.leading: { from: here }              # plan, drive the build, the merge rule
+  team.agents: { from: here }               # how to start, renew and end an agent
+  team.app-design: { from: here }           # the design rules of the app, that it plans by
+  team.aweb-design: { from: here }          # aweb's design system, and the threat model of the app's screens
+  # To add when it exists: the one vision of the shared product (the first larger change after the start).
+threads: { topLevel: false }   # a lead's thread is a child of a coordinator's thread
+# No `launch:` line here: each person sets the model of each role on their own machines.

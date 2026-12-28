@@ -1,0 +1,10 @@
+{
+  "capability": "team.tasks",
+  "version": "1.0.3",
+  "compatibility": {
+    "oats": ">=0.30.0"
+  },
+  "description": "How the work is kept in a Task system, for any organisation: a Task is a whole unit with its plan inside, in the form that a thread's pin reads, and the record is true when a fact changes. An agent hands over through the Task's text, and a cold read is the test.",
+  "requires": [],
+  "inject": "injects/tasks.md"
+}

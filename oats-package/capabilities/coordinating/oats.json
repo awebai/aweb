@@ -1,0 +1,10 @@
+{
+  "capability": "team.coordinating",
+  "version": "1.2.0",
+  "compatibility": {
+    "oats": ">=0.30.0"
+  },
+  "description": "How a coordinator works: one sort for every input, the threads of its effort, the map of Tasks and the pin, the person's pace, and the app's check mail. The flow of a small change and the merge rule are in team.leading.",
+  "requires": [],
+  "inject": "injects/coordinating.md"
+}

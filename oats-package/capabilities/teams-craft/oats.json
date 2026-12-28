@@ -1,0 +1,10 @@
+{
+  "capability": "team.teams-craft",
+  "version": "2.1.0",
+  "compatibility": {
+    "oats": ">=0.30.0"
+  },
+  "description": "How the person's one team is made, as we believe it works best at its date (it says so, and it changes): who holds each role, each thing in one place, how to write a rule, and how a change of the rules lands. Given to the coordination expert.",
+  "requires": [],
+  "inject": "injects/craft.md"
+}

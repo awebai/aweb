@@ -1,0 +1,12 @@
+schemaVersion: 2
+name: moody
+description: "Moody, the reviewer of the person's team, for every repository: one instance for each pull request. It reviews each head for security, architecture and what can be made simpler, checks the change against the visions, names a broken rule by its number, and posts the verdict on the pull request. A lead starts it, or a coordinator for a small change. It has no thread with the person, builds nothing and merges nothing."
+work: directory     # it checks out the pull request into its own work/, and never edits the repository
+knowledge: none     # the visions and the repository's own guidelines hold what it reviews against
+capabilities:
+  oats.core: { from: package }              # how it works inside its own home
+  aweb.memory: { from: package }            # what agents of its soul did before
+  team.shared-work: { from: here }       # a product of more than one person: whose word counts, who decides
+  team.reviewing: { from: here }           # the review at each head, the three passes, the verdict
+  # To add when it exists: the one vision of the shared product (the first larger change after the start).
+# No `launch:` line here: each person sets the model of each role on their own machines.

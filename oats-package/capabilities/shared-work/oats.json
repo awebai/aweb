@@ -1,0 +1,10 @@
+{
+  "capability": "team.shared-work",
+  "version": "0.1.0",
+  "compatibility": {
+    "oats": ">=0.30.0"
+  },
+  "description": "How a product of more than one person works: each person has a coordinator and a team, only your own person gives you their word, who decides what, how a second person's yes is asked, and how the coordinators of different persons keep from building a thing twice.",
+  "requires": [],
+  "inject": "injects/shared-work.md"
+}

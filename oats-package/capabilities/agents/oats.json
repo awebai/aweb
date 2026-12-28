@@ -1,0 +1,10 @@
+{
+  "capability": "team.agents",
+  "version": "1.0.5",
+  "compatibility": {
+    "oats": ">=0.30.0"
+  },
+  "description": "How to start, stop, start again, refresh and end an agent with the aweb client, and how to make and remove a work tree. For the coordinator and each lead.",
+  "requires": [],
+  "inject": "injects/agents.md"
+}

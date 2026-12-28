@@ -11,26 +11,23 @@ What this repository contributes to the workspace lives here:
 
 | Path | What it is |
 |---|---|
-| `souls/<name>/` | The souls: `soul.yaml`, `AGENTS.md` (`CLAUDE.md` links to it) and `okf.json`, the knowledge nodes the soul owns and reads. |
-| `souls/coordinator/` | The team's cross-repository coordinator. |
-| `souls/aweb-expert/` | OSS direction, architecture, adoption and integration judgment. |
-| `souls/aweb-protocol-expert/` | The open protocol contracts: identity, teams, federation, messaging, events, the `aw` CLI and runtime integrations. |
-| `knowledge/` | The aweb knowledge base (id `aweb-oss-knowledge`): one node per soul, owned by the id in `knowledge/okf-base.json`. Each soul's `okf.json` refers to it under the base alias `aweb` (`aweb/<node>`). |
+| `oats-package/` | The package `aweb.team`, a draft: the souls and the rules of a shared team, for a product of more than one person. An organisation's file names one full commit of it. `docs/team/README.md` says what the set is. |
+| `knowledge/` | The aweb knowledge base (id `aweb-oss-knowledge`), owned by the id in `knowledge/okf-base.json`: one node for each soul that the maintainers had before this set. The nodes stay here to read. |
 
-A soul directory must not contain a `knowledge/` bundle: OATS refuses to spawn
-such a soul, so `souls/*/knowledge/` is gitignored.
+No soul of the package holds a `knowledge/` bundle: OATS refuses to spawn such a
+soul.
 
 ## Public contributors
 
 If you can read this repository but not the workspace host, OATS gives you the
 standalone view (see
 [The standalone case](https://github.com/awebai/oats/blob/main/docs/workspaces.md#the-standalone-case)
-in the OATS documentation). These souls are still listed and spawnable, with
-the framework's own operational package. The workspace's defaults and pinned
-packages are not visible there, so a standalone instance runs without the
-knowledge and messaging layers the maintainers' workspace provides. Name this
+in the OATS documentation). It has the framework's own operational package.
+The souls of `oats-package/` are not in that view: a package is opened only by a
+file that names it. The workspace's defaults and pinned packages are not visible
+there either. Name this
 repository in your `oats-local.yaml` (`workspace:` or `standalone:`) and the
 kernel falls back to that view.
 
-Changes to a soul or to the knowledge base are ordinary pull requests to this
+Changes to the package or to the knowledge base are ordinary pull requests to this
 repository, reviewed like any other change.
