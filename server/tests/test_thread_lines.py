@@ -22,8 +22,7 @@ from aweb.messaging.mail_storage import (
     store_mail,
 )
 from aweb.messaging.thread_evidence import rebuild_thread_evidence
-from aweb.messaging.thread_lines import thread_line_key
-from aweb.migrations import apply_native_migrations
+from aweb.messaging.thread_lines import record_thread_line, thread_line_key
 from aweb.routes.conversations import list_conversations_for_auth
 from aweb_naapp_testing import Member
 from aweb_naapp_testing.human_members import HumanNamespace
@@ -404,6 +403,21 @@ async def test_what_waits_in_a_thread_of_a_person_and_an_agent(privacy_app):
     assert await after("ask", agent, act=ask) == want
     want["person"] = ("resolve", "resolve")
     assert await after("resolve", person, act={"act": "resolve"}) == want
+    # The pointers of a version that knew no resolve. A thread that is read again
+    # gets them anew, as in the backfill.
+    for key in ("from_person", "unknown_act"):
+        await record_thread_line(
+            env.db,
+            conversation_id=thread.id,
+            key=key,
+            message_id=thread.ids["resolve"],
+            created_at=datetime.now(UTC),
+        )
+    stale = {**want, "person": ("resolve", None), "unknown_act": True}
+    assert await _facts(thread, person) == stale
+    async with env.db.transaction() as tx:
+        await rebuild_thread_evidence(tx, thread.id)
+    assert await _facts(thread, person) == want
     # An act of a later version: the reader has to read the thread.
     want["unknown_act"] = True
     assert await after("later", agent, act={"act": "ask", "v": 9}) == want
@@ -416,32 +430,6 @@ async def test_what_waits_in_a_thread_of_a_person_and_an_agent(privacy_app):
     assert item.first_message_at == first.isoformat()
     names = {str(v): k for k, v in thread.ids.items()}
     assert [names[m.message_id] for m in item.thread_lines] == ["state", "title"]
-
-    # unreachable-state: a version that did not know the act of this mail either.
-    await env.db.execute(
-        """UPDATE {{tables.conversation_thread_lines}}
-           SET message_id = $1, detail = NULL WHERE key = 'unknown_act'""",
-        thread.ids["ask"],
-    )
-    await env.db.execute(
-        "DELETE FROM {{tables.messages}} WHERE message_id = $1", thread.ids["later"]
-    )
-    async with env.db.transaction() as tx:
-        await rebuild_thread_evidence(tx, thread.id)
-    want["unknown_act"] = False
-    assert await _facts(thread, person) == want
-
-    # unreachable-state: a database of the version before 034, with no such pointer.
-    await env.db.execute(
-        "DELETE FROM {{tables.conversation_thread_lines}} WHERE key = ANY($1::text[])",
-        ["from_person", "turn_end", "read_receipt", "unknown_act"],
-    )
-    await env.db.execute(
-        "UPDATE {{tables.mail_thread_state_backfill}} SET done = false, conversation_after = NULL"
-    )
-    assert await _facts(thread, person) == NOTHING
-    await apply_native_migrations(env.db)
-    assert await _facts(thread, person) == want
 
 
 @pytest.mark.asyncio
