@@ -52,7 +52,9 @@ async function published(t) {
 
 for (const harness of ["claude", "pi", "codex"]) {
   test(`a ${harness} agent made now keeps its client, its home and its way to hear under 0.1.9, and after`, { skip: tagged ? false : `needs the tag ${TAG}` }, async (t) => {
-    const program = join(realpathSync(mkdtempSync(join(tmpdir(), "aweb-program-"))), harness);
+    const programs = realpathSync(mkdtempSync(join(tmpdir(), "aweb-program-")));
+    t.after(() => rmSync(programs, { recursive: true, force: true }));
+    const program = join(programs, harness);
     writeFileSync(program, `#!${process.execPath}\n${PROGRAM}`, { mode: 0o755 });
     const { fx, host, log } = awebMessagingDeployment(t, { "launch-configs": { quiet: { harness, executable: program } } });
     t.after(leaveEnclosingInstance(fx.base)); // this worker starts a tmux server: as no instance
