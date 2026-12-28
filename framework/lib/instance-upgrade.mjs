@@ -626,12 +626,16 @@ function finishCleanup(home, path, receipt) {
     );
   }
 }
+/** A package pinned to a commit has that commit as its version. */
+const COMMIT_VERSION = /^[0-9a-f]{40}$/;
 /** Build the exact frozen composition, leaving unchanged modules at their recorded bytes. */
-/** The refusal of a package module's move that is not forward, or null. */
+/** The refusal of a package module's move that is not forward, or null. Two versions have an order of
+ *  their own; a commit has only Git's, whatever digits it begins with. */
 async function downgradeOf(id, recorded, entry, ref, pkgid, remoteOptions) {
   const fromVer = typeof recorded.from?.version === "string" ? recorded.from.version : null;
   const toVer = typeof entry.version === "string" ? entry.version : null;
-  const cmp = fromVer && toVer ? compareSemver(toVer, fromVer) : null;
+  const ordered = [fromVer, toVer].every((version) => version && !COMMIT_VERSION.test(version));
+  const cmp = ordered ? compareSemver(toVer, fromVer) : null;
   const details = { capability: id, package: pkgid, from: { version: fromVer, commit: recorded.commit }, to: { version: toVer, commit: entry.commit } };
   if (cmp !== null && cmp < 0)
     return fail(

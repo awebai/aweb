@@ -578,6 +578,52 @@ test("instance upgrade --members: refuses semver and same-semver ancestor downgr
   assert.equal(forwardPlan.modules[0].to.commit, c3);
 });
 
+test("instance upgrade --members: with a pin to a commit, the order in Git decides, and not the digits that the commit begins with", async (t) => {
+  const { fx, initialCommit } = memberFixture(t, { soulBody: "# Dev\n" });
+  // Read as a version, a commit is the number that it begins with. Nobody chooses a commit, so there are more
+  // of them until a high one comes after a low one, and a low one after a high one.
+  const number = ({ commit }) => Number.parseInt(commit, 10) || 0;
+  const low = (at) => number(at) === 0, high = (at) => number(at) >= 2;
+  const line = [{ commit: initialCommit, integrity: contentDigest(join(fx.member, "core-package")) }];
+  const pair = (first, second) => {
+    const from = line.findIndex(first), to = line.findIndex((at, i) => i > from && second(at));
+    return from < 0 || to < 0 ? null : { older: line[from], newer: line[to] };
+  };
+  while (!pair(low, high) || !pair(high, low)) {
+    assert.ok(line.length < 200, "no two commits in each order");
+    fx.commit({ "core-package/capabilities/oats.core/injects/instance-boundary.md": `Boundary ${line.length + 1}\n` });
+    line.push({ commit: git(fx.member, "rev-parse", "HEAD"), integrity: contentDigest(join(fx.member, "core-package")) });
+  }
+  const rising = pair(low, high), falling = pair(high, low);
+  const pinned = (at) => ({ ...at, version: at.commit }), versioned = (at) => ({ ...at, version: "1.0.0" });
+
+  const lockAt = (at) =>
+    writeLock(fx.dep, {
+      lockfileVersion: 3,
+      packages: { "acme.core": { source: `git:${fx.key}@main`, url: fx.ref, path: "core-package", ...at, capabilities: ["oats.core"] } },
+    });
+  const moves = {
+    "forward, to a higher number": [pinned(rising.older), pinned(rising.newer), true],
+    "forward, to a lower number": [pinned(falling.older), pinned(falling.newer), true],
+    "back, to a lower number": [pinned(rising.newer), pinned(rising.older), false],
+    "back, to a higher number": [pinned(falling.newer), pinned(falling.older), false],
+    "forward, from a version to a commit": [versioned(falling.older), pinned(falling.newer), true],
+    "back, from a version to a commit": [versioned(falling.newer), pinned(falling.older), false],
+    "forward, from a commit to a version": [pinned(falling.older), versioned(falling.newer), true],
+    "back, from a commit to a version": [pinned(falling.newer), versioned(falling.older), false],
+  };
+  for (const [i, [name, [from, to, forward]]] of Object.entries(moves).entries()) {
+    await t.test(name, async () => {
+      lockAt(from);
+      await fx.spawn("dev", { name: `seat-${i}`, noLaunch: true });
+      lockAt(to);
+      const planned = fx.inEnv(() => planUpgrade(fx.dep, fx.root, `seat-${i}`, { remoteOptions: fx.remoteOptions, members: true }));
+      if (forward) assert.deepEqual((await planned).modules.map((m) => [m.capability, m.to.commit]), [["oats.core", to.commit]]);
+      else await assert.rejects(planned, (e) => e.code === "E_UPGRADE_DOWNGRADE" && /not a descendant/.test(e.message));
+    });
+  }
+});
+
 test("instance upgrade --members: organisation uses running build pair over stale oats-lock.json and --plan writes nothing", async (t) => {
   const { fx } = memberFixture(t, {
     soulBody: "# Dev\n",

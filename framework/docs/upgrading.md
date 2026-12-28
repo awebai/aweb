@@ -177,7 +177,8 @@ works on a running home too; applying still requires a stopped home. In an
 organisation directory (`aweb-org.yaml`), `--members` resolves `oats.framework`
 from the running build's own bound `pair` in memory rather than trusting a
 stale `oats-lock.json`, and refuses any package downgrade (lower semver, or
-same semver whose target commit is not a Git descendant of the recorded commit)
+same semver whose target commit is not a Git descendant of the recorded commit;
+where either pin is a commit and not a version, the order in Git alone decides)
 with `E_UPGRADE_DOWNGRADE`. Under `--members`, a package module whose provider
 refuses the move (for example it declares no upgrade hook) does not refuse the
 plan: it stays as it is, with its record, digest and files unchanged, and the
