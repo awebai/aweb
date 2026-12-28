@@ -1227,6 +1227,7 @@ saved route that records `herdrPath` still loads; the field is ignored.
 | `oats session start --continue --home <abs>` | Starts a stopped instance again in its own last conversation, or refuses ([Continuing a stopped home](#continuing-a-stopped-home---continue)). |
 | `oats session resume [--deployment <dir>] [--plan [--without-provider-inspect]]` | Resumes every lost session of this machine's deployments ([Resume after a shutdown](#resume-after-a-shutdown)). |
 | `oats session restart --home <abs>` | Stops the running harness and starts it again in place. |
+| `oats restart <instance> [--now] [--empty]` | Starts one agent's program again with its conversation, at the end of its turn, or stops nothing; `--empty` begins an empty conversation instead ([Restart with the conversation](#restart-with-the-conversation)). |
 | `oats instance stop <instance> --plan` / `--apply` | Stops the harness and keeps home, work and launch recipe. |
 | `oats retire <instance>` | Ends the session and retires the instance ([souls-and-instances.md](souls-and-instances.md#retire)). |
 
@@ -1434,7 +1435,11 @@ bounded authority. A prompt receipt does not assert receive readiness.
 
 `aweb stop <instance>` stops an agent and the agents it started, and `aweb
 start <instance>` starts it again. They are `oats instance stop`, planned and
-applied at once, and `oats session start`, by name.
+applied at once, and `oats session start`, by name. To see first what a stop would
+stop: `aweb stop <instance> --plan`, and then the same command with that plan's
+`--plan-revision <rev>` and an `--idempotency-key <key>` of your own. It stops
+only what the plan showed: when an agent started since, it is refused
+(`E_PLAN_STALE`) and nothing is stopped.
 
 `oats instance stop <instance> --plan` reports the session state, recorded
 children and uncommitted work, with a `planRevision`. `--apply --plan-revision
@@ -1577,6 +1582,97 @@ session provider, `--continue` is refused `E_CONTINUE_UNAVAILABLE` and starts
 nothing: it never opens a fresh conversation in place of the one that you asked
 for. It runs under the same launch environment check as a resume (below). A
 later ordinary start opens a fresh conversation.
+
+<a id="restart-with-the-conversation"></a>
+#### Restart with the conversation (`aweb restart`)
+
+`aweb restart <agent> [--now] [--empty] [--home <abs>] [--dir <d>] [--json]`
+(feature `agent-restart`; `oats restart <instance>` is the same) starts the
+program of one agent again, with its conversation. **The conversation goes on,
+or nothing is stopped:** it looks the conversation up before it does anything
+else, and it never starts an empty one in its place.
+
+**`--empty` is the choice of an empty conversation.** The wait, the lock and the
+codes are the same, but it looks up no conversation, and the new program begins
+with the agent's task, as an ordinary start does. So it works where the
+conversation cannot go on: `E_CONTINUE_UNAVAILABLE`, `E_LAUNCH_ENV_CHANGED` and
+`E_LAUNCH_LEGACY` do not come. `E_LAUNCH_ENV_MISSING` does, because no start can
+do without the value. The old conversation is not deleted, but the new one is
+now the last one, so a later restart goes on with that.
+
+- **Only that agent.** The agents that it started run on.
+- **The turn.** It waits for the end of a turn that runs, two minutes at most,
+  and a program behind the stream bridge starts no further turn meanwhile. The
+  mail that comes then waits. A turn that does not end in that time is not cut:
+  the restart is refused (`E_TURN_RUNNING`). `--now` does not wait: it cuts the
+  turn, and the agent gets a turn after its start, so that it goes on.
+- **One lock.** The stop and the start share the home's lifecycle claim, and
+  every check of the start passes before the stop. So no other command works on
+  the agent between the two, and no other restart begins before this one has its
+  answer. **A permanent agent** is stopped after those checks too, but before its
+  launch hook, which ends the grant that its session speaks by. When the hook
+  then fails, the agent is down, and `error.details.running` is `false`.
+- **A stop wins.** The wait does not hold the lock, so `aweb stop` works during
+  it. The restart then ends at once (`E_SESSION_NOT_RUNNING`) and does not start
+  the agent again. It does the same when the program ends by itself in the wait.
+- **The launch is the recorded one,** as for `--continue`: the restart takes no
+  model, harness or launch configuration.
+- **What a restart ends:** the agent's timers and its background commands. The
+  agent is told so, when its conversation goes on. It gets a turn for it only when it can have had one of them.
+- **An agent that does not run** is started, by the same rule, and it gets a
+  turn: what ended before can have cut one. So the
+  command can be run again after a restart that was killed.
+- **The new program must live for five seconds,** or the restart failed.
+
+**How long it takes:** two minutes at most for the turn, 20 seconds at most for
+the program to end, five seconds for the new one, and the start itself. The start
+of a Claude on its own screen, with no stream bridge, takes up to 20 seconds more
+([Prompts a resume meets](#prompts-a-resume-meets)). A program that runs the
+command allows five minutes. When it is killed in the wait,
+nothing was stopped, and the agent's next turn is held for two minutes at most.
+When it is killed after the stop, the agent is down: run the command again. For
+two minutes at most that is refused `E_LIFECYCLE_BUSY`, and `aweb start <agent>
+--continue` works at once.
+
+**The answer** (`--json`, exit code 0) is that of `session start --continue`,
+with `resume` (`resumed: true`, `sessionId`, and `waiting` when Claude's own
+dialog waits for a person), and `restart`. With `--empty` it is that of an
+ordinary `session start`, which has no `resume`, and `restart`:
+
+| Field | What it says |
+|---|---|
+| `wasRunning` | `false`: the agent did not run, and was only started |
+| `waitedMs` | how long the restart waited for the end of the turn |
+| `cut` | whether a turn was cut: `true` or `false`, or `null` when the program does not say whether one ran. Always `false` without `--now` |
+
+**A refusal** has exit code 1, `error.code`, and, from the moment that the agent
+was found, `error.details.running`: whether the agent runs now (`true`, `false`,
+or `null` when that cannot be told). Read that field, not the code, to know
+whether the agent is down. The table has the codes that a restart is expected to
+meet; each other refusal of `session start` can come too, with the same field.
+
+| Code | When | Was it stopped? |
+|---|---|---|
+| `E_CONTINUE_UNAVAILABLE` | The conversation cannot go on. `details.reason`: `no-conversation` (there is none), `lookup-failed` or `no-receipts` (one can be there, and was not found), `resume-unproven` (Antigravity) or `provider-unsupported` | no |
+| `E_TURN_RUNNING` | `details.turn` is `running`: the turn did not end in two minutes. `unknown`: the program does not say whether one runs, and nothing was waited for. `--now` restarts it | no |
+| `E_SESSION_NOT_RUNNING` | The agent ran when the restart began, and was stopped, or its program ended, during the wait. It is not started | not by the restart |
+| `E_LIFECYCLE_BUSY` | Another restart, a stop or an upgrade of the agent is at work | no |
+| `E_INSTANCE_RETIRING` | A retire of the agent is at work, or is owed | no |
+| `E_SESSION_START_BUSY` | A start of the agent is at work | no |
+| `E_RESTART_SELF` | An agent asked for its own restart, from its own turn | no |
+| `E_LAUNCH_ENV_CHANGED`, `E_LAUNCH_ENV_MISSING` | A value that the launch reads from the environment or a file is another one, or gone ([below](#the-launch-environment-a-resume-runs-under)) | no |
+| `E_LAUNCH_LEGACY` | The home records no launch recipe: an earlier framework made it | no |
+| `E_SESSION_STOP_FAILED` | The program was asked to end and still runs after 20 seconds. Nothing was started | it was asked to |
+| `E_SESSION_START_FAILED` | The new program did not live for five seconds, or was stopped in them. The conversation is kept: run the command again | yes |
+| `E_SESSION_UNKNOWN` | Whether the program runs cannot be told, before the stop or after the new start; the message says which. `details.running` is `null` | see the message |
+
+Two refusals have no `details.running`: no agent has that name here
+(`E_SESSION_UNKNOWN` too), and wrong use (`E_USAGE`, `E_BAD_ARGS`). The client refuses
+one case before the framework: an agent of a machine that was removed
+(`agent_machine_removed`), as for a start.
+
+`scripts/test-agent-restart.mjs` in aweb's repository shows it with a built
+release.
 
 #### The launch environment a resume runs under
 

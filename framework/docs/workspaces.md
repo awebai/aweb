@@ -163,10 +163,10 @@ The agents of an organisation's directory are its own `agents/`, whatever
 session is the directory's own: `aweb-agents-` and the first 8 hex digits of
 the SHA-256 of the directory's real path. Two organisations' directories on one
 machine can each have an `aweb-agent-1`. An agent keeps the session it was
-started in. `aweb spawn`, `status`, `stop`, `start` and `retire`
+started in. `aweb spawn`, `status`, `stop`, `start`, `restart` and `retire`
 act on those alone, on this machine. They refuse a directory whose nearest
 file is an `oats-local.yaml`, or that has neither (`E_LOCAL_MISSING`), and
-`--server` (`E_BAD_ARGS`). `stop`, `start` and `retire` refuse an agent whose
+`--server` (`E_BAD_ARGS`). `stop`, `start`, `restart` and `retire` refuse an agent whose
 record is not of an organisation's directory, such as one OATS made there
 before it became one (`E_HOME_MISMATCH`). Before its first agent the
 directory has no `agents/`: `aweb status` answers that there are no agents yet,
@@ -175,7 +175,7 @@ command for the first soul a team other than admin offers, in that team, as
 shell words; a soul value that is not a name or `repository/name` is not
 offered. When no team offers one it says to add a soul to the souls of a team
 the file already has, or, when there is none, as in the file `aweb org create`
-writes, to add a team that offers one. `stop`, `start` and `retire` say there are no agents yet,
+writes, to add a team that offers one. `stop`, `start`, `restart` and `retire` say there are no agents yet,
 point to `aweb status`, and refuse (`E_NO_DEPLOYMENT`). A spawn of a soul no team offers names the ones the teams
 do, and the command that starts one (`E_SOUL_UNKNOWN`).
 

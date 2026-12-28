@@ -148,7 +148,7 @@ func TestSpawnHandsEveryArgumentToTheFramework(t *testing.T) {
 // The other everyday verbs reach the framework as spawn does.
 func TestTheEverydayVerbsReachTheFramework(t *testing.T) {
 	for _, args := range [][]string{
-		{"status"}, {"stop", "helper-1"}, {"start", "helper-1", "--resume"}, {"retire", "helper-1"},
+		{"status"}, {"stop", "helper-1"}, {"start", "helper-1", "--resume"}, {"restart", "helper-1", "--now"}, {"retire", "helper-1"},
 		{"session", "input", "--home", "/agents/helper/instances/helper-1", "--text-file", "/tmp/line"},
 		{"session", "inspect", "--home", "/agents/helper/instances/helper-1", "--json"},
 		{"schedule", "list"}, {"schedule", "show", "product/nightly"}, {"schedule", "test", "product/nightly"},

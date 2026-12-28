@@ -26,7 +26,7 @@ const startOf = (meta) => meta.restarts?.at(-1)?.startedAt ?? meta.createdAt;
 
 /** What the agent does now → `{ turn: true | false | null, since, waits: true | false | null }`: null is
  *  not known. `since`: when its last turn ended, or its program started. */
-function doing(home, meta, now) {
+export function doing(home, meta, now) {
   const runner = readRunner(home);
   if (runner) {
     const { background = null, timers = null, wakeAt = null } = runner.waits ?? {};
