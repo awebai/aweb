@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -92,7 +93,10 @@ type teamKeyHolder struct {
 	state    wake.KeyHolderStatus
 	services map[string]heldService
 	said     map[string]string
-	faults   map[string]holderPause
+	// left is when it left the answer to a request to another holder, by the
+	// signed request (sayLeft).
+	left   map[string]time.Time
+	faults map[string]holderPause
 	// serverSet is when this computer last set a team's server, as it was at
 	// the last round (noteTeamServerSet).
 	serverSet time.Time
@@ -121,7 +125,7 @@ type heldService struct {
 }
 
 func newTeamKeyHolder(resolver awid.TXTResolver, logf func(string, ...any)) *teamKeyHolder {
-	return &teamKeyHolder{resolver: resolver, logf: logf, services: map[string]heldService{}, said: map[string]string{}, faults: map[string]holderPause{}, invited: map[string]holderPause{}}
+	return &teamKeyHolder{resolver: resolver, logf: logf, services: map[string]heldService{}, said: map[string]string{}, left: map[string]time.Time{}, faults: map[string]holderPause{}, invited: map[string]holderPause{}}
 }
 
 // run answers requests until ctx ends. Between them it holds no lock and no
@@ -258,8 +262,18 @@ func (h *teamKeyHolder) say(team string, err error) {
 	h.said[team] = text
 }
 
+// sayLeft logs that the answer to team's request signed is left to another
+// holder, and keeps that for as long as a request lives. It is no failure, so
+// the state's last error stays.
+func (h *teamKeyHolder) sayLeft(team, signed string, left *leftToAnother) {
+	maps.DeleteFunc(h.left, func(_ string, at time.Time) bool { return time.Since(at) > teamAdmissionRequestLife })
+	h.left[signed] = time.Now()
+	h.logf("key holder: %s %s", team, left)
+}
+
 // answerTeam takes the requests that wait for team, and gives an answer to
-// each it can decide; undecided is why it could not decide another.
+// each it can decide; undecided is why it could not decide another, which it
+// did not leave to another holder.
 func (h *teamKeyHolder) answerTeam(ctx context.Context, team orgcreate.HeldTeam) (undecided, err error) {
 	domain, name, err := awid.ParseTeamID(team.TeamID)
 	if err != nil {
@@ -283,7 +297,16 @@ func (h *teamKeyHolder) answerTeam(ctx context.Context, team orgcreate.HeldTeam)
 	}
 	held := heldTeam{home: team.Home, id: team.TeamID, didKey: awid.ComputeDIDKey(key.Public().(ed25519.PublicKey)), registryURL: team.Registry}
 	for _, signed := range waiting {
+		// Deciding again what it left to another holder would only read the
+		// registry again, at each round until the request ends.
+		if _, left := h.left[signed]; left {
+			continue
+		}
 		answer, err := h.answer(ctx, held, service, signed, key)
+		if left := (*leftToAnother)(nil); errors.As(err, &left) {
+			h.sayLeft(team.TeamID, signed, left)
+			continue
+		}
 		if err != nil {
 			undecided = err
 			continue

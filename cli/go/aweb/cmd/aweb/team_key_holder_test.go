@@ -10,12 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
@@ -54,7 +56,7 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 	t.Setenv(standinghome.EnvVar, "")
 	t.Setenv("AWEB_IDENTITY_HOME", "")
 	receipts := filepath.Join(t.TempDir(), "requests.jsonl")
-	w := newKeyHolderWorld(t, ctx, "AW_COMMAND_HTTP_RECEIPTS="+receipts)
+	w := newKeyHolderWorld(t, ctx, "AW_COMMAND_HTTP_RECEIPTS="+receipts, "AWID_RATE_LIMITS=namespace_get=1000") // Two holders and the machines ask from one address, more in a minute than one does.
 	w.publish(t, ctx, w.publishedTeam())
 	if chosen, err := personlocal.Selected(); err != nil || chosen.Home != w.founded.home {
 		t.Fatalf("the founder is %+v, %v", chosen, err)
@@ -290,27 +292,180 @@ func TestKeyHolderServiceLetsAMachinesAgentIn(t *testing.T) {
 	})
 
 	t.Run("two computers with the team's key", func(t *testing.T) {
-		both, file := w.newAgent(t, "7b8c9d0e-1f2a-4b3c-8d3e-6f7a8b9c0d1e")
-		refused(w.askHolder(t, both, file), 1, codeKeyHolderWaiting, "")
-		signed, err := os.ReadFile(file + ".request")
-		if err != nil {
-			t.Fatal(err)
+		teams, err := orgcreate.HeldTeams(chosenFounding())
+		if err != nil || len(teams) != 1 || teams[0].TeamID != w.binding.Team.ID {
+			t.Fatalf("the founder home holds %+v, %v", teams, err)
 		}
-		if answer, err := w.answer(t, ctx, signed); err != nil || answer.certificate == nil {
-			t.Fatalf("the first answered %+v, %v", answer, err)
+		second := teams[0]
+		second.Home = filepath.Join(t.TempDir(), "founder")
+		if out, err := exec.Command("cp", "-a", w.founded.home, second.Home).CombinedOutput(); err != nil {
+			t.Fatalf("copy the founder home: %v: %s", err, out)
 		}
-		request, err := readTeamAdmissionRequest(signed)
-		if err != nil {
-			t.Fatal(err)
+		// silences are the lines that say of an answer that it is left to another.
+		silences := func(lines []string) (left []string) {
+			for _, line := range lines {
+				if strings.Contains(line, "the answer is left to it") {
+					left = append(left, line)
+				}
+			}
+			return left
 		}
-		// The second has no record of it.
-		if err := admissionRecordFile(w.founded.home, request.effect.binding.BindingID).Remove(); err != nil {
-			t.Fatal(err)
+		var logged []string
+		secondHolder := newTeamKeyHolder(w.op.stack.TXTResolver(), func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
+		firstLetsIn := func(t *testing.T, signed []byte) *awid.TeamCertificate {
+			t.Helper()
+			answer, err := w.answer(t, ctx, signed)
+			if err != nil || answer.certificate == nil {
+				t.Fatalf("the first decided %+v, %v", answer, err)
+			}
+			return answer.certificate
 		}
-		holder.answerAll(ctx)
-		refused(w.askHolder(t, both, file), 2, codeAgentAdmittedAlready, "")
-		leaves(both)
-		refused(w.askHolder(t, both, file), 2, codeAgentAdmittedAlready, "")
+		asks := func(t *testing.T, bindingID string) (key, file string, signed []byte) {
+			t.Helper()
+			key, file = w.newAgent(t, bindingID)
+			t.Cleanup(func() { leaves(key) })
+			refused(w.askHolder(t, key, file), 1, codeKeyHolderWaiting, "")
+			signed, err := os.ReadFile(file + ".request")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return key, file, signed
+		}
+		// The start has its certificate from the first, whose answer comes last.
+		startsWith := func(t *testing.T, key, file string, cert *awid.TeamCertificate) {
+			t.Helper()
+			refused(w.askHolder(t, key, file), 1, codeKeyHolderWaiting, "")
+			holder.answerAll(ctx)
+			run := w.askHolder(t, key, file)
+			admitted(run, key)
+			var out guardedAdmitOutput
+			if err := json.Unmarshal(run.stdout, &out); err != nil || out.Admission.CertificateID != cert.CertificateID {
+				t.Fatalf("the start got %s, %v; want certificate %s", run.stdout, err, cert.CertificateID)
+			}
+		}
+
+		t.Run("the second finds the agent let in", func(t *testing.T) {
+			key, file, signed := asks(t, "7b8c9d0e-1f2a-4b3c-8d3e-6f7a8b9c0d1e")
+			cert := firstLetsIn(t, signed)
+			request, err := readTeamAdmissionRequest(signed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Whose name the first has by now.
+			later, laterFile, _ := asks(t, "0e1f2a3b-4c5d-4e6f-9a6b-9c0d1e2f3a4b")
+			registry := registryRequests{receipts: receipts}
+			for round := range 2 {
+				before := len(registry.since(t, 0))
+				undecided, err := secondHolder.answerTeam(ctx, second)
+				// It decides a request that it leaves to the first only once.
+				if read := registry.since(t, before); slices.Contains(read, "GET /v1/namespaces/{}/teams/{}/certificates") != (round == 0) {
+					t.Fatalf("round %d of the second read %q at the registries", round, read)
+				}
+				refused(w.askHolder(t, key, file), 1, codeKeyHolderWaiting, "")
+				if err != nil || undecided != nil {
+					t.Fatalf("the second: undecided %v, %v", undecided, err)
+				}
+				if left := silences(logged); len(left) != 1 || !strings.Contains(left[0], key) {
+					t.Fatalf("the second logged %q; want one line on %s", left, key)
+				}
+				if record, err := readAdmissionRecord(second.Home, request.effect.binding.BindingID); err != nil || record != nil {
+					t.Fatalf("the second kept %+v, %v", record, err)
+				}
+			}
+			// It goes on with the other requests of the team.
+			refused(w.askHolder(t, later, laterFile), 2, nameTaken, "")
+			startsWith(t, key, file, cert)
+		})
+
+		t.Run("the first lets the agent in while the second does", func(t *testing.T) {
+			key, file, signed := asks(t, "9d0e1f2a-3b4c-4d5e-8f5a-8b9c0d1e2f3a")
+			var cert *awid.TeamCertificate
+			afterGuardedAdmitRetained = func() error {
+				afterGuardedAdmitRetained = nil
+				cert = firstLetsIn(t, signed)
+				return nil
+			}
+			defer func() { afterGuardedAdmitRetained = nil }()
+			for range 2 {
+				if undecided, err := secondHolder.answerTeam(ctx, second); err != nil || undecided == nil {
+					t.Fatalf("the second: undecided %v, %v", undecided, err)
+				}
+			}
+			startsWith(t, key, file, cert)
+		})
+
+		// Here the copy lets the agent in, and the holder of the founder home is
+		// the silent one: a round of its own, with what it reports.
+		for name, c := range map[string]struct {
+			failing, left       string
+			failsAgo, leavesAgo time.Duration
+		}{
+			"a silence after a failure":  {"2a3b4c5d-6e7f-4a8b-8c8d-1e2f3a4b5c6d", "3b4c5d6e-7f8a-4b9c-8d9e-2f3a4b5c6d7e", 9 * time.Second, 3 * time.Second},
+			"a silence before a failure": {"4c5d6e7f-8a9b-4c0d-8e0f-3a4b5c6d7e8f", "5d6e7f8a-9b0c-4d1e-8f1a-4b5c6d7e8f9a", 3 * time.Second, 9 * time.Second},
+		} {
+			t.Run(name+" is not the last error", func(t *testing.T) {
+				// The service lists the request that ends first first.
+				askedAgo := func(ago time.Duration, bindingID string) (string, string, *teamAdmissionRequest) {
+					seatEvidenceNow = func() time.Time { return time.Now().Add(-ago) }
+					defer func() { seatEvidenceNow = time.Now }()
+					key, file, signed := asks(t, bindingID)
+					request, err := readTeamAdmissionRequest(signed)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return key, file, request
+				}
+				_, _, failing := askedAgo(c.failsAgo, c.failing)
+				key, file, request := askedAgo(c.leavesAgo, c.left)
+				copied := w.held()
+				copied.home = second.Home
+				if answer, err := answerTeamAdmission(ctx, copied, request, w.op.stack.TXTResolver()); err != nil || answer.certificate == nil {
+					t.Fatalf("the copy decided %+v, %v", answer, err)
+				}
+				lock, err := awconfig.TryLockExclusive(admissionLockPath(w.founded.home, failing.effect.binding.BindingID))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lock.Close()
+
+				var lines []string
+				var reported []wake.KeyHolderStatus
+				silent := newTeamKeyHolder(w.op.stack.TXTResolver(), func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) })
+				silent.report = func(state wake.KeyHolderStatus) { reported = append(reported, state) }
+				failed := func() {
+					t.Helper()
+					if len(reported) != 1 || !strings.Contains(reported[0].LastError, "another run of binding") || silent.state.LastError != reported[0].LastError || !silent.state.LastErrorAt.Equal(reported[0].LastErrorAt) {
+						t.Fatalf("it reported %+v, and holds %+v; want the one failure", reported, silent.state)
+					}
+					if left := silences(lines); len(left) != 1 || !strings.Contains(left[0], key) || len(lines) != 2 {
+						t.Fatalf("it logged %q; want the failure and one silence", lines)
+					}
+				}
+				silent.answerAll(ctx)
+				failed()
+				silent.answerAll(ctx)
+				failed()
+				// A round with the silence alone.
+				lock.Close()
+				silent.answerAll(ctx)
+				silent.answerAll(ctx)
+				failed()
+				if undecided, err := secondHolder.answerTeam(ctx, second); err != nil || undecided != nil {
+					t.Fatalf("the copy: undecided %v, %v", undecided, err)
+				}
+				admitted(w.askHolder(t, key, file), key)
+			})
+		}
+
+		t.Run("the second finds that the agent has left", func(t *testing.T) {
+			key, file, signed := asks(t, "1f2a3b4c-5d6e-4f7a-8b7c-0d1e2f3a4b5c")
+			firstLetsIn(t, signed)
+			leaves(key)
+			if undecided, err := secondHolder.answerTeam(ctx, second); err != nil || undecided != nil {
+				t.Fatalf("the second: undecided %v, %v", undecided, err)
+			}
+			refused(w.askHolder(t, key, file), 2, codeAgentAdmittedAlready, "")
+		})
 	})
 
 	t.Run("an agent leaves with its own key", func(t *testing.T) {

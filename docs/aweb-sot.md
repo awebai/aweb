@@ -997,9 +997,12 @@ A team admission request is signed by the machine and ends sixty seconds after
 it was made. The service keeps one for each agent, only from a machine directly
 under a member whose certificate is current, and gives the holder the machine's
 exact bytes. It decides no admission: the answer is the holder's, signed by the
-team's key, and stays readable for an hour after the request ended. Each signed
-text opens with its own type (`aweb.team-admission-request/1`, `-list/1` and
-`-answer/1`), and names the team; the list and the answer name the service too.
+team's key, and stays readable for an hour after the request ended. Where more
+than one computer holds that key, each holder is given the request and the first
+answer is kept, so a holder that finds the agent let in by another sends none.
+Each signed text opens with its own type (`aweb.team-admission-request/1`,
+`-list/1` and `-answer/1`), and names the team; the list and the answer name the
+service too.
 A request dated more than thirty seconds from the service's time is refused as
 `clock_wrong`. `teams.key_holder_name` is what the holder calls itself, so that
 a machine can say whose computer it waits for.

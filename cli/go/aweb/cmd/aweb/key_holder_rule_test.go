@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -373,7 +374,108 @@ func TestKeyHolderAdmitsAMachinesAgent(t *testing.T) {
 		}
 	})
 
+	t.Run("an agent that this holder did not let in", func(t *testing.T) {
+		registry := w.op.registry(t)
+		// Certificates of the agent's key that somebody else with the team's key
+		// registered.
+		registers := func(t *testing.T, fields awid.TeamCertificateFields) string {
+			t.Helper()
+			fields.Team = w.binding.Team.ID
+			cert, err := awid.SignTeamCertificate(teamKey, fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := registry.RegisterCertificate(ctx, w.founded.pin, w.founded.domain, orgcreate.MainTeam, cert, teamKey); err != nil {
+				t.Fatal(err)
+			}
+			return cert.CertificateID
+		}
+		revokes := func(t *testing.T, id string) {
+			t.Helper()
+			if err := registry.RevokeCertificate(ctx, w.founded.pin, w.founded.domain, orgcreate.MainTeam, id, teamKey); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// asked is a new agent's hand-off, whose name is free, and the
+		// certificate another holder of the team's key would make it.
+		names := 0
+		asked := func(t *testing.T, bindingID string) (func() []byte, awid.TeamCertificateFields) {
+			t.Helper()
+			names++
+			effect := w.agent(t, bindingID)
+			effect.arguments["name"] = fmt.Sprintf("let-in-%d", names)
+			return func() []byte { return w.asks(t, effect, time.Now()) },
+				awid.TeamCertificateFields{MemberDIDKey: effect.seat.DIDKey, Alias: effect.arguments["name"].(string), IdentityScope: awid.IdentityModeLocal}
+		}
+
+		t.Run("is left to the holder that did", func(t *testing.T) {
+			ask, plain := asked(t, "3d4e5f6a-7b8c-4d9e-8f9a-2b3c4d5e6f7a")
+			id := registers(t, plain)
+			w.waits(t, ctx, ask(), resolver)
+			w.waits(t, ctx, ask(), resolver)
+
+			// Only once the request itself may be admitted.
+			w.refuses(t, ctx, resigned(t, ask(), w.machineKey, func(r map[string]any) { r["person"] = w.binding.Issuer.ID }), codeSeatBindingMismatch)
+			w.publish(t, ctx, w.publishedTeam("team.create"))
+			w.refuses(t, ctx, ask(), codePersonMustAdmit)
+			w.publish(t, ctx, w.publishedTeam())
+
+			revokes(t, id)
+			w.refuses(t, ctx, ask(), codeAgentAdmittedAlready)
+			registers(t, plain)
+			w.refuses(t, ctx, ask(), codeAgentAdmittedAlready)
+		})
+		t.Run("is refused under another name", func(t *testing.T) {
+			ask, renamed := asked(t, "4e5f6a7b-8c9d-4e0f-9a0b-3c4d5e6f7a8b")
+			renamed.Alias = "another-name"
+			registers(t, renamed)
+			w.refuses(t, ctx, ask(), codeAgentAdmittedAlready)
+		})
+		t.Run("is refused as another kind of member", func(t *testing.T) {
+			ask, global := asked(t, "5f6a7b8c-9d0e-4f1a-8b1c-4d5e6f7a8b9c")
+			global.IdentityScope, global.MemberDIDAW = awid.IdentityModeGlobal, awid.ComputeStableID(newKey(t).Public().(ed25519.PublicKey))
+			registers(t, global)
+			w.refuses(t, ctx, ask(), codeAgentAdmittedAlready)
+		})
+	})
+
 	other := w.agent(t, "1b2c3d4e-5f6a-4b7c-8d8e-0f1a2b3c4d5e")
 	w.revokeMachine(t, ctx)
 	w.refuses(t, ctx, w.asks(t, other, time.Now()), codeSeatBindingMismatch)
+}
+
+// TestLetInElsewhereIsAPlainMember: only the one active certificate that the
+// request asks for reads as another holder's admission of it.
+func TestLetInElsewhereIsAPlainMember(t *testing.T) {
+	const agent, name = "did:key:agent", "seat-agent"
+	member := func(change func(*awid.RegistryCertificate)) awid.RegistryCertificate {
+		c := awid.RegistryCertificate{CertificateID: "c", MemberDIDKey: agent, Alias: name, IdentityScope: awid.IdentityModeLocal, IssuedAt: "2026-01-02T03:04:05Z"}
+		change(&c)
+		return c
+	}
+	plain := member(func(*awid.RegistryCertificate) {})
+	stranger := member(func(c *awid.RegistryCertificate) {
+		c.MemberDIDKey, c.RevokedAt = "did:key:stranger", "2026-01-02T03:04:06Z"
+	})
+	revoked := member(func(c *awid.RegistryCertificate) { c.RevokedAt = "2026-01-02T03:04:06Z" })
+	for name, c := range map[string]struct {
+		listed []awid.RegistryCertificate
+		want   bool
+	}{
+		"nobody":                         {nil, false},
+		"another member":                 {[]awid.RegistryCertificate{stranger}, false},
+		"the agent":                      {[]awid.RegistryCertificate{stranger, plain}, true},
+		"revoked":                        {[]awid.RegistryCertificate{revoked}, false},
+		"revoked before an active one":   {[]awid.RegistryCertificate{revoked, plain}, false},
+		"revoked after an active one":    {[]awid.RegistryCertificate{plain, revoked}, false},
+		"under another name":             {[]awid.RegistryCertificate{member(func(c *awid.RegistryCertificate) { c.Alias = "another-name" })}, false},
+		"of another scope":               {[]awid.RegistryCertificate{member(func(c *awid.RegistryCertificate) { c.IdentityScope = awid.IdentityModeGlobal })}, false},
+		"of a scope the list leaves out": {[]awid.RegistryCertificate{member(func(c *awid.RegistryCertificate) { c.IdentityScope = "" })}, false},
+		"with an address":                {[]awid.RegistryCertificate{member(func(c *awid.RegistryCertificate) { c.MemberAddress = "acme.com/agent" })}, false},
+		"with a permanent ID":            {[]awid.RegistryCertificate{member(func(c *awid.RegistryCertificate) { c.MemberDIDAW = "did:aw:agent" })}, false},
+	} {
+		if got := letInElsewhere(c.listed, agent, "seat-agent"); got != c.want {
+			t.Errorf("%s: %t, want %t", name, got, c.want)
+		}
+	}
 }
