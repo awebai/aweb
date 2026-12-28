@@ -1,0 +1,8 @@
+{
+  "projects": [{ "slug": "proj-k9-the-shop", "name": "The kite shop", "outcome": "The shop is open", "state": "waits" }],
+  "tasks": [
+    { "slug": "task-k9-01", "name": "Paint the door", "status": "waiting", "doer": "agent", "project": "proj-k9-the-shop", "done_is": ["the door is red"], "plan": ["- [ ] Buy paint"], "waits_on": ["task-k9-02", "task-k7-04", "task-k5-77"] },
+    { "slug": "task-k9-02", "name": "Hang the door", "status": "next", "doer": "agent", "project": "proj-k9-the-shop", "done_is": ["it closes"], "plan": [] }
+  ],
+  "decisions": []
+}

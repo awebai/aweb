@@ -1,0 +1,1115 @@
+// The reads of `awork`. The queries of the persons (who holds, who waits, who said yes) come
+// first, then those of the goals, projects, tasks and notes.
+
+query person($slug: String)
+  @description("One person of this base.") {
+    match {
+        $p: Person { slug: $slug }
+    }
+    return { $p.slug as slug, $p.name as name, $p.holds_hosted as holds_hosted }
+    limit 1
+}
+
+query work_persons()
+  @description("Every person of this base, and which one holds the hosted service.") {
+    match {
+        $p: Person
+    }
+    return { $p.slug as slug, $p.name as name, $p.holds_hosted as holds_hosted }
+    order { $p.slug asc }
+    limit 100
+}
+
+query server_time()
+  @description("The time of the server, for the mark of awork new.") {
+    match {
+        $p: Person
+    }
+    return { now() as at }
+    limit 1
+}
+
+query work_task_remarks($task: String)
+  @description("The lines that persons put on one task, the oldest first.") {
+    match {
+        $t: Task { slug: $task }
+        $n: Note { kind: "remark" }
+        $n noteAboutTask $t
+        $p: Person
+        $n noteByPerson $p
+    }
+    return { $n.slug as slug, $n.name as line, $p.slug as person, $n.createdAt as at }
+    order { $n.createdAt asc }
+    limit 200
+}
+
+query work_held_not_started($person: String)
+  @description("Open tasks that a person holds and nobody started, with who added each and who handed it over.") {
+    match {
+        $p: Person { slug: $person }
+        $t: Task
+        ($t.status = "inbox" or $t.status = "next" or $t.status = "waiting" or $t.status = "someday")
+        $t.started_by is null
+        not { $t.slug starts_with "task-proposal-" }
+        $t $h:taskHeldByPerson $p
+        $h.until is null
+        $r: Person
+        $t taskRaisedByPerson $r
+    }
+    return { $t.slug as slug, $t.name as name, $t.status as status, $r.slug as raised_by, $h.given_by as given_by }
+    order { $t.slug asc }
+    limit 1000
+}
+
+query work_new_yeses($person: String, $since: DateTime)
+  @description("Yeses since a time on the proposals that a person made.") {
+    match {
+        $me: Person { slug: $person }
+        $t: Task { kind: "decision" }
+        $t taskRaisedByPerson $me
+        $p: Person
+        $t $y:taskYesByPerson $p
+        $y.at > $since
+    }
+    return { $t.slug as slug, $t.name as name, $t.status as status, $p.slug as person, $y.at as at }
+    order { $y.at asc }
+    limit 500
+}
+
+query work_new_refusals($person: String, $since: DateTime)
+  @description("The proposals of a person that were refused since a time.") {
+    match {
+        $me: Person { slug: $person }
+        $t: Task { kind: "decision", status: "cancelled" }
+        $t.slug starts_with "task-proposal-"
+        $t taskRaisedByPerson $me
+        $p: Person
+        $t $c:taskClosedByPerson $p
+        $c.at > $since
+    }
+    return { $t.slug as slug, $t.name as name, $p.slug as person, $c.at as at }
+    order { $c.at asc }
+    limit 500
+}
+
+query work_new_notes($person: String, $since: DateTime)
+  @description("Remarks and decisions since a time about the tasks that a person holds.") {
+    match {
+        $me: Person { slug: $person }
+        $t: Task
+        $t $held:taskHeldByPerson $me
+        $held.until is null
+        $n: Note
+        $n noteAboutTask $t
+        $n.createdAt > $since
+        $p: Person
+        $n noteByPerson $p
+    }
+    return { $n.slug as slug, $n.kind as kind, $n.part as part, $n.name as name, $t.slug as task, $p.slug as person, $n.createdAt as at }
+    order { $n.createdAt asc }
+    limit 500
+}
+
+query work_new_started_blockers($person: String, $since: DateTime)
+  @description("Tasks started since a time that an open task of a person waits for, with who holds them.") {
+    match {
+        $me: Person { slug: $person }
+        $w: Task
+        $w.status != "done"
+        $w.status != "cancelled"
+        $w $held:taskHeldByPerson $me
+        $held.until is null
+        $b: Task
+        $w taskDependsOnTask $b
+        $b.started_at > $since
+        $p: Person
+        $b $h:taskHeldByPerson $p
+        $h.until is null
+    }
+    return { $b.slug as slug, $b.name as name, $w.slug as waits, $p.slug as person, $b.started_at as at }
+    order { $b.started_at asc }
+    limit 500
+}
+
+query work_new_closed_blockers($person: String, $since: DateTime)
+  @description("Tasks done or dropped since a time that an open task of a person waits for, with who closed them.") {
+    match {
+        $me: Person { slug: $person }
+        $w: Task
+        $w.status != "done"
+        $w.status != "cancelled"
+        $w $held:taskHeldByPerson $me
+        $held.until is null
+        $b: Task
+        $w taskDependsOnTask $b
+        $p: Person
+        $b $c:taskClosedByPerson $p
+        $c.at > $since
+    }
+    return { $b.slug as slug, $b.name as name, $b.status as status, $w.slug as waits, $p.slug as person, $c.at as at }
+    order { $c.at asc }
+    limit 500
+}
+
+query work_task_from_notes($task: String)
+  @description("The decisions and ideas that one task came from.") {
+    match {
+        $t: Task { slug: $task }
+        $n: Note
+        $t $e:taskFromNote $n
+    }
+    return { $n.slug as note, $n.name as note_name, $e.source_locator as source_locator }
+    order { $n.slug asc }
+    limit 100
+}
+
+query work_task_holders()
+  @description("The person who holds each open task.") {
+    match {
+        $t: Task
+        $t.status != "done"
+        $t.status != "cancelled"
+        $p: Person
+        $t $h:taskHeldByPerson $p
+        $h.until is null
+    }
+    return { $t.slug as task, $p.slug as person, $p.name as person_name }
+    order { $t.slug asc }
+    limit 2000
+}
+
+query work_task_holder($task: String)
+  @description("The person who holds one task.") {
+    match {
+        $t: Task { slug: $task }
+        $t $h:taskHeldByPerson $p
+        $h.until is null
+    }
+    return { $p.slug as person, $p.name as person_name }
+    limit 1
+}
+
+query work_task_former_holders($task: String)
+  @description("Who held a task before, and until when. The newest of these times is when its present holder got it.") {
+    match {
+        $x: Task { slug: $task }
+        $p: Person
+        $x $h:taskHeldByPerson $p
+        not { $h.until is null }
+    }
+    return { $p.slug as person, $h.until as until }
+    order { $h.until desc }
+    limit 100
+}
+
+query work_project_holders()
+  @description("The person who holds each project.") {
+    match {
+        $x: Project
+        $p: Person
+        $x $h:projectHeldByPerson $p
+        $h.until is null
+    }
+    return { $x.slug as project, $p.slug as person, $p.name as person_name }
+    order { $x.slug asc }
+    limit 1000
+}
+
+query work_project_holder($project: String)
+  @description("The person who holds one project.") {
+    match {
+        $x: Project { slug: $project }
+        $x $h:projectHeldByPerson $p
+        $h.until is null
+    }
+    return { $p.slug as person, $p.name as person_name }
+    limit 1
+}
+
+query work_project_former_holders($project: String)
+  @description("Who held a project before, and until when. The newest of these times is when its present holder got it.") {
+    match {
+        $x: Project { slug: $project }
+        $p: Person
+        $x $h:projectHeldByPerson $p
+        not { $h.until is null }
+    }
+    return { $p.slug as person, $h.until as until }
+    order { $h.until desc }
+    limit 100
+}
+
+query work_task_raised_by_person($task: String)
+  @description("The person whose key added one task.") {
+    match {
+        $t: Task { slug: $task }
+        $t taskRaisedByPerson $p
+    }
+    return { $p.slug as person, $p.name as person_name }
+    limit 1
+}
+
+query work_task_next_proposed($task: String)
+  @description("Persons who proposed to move one task to next.") {
+    match {
+        $t: Task { slug: $task }
+        $t taskNextProposedByPerson $p
+    }
+    return { $p.slug as person, $p.name as person_name }
+    limit 20
+}
+
+query work_next_proposed()
+  @description("Tasks still in inbox or someday that a person proposed for next.") {
+    match {
+        $t: Task
+        ($t.status = "inbox" or $t.status = "someday")
+        $p: Person
+        $t taskNextProposedByPerson $p
+    }
+    return { $t.slug as task, $p.slug as person, $p.name as person_name }
+    order { $t.slug asc, $p.slug asc }
+    limit 500
+}
+
+query work_tasks_waiting_person()
+  @description("Open tasks that wait on a person, with the person (TaskWaitingOnPerson).") {
+    match {
+        $t: Task
+        $t.status != "done"
+        $t.status != "cancelled"
+        $p: Person
+        $t taskWaitingOnPerson $p
+    }
+    return { $t.slug as task, $p.slug as person, $p.name as person_name, $t.name as name, $t.status as status, $t.waiting_on as waiting_on }
+    order { $t.slug asc, $p.slug asc }
+    limit 1000
+}
+
+query work_task_waiting_persons($task: String)
+  @description("The persons that one task waits on.") {
+    match {
+        $t: Task { slug: $task }
+        $t taskWaitingOnPerson $p
+    }
+    return { $p.slug as person, $p.name as person_name }
+    order { $p.slug asc }
+    limit 20
+}
+
+query work_tasks_assigned_person()
+  @description("Open tasks that a person does, with the person (TaskAssignedToPerson).") {
+    match {
+        $t: Task
+        $t.status != "done"
+        $t.status != "cancelled"
+        $p: Person
+        $t taskAssignedToPerson $p
+    }
+    return { $t.slug as task, $p.slug as person, $p.name as person_name, $t.name as name, $t.status as status }
+    order { $t.slug asc }
+    limit 1000
+}
+
+query work_task_assigned_person($task: String)
+  @description("The person who does one task.") {
+    match {
+        $t: Task { slug: $task }
+        $t taskAssignedToPerson $p
+    }
+    return { $p.slug as person, $p.name as person_name }
+    limit 1
+}
+
+query work_questions_for_persons()
+  @description("Open questions to a person across the areas, without the proposed decisions.") {
+    match {
+        $t: Task { kind: "decision", doer: "person" }
+        $t.status != "done"
+        $t.status != "cancelled"
+        not { $t.slug starts_with "task-proposal-" }
+        $p: Person
+        $t taskAssignedToPerson $p
+        $a: Area { kind: "product" }
+        $t taskForArea $a
+    }
+    return { $a.slug as area, $p.slug as person, $t.slug as slug, $t.name as name,
+             $t.urgent as urgent, $t.urgent_on as urgent_on, $t.urgent_words as urgent_words, $t.urgent_via as urgent_via,
+             $t.brief as brief, $t.body as body }
+    order { $t.slug asc }
+    limit 500
+}
+
+query work_proposed_decisions_for_area()
+  @description("Proposed decisions about an area that still need a yes.") {
+    match {
+        $t: Task { kind: "decision", status: "inbox" }
+        $t.slug starts_with "task-proposal-"
+        $a: Area { kind: "product" }
+        $t taskForArea $a
+    }
+    return { $a.slug as area, $t.slug as slug, $t.name as name, $t.part as part, $t.body as body }
+    order { $t.slug desc }
+    limit 500
+}
+
+query work_proposed_decisions_for_project()
+  @description("Proposed decisions about a project that still need a yes.") {
+    match {
+        $t: Task { kind: "decision", status: "inbox" }
+        $t.slug starts_with "task-proposal-"
+        $pr: Project
+        $t taskForProject $pr
+    }
+    return { $pr.slug as project, $t.slug as slug, $t.name as name, $t.part as part, $t.body as body }
+    order { $t.slug desc }
+    limit 500
+}
+
+query work_open_proposals()
+  @description("Every proposed decision that still needs a yes, with who made it.") {
+    match {
+        $t: Task { kind: "decision", status: "inbox" }
+        $t.slug starts_with "task-proposal-"
+        $p: Person
+        $t taskRaisedByPerson $p
+    }
+    return { $t.slug as slug, $t.name as name, $t.part as part, $t.move_to as move_to, $t.replaces as replaces, $t.body as body, $p.slug as raised_by }
+    order { $t.slug asc }
+    limit 500
+}
+
+query work_proposal_yeses()
+  @description("Who said yes to each proposed decision so far.") {
+    match {
+        $t: Task { kind: "decision", status: "inbox" }
+        $p: Person
+        $t taskYesByPerson $p
+    }
+    return { $t.slug as task, $p.slug as person, $p.name as person_name }
+    order { $t.slug asc, $p.slug asc }
+    limit 1000
+}
+
+query work_task_yeses($task: String)
+  @description("Who said yes to one proposed decision.") {
+    match {
+        $t: Task { slug: $task }
+        $t taskYesByPerson $p
+    }
+    return { $p.slug as person, $p.name as person_name }
+    order { $p.slug asc }
+    limit 20
+}
+
+query work_note_yeses($note: String)
+  @description("The persons who said yes to one decision.") {
+    match {
+        $n: Note { slug: $note }
+        $n noteYesByPerson $p
+    }
+    return { $p.slug as person, $p.name as person_name }
+    order { $p.slug asc }
+    limit 20
+}
+
+query work_task_titles()
+  @description("The title of every task, for a find by the words of the title (no search by meaning).") {
+    match {
+        $t: Task
+    }
+    return { $t.slug as slug, $t.name as name, $t.status as status }
+    order { $t.slug asc }
+    limit 5000
+}
+
+query goal($slug: String)
+  @description("One goal in full.") {
+    match {
+        $g: Goal { slug: $slug }
+    }
+    return { $g.slug as slug, $g.name as name, $g.status as status, $g.why as why, $g.target as target, $g.due as due,
+             $g.achieved_on as achieved_on, $g.said_words as said_words, $g.said_on as said_on,
+             $g.said_where as said_where, $g.said_via as said_via, $g.brief as brief, $g.body as body }
+    limit 1
+}
+
+query goal_projects($goal: String)
+  @description("Projects that realise a goal.") {
+    match {
+        $g: Goal { slug: $goal }
+        $p projectRealisesGoal $g
+    }
+    return { $p.slug as slug, $p.name as name, $p.status as status }
+    limit 100
+}
+
+query project($slug: String)
+  @description("One project in full.") {
+    match {
+        $p: Project { slug: $slug }
+    }
+    return { $p.slug as slug, $p.name as name, $p.hosted as hosted, $p.status as status, $p.started as started, $p.finished as finished,
+             $p.outcome as outcome, $p.urgent as urgent, $p.urgent_on as urgent_on, $p.urgent_words as urgent_words,
+             $p.urgent_via as urgent_via, $p.brief as brief, $p.body as body }
+    limit 1
+}
+
+query task($slug: String)
+  @description("One task with every field.") {
+    match {
+        $t: Task { slug: $slug }
+    }
+    return { $t.slug as slug, $t.name as name, $t.hosted as hosted, $t.status as status, $t.doer as doer, $t.kind as kind,
+             $t.urgent as urgent, $t.urgent_on as urgent_on, $t.urgent_words as urgent_words, $t.urgent_via as urgent_via,
+             $t.due as due, $t.original_due as original_due, $t.remind_at as remind_at, $t.completed_on as completed_on,
+             $t.part as part, $t.standing as standing, $t.move_to as move_to, $t.replaces as replaces, $t.started_by as started_by, $t.waiting_on as waiting_on, $t.produced as produced, $t.brief as brief, $t.body as body }
+    limit 1
+}
+
+query task_dependencies($slug: String)
+  @description("What a task depends on and why.") {
+    match {
+        $t: Task { slug: $slug }
+        $t $d:taskDependsOnTask $dep
+    }
+    return { $dep.slug as slug, $dep.name as name, $dep.status as status, $d.kind as kind, $d.reason as reason }
+    limit 50
+}
+
+query has_task_from_note($task: String, $note: String)
+  @description("Check whether a specific TaskFromNote edge exists and return its source_locator (exact pair, no list truncation).") {
+    match {
+        $t: Task { slug: $task }
+        $n: Note { slug: $note }
+        $t $e:taskFromNote $n
+    }
+    return { $t.slug as task, $e.source_locator as source_locator }
+    limit 1
+}
+
+query note($slug: String)
+  @description("One note in full.") {
+    match {
+        $n: Note { slug: $slug }
+    }
+    return { $n.slug as slug, $n.kind as kind, $n.name as name, $n.brief as brief, $n.body as body, $n.date as date, $n.part as part, $n.standing as standing, $n.move_to as move_to, $n.archived as archived, $n.createdAt as created_at }
+    limit 1
+}
+
+query work_product_areas()
+  @description("Non-archived product areas with their status, repositories, and body.") {
+    match {
+        $a: Area { kind: "product" }
+        $a.status != "archived"
+    }
+    return { $a.slug as slug, $a.name as name, $a.status as status, $a.repos as repos, $a.brief as brief, $a.body as body }
+    order { $a.name asc }
+    limit 100
+}
+
+query work_area($slug: String)
+  @description("One area by slug with its status and body.") {
+    match {
+        $a: Area { slug: $slug }
+    }
+    return { $a.slug as slug, $a.name as name, $a.kind as kind, $a.status as status, $a.repos as repos, $a.brief as brief, $a.body as body }
+    limit 1
+}
+
+query work_projects()
+  @description("Projects inside active product areas.") {
+    match {
+        $a: Area { kind: "product" }
+        $a.status != "archived"
+        $p: Project
+        $p projectInArea $a
+    }
+    return { $a.slug as area, $p.slug as slug, $p.name as name, $p.hosted as hosted, $p.status as status,
+             $p.outcome as outcome, $p.urgent as urgent, $p.urgent_on as urgent_on,
+             $p.urgent_words as urgent_words, $p.urgent_via as urgent_via,
+             $p.brief as brief, $p.body as body }
+    order { $p.slug asc }
+    limit 500
+}
+
+query work_project_deps()
+  @description("Project dependency arrows in both directions (source project waits for blocker project).") {
+    match {
+        $p: Project
+        $b: Project
+        $p $e:projectDependsOnProject $b
+    }
+    return { $p.slug as project, $p.name as project_name, $b.slug as blocker, $b.name as blocker_name,
+             $b.status as blocker_status, $e.reason as reason }
+    order { $p.slug asc, $b.slug asc }
+    limit 500
+}
+
+query work_project_tasks()
+  @description("Every task of a project, open and done.") {
+    match {
+        $p: Project
+        $t: Task
+        $t taskForProject $p
+    }
+    return { $p.slug as project, $t.slug as slug, $t.name as name, $t.hosted as hosted, $t.status as status,
+             $t.doer as doer, $t.kind as kind,
+             $t.urgent as urgent, $t.urgent_on as urgent_on, $t.urgent_words as urgent_words, $t.urgent_via as urgent_via,
+             $t.due as due, $t.original_due as original_due, $t.remind_at as remind_at,
+             $t.waiting_on as waiting_on, $t.produced as produced, $t.completed_on as completed_on,
+             $t.part as part, $t.standing as standing, $t.move_to as move_to, $t.replaces as replaces, $t.started_by as started_by,
+             $t.brief as brief, $t.body as body }
+    order { $t.slug asc }
+    limit 1000
+}
+
+query work_task_areas()
+  @description("Which product area does each task, including tasks in another area's project.") {
+    match {
+        $t: Task
+        $a: Area { kind: "product" }
+        $t taskForArea $a
+    }
+    return { $t.slug as task, $a.slug as area }
+    order { $t.slug asc }
+    limit 1000
+}
+
+query work_area_tasks()
+  @description("Tasks linked to a product area with no project (done ones too; excludes decision proposals).") {
+    match {
+        $t: Task
+        not { $t.slug starts_with "task-proposal-" }
+        not { $t taskForProject $_ }
+        $a: Area { kind: "product" }
+        $t taskForArea $a
+    }
+    return { $a.slug as area, $t.slug as slug, $t.name as name, $t.hosted as hosted, $t.status as status,
+             $t.doer as doer, $t.kind as kind,
+             $t.urgent as urgent, $t.urgent_on as urgent_on, $t.urgent_words as urgent_words, $t.urgent_via as urgent_via,
+             $t.due as due, $t.original_due as original_due, $t.remind_at as remind_at,
+             $t.waiting_on as waiting_on, $t.produced as produced, $t.completed_on as completed_on,
+             $t.brief as brief, $t.body as body }
+    order { $t.slug asc }
+    limit 1000
+}
+
+query work_task_deps()
+  @description("Task dependency arrows (task waits for blocker task).") {
+    match {
+        $t: Task
+        $b: Task
+        $t $e:taskDependsOnTask $b
+    }
+    return { $t.slug as task, $t.name as task_name, $t.status as task_status,
+             $b.slug as blocker, $b.name as blocker_name, $b.status as blocker_status,
+             $e.kind as kind, $e.reason as reason }
+    order { $t.slug asc, $b.slug asc }
+    limit 1000
+}
+
+query work_area_decisions()
+  @description("Non-archived decisions about product areas, newest first.") {
+    match {
+        $a: Area { kind: "product" }
+        $n: Note { kind: "decision" }
+        not { $n.archived = true }
+        $n noteAboutArea $a
+    }
+    return { $a.slug as area, $n.slug as slug, $n.name as name, $n.date as date, $n.part as part, $n.body as body }
+    order { $n.date desc, $n.slug asc }
+    limit 1000
+}
+
+query work_project_decisions()
+  @description("Non-archived decisions about projects, newest first.") {
+    match {
+        $p: Project
+        $n: Note { kind: "decision" }
+        not { $n.archived = true }
+        $n noteAboutProject $p
+    }
+    return { $p.slug as project, $n.slug as slug, $n.name as name, $n.date as date, $n.part as part, $n.body as body }
+    order { $n.date desc, $n.slug asc }
+    limit 1000
+}
+
+query work_note_about_area($note: String)
+  @description("Product areas a decision note is about.") {
+    match {
+        $n: Note { slug: $note }
+        $n noteAboutArea $a
+    }
+    return { $a.slug as slug, $a.name as name }
+    limit 20
+}
+
+query work_note_about_project($note: String)
+  @description("Projects a decision note is about.") {
+    match {
+        $n: Note { slug: $note }
+        $n noteAboutProject $p
+    }
+    return { $p.slug as slug, $p.name as name }
+    limit 20
+}
+
+query work_note_about_task($note: String)
+  @description("Tasks that one decision is about (NoteAboutTask).") {
+    match {
+        $n: Note { slug: $note }
+        $n noteAboutTask $t
+    }
+    return { $t.slug as slug, $t.name as name }
+    order { $t.slug asc }
+    limit 100
+}
+
+query work_task_about_task($task: String)
+  @description("Tasks that one proposed decision is about (TaskAboutTask).") {
+    match {
+        $x: Task { slug: $task }
+        $x taskAboutTask $t
+    }
+    return { $t.slug as slug, $t.name as name }
+    order { $t.slug asc }
+    limit 100
+}
+
+query work_task_decisions($task: String)
+  @description("Decisions about one task that still bind (NoteAboutTask).") {
+    match {
+        $t: Task { slug: $task }
+        $n: Note { kind: "decision" }
+        not { $n.archived = true }
+        $n noteAboutTask $t
+    }
+    return { $n.slug as slug, $n.name as name, $n.date as date, $n.part as part }
+    order { $n.date desc, $n.slug asc }
+    limit 100
+}
+
+query work_note_replaces($note: String)
+  @description("Older decision notes replaced by this note.") {
+    match {
+        $n: Note { slug: $note }
+        $n linkedNote $old
+    }
+    return { $old.slug as slug, $old.name as name, $old.date as date, $old.archived as archived }
+    limit 20
+}
+
+query work_note_replaced_by($note: String)
+  @description("Newer decision notes that replaced this note.") {
+    match {
+        $n: Note { slug: $note }
+        $newer linkedNote $n
+    }
+    return { $newer.slug as slug, $newer.name as name, $newer.date as date, $newer.archived as archived }
+    limit 20
+}
+
+query work_urgent_projects()
+  @description("Open projects marked urgent (excludes completed and abandoned).") {
+    match {
+        $p: Project { urgent: true }
+        $p.status != "completed"
+        $p.status != "abandoned"
+    }
+    return { $p.slug as slug, $p.name as name, $p.status as status, $p.outcome as outcome,
+             $p.urgent as urgent, $p.urgent_on as urgent_on, $p.urgent_words as urgent_words, $p.urgent_via as urgent_via }
+    order { $p.urgent_on asc, $p.slug asc }
+    limit 500
+}
+
+query work_urgent_project_areas()
+  @description("Areas of open projects marked urgent.") {
+    match {
+        $p: Project { urgent: true }
+        $p.status != "completed"
+        $p.status != "abandoned"
+        $a: Area
+        $p projectInArea $a
+    }
+    return { $p.slug as project, $a.slug as area, $a.name as area_name }
+    order { $a.slug asc, $p.slug asc }
+    limit 500
+}
+
+query work_urgent_tasks()
+  @description("Open tasks marked urgent (excludes done and cancelled).") {
+    match {
+        $t: Task { urgent: true }
+        $t.status != "done"
+        $t.status != "cancelled"
+    }
+    return { $t.slug as slug, $t.name as name, $t.status as status, $t.doer as doer, $t.kind as kind,
+             $t.urgent as urgent, $t.urgent_on as urgent_on, $t.urgent_words as urgent_words, $t.urgent_via as urgent_via }
+    order { $t.urgent_on asc, $t.slug asc }
+    limit 500
+}
+
+query work_urgent_task_areas()
+  @description("Areas directly linked to open tasks marked urgent.") {
+    match {
+        $t: Task { urgent: true }
+        $t.status != "done"
+        $t.status != "cancelled"
+        $a: Area
+        $t taskForArea $a
+    }
+    return { $t.slug as task, $a.slug as area, $a.name as area_name }
+    order { $a.slug asc, $t.slug asc }
+    limit 500
+}
+
+query work_urgent_task_projects()
+  @description("Projects linked to open tasks marked urgent.") {
+    match {
+        $t: Task { urgent: true }
+        $t.status != "done"
+        $t.status != "cancelled"
+        $p: Project
+        $t taskForProject $p
+    }
+    return { $t.slug as task, $p.slug as project, $p.name as project_name }
+    order { $t.slug asc, $p.slug asc }
+    limit 500
+}
+
+query work_urgent_task_project_areas()
+  @description("Areas reached through the project of open tasks marked urgent.") {
+    match {
+        $t: Task { urgent: true }
+        $t.status != "done"
+        $t.status != "cancelled"
+        $p: Project
+        $t taskForProject $p
+        $a: Area
+        $p projectInArea $a
+    }
+    return { $t.slug as task, $p.slug as project, $a.slug as area, $a.name as area_name }
+    order { $a.slug asc, $t.slug asc }
+    limit 500
+}
+
+query work_task_project_deps()
+  @description("Task-to-project dependency arrows (task waits for blocker project).") {
+    match {
+        $t: Task
+        $p: Project
+        $t $e:taskDependsOnProject $p
+    }
+    return { $t.slug as task, $t.name as task_name, $t.status as task_status,
+             $p.slug as blocker, $p.name as blocker_name, $p.status as blocker_status,
+             $e.reason as reason }
+    order { $t.slug asc, $p.slug asc }
+    limit 1000
+}
+
+query work_area_ideas()
+  @description("Non-archived idea notes tied directly to an Area, newest first.") {
+    match {
+        $n: Note { kind: "idea" }
+        $a: Area
+        $n noteAboutArea $a
+        ($n.archived is null or $n.archived = false)
+    }
+    return { $n.slug as slug, $n.name as name, $n.date as date, $n.body as body,
+             $a.slug as area, $a.name as area_name }
+    order { $n.date desc, $n.slug asc }
+    limit 1000
+}
+
+query work_project_ideas()
+  @description("Non-archived idea notes tied to a Project, newest first.") {
+    match {
+        $n: Note { kind: "idea" }
+        $p: Project
+        $n noteAboutProject $p
+        ($n.archived is null or $n.archived = false)
+    }
+    return { $n.slug as slug, $n.name as name, $n.date as date, $n.body as body,
+             $p.slug as project, $p.name as project_name }
+    order { $n.date desc, $n.slug asc }
+    limit 1000
+}
+
+query work_note_by_person()
+  @description("Author links from idea notes to people (NoteByPerson).") {
+    match {
+        $n: Note { kind: "idea" }
+        $p: Person
+        $n noteByPerson $p
+        ($n.archived is null or $n.archived = false)
+    }
+    return { $n.slug as note, $p.slug as person, $p.name as person_name }
+    order { $n.slug asc, $p.slug asc }
+    limit 1000
+}
+
+query work_note_by_agent()
+  @description("Author links from idea notes to agents (NoteByAgent).") {
+    match {
+        $n: Note { kind: "idea" }
+        $a: Agent
+        $n noteByAgent $a
+        ($n.archived is null or $n.archived = false)
+    }
+    return { $n.slug as note, $a.slug as agent, $a.name as agent_name }
+    order { $n.slug asc, $a.slug asc }
+    limit 1000
+}
+
+query work_note_authors_person($note: String)
+  @description("People recorded as author of one note (NoteByPerson).") {
+    match {
+        $n: Note { slug: $note }
+        $n noteByPerson $p
+    }
+    return { $p.slug as person, $p.name as person_name }
+    limit 20
+}
+
+query work_note_authors_agent($note: String)
+  @description("agents recorded as author of one note (NoteByAgent).") {
+    match {
+        $n: Note { slug: $note }
+        $n noteByAgent $a
+    }
+    return { $a.slug as agent, $a.name as agent_name }
+    limit 20
+}
+
+query work_goals()
+  @description("Work goals (goals carrying said_words), newest first.") {
+    match {
+        $g: Goal
+        $g.said_words is not null
+    }
+    return { $g.slug as slug, $g.name as name, $g.status as status,
+             $g.said_words as said_words, $g.said_on as said_on, $g.said_where as said_where,
+             $g.said_via as said_via, $g.body as body }
+    order { $g.said_on desc, $g.slug asc }
+    limit 500
+}
+
+query work_goals_areas()
+  @description("Areas linked to work goals (goals carrying said_words).") {
+    match {
+        $g: Goal
+        $g.said_words is not null
+        $a: Area
+        $g goalForArea $a
+    }
+    return { $g.slug as goal, $a.slug as area, $a.name as area_name }
+    order { $g.slug asc, $a.slug asc }
+    limit 1000
+}
+
+query work_goal_project_links()
+  @description("Projects linked to work goals (goals carrying said_words).") {
+    match {
+        $g: Goal
+        $g.said_words is not null
+        $p: Project
+        $p projectRealisesGoal $g
+    }
+    return { $g.slug as goal, $p.slug as project }
+    order { $g.slug asc, $p.slug asc }
+    limit 1000
+}
+
+query work_goal_task_links()
+  @description("Tasks linked directly to work goals (goals carrying said_words).") {
+    match {
+        $g: Goal
+        $g.said_words is not null
+        $t: Task
+        $t taskForGoal $g
+    }
+    return { $g.slug as goal, $t.slug as task }
+    order { $g.slug asc, $t.slug asc }
+    limit 1000
+}
+
+query work_goal_tasks($goal: String)
+  @description("All tasks linked directly to one goal (open, done, and cancelled).") {
+    match {
+        $g: Goal { slug: $goal }
+        $t: Task
+        $t taskForGoal $g
+    }
+    return { $t.slug as slug, $t.name as name, $t.status as status, $t.doer as doer,
+             $t.urgent as urgent, $t.urgent_on as urgent_on, $t.urgent_words as urgent_words, $t.urgent_via as urgent_via,
+             $t.waiting_on as waiting_on }
+    order { $t.slug asc }
+    limit 500
+}
+
+query project_waits_for($project: String)
+  @description("Projects that a project waits for, with the reason.") {
+    match {
+        $p: Project { slug: $project }
+        $p $d:projectDependsOnProject $blocker
+    }
+    return { $blocker.slug as slug, $blocker.name as name, $blocker.status as status, $d.reason as reason }
+    order { $blocker.name asc }
+    limit 100
+}
+
+query work_area_all_projects($area: String)
+  @description("All projects inside one area (any status), for deterministic slug generation.") {
+    match {
+        $a: Area { slug: $area }
+        $p: Project
+        $p projectInArea $a
+    }
+    return { $p.slug as slug, $p.name as name, $p.status as status }
+    order { $p.slug asc }
+    limit 500
+}
+
+query work_agent($slug: String)
+  @description("One agent by slug.") {
+    match {
+        $a: Agent { slug: $slug }
+    }
+    return { $a.slug as slug, $a.name as name, $a.status as status }
+    limit 1
+}
+
+query work_task_raised_by($task: String)
+  @description("Agents that raised a task.") {
+    match {
+        $t: Task { slug: $task }
+        $t taskRaisedByAgent $a
+    }
+    return { $a.slug as agent, $a.name as name }
+    limit 10
+}
+
+query work_task_projects($task: String)
+  @description("Projects linked to one task.") {
+    match {
+        $t: Task { slug: $task }
+        $t taskForProject $p
+    }
+    return { $p.slug as slug, $p.name as name, $p.hosted as hosted }
+    limit 20
+}
+
+query work_task_area_slugs($task: String)
+  @description("Product areas linked directly to one task.") {
+    match {
+        $t: Task { slug: $task }
+        $a: Area { kind: "product" }
+        $t taskForArea $a
+    }
+    return { $a.slug as area }
+    limit 50
+}
+
+query work_project_area_slugs($project: String)
+  @description("Product areas a project belongs to.") {
+    match {
+        $p: Project { slug: $project }
+        $a: Area { kind: "product" }
+        $p projectInArea $a
+    }
+    return { $a.slug as area }
+    limit 20
+}
+
+query work_project_open_tasks($project: String)
+  @description("Open tasks of one project (not done or cancelled).") {
+    match {
+        $p: Project { slug: $project }
+        $t: Task
+        $t taskForProject $p
+        $t.status != "done"
+        $t.status != "cancelled"
+    }
+    return { $t.slug as slug, $t.name as name, $t.status as status }
+    order { $t.slug asc }
+    limit 500
+}
+
+query work_project_task_slugs($project: String)
+  @description("Every task slug of one project, open and done.") {
+    match {
+        $p: Project { slug: $project }
+        $t: Task
+        $t taskForProject $p
+    }
+    return { $t.slug as slug }
+    order { $t.slug asc }
+    limit 1000
+}
+
+query work_task_has_dep($task: String, $blocker: String)
+  @description("Check whether one task already depends on a specific blocker task.") {
+    match {
+        $t: Task { slug: $task }
+        $b: Task { slug: $blocker }
+        $t taskDependsOnTask $b
+    }
+    return { $b.slug as blocker }
+    limit 1
+}
+
+query work_task_has_project_dep($task: String, $blocker: String)
+  @description("Check whether one task already depends on a specific blocker project.") {
+    match {
+        $t: Task { slug: $task }
+        $p: Project { slug: $blocker }
+        $t taskDependsOnProject $p
+    }
+    return { $p.slug as blocker }
+    limit 1
+}
+
+query work_project_has_dep($project: String, $blocker: String)
+  @description("Check whether one project already depends on a specific blocker project.") {
+    match {
+        $p: Project { slug: $project }
+        $b: Project { slug: $blocker }
+        $p projectDependsOnProject $b
+    }
+    return { $b.slug as blocker }
+    limit 1
+}
+
+query work_task_project_deps_for($task: String)
+  @description("Projects that one task depends on, with status and reason.") {
+    match {
+        $t: Task { slug: $task }
+        $t $e:taskDependsOnProject $p
+    }
+    return { $p.slug as slug, $p.name as name, $p.status as status, $e.reason as reason }
+    order { $p.slug asc }
+    limit 100
+}
+
+query work_tasks_waiting_for_task($blocker: String)
+  @description("Tasks that depend on a given blocker task.") {
+    match {
+        $b: Task { slug: $blocker }
+        $t $e:taskDependsOnTask $b
+    }
+    return { $t.slug as slug, $t.name as name, $t.status as status, $t.started_by as started_by, $e.reason as reason }
+    order { $t.slug asc }
+    limit 500
+}
+
+query work_tasks_waiting_for_project($project: String)
+  @description("Tasks that depend on a given blocker project.") {
+    match {
+        $p: Project { slug: $project }
+        $t $e:taskDependsOnProject $p
+    }
+    return { $t.slug as slug, $t.name as name, $t.status as status, $t.started_by as started_by, $e.reason as reason }
+    order { $t.slug asc }
+    limit 500
+}

@@ -1,0 +1,77 @@
+# Cedar policy for the graph `work`, compiled by the server when it starts and at each live apply.
+#
+# One actor for each person, and one for each admin. The key of a person's agents is that person's
+# key, so a write of an agent is a write of its person. An actor `act-<x>` is the Person
+# `per-<x>`: the program reads the actor from the server (GET /graphs/work/access) and takes
+# the person from it, never from a flag.
+#
+#   act-ana, act-ben, act-cora   the persons (test names): read, stored queries, change
+#   act-admin-ana, act-admin-ben the admins (test names), with the same rights: load the persons
+#                                and the areas; schema, branches, upkeep. An admin who is also a
+#                                person has two keys: the one for the work cannot change the rules
+#   act-export                   reads and exports, for a copy that a program makes; it is no person
+#
+# To take an actor out: delete it from the groups here and in cluster.policy.yaml, and send both
+# files through the running server (`omnigraph cluster apply --target <server>`). From then on the
+# actor may do nothing, with no restart; the other admin can do it. The key itself leaves later: the
+# server reads its keys one time, when it starts (OMNIGRAPH_SERVER_BEARER_TOKENS_FILE or _JSON). A
+# changed file changes nothing before the next start. So until then a key that is no more in the file
+# still opens what its actor may do, and a new key opens nothing. run-admin-test.sh shows each of
+# these. There is no signal to read the file again: HUP ends the server.
+#
+# Rules are allow-only.
+
+version: 1
+
+groups:
+  admins: [act-admin-ana, act-admin-ben]
+  persons: [act-ana, act-ben, act-cora]
+  exporters: [act-export]
+  everybody: [act-admin-ana, act-admin-ben, act-ana, act-ben, act-cora]
+
+protected_branches:
+  - main
+
+rules:
+  - id: everybody-reads
+    allow:
+      actors: { group: everybody }
+      actions: [read]
+      branch_scope: any
+
+  - id: everybody-invokes-stored-queries
+    allow:
+      actors: { group: everybody }
+      actions: [invoke_query]
+
+  # No stored query and no write: the key of a copy that runs by itself can change nothing.
+  - id: exporters-read-and-export
+    allow:
+      actors: { group: exporters }
+      actions: [read, export]
+      branch_scope: any
+
+  # `protected` is exactly main here: a person makes no branch, and writes on main only.
+  - id: persons-change-main
+    allow:
+      actors: { group: persons }
+      actions: [change]
+      branch_scope: protected
+
+  - id: admins-change-any-branch
+    allow:
+      actors: { group: admins }
+      actions: [change, export, maintain]
+      branch_scope: any
+
+  - id: admins-structural-any-branch
+    allow:
+      actors: { group: admins }
+      actions: [schema_apply, branch_create, branch_delete, branch_merge]
+      target_branch_scope: any
+
+  - id: admins-claim-main
+    allow:
+      actors: { group: admins }
+      actions: [branch_claim]
+      target_branch_scope: protected

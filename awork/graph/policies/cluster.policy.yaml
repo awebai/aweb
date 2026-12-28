@@ -1,0 +1,18 @@
+# Cluster policy: who may list the graphs, and who may deploy the bundle.
+
+version: 1
+
+groups:
+  everybody: [act-admin-ana, act-admin-ben, act-ana, act-ben, act-cora]
+  admins: [act-admin-ana, act-admin-ben]
+
+rules:
+  - id: everybody-can-list-graphs
+    allow:
+      actors: { group: everybody }
+      actions: [graph_list]
+
+  - id: admins-can-deploy
+    allow:
+      actors: { group: admins }
+      actions: [config_manage]

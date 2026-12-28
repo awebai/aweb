@@ -1,0 +1,15 @@
+{
+  "projects": [
+    { "slug": "proj-k7-second-flight", "name": "The second flight", "outcome": "The kite flies for one hour", "state": "doing" },
+    { "slug": "proj-k8-night-flight", "name": "The night flight", "outcome": null, "state": "paused" }
+  ],
+  "tasks": [
+    {
+      "slug": "task-k7-04", "name": "Mend the sail", "status": "in_progress", "doer": "agent", "project": "proj-k7-second-flight",
+      "done_is": ["the sail holds in strong wind", "and the seam is dry"],
+      "plan": ["- [x] Find the hole", "- [~] Sew it", "  With the thick thread.", "  - [ ] The left side", "  - [x] The right side", "- [ ] Test it"]
+    },
+    { "slug": "task-k7-11", "name": "Book the hill", "status": "inbox", "doer": null, "project": "proj-k7-second-flight", "done_is": [], "plan": [] }
+  ],
+  "decisions": []
+}

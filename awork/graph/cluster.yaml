@@ -1,0 +1,26 @@
+# The shared base of the work: one graph, `work`, for several persons and their agents.
+#
+# `omnigraph cluster validate --config graph` checks it. No `storage:` on purpose:
+# the target chooses the root. No embedding provider: nothing here is found by meaning.
+
+version: 1
+
+metadata:
+  name: awork
+
+state:
+  backend: cluster
+  lock: true
+
+graphs:
+  work:
+    schema: schema.pg
+    queries: queries/
+
+policies:
+  graph:
+    file: policies/graph.policy.yaml
+    applies_to: [work]
+  cluster:
+    file: policies/cluster.policy.yaml
+    applies_to: [cluster]

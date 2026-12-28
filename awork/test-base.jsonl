@@ -1,0 +1,4 @@
+{"type":"Person","id":"per-ana","data":{"slug":"per-ana","name":"Ana","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}}
+{"type":"Person","id":"per-ben","data":{"slug":"per-ben","name":"Ben","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}}
+{"type":"Person","id":"per-cora","data":{"slug":"per-cora","name":"Cora","holds_hosted":true,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}}
+{"type":"Area","id":"area-kite","data":{"slug":"area-kite","name":"Kite","kind":"product","status":"active","repos":["example/kite"],"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}}
