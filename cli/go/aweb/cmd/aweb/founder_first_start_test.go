@@ -177,12 +177,14 @@ func foundersFirstOrganisationStart(t *testing.T, holder string) {
 }
 
 // The admission route a start must take: from the founder home on this
-// computer, or by asking the team's holder: because the test makes it ask
+// computer, by the invitation of the service that holds the team's key, or by
+// asking the team's holder: because the test makes it ask
 // (founderFirstStartScript's askHolder), or by the start's own settings.
 const (
 	routeFounderHome  = "founder_home"
 	routeKeyHolder    = "key_holder"
 	routeOwnKeyHolder = "own_key_holder"
+	routeService      = "service"
 )
 
 func founderSeatStart(t *testing.T, ctx context.Context, founder foundedWorld, team string, prepare func(*exec.Cmd, ...string)) func(string, string, string) firstFounderStart {
@@ -215,6 +217,10 @@ func founderSeatStart(t *testing.T, ctx context.Context, founder foundedWorld, t
 		}
 		admitted := false
 		for _, command := range answer.Commands {
+			if route == routeService && slices.Contains(command, "accept-invitation") {
+				admitted = true
+				continue
+			}
 			if !slices.Contains(command, "add-member") {
 				if slices.Contains(command, "--founder-home") {
 					t.Fatalf("unexpected admission route: %v", command)
@@ -225,7 +231,7 @@ func founderSeatStart(t *testing.T, ctx context.Context, founder foundedWorld, t
 			if route == routeFounderHome {
 				want, other = other, want
 			}
-			if !slices.Contains(command, want) || slices.Contains(command, other) {
+			if route == routeService || !slices.Contains(command, want) || slices.Contains(command, other) {
 				t.Fatalf("unexpected admission route for %s: %v", route, command)
 			}
 			admitted = true

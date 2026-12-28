@@ -37,7 +37,8 @@ type teamExportCertOutput struct {
 }
 
 // exportedPerson is the retained selected person: FounderHome is the home
-// that holds the team's key, when their founding's home does.
+// that holds the team's key, when their founding's home does, and HostedTeam
+// is whether the team's service is known to hold it.
 type exportedPerson struct {
 	ID          string `json:"did_aw"`
 	Domain      string `json:"domain"`
@@ -83,7 +84,8 @@ func selectedExport(ctx context.Context, p *personSelection, domain, team, certi
 		}
 	}
 	// A hosted service holds the keys of the teams of the organisations it
-	// made.
+	// made. Of a service that they do not sign in at, the join they are in
+	// the team by says it, below.
 	person.HostedTeam = founderauth.MadeAtService(selection, domain)
 	// A missing team or namespace is executeTeamExportCert's to refuse.
 	if strings.TrimSpace(certificateID) != "" || team == "" || domain == "" {
@@ -105,6 +107,7 @@ func selectedExport(ctx context.Context, p *personSelection, domain, team, certi
 	if err != nil {
 		return "", nil, err
 	}
+	person.HostedTeam = person.HostedTeam || joinedAtService(selection.ID, membership.teamID, membership.awebURL)
 	return membership.cert.CertificateID, person, nil
 }
 

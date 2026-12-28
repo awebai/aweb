@@ -8,8 +8,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
 )
 
@@ -58,6 +60,13 @@ type hostedJoin struct {
 	release func()
 }
 
+const hostedJoinMaxBytes = 8192
+
+// keptJoin is the pinned context of the join in dir.
+func keptJoin(dir string) awconfig.RecoveryFile {
+	return awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: dir, Source: awconfig.IdentityHomeFlag}, Name: "join.json"}
+}
+
 // openHostedJoin takes token's join for this command. The token is a bearer
 // secret: only its digest names the join's directory, and it is never
 // written. A join another command holds refuses as join_in_progress.
@@ -77,12 +86,12 @@ func openHostedJoin(token string) (*hostedJoin, error) {
 	if err != nil {
 		return nil, refuse("join_in_progress", "another command is joining this invitation; let it finish, then run the join again")
 	}
-	join := &hostedJoin{store: awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: dir, Source: awconfig.IdentityHomeFlag}, Name: "join.json"}, release: func() { lock.Close() }}
+	join := &hostedJoin{store: keptJoin(dir), release: func() { lock.Close() }}
 	if join.path, err = join.store.Path(); err != nil {
 		join.Close()
 		return nil, err
 	}
-	raw, err := join.store.ReadBounded(8192)
+	raw, err := join.store.ReadBounded(hostedJoinMaxBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return join, nil
 	}
@@ -99,6 +108,45 @@ func openHostedJoin(token string) (*hostedJoin, error) {
 	}
 	join.pinned = &pinned
 	return join, nil
+}
+
+// joinedAtService reports whether a join kept on this computer is of the
+// person id to teamID, by an invitation of the service whose base is
+// awebURL: that service holds the team's key, as only one that does
+// makes such an invitation. The caller has the person's installed
+// membership of the team, which a join that was not accepted leaves none of,
+// and awebURL from it: the service it is connected to, which the team's own
+// record names. It takes no lock and writes nothing. A join that cannot be
+// read is none, and what this aweb does not know in one is ignored.
+func joinedAtService(id, teamID, awebURL string) bool {
+	joins, err := awconfig.PathInUserState("hosted-join")
+	if err != nil || id == "" || awebURL == "" {
+		return false
+	}
+	entries, err := os.ReadDir(joins)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		raw, err := keptJoin(filepath.Join(joins, entry.Name())).ReadBounded(hostedJoinMaxBytes)
+		if err != nil {
+			continue
+		}
+		var kept struct {
+			Origin  string `json:"origin"`
+			Subject struct {
+				ID string `json:"did_aw"`
+			} `json:"subject"`
+			Target struct {
+				TeamID string `json:"team_id"`
+			} `json:"target"`
+		}
+		if json.Unmarshal(raw, &kept) == nil && kept.Subject.ID == id && kept.Target.TeamID == teamID &&
+			awid.SameRegistryOrigin(kept.Origin, strings.TrimSuffix(strings.TrimSuffix(awebURL, "/"), "/api")) {
+			return true
+		}
+	}
+	return false
 }
 
 // Close releases the invitation for another command; it is safe to call
