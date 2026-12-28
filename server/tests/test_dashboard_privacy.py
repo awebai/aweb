@@ -28,6 +28,7 @@ from aweb.api import create_app
 from aweb.embedding import OutboxRecoveryOwnership
 from aweb.outbox_recovery import stop_outbox_recovery
 from aweb.db import DatabaseInfra
+from aweb.event_types import TransportEventType
 from aweb.events import (
     team_events_channel_name,
 )
@@ -40,6 +41,7 @@ from awid_service.main import create_app as create_registry_app
 from awid_service.testing import Registry, ServiceTransport
 from dashboard_test_support import _JWT_SECRET, _make_jwt
 from messaging_actor_support import privacy_actor, register_messaging_actors
+from prompt_server import PromptServer
 from stalled_request import StallReportingClient, dsn_of
 from test_messages_http import (
     _encode_certificate,
@@ -236,7 +238,10 @@ async def privacy_stack(
                 )
             host, certificates = tls or ("127.0.0.1", None)
             scheme = "https" if certificates else "http"
-            sock = socket.socket()
+            # The protocol by name: only then does asyncio set TCP_NODELAY on the
+            # connections it accepts. Without it each answer on a kept
+            # connection waits 40 ms, for the client's delayed ACK.
+            sock = socket.socket(proto=socket.IPPROTO_TCP)
             sock.bind((host, 0))
             base_url = f"{scheme}://{host}:{sock.getsockname()[1]}"
             app.state.public_origin = base_url
@@ -248,7 +253,7 @@ async def privacy_stack(
                 if certificates
                 else {}
             )
-            server = uvicorn.Server(
+            server = PromptServer(
                 uvicorn.Config(
                     app, lifespan="off", log_level="error", ws="none", **server_tls
                 )
@@ -262,7 +267,9 @@ async def privacy_stack(
                 assert server.started
                 async with StallReportingClient(
                     base_url=base_url,
-                    timeout=5,
+                    # Only for an answer that never comes: on a loaded machine
+                    # one request can take longer than 5 seconds.
+                    timeout=60,
                     pool=shared_test_pool,
                     dsn=await dsn_of(shared_test_pool),
                     verify=ssl.create_default_context(cafile=str(certificates.ca_file))
@@ -363,6 +370,18 @@ async def _next_event(lines):
             if line.startswith("data: "):
                 return json.loads(line[6:])
     raise AssertionError("SSE ended before expected event")
+
+
+# The service's own maintenance looks who is online, and publishes who came or
+# went on the team's channel, whatever a test does there meanwhile.
+_PRESENCE = {TransportEventType.AGENT_ONLINE, TransportEventType.AGENT_OFFLINE}
+
+
+async def _next_activity(lines):
+    """The next event that is not of who is online."""
+    while (event := await _next_event(lines))["type"] in _PRESENCE:
+        pass
+    return event
 
 
 @pytest.mark.asyncio
@@ -502,7 +521,7 @@ async def test_team_stream_suppresses_old_publishers_and_keeps_task_activity(
             "title": "Public work",
         }
         await env.redis.publish(team_events_channel_name(TEAM), json.dumps(control))
-        assert await _next_event(lines) == control
+        assert await _next_activity(lines) == control
 
 
 @pytest.mark.asyncio
@@ -571,9 +590,16 @@ async def test_real_sends_keep_mutation_callbacks_and_participant_reads(
         # A sentinel after the completed sends proves the actual publisher queue
         # has no mail/chat events, rather than relying on a timed empty read.
         await env.redis.publish(team_events_channel_name(TEAM), '{"type":"sentinel"}')
-        received = await pubsub.get_message(ignore_subscribe_messages=True, timeout=2)
-        assert received is not None
-        assert json.loads(received["data"]) == {"type": "sentinel"}
+        published = set()
+        async with asyncio.timeout(30):
+            async for received in pubsub.listen():
+                if received["type"] != "message":
+                    continue
+                kind = json.loads(received["data"])["type"]
+                if kind == "sentinel":
+                    break
+                published.add(kind)
+        assert published <= _PRESENCE
     for actor in ("alice", "bob", "carol"):
         conversations = await _request(env, actor, "GET", "/v1/conversations")
         assert conversations.status_code == 200, conversations.text

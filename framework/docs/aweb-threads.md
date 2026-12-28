@@ -21,9 +21,13 @@ The first-line conventions in this document apply only to mail whose
 signature verifies and whose sender is the conversation's agent
 participant. This rule applies to `parent:`, `view:`, `thinking:`,
 `points:`, `state:`, `starting:`, `agent:`, `task:`, `title:`, `moved:` and
-`dropped:`. An app shows mail as an ordinary message when either check
-fails. It cannot change the thread's title, parent, view, points, work
-state, agents, Task or move target on the strength of that mail.
+`dropped:`. It applies to a line's second line in the same way: `on:` below
+a waiting `state:` line, and `task:` below an `agent:` line. A second line
+says nothing without a first line that passed both checks. An app shows mail
+as an ordinary message when either check fails. On the strength of that mail
+it changes nothing of the thread: not its title, parent, view, points, work
+state, what it waits for, its agents, its Task or its move target, and not
+whether its matter was dropped.
 The one exception is the person's rename: a verified mail of the person
 whose whole body, trimmed, is one `title: ` line ("The quiet lines").
 
@@ -106,13 +110,71 @@ between the label and the target.
 
 ## The parent of a thread
 
-A thread can work for another thread, its parent. The parent is a
-mail line. In the child conversation the verified agent participant
-sends an ordinary mail with `parent: <conversation_id>` on the first
-line. The identifier is a lowercase UUID. The newest valid line holds,
-and `parent: none` clears the parent. The app ignores later lines in
-that mail. The identifier grants no access. An agent gives a parent
-only where the app parses the line.
+A thread can work for another thread, its parent. It is a fact of the work,
+which the agents give, and not which agent started which. The parent is a
+mail line. In the child conversation the agent sends an ordinary mail with
+`parent: <conversation_id>` on the first line (lowercase, a colon, one
+space). The identifier is a lowercase UUID, as aweb prints it. The newest
+valid line holds, and `parent: none` clears the parent. Later lines in that
+mail are ignored, and a value that is neither sets no parent. The identifier
+grants no access. An agent gives a parent only where the app parses the
+line.
+
+**What the client does.** The client gives the parent
+to an app: the `thread` object of `aweb mail show --json` has
+`parent_conversation_id` when the thread has a parent
+(`aweb mail threads --state --json` too). An agent sets it with `--parent` on
+`aweb mail send` and `aweb mail ask`; when opening a new thread with
+`--parent <id>`, the client sends the `parent: <id>` line first as the
+opening mail and then sends the message or question into that conversation
+(`docs/mail-and-chat.md` says how). Before it sends, the client refuses a
+parent that is the thread itself, or whose chain of parents leads back to
+the thread, and it refuses `parent_requires_agent` (exit 2) for a person and
+for an agent that its check finds is not one. When that check cannot be made
+now (DNS, the registry's route, its refusal or its rate limit), it sends
+nothing and exits 75 with `parent_check_unavailable`: an agent runs the same
+command again. A parent that it cannot read (another agent's
+thread with the person) is sent with no loop check. On read it gives no
+`parent_conversation_id` for a stored parent line that names the thread
+itself or comes back to it. Beside `parent_conversation_id`, the `thread`
+object has `parent_source_id`, the message ID of the last verified parent
+line, whether it set or cleared the parent: a parent with its source is a
+set parent, and neither means no verified line yet. `parent_check` is
+`{message_id, status}`. An app reads it so: no parent and no `parent_check`
+is a verified clear; any `parent_check` is not a clear, and its status says
+why: `unavailable`, the line's evidence could not be got; `cycle`, the
+parent was read and refused, because it would close a loop (the thread
+keeps the dropped line as its source). When a newer parent line's evidence
+could not be got now (DNS, the registry's route, its refusal or its rate
+limit), the parent and its source stay, and `parent_check` names that line,
+status `unavailable`. A `parent: none`
+whose evidence could not be got sets it too, and takes nothing away. A
+later verified line removes it. Both are absent when they have no value;
+the HTTP status of the failed read is never in them. They are in every
+output of the thread state (`mail show`, `mail threads --state`, and the
+answers of ask, answer, withdraw, resolve and reopen); `aweb mail sync`
+prints the thread state only on the `thread` line of a resolve or a reopen. A thread with `parent_check` and no parent may still
+have one: an app keeps the parent that it held, and does not take such a
+thread as a top thread.
+
+The client reads a parent only from a verified mail of the thread's own
+agent: the one agent that the person's thread is with. Read as that agent,
+only its own lines count, and only in a thread with its own person (the
+`human_id` of `aweb who`). Read as the person, only the lines of the other
+participant count, when the signed mail and the sender's ID verify as an
+agent. A person's mail that starts with `parent: ` is a message, and so is an
+unverified one; a line of any other sender sets nothing. In a thread that the
+person is in, the parent line is a line like the quiet lines below: the
+client leaves it out of its own text output and unread counts, and it is
+never the thread's last line. It hides a mail only when the mail counts as a
+line: it is verified, and it is the thread's agent's mail to the person (or
+the person's one-line rename). A mail that starts with a key and is not
+verified, or is a third sender's, is a message: shown and counted. Between
+two agents it is a message, as every mail is
+(`docs/mail-and-chat.md`, "Lines are not messages"): shown and counted, and
+it gives no parent. The mail
+stays in `messages` of the `--json` output, so an app that lists a person's
+messages leaves it out itself.
 
 What an app does with it:
 
@@ -135,7 +197,9 @@ What an app does with it:
   agent gives a parent only where its app nests by it (the rules, "A
   thread").
 
-The organisation chooses which threads are on top.
+The organisation chooses which threads are on top. The optional starter
+roles (`aweb.threads-starter-roles`) put one thread of the maintainer on top
+for each big thing, with the plan's thread and the others under it.
 
 ## Who may hold a top-level thread
 
@@ -154,12 +218,18 @@ one soul with `true`: its coordinator.
 
 - **What a client reads.** An agent's row of `aweb status --json` has
   `topLevelThreads`, `true` or `false`, when the agent's soul has the key:
-  the value of the soul as it was spawned
-  ([the row](desktop-cli-api.md#row-top-level-threads)). The row has no
-  `topLevelThreads` when the soul has no key, and for an agent spawned before
-  aweb knew the key: not known, never `false`, and the client decides by its
-  own rule. The text of `aweb status` does not show
+  the value of the soul as it was spawned, or, after `aweb refresh`, of the
+  refreshed soul ([the row](desktop-cli-api.md#row-top-level-threads)). The
+  row has no `topLevelThreads` when the soul has no key, also after a
+  refresh, and for an agent spawned before aweb knew the key until an
+  `aweb refresh` records its soul's value: not known, never `false`, and the
+  client decides by its own rule. The text of `aweb status` does not show
   it.
+- **Whether one thread stays.** Beside `topLevel`, a soul may say
+  `threads: { stays: true }`: an app then keeps one thread of the agent with
+  the person in its list, also when nothing is owed in it. The agent's row has
+  it as `threadStays` ([the row](desktop-cli-api.md#row-thread-stays)), by the
+  same rules as `topLevelThreads`. Without the key it is off.
 - **What `aweb org check` says.** After the file is valid, it reads the souls
   each team offers, from this host's cache only: it reaches no remote, changes
   nothing in the cache, and reads each repository at the head this host last
@@ -175,20 +245,26 @@ one soul with `true`: its coordinator.
   `topLevelThreads` is `null` and `unread` names what was not read for a team
   that is not known, or `{"teams": null, "error": {"code", "message"}}` when
   the souls could not be read at all.
+  Each soul of a team's `warm-coordinator` must say `threads.topLevel: true`:
+  the check fails when one says otherwise, and says `Not checked: whether
+  <soul>, the warm coordinator of team <team>, may hold top-level threads: this
+  host has not read <what>.` when that is not known. The team's row then also has
+  `warmCoordinators: [{"soul", "topLevelThreads", "unread"}]`, one for each of
+  those souls in the file's order, and `warmCoordinator`, the first of them.
 - **What the client refuses.** A spawn in an organisation's directory also
   records in the agent's home the souls of its team that say
-  `threads.topLevel: true` (`teamTopLevelThreads`, sorted, `[]` for none)
-  ([A spawn tied to a thread](desktop-cli-api.md#a-spawn-tied-to-a-thread));
-  only the spawn writes it. The aweb client reads both records from the
-  agent's own home, and refuses a new thread with the person that names no
-  parent (`aweb mail send --to <the person> --subject` or `aweb mail ask
-  --subject`, with no `--parent`) with `thread_needs_parent` for an agent
-  whose soul says `false` while its team has a soul that says `true`: that
-  agent asks its coordinator for the parent. It refuses nothing for an agent
-  whose soul says `true` or has no key, or whose team has no soul with
-  `true`, nor where either record is missing. The kernel enforces nothing by
-  it.
-- **The thread an agent works for.** `oats spawn --for-thread
+  `threads.topLevel: true` (`teamTopLevelThreads`, sorted, `[]` for none),
+  and `aweb refresh` writes it again when the file or a soul changed it
+  ([A spawn tied to a thread](desktop-cli-api.md#a-spawn-tied-to-a-thread)).
+  The aweb client reads both records from the agent's own home, and refuses
+  a new thread with the person that names no parent (`aweb mail send --to
+  <the person> --subject` or `aweb mail ask --subject`, with no `--parent`)
+  with `thread_needs_parent` for an agent whose soul says `false` while its
+  team has a soul that says `true`: that agent asks its coordinator for the
+  parent. It refuses nothing for an agent whose soul says `true` or has no
+  key, or whose team has no soul with `true`, nor where either record is
+  missing. The kernel enforces nothing by it.
+- **The thread an agent works for.** `aweb spawn --for-thread
   <conversation_id>` with `--thread-title <title>` (the agent opens its own
   thread under that one) or `--doing <what it does there>` (it opens none,
   and `--for-task <slug>` may name its Task) records the tie in the agent's
@@ -196,7 +272,8 @@ one soul with `true`: its coordinator.
   `forThread`, and the agent's state at that read as `liveState`
   (`working`, `idle`, `stopped`, `failed`, or `null` for not known), so an
   app can draw the agent in that thread's panel
-  ([the rows](desktop-cli-api.md#row-for-thread)).
+  ([the rows](desktop-cli-api.md#row-for-thread)). The `starting:` and
+  `agent:` lines that go with it are the client's.
 
 ## A points update
 
@@ -220,7 +297,12 @@ line, and it never marks the thread unread. The newest line of its key
 holds. It folds no thinking lines and ends no wait, but for `state: read`
 below. A line break is LF; CRLF
 counts as LF. An app that does not draw one shows it as a message, so an
-agent sends one only where its app draws it. The person's one-line
+agent sends one only where its app draws it. In a thread that the person is
+in, the client leaves the thread's agent's verified line out of its own text
+output and unread counts, as it leaves out the parent line, and keeps it in
+`--json`; between
+two agents every mail is a message (`docs/mail-and-chat.md`, "Lines are not
+messages"). The person's one-line
 `title: ` rename does not close an open question.
 
 **`state: `** After the verification and participant checks, read one

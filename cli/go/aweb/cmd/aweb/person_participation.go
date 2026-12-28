@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -32,6 +33,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/personmembership"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -187,12 +189,19 @@ func newPersonMessaging(ctx context.Context, cmd *cobra.Command, p *personSelect
 	if err != nil {
 		return messaging{}, err
 	}
-	if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "%s as %s in %s, at %s.\n", actingVerb(cmd), m.Service.Alias, m.Service.Team, m.Service.Base); err != nil {
+	if err := writeActingAs(cmd.ErrOrStderr(), actingVerb(cmd), m.Service); err != nil {
 		m.Close()
 		return messaging{}, err
 	}
 	m.person.told = true
 	return m, nil
+}
+
+// writeActingAs says in one line as whom, in which team and where the command
+// acts.
+func writeActingAs(w io.Writer, verb string, s standinghome.Service) error {
+	_, err := fmt.Fprintf(w, "%s as %s in %s, at %s.\n", verb, termtext.Line(s.Alias), s.Team, s.Base)
+	return err
 }
 
 // personMessaging is newPersonMessaging's client for the selected person p,
@@ -589,11 +598,11 @@ func connectPerson(ctx context.Context, p *personSelection, serviceURL, teamID s
 	// (docs/e2e-messaging-contract.md, "Mail with a person"): their current
 	// key is published here, the first one when none is. Without it they are
 	// connected all the same: their mail is plaintext unless somebody asks, and
-	// the next encrypted send prepares the key again.
+	// the next send with an explicit --encrypt or --e2ee prepares the key again.
 	keys := messaging{Client: &aweb.Client{Client: client}, Service: standinghome.Service{IdentityRegistry: membership.identityRegistry}, person: session}
 	keys.readWithPersonKeys(record.StableID, record.DIDKey)
-	if err := keys.preparePersonKey(ctx); err != nil {
-		fmt.Fprintf(personOutput(p), "You are connected to %s, but you can't be sent encrypted mail yet.\nDetail: %v\n", membership.teamID, err)
+	if err := keys.preparePersonKey(ctx, true); err != nil {
+		fmt.Fprintf(personOutput(p), "You are connected to %s, but you can't be sent encrypted mail yet.\nDetail: %s\n", termtext.Line(membership.teamID), termtext.Line(err.Error()))
 	}
 	return connectOutput{
 		Status:        "connected",

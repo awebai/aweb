@@ -30,7 +30,8 @@ function repository(t) {
   return dir;
 }
 const ALL = [".gitattributes", "a.pem", "aweb-org.yaml", "gone/with-the-merge", "on-a-branch", "on-main", "with-the-merge"];
-const lines = (dir, command) => execFileSync("sh", ["-c", command], { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } }).split("\n").filter(Boolean);
+// In the C order: `sort` follows the machine's language.
+const lines = (dir, command) => execFileSync("sh", ["-c", command], { cwd: dir, encoding: "utf8", env: { ...process.env, LC_ALL: "C", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } }).split("\n").filter(Boolean);
 
 test("the aweb agent lists every file of every commit before the organisation's file goes to GitHub", (t) => {
   const said = text("souls/aweb-agent/AGENTS.md");

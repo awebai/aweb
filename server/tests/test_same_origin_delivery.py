@@ -39,6 +39,7 @@ from aweb.internal_auth import build_internal_auth_header_value
 from aweb.mcp.signing import HostedMessageSigningResult, canonical_signed_payload
 from aweb.testing import running_server
 from identity_binding_support import register_global_identity
+from prompt_server import PromptServer
 from test_cli_never_grants import registry_listener
 from test_cli_human_reply import _pem
 from test_dashboard_privacy import TEAM, cloned_privacy_app as privacy_app
@@ -56,7 +57,8 @@ __all__ = ["privacy_app"]
 def same_origin_registry_socket():
     # Reuse an actual registry origin across fresh database fixtures. Shared
     # Redis cache entries outlive each database; disposable addresses must not.
-    with socket.socket() as listener:
+    # The protocol by name, as in privacy_stack: no 40 ms wait for each answer.
+    with socket.socket(proto=socket.IPPROTO_TCP) as listener:
         listener.bind(("127.0.0.1", 0))
         yield listener
 
@@ -651,7 +653,8 @@ async def foreign_receiver(same_origin, test_db_factory, monkeypatch):
     env = same_origin.env
     database = await test_db_factory.create_db(suffix="same_origin_foreign")
     monkeypatch.setenv("AWEB_DATABASE_URL", database.config.get_dsn())
-    sock = socket.socket()
+    # The protocol by name, as in privacy_stack: no 40 ms wait for each answer.
+    sock = socket.socket(proto=socket.IPPROTO_TCP)
     sock.bind(("127.0.0.1", 0))
     origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
     async with running_server(
@@ -692,7 +695,7 @@ async def foreign_receiver(same_origin, test_db_factory, monkeypatch):
                 await stack(scope, receive, send)
 
         receiver.app.middleware_stack = observe
-        server = uvicorn.Server(
+        server = PromptServer(
             uvicorn.Config(receiver.app, lifespan="off", log_level="error", ws="none")
         )
         serving = asyncio.create_task(server.serve(sockets=[sock]))

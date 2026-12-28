@@ -79,6 +79,9 @@ type idProxy struct {
 	unanswered bool
 	// failReads answers each read of a message by its ID with a 500.
 	failReads bool
+	// failPath, when set, answers each read of a path that begins with it with
+	// a 500.
+	failPath string
 	// refusal, when set, answers each send with this body, and the status
 	// refusalStatus (409 when it is 0).
 	refusal       string
@@ -100,6 +103,9 @@ type idProxy struct {
 	// clientEnv is what a client that is a process of its own needs in its
 	// environment to reach the service.
 	clientEnv []string
+	// encryptionReads counts the reads that awid.MailConversationEncryption
+	// makes first: one row, with the server's `encrypted` field.
+	encryptionReads int
 }
 
 var idProxyRead = regexp.MustCompile(`^/v1/messages/[0-9a-f-]{36}$`)
@@ -118,6 +124,16 @@ func (p *idProxy) sent() [][]byte {
 	return append([][]byte(nil), p.sends...)
 }
 
+// readsOfEncryption is how many reads of a conversation's encryption reached
+// the proxy since the last call.
+func (p *idProxy) readsOfEncryption() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	reads := p.encryptionReads
+	p.encryptionReads = 0
+	return reads
+}
+
 func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	path := strings.TrimPrefix(r.URL.Path, p.mount)
@@ -125,8 +141,12 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	read := r.Method == http.MethodGet && idProxyRead.MatchString(path)
 	p.mu.Lock()
 	lose, unanswered, failReads, refusal, refusalStatus := false, p.unanswered, p.failReads, p.refusal, p.refusalStatus
+	failPath := r.Method == http.MethodGet && p.failPath != "" && strings.HasPrefix(path, p.failPath)
 	hold, before, loseAs := p.hold, p.before, p.loseAs
 	long := p.long && r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/")
+	if r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/") && r.URL.RawQuery == "order=desc&limit=1" {
+		p.encryptionReads++
+	}
 	if send {
 		p.sends = append(p.sends, plainBody(r, body))
 		if p.lose > 0 && !unanswered && refusal == "" {
@@ -155,7 +175,7 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(refusalStatus)
 		_, _ = io.WriteString(w, refusal)
 		return
-	case read && failReads:
+	case read && failReads, failPath:
 		http.Error(w, `{"detail":"the read failed"}`, http.StatusInternalServerError)
 		return
 	}

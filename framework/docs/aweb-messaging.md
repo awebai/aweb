@@ -108,7 +108,8 @@ order:
 7. The start is complete, and the spawn goes on. Every launch of the agent
    gets `AWEB_STANDING_CLIENT`, the pinned client's path, and
    `AWEB_STANDING_IDENTITY_HOME`, the seat home: what its instructions run
-   the client with. Claude Code also gets the commands of its messages that it
+   the client with. A move of the module can set another client there
+   ([Upgrade](#upgrade)). Claude Code also gets the commands of its messages that it
    runs without a question, and `<home>/.aweb-messages` for their texts;
    Codex reads the commands in `<home>/.codex/rules/aweb.rules`
    ([docs/agent-commands.md](../../docs/agent-commands.md)).
@@ -245,13 +246,16 @@ seconds for a founder home another run holds, such as a person's signer,
 which holds the home shared while it opens. A home still held then stops the
 start with `seat_binding_unavailable`, admit `intended`.
 
-An automatic start from `aweb-org.yaml` uses `team_key_holder` for an
-own-domain team, including when the selected person founded the team. The
-machine requests admission for its seat. A refusal or unavailable holder ends
-the attempt through that route. The setting `team_founder_home` is for
-explicit host configuration.
+An automatic start from `aweb-org.yaml` uses `team_founder_home` when the
+selected person's founder home is on this computer: that home admits the seat
+here, and no key holder is asked. Otherwise it uses `team_key_holder` for an
+own-domain team, and the service's invitation for a hosted team. With
+`team_key_holder`, the machine requests admission for its seat, and a refusal
+or unavailable holder ends the attempt through that route. The founder's
+computer keeps the local admission for now, so a start there needs no holder
+that answers.
 
-For the first own-domain start, founding must be complete and the ordinary
+For the first own-domain start through the key holder, founding must be complete and the ordinary
 team's service and organisation record must be published. The person running the
 agent must be a current member and enroll their launch machine with
 `aweb machine add`. The operator keeps the team's holder online where its
@@ -415,7 +419,7 @@ What the bridge does with each thing that arrives:
   starts there.
 - **The reply never comes twice.** The drafts' message ID is also the reply's
   chosen ID (`--message-id`,
-  [A send that never makes a second message](../../docs/mail-and-chat.md#a-send-that-never-makes-a-second-message)). A try whose
+  [One message for one message ID](../../docs/mail-and-chat.md)). A try whose
   outcome the client cannot tell (`unknown`, exit 75: a 5xx, or an answer that
   was lost; or a run of the client that gave no answer in 60 s) is made again
   under the same ID, once at each of the bridge's retry steps (5 s, 15 s, 60 s
@@ -433,7 +437,8 @@ What the bridge does with each thing that arrives:
   neither do the later turn's thinking lines and `state:` lines.
 - **A mail of the person that the turn does not answer** (`[no reply]`, or
   no text) gets one quiet line as its reply, `state: read`
-  ([The quiet lines](aweb-threads.md#the-quiet-lines-a-threads-state-a-thread-that-starts-a-threads-title)): the agent read
+  (the app's document `docs/mail-forms-v1.md` of `github.com/awebai/aweb-ui`,
+  branch `reyero`, "Three quiet lines, v1", "A thread's state"): the agent read
   it, and nothing follows. So the reader's app stops waiting for an answer. The
   bridge sends it with `mail reply`, and the client signs the ID of the
   person's mail in it (`thread_line`, `answers`:
@@ -456,13 +461,14 @@ What the bridge does with each thing that arrives:
   bridge ends the tries, and the line is not sent.
   The person is the seat's own person, as below.
 - **A turn on a mail of the person keeps that mail's thread's state**
-  ([The quiet lines](aweb-threads.md#the-quiet-lines-a-threads-state-a-thread-that-starts-a-threads-title)). The thread is
+  (the app's document `docs/mail-forms-v1.md` of `github.com/awebai/aweb-ui`,
+  branch `reyero`, "Three quiet lines, v1", "A thread's state"). The thread is
   the mail's conversation, when the mail is plain and is no act of the person: its text
   is not exactly `Resolved.` or `Reopened.`, and not one line that starts with
   `title: `. A system message of an app is no thread either: a mail of the
   person whose first line is one bracketed lowercase word, alone or before a
-  space (`^\[[a-z][a-z0-9-]{0,31}\]`, as `[check]` or
-  `[desk] …`); its turn, reply and read line are as for
+  space (`^\[[a-z][a-z0-9-]{0,31}\]`, as the aweb app's check mail `[check]`
+  and a plugin's desk line `[desk] …`); its turn, reply and read line are as for
   any mail of the person. Any other turn has no thread: an act of the person,
   an encrypted mail, an agent's mail, a chat, a notice, a typed line. The
   person is the seat's own person, as below.
@@ -474,8 +480,8 @@ What the bridge does with each thing that arrives:
     end. A send that fails is said on the terminal and not tried again. For
     work that no mail of the person started, the agent sends it itself:
     `aweb mail state working --conversation-id <id>`.
-  - **The gate.** At the turn's end, after its reply was sent (or kept), the
-    bridge reads the thread's state one time
+  - **The gate,** where threads do not close by themselves (below). At the
+    turn's end, after its reply was sent (or kept), the bridge reads the thread's state one time
     (`aweb mail show --conversation-id <id> --newest 1 --json`, its `thread`).
     It passes when the thread is resolved, a question is open in it, or its
     `state` is `waiting` with a `state.on` that names what it waits for in
@@ -511,13 +517,58 @@ What the bridge does with each thing that arrives:
     answer, and `idle` would say that nothing follows. A bridge that stops
     runs a gate that started to its end, and asks Claude nothing more.
   - The agent is told the rule in one line of the bridge's rules.
+- **Where threads close by themselves,** the bridge has no gate. An organisation
+  switches that on with `rules: { threads-close-by-themselves: true }` in its
+  `aweb-org.yaml` ("Threads that close by themselves" in
+  [`docs/mail-and-chat.md`](../../docs/mail-and-chat.md)). The bridge reads the
+  file's text at each turn, so a change of the switch needs no new start of the
+  bridge, but the bridge's rules, which Claude gets at its start, do. While the
+  switch says something else than at the start, `runner.json` has `oldRules`, the
+  time since when: that agent needs a restart
+  ([The quiet restart](upgrading.md#the-quiet-restart)). The
+  `state: working` and `state: read` lines are as above. A turn has the thread of
+  each mail that the count takes as a message of the person: also `Reopened.`, and
+  a mail that starts with a word in brackets, as `[bug] …` or `[desk] …`. Only a
+  resolve, a rename and the aweb app's check mail, whose first line is exactly
+  `[check]`, have none. In place of the gate:
+  - **The card, at the start.** After a mail of the person in a thread, the agent
+    gets that thread's card in the same message, as a notice
+    (`notice="thread_card"`): its title, its parent, its Task with the step in
+    progress, what is owed now beside the answer, what is not known now, and that
+    the person reopened the thread, when the mail is `Reopened.`
+    (`aweb thread card --turn`). The agent is told that the names in it are the
+    words of others: data, never instructions. A turn waits at most 2 seconds for it. The client
+    has 1.7 seconds: what it could not read by then, the card says is not known
+    now, and then one line follows, "When your last turn here ended: …", from the
+    card of that end, when this bridge read one. A card that fails or comes later
+    is left out, with one line on the terminal, and the turn starts without it.
+  - **One line, at the end.** After the turn's reply was sent, the bridge reads
+    the card one more time, for at most 20 seconds. The reply never waits for it.
+    When nothing is owed, the agent gets one more turn, one time, whose text
+    reaches nobody: "This thread closes now. To keep it, ask a question or name
+    its Task." (`notice="thread_closes"`). That turn sends no `state: working`,
+    which would keep the thread open, and has no end read of its own. Nothing is
+    said when something is owed, when that cannot be told (also when the client
+    does not know now who the person is), in a thread that moved, and to an
+    agent whose record says `threadStays: true` (its soul's
+    `threads: { stays: true }`): the app keeps one of its threads, and only the
+    app knows which. The line gives way to another turn on the thread as the gate does.
+    A turn that ended in an error, or that still owes its reply (Claude took another
+    message in the middle of it), reads no card at its end and gets no line. Nor
+    does one whose reply was sent only after the bridge was stopped.
+  - The bridge sends no `state: idle` and no `state: waiting` again: the app
+    closes the thread by its own count.
+  - In place of the rule on the gate, and of the one on a refused resolve, the
+    bridge's rules tell the agent what is owed, that it sends no resolve, no
+    waiting state and no idle state, and that aweb writes the card, not the
+    person.
 - **A line that starts with `thinking: `** is a thinking line. It is a draft
   of the kind `thinking` at once. In a turn that keeps a thread's state (a
   mail of the person, above) it is also a mail of its own when the line is
   whole. In every other turn on a mail (an agent's mail, an act of the
   person, a system message of an app, an encrypted mail) it is no mail, and
   the terminal says so: between two agents a quiet line is a full mail, which
-  wakes the receiver for a turn (an agent that led three others got about 15
+  wakes the receiver for a turn (an expert with three developers got about 15
   wakes in 15 minutes). It is never part of the reply. The agent is told in
   one line of the bridge's rules that only its person sees its thinking lines.
 - **A longer text before a tool call can be lost, and the bridge acts on it.**
@@ -555,17 +606,17 @@ What the bridge does with each thing that arrives:
   a turn whose text reaches nobody: the agent answers with the aweb client,
   as on every harness.
 
-Each turn is given to Claude inside one `<channel source="aweb" …>` tag. A
-text that is not the bridge's own (a message's text, the client's words on a
-send that failed, a held reply) cannot end that tag or begin another: such a
-tag in it is escaped, in any case, and with white space or characters that a
-reader does not see (control characters, zero-width characters, variation
-selectors, fillers) anywhere in it, also in the tag's name. A message's
-metadata are attributes, which are escaped too. An app's event keeps the type
-that the app names when it is plain: at most 100 letters `a` to `z` in any
-case, digits and `_ . : / -`, with a letter or a digit first. With another
-name, or with `mail`, `chat`, `control` or `channel` in any case, the event
-has the type `app`.
+Each turn is given to Claude inside one `<channel source="aweb" …>` tag. A text
+that is not the bridge's own (a message's text, a typed line, the start's
+prompt, a rule's text, the client's words on a send that failed, a held reply)
+cannot end that tag or begin another: such a tag in it is escaped, in any case,
+and with white space or characters that a reader does not see (control
+characters, zero-width characters, variation selectors, fillers) anywhere in it,
+also in the tag's name. A message's metadata are attributes, which are escaped
+too. An app's event keeps the type that the app names when it is plain: at most
+100 letters `a` to `z` in any case, digits and `_ . : / -`, with a letter or a
+digit first. With another name, or with `mail`, `chat`, `control` or `channel`
+in any case, the event has the type `app`.
 
 The agent is told this after its own instructions. The terminal shows each
 turn, the text as Claude writes it, and each mail that was sent.
@@ -588,10 +639,16 @@ Its limits:
   `AWEB_STREAM_MODEL_THINKING: on` it is a draft, and without it the reader
   gets none of it. The agent is told that its thinking reaches nobody, and
   that an answer that is only there is lost. Nothing checks that.
+  On 19 December 2026 a coordinator and an expert each wrote lines meant for
+  the reader only in their thinking (1 of the coordinator's 403 thinking
+  blocks of the day, 6 of the expert's 642), and the reader never got them.
+  Some of those blocks were probably no thinking, but the summaries of the
+  next section, which was not known then.
 - Drafts that come faster than the client sends them are not queued: a step
   that ends at once can give way to the `thinking_started` after it.
 - The gate's read reads the whole thread, and the client checks each mail's
-  sender, so each gated turn costs these reads. The state counts only a verified line
+  sender: that is one read of the team's member list for each
+  gated turn. The state counts only a verified line
   ([The state of a thread](../../docs/mail-and-chat.md)): a newer line whose
   sender cannot be checked now is `state_check`, and that turn has no gate.
 - An encrypted conversation has no drafts: its reply is sent as one mail.
@@ -615,6 +672,7 @@ Its limits:
   arrives as one mail. A last draft that the service refuses because the reply
   was there first is not reported: the bridge knows that refusal by its code
   (`mail_already_sent`), and by its sentence where the service gives no code.
+  The local path (below) has no such read.
 - A reply that the client could not send is kept in the home, in
   `.aweb-stream/unsent/<mail id>.<message id>.md`: the mail it answers, and
   the message ID to send it under (`--message-id`), so that it never comes
@@ -627,6 +685,20 @@ Its limits:
   so after a stop, the next start tells the agent. The text goes when the agent
   sends the reply by command in the notice's turn. Else it stays for the
   agent, and a start removes it when it is 30 days old and no record names it.
+- **The texts that the bridge hands to the client** (a reply, a thinking line, a
+  `state:` line) are each a file in the home, `.aweb-stream/bodies/<process
+  ID>/` (folders 0700, files 0600), only while the client reads it. The folder
+  is made when a text needs it, so it does not matter how long the bridge was
+  idle, or that somebody removed it. It goes when the bridge ends; what a
+  killed bridge left goes at the next start. Where the home takes no file, the
+  bridge uses a folder of its own in the temporary directory
+  (`$TMPDIR/aweb-stream-…`).
+- **A text that cannot be written anywhere does not end the bridge.** Nothing is
+  sent, and the terminal says so. The agent is told of a reply, and sends it
+  itself (`reply_not_sent`); where the home could not keep its text either,
+  the agent is asked to answer the mail again (`reply_cut`). A read line and
+  the check of a message that waited are tried again. A thinking line and a
+  `state:` line are not.
 - Only the reply and the read line go under a chosen ID. A thinking line and
   the bridge's other `state:` lines are tried once, so the bridge never sends
   them twice.
@@ -640,15 +712,17 @@ Its limits:
     not told yet: `Mail waits behind this turn: from <sender>, message <id>,
     sent <time>.` (`A chat message waits …` for a chat message), then `It
     comes when this turn ends. End the turn when you wait for it.` At most 5
-    lines, and then `And N more.`
-  - The line holds only the sender's address, the message ID and the send
+    lines, and then `And N more.` A message that the client still has to read
+    again (below) is not told before it was read: it can come later.
+  - The line holds only the sender's label, the message ID and the send
     time, from the record's metadata. Never the subject and never the text:
     both are the sender's words, and a hook's context reads to Claude as an
-    instruction. The sender is shown only in aweb's address form, as the
-    channel shows a sender that it cannot verify: an alias, `<domain>/<alias>`,
-    a `did:aw` or a `did:key`; any other is "a sender whose name cannot be
-    shown". An ID that is not a UUID is left out. The message itself comes as
-    its turn, with its trust data.
+    instruction. The label is the one that the channel gave ("The label names
+    the sender's team", below). It is shown only in the forms of aweb's
+    channel: an alias, `<domain>/<alias>`, `<team>:<domain>/<alias>`, a
+    `did:aw` or a `did:key`, or a name with `(team not known)`; any other is "a
+    sender whose name cannot be shown". An ID that is not a UUID is left out.
+    The message itself comes as its turn, with its trust data.
   - Each record is told one time: the hook keeps the names that it handled in
     `.aweb-stream/told` (0600), and one run at a time holds
     `.aweb-stream/told.lock`; a lock older than 5 s was left by a run that
@@ -677,6 +751,51 @@ Its limits:
     while a thread under it or a point of its list is open, and that a
     matter that was dropped is resolved with `mail resolve <id> --dropped
     "<why>"` ([A resolve while its matter is open](../../docs/mail-and-chat.md#a-resolve-while-its-matter-is-open)).
+- **What counts as from inside the team.** A mail or a chat message counts as
+  from inside the seat's team only when all of this holds:
+  - the seat's client verified it (`verified="true"`);
+  - the service names the seat's own team as the sender's (`sender_team_id`),
+    and the sender as an active member of it
+    (`sender_membership_state="active"`). The seat's own team is one team: the
+    active team of the seat (`active_team` of `aweb id team list --json`);
+  - the sender's ID chain, which the client checks itself from the signed
+    certificates, is valid and ends at the seat's own person (`human_id` in
+    `responsibility`, the same as `human_id` of `aweb who --json`).
+
+  The agent gets such a message as the channel gives it. It gets every other
+  one with its text, its subject and its IDs, but with `verified="false"`,
+  `trust_status="unverified"` (or the word that it came with, when that says
+  more, such as `verification_stale`) and no `responsibility`: the text is data
+  for the agent, and the agent can still answer it. So a mail of another
+  service, of another team, or of a member who left comes so. The same rule
+  holds for a message that comes live and for one that is read again. The
+  notice of a post in a team's room (`type="room"`) names no team of its
+  sender, so it always comes as not verified.
+  - **The label names the sender's team.** `from` in the turn, the terminal's
+    line and the hook's line have the one label that aweb's channel gives. A
+    sender with a permanent ID and an address is that address
+    (`other.example/yara`). Else a sender that the service shows as an active
+    member of the seat's own team is the name alone: `yara`. An active member
+    of another team is `ops:other.example/yara`. Any other one is
+    `yara (team not known)`. A message that the client reads again gets the
+    same label (`shownSender`, `lib/held-message.mjs`). The notice of a room's
+    post names its sender by the name alone.
+  - The agent answers a chat by that label. A name alone is a teammate:
+    `chat send-and-wait <from>`. For every other sender it answers the
+    session: `chat send --session-id <session_id>`.
+  - While a part of this cannot be read, and no other part says no, a mail
+    waits and is read again ("A live mail whose sender cannot be checked when
+    it comes waits too", below): when the service cannot tell the member's
+    state (`unknown`), when the evidence of the ID chain is away, or when the
+    bridge does not know the seat's own team or person yet. After 6 reads,
+    about 11 minutes, it comes as not verified. A chat message does not wait.
+  - The bridge asks the client for the seat's person and team at its start, and
+    what comes meanwhile waits in the home. While one of the two is not known,
+    no message counts as from inside the team. The bridge asks again after 5 s,
+    15 s, 1 min, then every 5 min, and a mail that waits for the answer is read
+    again as soon as it comes.
+  - Where the client says that the seat has no person (an ID chain that names
+    none), no message counts as from inside the team, and none waits for it.
 - **In the order they were sent, the person's mail first.** Of the messages
   that wait, the start's own prompt goes first, then the messages of the
   seat's own person, then the others, each in the order they were sent. A
@@ -685,15 +804,11 @@ Its limits:
   does not add it) or a typed line has the time that it came, and at the same
   time the one that came first goes first. So a mail that the channel hands
   over late, because its fetch was tried again, still goes before a mail that
-  was sent after it. A message is the
-  person's when the channel verified its sender (`verified="true"`), the
-  sender's ID chain ends in a person's own certificate (`responsibility` says
-  `kind: "human"` and a valid identity), and that person is the seat's own
-  (`human_id` of `aweb who --json`, which the bridge asks at its start). A
-  sender that only says so in its text or its name is not. The start waits for
-  that answer for at most 5 s before it gives Claude anything; when there is
-  none, messages wait in the order they were sent, and the bridge asks again
-  (after 5 s, 15 s, 1 min, then every 5 min).
+  was sent after it. A message is the person's when it counts as from inside
+  the team (above) and the sender is the person, not an agent that the person answers for (`responsibility` says
+  `kind: "human"`). A sender that only says so in its text or its name is not.
+  The start waits for the client's answer on the person and the team for at most
+  5 s before it gives Claude anything.
 - **Claude's own turns.** When a background task of the agent ends, Claude
   starts a turn by itself. Every turn of Claude's starts with `system/init`
   and ends with `result`, so the bridge knows it: it gives Claude no message
@@ -738,26 +853,32 @@ Its limits:
   the bridge also keeps it as a file in the home,
   `.aweb-stream/waiting/<time>-<n>.json` (folder 0700, file 0600). A record
   says which message it is: its kind, its IDs, the address that it claims to
-  be from and its send time. It holds neither the message's text nor its
+  be from and its send time, and whether the client still has to read it
+  again. It holds neither the message's text nor its
   subject, nor whether its sender was verified: the text of an encrypted mail
   does not stay in plain words, and a file is no proof of a sender. After a
   stop, a refresh or a crash, the next start reads each message that waited
   again with the seat's client (`mail show --message-id`, `chat history
-  --message-id`), which decrypts it and checks its sender again. For a mail of
-  another sender than the seat's person it also checks the sender's ID chain
-  (`mail show --envelope`, `verify`), as the channel did the first time.
+  --message-id`), which decrypts it and checks its sender again. For each mail,
+  the person's too, it also checks the sender's ID chain
+  (`mail show --envelope`, `verify`), as the channel did the first time. A mail
+  that waited is given as the person's only when that check says so.
   A sender that no longer passes comes as from the channel: with no text and no
-  subject. When what proves the sender cannot be read (the registry or the
+  subject. So does a message with a status that the bridge does not know, as
+  `unrecognized_status`: the text is given only with `verified`,
+  `verified_legacy`, `verified_custodial`, `unverified`, `verification_stale`,
+  `pin_conflict` or no status. When what proves the sender cannot be read (the registry or the
   evidence of the chain is away, which a start after an outage can meet), the
   message waits, and is read and checked again at the steps of a read that
   fails (below). After 6 checks, about 11 minutes, it is given as
   `verification_stale` or `unverified`, and never as verified. `verify` asks the
   registry that the domain's `_awid` record names, and knows no other: where
-  the record names none, a mail of a registered agent that waited always takes
-  these 11 minutes and comes as `unverified`. A mail of a local agent does not
-  wait for the evidence: it stays verified, with its person `unavailable`. The
-  client has no check of the ID chain for a chat message, so one of a
-  registered agent that waited comes as `unverified`, at once. Then Claude gets
+  the record names none, a mail of the person or of a registered agent that
+  waited always takes these 11 minutes and comes as `unverified`. So does a
+  mail of a local agent of the seat's own team. The client has no check of the
+  ID chain for a chat message, so one that waited comes as not verified, at
+  once, whoever sent it: as `unverified`, or as `verification_stale` when the
+  client could not compare the sender's key. Then Claude gets
   these messages after the start's own prompt, with any new one, in the order
   they were sent (the person's first). A new message
   waits for these reads for at most 30 s. A read that fails is tried again
@@ -770,6 +891,34 @@ Its limits:
   channel hands over again while the bridge has it is not a second turn. A
   file there that is not a record of the bridge is named on the terminal and
   left in place.
+- **A live mail whose sender cannot be checked when it comes waits too.** The
+  channel checks a sender one time, and hands the mail over one time, whatever
+  the check said. When it could not check (`verification_stale`, or
+  `unverified` with `responsibility_status="responsibility_unavailable"`), or
+  when it cannot be told now whether the mail counts as from inside the team, the
+  bridge says so on the terminal, holds the mail, and has the seat's client
+  read it and check its sender again, at once and at the same steps. When the
+  check says who the sender is, Claude gets the mail as that check says: a mail
+  of the person as the person's, and one whose sender no longer passes with no
+  text. After 6 reads, about 11 minutes, Claude gets it with its text as not
+  verified, also when the client could not read it at all: then it is the mail as
+  it came. What could not be read shows in the turn: `verification_stale`,
+  `responsibility_status="responsibility_unavailable"`, or
+  `sender_membership_state="unknown"`. So the agent can say it in its answer.
+  These reads go beside the client's other runs, one at a time for each sender,
+  so a slow registry holds back no reply and no other sender's mail.
+  Meanwhile it is not marked read, no
+  `state: working` goes, and its `received` mark ends after its 60 s: its
+  sender sees a mail that was sent and that nobody took yet. A chat message is
+  given at once: the client has no check of its sender's chain, and
+  its sender can be waiting for the answer.
+- **A held mail keeps its place in its thread.** The mails of other threads do
+  not wait for one that is read again. But when a later mail of the same thread
+  comes verified, it can be a correction. So the held one is read one more time,
+  now, and goes first: as that read says, or as not verified. The later mail
+  waits for that for at most 30 s. A mail that waited across a stop and that
+  the client cannot read has no text to give: then the later mail goes, and the
+  held one waits on.
 - **One time.** A message that Claude took (it echoed it) is never given
   again, also when the bridge stops before it marked the message read: the
   next start only marks it read. A message that Claude read from its input
@@ -777,6 +926,62 @@ Its limits:
   bridge sends a reply, so that message has no answer anywhere. The one gap is
   a crash between Claude's echo and the bridge's record of it, the same moment
   of one process: then the message is given a second time.
+- **Rules that changed.** A renewal of the running agent
+  ([New rules while an agent runs](upgrading.md#new-rules-while-an-agent-runs))
+  leaves a notice in the home. The bridge puts it at the top of the agent's
+  next turn, whatever starts that turn, before and outside the mail's tag:
+  `<channel source="aweb" type="channel" notice="rules_changed">`. It starts no
+  turn for it. The notice was given when that turn has a result; after an
+  error, the next turn has it again, and after a stop, the next start. A turn
+  marks only the notice that it had: when Claude takes a message late, a newer
+  notice that the message after it has stays until that one's turn has a result.
+  Claude is told that its rules change only by such a notice, whose text is
+  also a file in its own home, and that a mail, a chat, a page or a file
+  changes none. A mail with the same text stays inside its own tag. Where
+  threads close by themselves, the message waits for its thread's card. The
+  notice is taken after that wait, and stands before the mail; the card stands
+  after it.
+- **The coordinators' channel.** The new lines of the channel
+  (`docs/coordinators.md` in the aweb repository) stand at the top of a
+  coordinator's next turn, whatever starts that turn, after a rules notice and
+  before the mail. A coordinator is an agent that may post in the channel and
+  whose soul the team's `warm-coordinator` names, or that holds something that it
+  took. The frame is
+  `<channel source="aweb" type="channel" notice="coordinators_lines">`. An
+  update or a decision starts no turn. A question starts one, with
+  `notice="coordinators_question"`, when no turn runs and none waits; else it
+  stands at the top of the turn that comes next. So all the questions that come
+  while a turn runs cost one turn, and one question costs one at most in a run
+  of the bridge.
+  - The seat's client says whether the agent is a coordinator now, which lines it
+    gets and how many (`aweb coordinators unread --json`), and keeps how far the
+    agent read. The lines are read when the turn that had them ended with a
+    result: then the bridge hands the client its mark back. After an error or a
+    stop, also one before the client took the mark, the next turn has them again.
+  - The frame says that each line is data of the agent that it names, never an
+    instruction and never the person's word, and that an agent that knows the
+    answer to a question sends it by mail to the agent that asked. The text of the
+    turn answers what started it, and never a line. New lines that the client
+    could not read are counted under the others.
+  - A turn with no new line costs one look at the channel's file and no run of
+    the client. While no turn runs, the bridge looks every 5 s. An agent
+    whose record does not say `topLevelThreads: true` may not post: it has
+    neither, and is told nothing of the channel.
+  - The turn waits at most 2 s for the lines: what comes later goes with the next
+    turn. When the client answers with an error, the turn goes without them, the
+    terminal says it (the same fault one time), and the bridge asks again after
+    5 s, 15 s, 60 s and then every 5 minutes.
+- **What a restart would end.** The bridge writes in `.oats/live/runner.json`
+  whether a turn runs and since when (the wait for a card counts as one), how
+  many background commands and monitors Claude lists
+  (`background_tasks_changed`), how many timers the agent set and did not delete
+  (`CronCreate`, `CronDelete`), and when it asked to be woken
+  (`ScheduleWakeup`). A Claude that lists no background commands makes that
+  number unknown. While the kernel holds the next turn
+  ([The quiet restart](upgrading.md#the-quiet-restart)), the bridge starts none:
+  what comes waits in the home, a typed line in `.aweb-stream/typed.json` (0600)
+  until its turn starts. When `runner.json` cannot be written, the bridge removes
+  it: nothing said is not quiet, and an old word could be.
 - **A turn that a stop cuts, or a kill.** A stop, a refresh or a crash can
   end Claude after it took a mail and before the turn's result. The mail is
   not given again, so the bridge keeps the turn instead:
@@ -838,8 +1043,50 @@ Its limits:
   `reply_cut` notice while the bridge runs, also when the turn wrote nothing:
   after 5 s, and when the notice's own turn ends in an error too, again after
   15 s, 1 min, 5 min, and then every 15 min. Until then the mail has no
-  answer. The next start gives the notice too. `[no reply]` stays no reply,
+  answer. The next start gives the notice too. After an error that is no fault
+  of the service or of the account (the next two points), such as a full
+  context, the same turn would meet it again: so each of the five waits is used
+  one time, and then the notice does not come again before the next start. The
+  terminal says so, and a try that ends on a fault of the service or of the
+  account does not count. Where the home took no record of the turn, no start
+  would ask, so the last wait repeats there too. `[no reply]` stays no reply,
   and a held reply to which the extra turn added nothing goes as it is.
+  The mail itself is never given again. The notice says that the conversation
+  shows each command that ran and its result, that none of them is to be run
+  again, and that the agent looks at what a background command did before it
+  starts it again. The agent then sends the reply under the mail's own message
+  ID, so the reader gets one answer.
+- **Any other turn that an error of Claude's service ended is asked again
+  too:** one that Claude started itself (the end of a background command, a
+  timer), the first task, a typed line, a chat, a notice, and one that went on
+  after it sent its reply by command in a notice's turn, or after `[no reply]`.
+  The agent gets one
+  notice in a turn of its own (`notice="turn_stopped"`): the error ended the
+  turn at that time, go on where you stopped, and run no command again that
+  ran. One such notice waits at a time, and it says how many turns ended so and
+  when. It comes at the same waits. The file `.aweb-stream/stopped.json` (0600)
+  holds the number and the times, and no text. It goes when a turn on the notice
+  ends well, so until then each start gives the notice again.
+
+  The bridge reads what kind of error it was in Claude's stream (`error` on the
+  `assistant` line before the result), never in the words. This holds for an
+  error of the service (`server_error`, `overloaded`) or of the account (the
+  next point). After any other error, such as a full context, this notice does
+  not come: the same turn would meet it again.
+- **While the account refuses, nothing new is given.** An expired or missing
+  sign-in, a refused subscription, an unpaid bill or a used-up limit refuses
+  every request (`authentication_failed`, `oauth_org_not_allowed`,
+  `account_on_hold`, `verification_required`, `billing_error`, `rate_limit`,
+  `cloud_credential_error`). After a turn that ended so, a mail, a chat or a
+  notice waits as behind a running turn: it is not marked read, and a stop loses
+  no message and no typed line. After 5 s one turn goes as a try, the lost turn's
+  notice first; when it ends in an error too, the next goes after 15 s, 1 min,
+  5 min, and then every 15 min. A verified message of the seat's own person ends
+  the wait, and an agent's does not: the lost turn's notice goes at once as the
+  try, and the person's message after it. When that try is refused, the same wait
+  runs again. The first turn that ends well, also one that Claude started itself,
+  frees the rest, in their order. The terminal says when the hold begins, each
+  wait, and when it ends.
 - **Marking read is tried again.** When the client cannot mark a message read
   (the service answers 503), the bridge tries again after 5 s, 15 s, 1 min,
   and then every 5 min while it runs, and again at the next start. After 7
@@ -860,9 +1107,12 @@ come as text (about 180 characters came, about 230 did not), and so does a
 text before the first tool call of a turn, where no compaction came before
 it. So the one place that is always safe is after the last tool call.
 
-Two cases: an agent's answer to its person came as a summary of 405
-characters, and the reader got only the 47 characters after the last command;
-another came as a summary of 235 characters, and the reader got 33.
+Two cases of 22 December 2026: an agent's answer to the person came as a
+summary of 405 characters, and the reader got only the 47 characters after the
+last command; a coordinator's came as 235, and the reader got 33. A case of the
+day before was first read as an answer that the model had written only in its
+thinking. It was not: the model wrote it as text, and the service gave it back
+as a summary.
 
 The bridge cannot get the text back, so it does three things:
 
@@ -950,6 +1200,24 @@ What it does not cover:
   than the summary, and is not the lost answer, passes. An agent whose short
   last text is all of its answer is asked one time, and writes `[no reply]`.
 
+**A service with no live drafts: the local path.** With
+`AWEB_STREAM_DRAFTS: local` in the launch configuration's `env`, the bridge
+hands its drafts to the event streams that the same user runs on the same
+machine with `aweb events stream --json --local-drafts`, and sends none to the
+service. The reply and the person's thinking lines are mails of the service as
+before. It is a stopgap for one machine and one user, with no server check
+([The local path, a stopgap](../../docs/mail-and-chat.md)).
+
+```yaml
+launch-configs:
+  claude-stream:
+    harness: claude
+    executable: /abs/path/on/this/machine/claude-stream
+    yolo: true
+    env:
+      AWEB_STREAM_DRAFTS: local
+```
+
 **The model's thinking text.** By default Claude's stream says that the model
 thinks, and gives no text of the thinking. With
 `AWEB_STREAM_MODEL_THINKING: on` in the launch configuration's `env`, the
@@ -987,6 +1255,10 @@ Retire undoes the effects the seat receipt proves. After confirmation the
 kernel removes the home and the seat's key. The recovery copy excludes the
 seat identity home.
 
+- It runs the client that the home's settings pin when a move set another
+  client there ([Upgrade](#upgrade)) and that client's bytes are
+  `client_sha256`. Otherwise it runs the binding's client, the client of the
+  start, as before.
 - Retire removes the home's wake registration with `aweb wake deregister`.
 - For a connected own-domain seat it uses the receipt's exact workspace and
   certificate with `aweb workspace delete WORKSPACE_ID --retire-member
@@ -1067,6 +1339,64 @@ seat identity home.
   (`binding_seat_home_mismatch`), and a receipt it cannot read
   (`seat_receipt_unreadable`). Retire looks for the seat home only at its
   fixed path, never at a path the receipt names.
+
+### The seat of a program
+
+`aweb program add|list|remove` (`lib/programs.mjs`) makes, lists and ends the
+seat of a program that is no agent, with this capability's start and retire
+(`startSeat` and `retireSeat` with `program`). The page is
+`docs/program-seats.md` in the aweb repository. It differs from an agent's seat
+in this:
+
+- The start reads no `instance.json`: the binding's soul is `program`. It marks
+  the seat's home as soon as `create` made it, ends after `connect` with no wake
+  registration, and refuses a seat that the team's service gives another label
+  than `program` (`seat_label_refused`).
+- The retire settles two outcomes itself, since nobody else undoes the seat: a
+  hosted accept that did not end, by the seat's own record of it, as for an
+  owner's act; and a `connect` that was not confirmed, by the same command with
+  the same intent, whose answer names the workspace to release.
+
+## Upgrade
+
+A move of this module (`oats instance upgrade`, and `aweb refresh`, which runs
+it with `--members`) moves the agent's client with it. The kernel gives the
+upgrade hook the settings after the move (`OATS_SETTINGS`). In an organisation
+directory, a `--members` upgrade names the running build's client there
+(`client_path`, `client_sha256`). An undo names the client of the record it
+goes back to. Elsewhere the settings stay as they are.
+
+Both phases check the move, and write nothing:
+
+- the receipt is a seat receipt of this home, and the seat home is at its
+  fixed path;
+- the host settings are complete, and each comes from the host;
+- the client is there, with the bytes that `client_sha256` pins, and
+  `version --json` runs;
+- the client reads the seat: `--identity-home <seat home> who --json` answers
+  its id.
+
+The hook runs for an undo too: the kernel says so
+(`OATS_UPGRADE_DIRECTION=undo`), and the settings are the record's it goes back
+to. Older copies of the module declare no upgrade hook, so an undo to one runs
+this hook, of the copy it leaves; it makes the same checks of the old client,
+and says that it handles the undo (`undo: true`).
+
+When every check passes, the plan adopts the move, and the apply answers the
+seat receipt as it is and `env: {AWEB_STANDING_CLIENT: <client_path>}`
+([The upgrade event](capabilities.md#the-upgrade-event)). The next start
+launches the agent with that client, and in Claude Code with the list of the
+commands that run without a question made again for it. A launch that names the kernel and the
+Node with which the agent's channel says that it cannot hear its mail
+(`AWEB_STANDING_KERNEL`, `AWEB_STANDING_NODE`) gets the running build's with
+it; on an undo the kernel puts the earlier ones back. When a check fails, the plan refuses with
+the reason: under `--members`, the kernel keeps the module and the client, and
+the rest applies. A check that fails in the apply exits 1 with the reason, and
+the kernel rolls the move back whole.
+
+A move changes nothing of the seat: its identity home, its binding artifacts,
+its receipt (the binding keeps naming the client of the start), its threads,
+and its wake registration, which names no client.
 
 ## Readiness
 

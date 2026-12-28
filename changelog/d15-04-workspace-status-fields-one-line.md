@@ -1,0 +1,1 @@
+- `aweb workspace status` prints each field of a workspace as one line: the role, the status, the computer's name, the folder, the repository and the branch, in your own part and in the team's, and when a workspace of the team was last seen. A line break, a tab or another control character in a field is shown as an escape, such as `\x0a`. The `--json` answer is as before.

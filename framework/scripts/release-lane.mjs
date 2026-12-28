@@ -65,8 +65,8 @@ phases (in release order)
                   file left under docs/release-notes/next/), version bump of
                   root, packages/pi and packages/desktop, node --check on
                   every shipped .mjs,
-                  npm ci, npm run check, desktop test deps, npm test,
-                  pack:check, smoke:tarball, the version --json probe, then
+                  npm ci, npm run check:installed, npm run check,
+                  desktop test deps, npm test, pack:check, smoke:tarball, the version --json probe, then
                   npm pack both packages into stage/<tag>/npm/ and write
                   MANIFEST.json. Refuses on a dirty tree.
   desktop         One desktop-build matrix leg on THIS machine: desktop
@@ -394,6 +394,7 @@ class Lane {
     // build-and-test "Check the kernel, the pi adapter and the project", then the
     // tests job's "Test capability resolution and package commands" (unsharded here)
     await this.step("npm ci --ignore-scripts", "npm", ["ci", "--ignore-scripts"], { cwd: project });
+    await this.step("npm run check:installed", "npm", ["run", "check:installed"], { cwd: project });
     await this.step("npm run check", "npm", ["run", "check"], { cwd: project });
     await this.step("npm run check:pi", "npm", ["run", "check:pi"], { cwd: project });
     await this.step("npm run validate", "npm", ["run", "validate"], { cwd: project });

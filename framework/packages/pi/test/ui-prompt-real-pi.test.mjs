@@ -26,7 +26,8 @@ function run(t, scenario) {
   mkdirSync(join(home, ".oats", "bin"), { recursive: true });
   writeFileSync(join(home, "instance.json"), JSON.stringify({ agent: "dev", instance: "dev-1", createdAt: "2026-01-01T00:00:00.000Z" }));
   symlinkSync(join(REPO_ROOT, "bin", "oats.mjs"), join(home, ".oats", "bin", "oats"));
-  const env = { ...process.env, OATS_PKG_ROOT: REPO_ROOT };
+  // The loader of a real pi keeps a cache in its temporary directory: here, so that it goes with the test's own.
+  const env = { ...process.env, OATS_PKG_ROOT: REPO_ROOT, TMPDIR: base };
   delete env.NODE_TEST_CONTEXT;
   const r = spawnSync(process.execPath, [RUNNER, PI.root, PI.piAiEntry, scenario, home], { env, encoding: "utf8", timeout: 90000 });
   assert.equal(r.status, 0, r.stderr);

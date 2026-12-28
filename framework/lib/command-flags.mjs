@@ -38,6 +38,8 @@ export function sameWorkDeprecation(argv) {
 const SETTING_RE = /^[A-Za-z0-9_.-]+=\S*$/;
 export const RETIRE_USAGE = shownUsage(`usage: ${clientCommand()} retire <instance> [--plan] [--plan-revision <rev> --idempotency-key <key>] [--home <path>] [--dir <d>] [--server <id>] [--self] [--discard-worktree] [--keep-dir] [--force] [--json]`);
 export const SPAWN_USAGE = shownUsage(`usage: ${clientCommand()} spawn <agent> [<task>|--task <text>|--task-file <f>] [--team <label>] [--purpose <slug>|--name <slug>|--suggest-name] [--owner-act <abs-file>] [--preview] [--base <ref>] [--model <id>|@native-default] [--allow-child-spawns|--no-child-spawns] [--relation child|sibling|parent|unrelated --relative-to <instance> [--relative-root <agents-root>]] [--parent <instance>] [--related-work|--same-work] [--repo <r>] [--work worktree|checkout|attached|workspace|directory] [--work-dir <owner-work>] [--harness pi|claude|codex|antigravity] [--backend tmux|<session provider>] [--launch-choice <name>=<value>]… [--yolo|--no-yolo] [--background|--no-background] [--model <m>] [--branch <b>] [--for-thread <conversation_id> (--thread-title <title> | --doing <what> [--for-task <slug>])] [--no-launch] [--json]`);
+export const RENEW_USAGE = "usage: oats instance renew (<instance> [--home <abs>] | --running) [--dir <d>] [--json]";
+export const REST_USAGE = "usage: oats instance rest (<instance> [--hold | --release] [--home <abs>] | --running) [--dir <d>] [--json]";
 export const SYNC_USAGE = "usage: oats sync [--dir <deployment>] [--plan] [--json]";
 export const APPROVAL_REMOVED = "package approval was removed; declaring a package in packages: is the trust decision";
 export const TEAMS_USAGE = "usage: oats teams [--json] | oats teams add <label> --team <id> [--description <d>] [--no-default] | oats teams remove <label> | oats teams default <label> [--if-absent | --expect <label>]  [--dir <deployment>] [--json]";
@@ -125,7 +127,7 @@ export const COMMAND_FLAGS = Object.freeze([
   // and `--backend herdr` are read to be refused (E_HERDR_REMOVED), here and on the route.
   // The task is given as an argument after the soul, or with --task / --task-file (aweb product spec §9).
   // --for-thread, --thread-title, --doing and --for-task tie the agent to a thread (feature thread-tie,
-  // lib/thread-tie.mjs).
+  // lib/thread-tie.mjs); the aweb client keeps a mirror of this row and hands them over.
   { command: "spawn", operands: ["soul", "task"], required: 1,
     values: ["--agents-root", "--answers-to", "--backend", "--base", "--branch", "--dir", "--doing", "--expect-decision", "--for-task", "--for-thread", "--harness", "--herdr-socket", "--idempotency-key", "--instance", "--launch-choice", "--launch-config", "--made-by-automation", "--max-age", "--model", "--name", "--owner-act", "--parent", "--permanent", "--provider", "--purpose", "--relation", "--relative-root", "--relative-to", "--repo", "--runtime", "--server", "--task", "--task-file", "--team", "--thread-title", "--trigger-event", "--wake-cron", "--wake-every", "--wake-file", "--wake-json", "--wake-message", "--wake-message-file", "--wake-tz", "--work", "--work-dir"],
     arity: { "--provider": 2 },
@@ -145,9 +147,13 @@ export const COMMAND_FLAGS = Object.freeze([
   { command: "sync", operands: [], values: ["--dir"], switches: ["--plan", "--json"], refused: { "--approve": `--approve: ${APPROVAL_REMOVED}` }, usage: SYNC_USAGE },
   { command: "instance stop", operands: ["instance"], values: ["--plan-revision", "--idempotency-key", "--grace-ms", "--home", "--dir", "--server"], switches: ["--plan", "--apply", "--no-recursive", "--json"],
     usage: "usage: oats instance stop <instance> (--plan | --apply --plan-revision <rev> --idempotency-key <key>) [--no-recursive] [--grace-ms <n>] [--home <abs>] [--dir <d> | --server <id>] [--json]" },
-  { command: "instance upgrade", operands: ["instance"], values: ["--plan-revision", "--idempotency-key", "--home", "--dir"], switches: ["--undo", "--plan", "--json"],
+  { command: "instance upgrade", operands: ["instance"], values: ["--plan-revision", "--idempotency-key", "--home", "--dir"], switches: ["--members", "--undo", "--plan", "--json"],
     refused: { "--server": "instance upgrade supports local homes only; run it on the deployment host" },
-    usage: "usage: oats instance upgrade <instance> [--undo] (--plan | --plan-revision <rev> --idempotency-key <key>) [--home <abs>] [--dir <d>] [--json]" },
+    usage: "usage: oats instance upgrade <instance> [--members] [--undo] (--plan | --plan-revision <rev> --idempotency-key <key>) [--home <abs>] [--dir <d>] [--json]" },
+  { command: "instance renew", operands: ["instance"], required: 0, values: ["--home", "--dir"], switches: ["--running", "--json"], usage: RENEW_USAGE,
+    refused: { "--server": "instance renew supports local homes only; run it on the deployment host" } },
+  { command: "instance rest", operands: ["instance"], required: 0, values: ["--home", "--dir"], switches: ["--running", "--hold", "--release", "--json"], usage: REST_USAGE,
+    refused: { "--server": "instance rest supports local homes only; run it on the deployment host" } },
   { command: "instance color", operands: ["instance", "color"], required: 1, values: INSTANCE_RECORD_VALUES, switches: ["--clear", "--json"],
     usage: "usage: oats instance color <instance> (<color> | --clear) [--home <abs>] [--dir <d> | --server <id>] [--json]" },
   onOff("background"),
@@ -171,12 +177,14 @@ export const COMMAND_FLAGS = Object.freeze([
     usage: "usage: oats worktree add --purpose <p> --branch <b> --base <remote-branch> [--repo <member key|clone path>] [--preview] [--json]" },
   { command: "worktree remove", operands: [], values: ["--purpose"], switches: ["--json"], refused: WORKTREE_REFUSED,
     usage: "usage: oats worktree remove --purpose <p> [--json]" },
-  { command: "start", operands: ["instance"], values: ["--home", "--dir", "--launch-config", "--harness", "--model", "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume", "--continue"],
-    usage: `usage: ${clientCommand()} start <instance> [--resume | --continue | [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo]] [--home <abs>] [--dir <d>] [--json]` },
-  { command: "stop", operands: ["instance"], values: ["--home", "--dir"], switches: ["--no-recursive", "--json"],
-    usage: `usage: ${clientCommand()} stop <instance> [--no-recursive] [--home <abs>] [--dir <d>] [--json]` },
-  { command: "session start", operands: [], refused: NATIVE_RECORD_GONE, values: [...SESSION_VALUES, "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume", "--continue"],
-    usage: "usage: oats session start (--home <abs> | --server <id> (--instance <name> | --home <abs>)) [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo] [--launch-choice <name>=<value>]… [--resume | --continue] [--json]" },
+  { command: "start", operands: ["instance"], values: ["--home", "--dir", "--launch-config", "--harness", "--model", "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume", "--continue", "--no-turn"],
+    usage: `usage: ${clientCommand()} start <instance> [--resume | --continue [--no-turn] | [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo]] [--home <abs>] [--dir <d>] [--json]` },
+  { command: "restart", operands: ["instance"], values: ["--home", "--dir"], switches: ["--now", "--empty", "--json"],
+    usage: `usage: ${clientCommand()} restart <instance> [--now] [--empty] [--home <abs>] [--dir <d>] [--json]` },
+  { command: "stop", operands: ["instance"], values: ["--plan-revision", "--idempotency-key", "--home", "--dir"], switches: ["--plan", "--no-recursive", "--json"],
+    usage: `usage: ${clientCommand()} stop <instance> [--plan | --plan-revision <rev> --idempotency-key <key>] [--no-recursive] [--home <abs>] [--dir <d>] [--json]` },
+  { command: "session start", operands: [], refused: NATIVE_RECORD_GONE, values: [...SESSION_VALUES, "--launch-choice"], switches: [...SESSION_SWITCHES, "--resume", "--continue", "--no-turn"],
+    usage: "usage: oats session start (--home <abs> | --server <id> (--instance <name> | --home <abs>)) [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo] [--launch-choice <name>=<value>]… [--resume | --continue [--no-turn]] [--json]" },
   { command: "session restart", operands: [], values: [...SESSION_VALUES, "--launch-choice", "--stop-grace"], switches: SESSION_SWITCHES,
     refused: { ...NATIVE_RECORD_GONE, "--resume": "--resume exists on session start only: it brings back a session that was lost", "--continue": "--continue exists on session start only: it continues a stopped home's last conversation" },
     usage: "usage: oats session restart (--home <abs> | --server <id> (--instance <name> | --home <abs>)) [--launch-config <name>|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--model <id>] [--yolo|--no-yolo] [--launch-choice <name>=<value>]… [--stop-grace <seconds>] [--json]" },
@@ -230,6 +238,9 @@ export const COMMAND_FLAGS = Object.freeze([
   { command: "launch-config remove", operands: ["name"], values: ["--dir", "--server"], switches: ["--json"], refused: launchConfigWrite("remove"),
     usage: "usage: oats launch-config remove <name> [--dir <scope> | --server <id>] [--json]" },
   { command: "automations refresh", operands: [], values: ["--dir"], switches: ["--json"], usage: `usage: ${clientCommand()} automations refresh [--dir <deployment>] [--json]` },
+  { command: "program add", operands: ["name"], values: ["--team", "--dir"], switches: ["--json"], usage: `usage: ${clientCommand()} program add <name> [--team <team>] [--dir <organisation>] [--json]` },
+  { command: "program list", operands: [], values: ["--dir"], switches: ["--json"], usage: `usage: ${clientCommand()} program list [--dir <organisation>] [--json]` },
+  { command: "program remove", operands: ["name"], values: ["--dir"], switches: ["--json"], usage: `usage: ${clientCommand()} program remove <name> [--dir <organisation>] [--json]` },
   // `oats update <package>` left with the installed tier (packages are pinned in the workspace file:
   // `oats package add`); only the kernel self-update remains, and a package word is answered with that.
   { command: "update", operands: [], values: ["--dir"], switches: ["--check", "--yes", "--json"], refused: { "--to": UPDATE_TAKES_NO_PACKAGE },

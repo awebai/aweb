@@ -30,6 +30,18 @@ function ask(client, argv, input, cwd = undefined) {
 }
 
 const nativeClient = () => realpathSync(join(PKG_ROOT, "..", "aweb"));
+
+/** The running pair's own aweb client, as a start records it in aweb.messaging's host settings:
+ *  `{ client_path, client_sha256 }`, or `{ missing }` (why there is none) when the pair has no
+ *  client it can read. A `--members` upgrade moves an agent's client to it (lib/instance-upgrade.mjs). */
+export function runningClient() {
+  try {
+    const path = nativeClient();
+    return { client_path: path, client_sha256: digest(path) };
+  } catch (e) {
+    return { missing: `${join(PKG_ROOT, "..", "aweb")}: ${e.code || e.message}` };
+  }
+}
 const stateDir = () => join(realpathSync(homedir()), ".config", "aw");
 
 const PERMANENT_BINDING_FIELDS = ["organization", "team_id", "name", "soul", "owner_did_aw",
@@ -100,12 +112,19 @@ function memberIn(team, ownerAct) {
   return { person: json.person, alias: json.alias, kept, sha256 };
 }
 
-/** The name of each member `team` has or has had, read as `person`, whom nothing here asks to be at a terminal.
- *  A member's who left is kept by the team's service, and its mail with it, so it is nobody else's. */
+/** Each member `team` has or has had, read as `person`, whom nothing here asks to be at a terminal: `{ members }`,
+ *  or `{ why, code }`. */
+export function membersOf(team, person) {
+  const { json, why, code } = ask(nativeClient(), ["id", "team", "members", "--team-id", team, "--include-revoked", "--human", person.did_aw, "--human-domain", person.domain, "--json"]);
+  return why ? { why, code } : { members: json.members };
+}
+
+/** The name of each member `team` has or has had. A member's who left is kept by the team's service, and its mail
+ *  with it, so it is nobody else's. */
 export function namesIn(team, person) {
-  const { json, why } = ask(nativeClient(), ["id", "team", "members", "--team-id", team, "--include-revoked", "--human", person.did_aw, "--human-domain", person.domain, "--json"]);
+  const { members, why } = membersOf(team, person);
   if (why) throw fail("E_TEAM_MEMBERSHIP", `the names taken in ${team} could not be read: ${why}`);
-  return json.members.map((m) => m.alias);
+  return members.map((m) => m.alias);
 }
 
 /** Which apps `team` has installed, by their IDs: `{ ids }`, or `{ why }` when that could not be read, which stops
@@ -133,7 +152,7 @@ export function startApps(resolution, team, { preview = false, ...caller } = {})
 }
 
 /** The client's code for a person who holds no membership of the team. */
-const NO_MEMBERSHIP = "team_membership_missing";
+export const NO_MEMBERSHIP = "team_membership_missing";
 /** What a start that names no team joins, of the teams that offer its soul: the one the person is a member of.
  *  `asked` is `[{ label, member }]`, each memberIn's answer; an answer that does not say whether they are one
  *  chooses nothing. */
@@ -148,8 +167,12 @@ export function chooseTeam(asked) {
 /** chooseTeam over `teams` (a resolution's). */
 export const ownTeam = (teams) => chooseTeam(teams.map(({ label, team }) => ({ label, member: memberIn(team) })));
 
-/** Organisation starts leave admission to the hosted service or the team's delegated holder. */
+/** How an organisation start's team admits the agent: by the person's founder home on this machine, by its
+ *  hosted service's invitation, or by the key holder on its founder's computer. A founder home here admits
+ *  locally, also for an own-domain team, so a start there needs no holder that answers (docs/aweb-messaging.md).
+ *  To ask the holder there too is a step of its own; the tests that wait for it are skipped with that reason. */
 export function admissionSettings(person, state) {
+  if (person.founder_home) return { team_founder_home: person.founder_home };
   if (!person.hosted_team) return { team_key_holder: true };
   const invitations = join(state, "invitations");
   mkdirSync(invitations, { recursive: true, mode: 0o700 });

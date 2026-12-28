@@ -30,7 +30,9 @@ async def _registry(infra, monkeypatch, namespaces):
         monkeypatch.setenv(_SETTING, namespaces)
     monkeypatch.delenv("AWID_SKIP_DNS_VERIFY", raising=False)
     async with Redis.from_url(os.environ["REDIS_URL"], decode_responses=True) as redis:
-        with socket.socket() as listener:
+        # The protocol by name: only then does asyncio set TCP_NODELAY on the
+        # connections it accepts, so no answer waits 40 ms for a delayed ACK.
+        with socket.socket(proto=socket.IPPROTO_TCP) as listener:
             listener.bind(("127.0.0.1", 0))
             origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
             monkeypatch.setenv("AWID_PUBLIC_ORIGINS", origin)

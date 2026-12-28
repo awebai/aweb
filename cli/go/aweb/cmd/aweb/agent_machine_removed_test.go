@@ -28,7 +28,7 @@ import (
 // running, the instances given, each with its seat binding's issuer as the
 // framework's status --json gives it (capabilityMeta aweb.messaging), and
 // whose stop prints the framework's own closing line, or, for "broken",
-// fails as the framework does.
+// fails as the framework does. A stop with a flag prints only its arguments.
 func removedMachineOats(t *testing.T, instances []map[string]any) string {
 	t.Helper()
 	status, err := json.Marshal(map[string]any{"agents": []any{map[string]any{"name": "aweb-agent", "instances": instances}}})
@@ -43,6 +43,7 @@ func removedMachineOats(t *testing.T, instances []map[string]any) string {
 		"status) cat '"+answer+"' ;;\n"+
 		"stop)\n"+
 		"  [ \"$2\" = broken ] && { echo 'cannot stop broken: its session is busy' >&2; exit 4; }\n"+
+		"  [ $# -gt 2 ] && { echo \"$*\"; exit 0; }\n"+
 		"  echo \"  $2: stopped\"\n"+
 		"  echo 'stopped; home, work, transcript and launch configuration retained — start it again with `aweb start`' ;;\n"+
 		"*) exit 9 ;;\n"+
@@ -137,11 +138,14 @@ func TestAgentsOfARemovedMachineAreToldSo(t *testing.T) {
 	}
 
 	var discard bytes.Buffer
-	_, _, err = beforeFrameworkVerb(ctx, "start", []string{"agent-1"}, false, &discard, &discard)
-	var refused *refusal
-	if !errors.As(err, &refused) || refused.code != "agent_machine_removed" ||
-		refused.message != "agent-1 cannot start: its machine was removed. Retire it with `aweb retire agent-1`, then spawn a new one." {
-		t.Fatalf("start of agent-1: %v", err)
+	// A restart is refused as a start is, before anything is stopped.
+	for _, verb := range []string{"start", "restart"} {
+		_, _, err = beforeFrameworkVerb(ctx, verb, []string{"agent-1"}, false, &discard, &discard)
+		var refused *refusal
+		if !errors.As(err, &refused) || refused.code != "agent_machine_removed" ||
+			refused.message != "agent-1 cannot start: its machine was removed. Retire it with `aweb retire agent-1`, then spawn a new one." {
+			t.Fatalf("%s of agent-1: %v", verb, err)
+		}
 	}
 	for _, name := range []string{"perm-1", "kept-1", "lost-1"} {
 		if _, handled, err := beforeFrameworkVerb(ctx, "start", []string{name}, false, &discard, &discard); handled || err != nil {
@@ -160,6 +164,15 @@ func TestAgentsOfARemovedMachineAreToldSo(t *testing.T) {
 	if !handled || err != nil || exit != 4 || strings.Contains(stopOut.String(), "is stopped") ||
 		!strings.Contains(stopErr.String(), "cannot stop broken: its session is busy") {
 		t.Fatalf("a failed stop of broken: exit %d, handled %v, %v: %q %q", exit, handled, err, stopOut.String(), stopErr.String())
+	}
+	// Its flags reach the framework: a plan stops nothing, and --no-recursive
+	// leaves the agents that it started.
+	for _, flag := range []string{"--plan", "--no-recursive"} {
+		stopOut.Reset()
+		exit, handled, err = beforeFrameworkVerb(ctx, "stop", []string{"agent-1", flag}, false, &stopOut, &stopErr)
+		if !handled || err != nil || exit != 0 || stopOut.String() != "stop agent-1 "+flag+"\n" {
+			t.Fatalf("stop of agent-1 with %s: exit %d, handled %v, %v: %q", flag, exit, handled, err, stopOut.String())
+		}
 	}
 	if _, handled, err := beforeFrameworkVerb(ctx, "stop", []string{"perm-1"}, false, &discard, &discard); handled || err != nil {
 		t.Fatalf("stop of perm-1 is the framework's: handled %v, %v", handled, err)
@@ -201,7 +214,7 @@ func connectedFounderAgent(t *testing.T, ctx context.Context, name string, env .
 	go func() { defer close(done); newTeamKeyHolder(resolver, t.Logf).run(holderCtx) }()
 	t.Cleanup(func() { stop(); <-done })
 
-	started := founderSeatStart(t, ctx, founder, team, nil)(name, "false")
+	started := founderSeatStart(t, ctx, founder, team, nil)(name, "false", routeKeyHolder)
 	connected := time.Now()
 	if !started.Result.OK || started.Receipt.Steps["connect"].State != "done" {
 		t.Fatalf("the agent's start: %+v", started)
@@ -218,10 +231,10 @@ func TestRetireAfterMachineRemoveEndsTheMembership(t *testing.T) {
 	defer cancel()
 	t.Setenv(standinghome.EnvVar, "")
 	t.Setenv("AWEB_IDENTITY_HOME", "")
-	const presenceTTL = 100 * time.Second
+	const presenceTTL = 40 * time.Second
 	// Member standing off, as the hosted service runs today: the team refuses
 	// the removed machine's seat as revoked (walk 0.1.5).
-	founder, team, started, connected := connectedFounderAgent(t, ctx, "on-removed", "AWEB_PRESENCE_TTL_SECONDS=100", "AWEB_MEMBER_STANDING=false")
+	founder, team, started, connected := connectedFounderAgent(t, ctx, "on-removed", "AWEB_PRESENCE_TTL_SECONDS=40", "AWEB_MEMBER_STANDING=false", shortEvidenceSetting)
 	resolver := founder.stack.TXTResolver()
 	certificate := admittedCertificate(t, started)
 	// The seat's settings as its start had them: the kernel hands retire the
@@ -244,9 +257,9 @@ console.log(JSON.stringify(seatSettings({ slots: { messaging: "aweb.messaging" }
 	}
 	t.Chdir(pkg) // the capability's modules are found from the package
 	// With member standing off, the service checks a seat's chain on a
-	// status cached for 60 seconds: until then the seat's own delete still
+	// status cached for shortEvidence: until then the seat's own delete still
 	// passes. Past it, the team refuses the seat as revoked.
-	time.Sleep(65 * time.Second)
+	time.Sleep(shortEvidence + 2*time.Second)
 
 	module, err := filepath.Abs("../../../../../framework/oats-package/capabilities/aweb-messaging/lib/seat-retire.mjs")
 	if err != nil {
@@ -349,7 +362,7 @@ func TestRetireAnAgentWhoseKeyIsGone(t *testing.T) {
 		t.Fatalf("retire past the TTL: %+v", retired)
 	}
 
-	again := founderSeatStart(t, ctx, founder, team, nil)("keyless", "false")
+	again := founderSeatStart(t, ctx, founder, team, nil)("keyless", "false", routeKeyHolder)
 	if !again.Result.OK || again.Receipt.Steps["connect"].State != "done" || admittedCertificate(t, again) == certificate {
 		t.Fatalf("start an agent under the same name again: %+v", again)
 	}
@@ -416,12 +429,12 @@ func TestTheWordsOfAWorkspaceNotYetReleasable(t *testing.T) {
 		{`,"stale_after":"2026-12-22T22:10:00+00:00"`, "on-removed's membership has ended. Its machine was removed, so its workspace can be released after 00:10 on 23 December. Run aweb retire on-removed again then."},
 		{``, "on-removed's membership has ended. Its machine was removed, so its workspace is released once it has been idle for the team service's presence window (30 minutes by default). Run aweb retire on-removed again then."},
 	} {
-		got, ok := workspaceNotYetReleasable(refusal(c.detail), "on-removed", false, now)
+		got, ok := workspaceNotYetReleasable(refusal(c.detail), "on-removed", "aweb retire", false, now)
 		if !ok || got != c.want {
 			t.Errorf("detail %q: %q, %v\nwant %q", c.detail, got, ok, c.want)
 		}
 	}
-	if _, ok := workspaceNotYetReleasable(&awid.APIError{StatusCode: 409, Body: `{"detail":{"code":"other"}}`}, "on-removed", false, now); ok {
+	if _, ok := workspaceNotYetReleasable(&awid.APIError{StatusCode: 409, Body: `{"detail":{"code":"other"}}`}, "on-removed", "aweb retire", false, now); ok {
 		t.Error("another refusal is not a workspace not yet releasable")
 	}
 }

@@ -30,6 +30,11 @@ function isRegisteredDID(text) {
   return leadingZeros + significantBytes === 20;
 }
 
+// A word of a reader's command (docs/session-reader.md, docs/task-reader.md of the aweb repository), which runs with
+// no shell: no space, quote or character that a shell would read, so that none looks as if it did something.
+const WORD_RE = /^[A-Za-z0-9@%+=:,._/-]{1,200}$/;
+const READER_WORDS_MAX = 8;
+
 /** Whether the address `text` holds more than a plain ssh user name before its host: a password or a token, also an
  *  encoded one. Anybody who can read the file would have it, and so would whatever is handed the address. */
 function holdsSecret(text) {
@@ -39,6 +44,7 @@ function holdsSecret(text) {
 
 const isMap = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isDomain = (text) => text.length <= 253 && text.split(".").every((label) => LABEL_RE.test(label));
+const lastName = (soul) => soul.slice(soul.lastIndexOf("/") + 1);
 const under = (pointer, key) => `${pointer}/${String(key).replace(/~/g, "~0").replace(/\//g, "~1")}`;
 
 /** `text` as the repository reference the framework reads, or null. A bare host/path is one the framework spells git:host/path. */
@@ -118,7 +124,7 @@ function readDefinition(root, refuse, written) {
     });
   };
 
-  if (!map(root, "", ["organization", "repositories", "packages", "defaults", "rules", "teams"])) return null;
+  if (!map(root, "", ["organization", "repositories", "packages", "defaults", "memory", "tasks", "rules", "teams"])) return null;
   if (root.organization === undefined) refuse("", "The file does not name the organization. Add organization: with its domain.");
   const organization = text(root.organization, "/organization", "a domain in lower case, like acme.com", isDomain);
 
@@ -126,15 +132,19 @@ function readDefinition(root, refuse, written) {
   // aweb), and which automations and how each run went (docs/automation-runs.md). A file that says nothing says
   // no to each: a yes covers what its line named when it was given. report-automations counts only beside
   // report-agents: true, so that whoever wants quiet needs to change that line alone.
-  let everyAgentAnswersToAPerson = true, reportAgents = false, reportAutomations = false;
-  if (root.rules !== undefined && map(root.rules, "/rules", ["every-agent-answers-to-a-person", "report-agents", "report-automations"])) {
-    const rule = root.rules["every-agent-answers-to-a-person"];
-    if (rule !== undefined) everyAgentAnswersToAPerson = rule;
-    if (typeof everyAgentAnswersToAPerson !== "boolean") refuse("/rules/every-agent-answers-to-a-person", "every-agent-answers-to-a-person must be true or false.");
-    if (root.rules["report-agents"] !== undefined) reportAgents = root.rules["report-agents"];
-    if (typeof reportAgents !== "boolean") refuse("/rules/report-agents", "report-agents must be true or false.");
-    if (root.rules["report-automations"] !== undefined) reportAutomations = root.rules["report-automations"];
-    if (typeof reportAutomations !== "boolean") refuse("/rules/report-automations", "report-automations must be true or false.");
+  let everyAgentAnswersToAPerson = true, reportAgents = false, reportAutomations = false, threadsCloseByThemselves = false;
+  if (root.rules !== undefined && map(root.rules, "/rules", ["every-agent-answers-to-a-person", "report-agents", "report-automations", "threads-close-by-themselves"])) {
+    const rule = (name, absent) => {
+      const found = root.rules[name] === undefined ? absent : root.rules[name];
+      if (typeof found !== "boolean") refuse(`/rules/${name}`, `${name} must be true or false.`);
+      return found;
+    };
+    everyAgentAnswersToAPerson = rule("every-agent-answers-to-a-person", true);
+    reportAgents = rule("report-agents", false);
+    reportAutomations = rule("report-automations", false);
+    // Off without the key: the client and the stream bridge read it (docs/mail-and-chat.md of the aweb repository,
+    // "Threads that close by themselves"). It is local: `aweb org apply` sends it nowhere.
+    threadsCloseByThemselves = rule("threads-close-by-themselves", false);
   }
   // A tag or a catalog version can move, and the lock that records the commit is each machine's own, so a
   // fresh machine would run whatever it points at then. The file is signed by its commit; its packages are
@@ -148,11 +158,26 @@ function readDefinition(root, refuse, written) {
   const defaultCapabilities = root.defaults !== undefined && map(root.defaults, "/defaults", ["capabilities"])
     ? list(root.defaults.capabilities, "/defaults/capabilities", "a capability's name") : [];
 
+  /** The words of the command that `key: { reader: [...] }` names, or null: no such key. `reads` says what it reads. */
+  const readerOf = (key, reads) => {
+    const at = `/${key}`, found = root[key];
+    if (found === undefined || !map(found, at, ["reader"])) return null;
+    if (found.reader === undefined) { refuse(at, `${key} names no reader. Add reader:, with the words of the command that reads ${reads}, or remove ${key}:.`); return null; }
+    const words = list(found.reader, `${at}/reader`, "a plain word of a command: letters, digits and @ % + = : , . _ / -", (word) => WORD_RE.test(word));
+    if (Array.isArray(found.reader) && (words.length < 1 || words.length > READER_WORDS_MAX)) refuse(`${at}/reader`, `reader must have 1 to ${READER_WORDS_MAX} words: the command, then its arguments.`);
+    const [command] = words;
+    if (command && (command.startsWith("-") || (command.includes("/") && !command.startsWith("/")))) refuse(`${at}/reader/0`, `${JSON.stringify(command)} is not a command: write its name, which is looked up on PATH, or its absolute path.`);
+    return words;
+  };
+  // The organisation's session reader (aweb.memory, docs/session-reader.md) and its Task reader (docs/task-reader.md
+  // of the aweb repository).
+  const sessionReader = readerOf("memory", "your sessions"), taskReader = readerOf("tasks", "your Tasks");
+
   if (root.teams === undefined) refuse("", "The file names no team. Add teams:, with admin: {} under it.");
   else if (isMap(root.teams) && Object.keys(root.teams).length === 0) refuse("/teams", "teams names no team. Add admin: {} under it.");
   const operationTeam = new Map(), teams = [];
   for (const [name, value, at] of entries(root.teams, "/teams", (key) => NAME_RE.test(key), "a team's name: lowercase letters, digits and dashes")) {
-    if (!map(value, at, ["repositories", "souls", "machines", "permanent-agents", "automations", "operations"])) continue;
+    if (!map(value, at, ["repositories", "souls", "machines", "permanent-agents", "automations", "operations", "warm-coordinator"])) continue;
     const souls = list(value.souls, `${at}/souls`, "a soul's name");
     const machines = entries(value.machines, `${at}/machines`, (key) => MACHINE_RE.test(key), "a machine's name: lowercase letters, digits, dashes and underscores")
       .map(([id, machine, where]) => { map(machine, where, []); return { id }; });
@@ -212,7 +237,22 @@ function readDefinition(root, refuse, written) {
       if (operation !== null && operationTeam.has(operation)) refuse(`${at}/operations/${i}`, `operation ${operation} is already listed by team ${operationTeam.get(operation)}. List it in one team only.`);
       operationTeam.set(operation, name);
     });
-    teams.push({ name, teamId: `${name}:${organization}`, repositories: repositories(value.repositories, `${at}/repositories`), souls, machines, permanentAgents, automations, operations });
+    // The souls that `aweb coordinators` keeps one agent of warm for the team, one soul or a list of them; without
+    // the key, none. `warmCoordinator` is the first, whose agent answers for a soul that is not named. It is local:
+    // `aweb org apply` sends it nowhere. Whether a soul holds top-level threads is read with the souls
+    // (lib/org-souls.mjs), not here.
+    const warm = value["warm-coordinator"], warmAt = `${at}/warm-coordinator`, warmCoordinators = [];
+    if (Array.isArray(warm) && warm.length === 0) refuse(warmAt, "warm-coordinator names no soul. Name one, or remove it.");
+    for (const [found, where] of Array.isArray(warm) ? warm.map((item, i) => [item, under(warmAt, i)]) : [[warm, warmAt]]) {
+      const soul = offered(found, where, "warm-coordinator");
+      if (soul === null) continue;
+      // An agent's name, and what it says in the coordinators' channel, hold the soul's last name only.
+      const last = lastName(soul), other = warmCoordinators.find((named) => lastName(named) === last);
+      if (other === soul) refuse(where, `warm-coordinator names ${soul} two times. Name each soul once.`);
+      else if (other !== undefined) refuse(where, `warm-coordinator names ${other} and ${soul}, and the coordinators' channel knows both as ${last}. Name one of them.`);
+      warmCoordinators.push(soul);
+    }
+    teams.push({ name, teamId: `${name}:${organization}`, repositories: repositories(value.repositories, `${at}/repositories`), souls, machines, permanentAgents, automations, operations, warmCoordinator: warmCoordinators[0] ?? null, warmCoordinators });
   }
-  return { organization, everyAgentAnswersToAPerson, reportAgents, reportAutomations, repositories: repositories(root.repositories, "/repositories"), packages, defaultCapabilities, teams };
+  return { organization, everyAgentAnswersToAPerson, reportAgents, reportAutomations, threadsCloseByThemselves, repositories: repositories(root.repositories, "/repositories"), packages, defaultCapabilities, sessionReader, taskReader, teams };
 }

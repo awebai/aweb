@@ -32,7 +32,7 @@ test("Linux tests: the token reads contents only, no secret is named, and no ste
 test("Linux tests: no input is written into a shell line", () => {
   assertNoInputInShell(linux, {
     inputCount: 4, inputsWhy: "the ref and the files, twice each as environment variables",
-    runLines: [LINGER, RUNTIME_DIR, `${SCRIPT} prepare tested`, "npm ci", "npm ci", `${SCRIPT} run tested`],
+    runLines: [LINGER, RUNTIME_DIR, `${SCRIPT} prepare tested`, "npm ci && npm run check:installed", "npm ci", `${SCRIPT} run tested`],
   });
 });
 

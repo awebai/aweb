@@ -505,7 +505,7 @@ test-awid-pooler:
 # only where Git is new enough (framework/test/helpers/partial-git.mjs).
 .PHONY: prepare-framework test-framework check-framework check-framework-static
 prepare-framework:
-	cd framework && npm ci
+	cd framework && npm ci && npm run check:installed
 	cd framework/packages/desktop && npm ci
 
 test-framework: prepare-framework
@@ -554,7 +554,7 @@ prepare-native-cli-tests: production-awid-sync
 		uv sync --frozen --project "$$project"; \
 	done
 	cd cli/go && go mod download
-	cd framework && npm ci --ignore-scripts
+	cd framework && npm ci --ignore-scripts && npm run check:installed
 
 test-cli: production-awid-sync
 	cd cli/go && go mod download

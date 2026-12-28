@@ -20,8 +20,8 @@ import (
 // A start by the pair asks the team's service which apps the team has, as the
 // person who starts the agent, and gives the agent the default capabilities
 // whose app is there. While the list cannot be read, it gives all of them. The
-// start ends at its admission, which needs a running key holder; the agent's
-// home is made by then, and says what the agent was given.
+// founder's folder of this directory admits the agent, with no key holder; the
+// agent's home says what the agent was given.
 func TestAStartGivesAnAgentTheCapabilitiesOfItsTeamsApps(t *testing.T) {
 	source, err := filepath.Abs("../../../../../framework")
 	if err != nil {
@@ -83,8 +83,8 @@ func TestAStartGivesAnAgentTheCapabilitiesOfItsTeamsApps(t *testing.T) {
 	given := func(agent string) []string {
 		t.Helper()
 		out, err := run("node", filepath.Join(pair, "framework", frameworkbundle.LauncherName), "spawn", "reviewer", "--team", "product", "--name", agent, "--no-launch", "--json")
-		if err == nil || !strings.Contains(out, "No key holder has ever asked") {
-			t.Fatalf("the start did not reach its admission: %v %s", err, out)
+		if err != nil || !strings.Contains(out, `"ok":true`) {
+			t.Fatalf("the start: %v %s", err, out)
 		}
 		modules, err := os.ReadDir(filepath.Join(w.directory, "agents", "reviewer", "instances", agent, ".oats", "modules"))
 		if err != nil {

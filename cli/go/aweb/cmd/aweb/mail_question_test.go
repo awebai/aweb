@@ -65,7 +65,11 @@ func personAndHelperIn(t *testing.T, ctx context.Context, start personTeamWorld)
 	agent = func(args ...string) commandRun {
 		return runCommandLine(t, w.op.stack.TXTResolver(), seat.Root, append([]string{"mail"}, args...)...)
 	}
+	// The person's read of a parent line checks the agent's ID against the
+	// registry of the agent's domain, which the test stack's DNS names.
+	resolver := w.op.stack.TXTResolver()
 	person = func(args ...string) commandRun {
+		defer withTeamServiceResolver(resolver)()
 		return w.personRun(t, prompts, append([]string{"mail"}, args...)...)
 	}
 	both = func(conversation, resolvedBy string, questions ...threadQuestion) {
@@ -78,6 +82,77 @@ func personAndHelperIn(t *testing.T, ctx context.Context, start personTeamWorld)
 		}
 	}
 	return w, agent, person, both
+}
+
+// An agent sets, clears, and updates a thread's parent on the real service via
+// mail send --parent (new thread, conversation-id only, conversation-id with
+// body) and mail ask --parent; both participants read parent_conversation_id
+// and hidden unread counts consistently.
+func TestAgentThreadParentSendAndAsk(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w, agent, person, _ := personAndHelper(t, ctx)
+
+	parent1 := agent("send", "--to-did", w.person.Person.StableID, "--subject", "Parent 1", "--body", "Top thread 1.").thread(t).ConversationID
+	parent2 := agent("send", "--to-did", w.person.Person.StableID, "--subject", "Parent 2", "--body", "Top thread 2.").thread(t).ConversationID
+	// Drain initial unread mail for the person.
+	_ = person("inbox").inbox(t)
+
+	// 1. New thread with --parent sends "parent: <id>" FIRST and then the message.
+	child := agent("send", "--to-did", w.person.Person.StableID, "--subject", "Child", "--body", "Work starts.", "--parent", parent1).thread(t)
+	shown := person("show", "--conversation-id", child.ConversationID).thread(t)
+	if len(shown.Messages) != 2 || shown.Messages[0].Body != "parent: "+parent1 || shown.Messages[1].Body != "Work starts." {
+		t.Fatalf("child messages: %+v", shown.Messages)
+	}
+	if shown.Thread.ParentConversationID != parent1 {
+		t.Fatalf("person reads parent %q, want %q", shown.Thread.ParentConversationID, parent1)
+	}
+	if got := agent("show", "--conversation-id", child.ConversationID).thread(t).Thread.ParentConversationID; got != parent1 {
+		t.Fatalf("agent reads parent %q, want %q", got, parent1)
+	}
+	// Plain `mail threads` (no --state) and `mail inbox --count-only` exclude the hidden parent line.
+	var countOut struct {
+		UnreadCount int `json:"unread_count"`
+	}
+	if r := person("inbox", "--count-only"); r.exit != 0 || json.Unmarshal(r.stdout, &countOut) != nil || countOut.UnreadCount != 1 {
+		t.Fatalf("person inbox --count-only: exit=%d stdout=%s (want 1)", r.exit, r.stdout)
+	}
+	var plainThreads awid.ConversationsResponse
+	if r := person("threads"); r.exit != 0 || json.Unmarshal(r.stdout, &plainThreads) != nil {
+		t.Fatalf("person plain threads: exit=%d stdout=%s", r.exit, r.stdout)
+	}
+	for _, item := range plainThreads.Conversations {
+		if item.ConversationID == child.ConversationID {
+			if item.UnreadCount != 1 || item.LastMessagePreview != "Work starts." {
+				t.Fatalf("plain threads child summary: unread=%d preview=%q, want (1, %q)", item.UnreadCount, item.LastMessagePreview, "Work starts.")
+			}
+		}
+	}
+
+	// 2. --conversation-id with --parent none and no body sends only the parent line and clears parent_conversation_id.
+	cleared := agent("send", "--conversation-id", child.ConversationID, "--parent", "none").thread(t)
+	if cleared.ConversationID != child.ConversationID {
+		t.Fatalf("cleared conversation_id=%q, want %q", cleared.ConversationID, child.ConversationID)
+	}
+	if got := person("show", "--conversation-id", child.ConversationID).thread(t).Thread.ParentConversationID; got != "" {
+		t.Fatalf("parent after none: %q, want empty", got)
+	}
+
+	// 3. --conversation-id with body and --parent sends the message and then the parent line.
+	_ = agent("send", "--conversation-id", child.ConversationID, "--body", "Re-parented.", "--parent", parent2).thread(t)
+	reparented := person("show", "--conversation-id", child.ConversationID).thread(t)
+	if reparented.Thread.ParentConversationID != parent2 {
+		t.Fatalf("parent after re-parent: %q, want %q", reparented.Thread.ParentConversationID, parent2)
+	}
+
+	// 4. mail ask --subject ... --parent sends the parent line first and then the question; question stays open.
+	asked := agent("ask", "--subject", "Approve", "--body", "Sign off?", "--choice", "Yes", "--choice", "No", "--parent", parent1).thread(t)
+	if asked.Thread.ParentConversationID != parent1 {
+		t.Fatalf("ask thread parent %q, want %q", asked.Thread.ParentConversationID, parent1)
+	}
+	if len(asked.Thread.Questions) != 1 || asked.Thread.Questions[0].State != questionOpen {
+		t.Fatalf("ask question state: %+v, want open", asked.Thread.Questions)
+	}
 }
 
 // An agent asks its person, on the real service: both read the same of the
@@ -644,6 +719,14 @@ func TestThreadStateV2(t *testing.T) {
 	elsewhere.ConversationID = "other"
 	elsewhere.SignedPayload = strings.Replace(elsewhere.SignedPayload, `"conversation_id":"thread"`, `"conversation_id":"other"`, 1)
 	noChoice := threadMailOf("m", person, agent, awid.ThreadAct{Act: awid.ThreadAnswer, Question: "q", Choice: 3, Text: "C"})
+	// The person's rename is a line, not words: a mail whose signature covers
+	// its one title line.
+	rename := theirs
+	rename.Body = "title: The new name"
+	rename.SignedPayload = strings.Replace(rename.SignedPayload, `"body":"B, please."`, `"body":"title: The new name"`, 1)
+	if !strings.Contains(rename.SignedPayload, `"body":"title: The new name"`) {
+		t.Fatalf("the rename's signed payload does not hold its body: %s", rename.SignedPayload)
+	}
 	for name, c := range map[string]struct {
 		messages []awid.InboxMessage
 		want     string
@@ -672,6 +755,7 @@ func TestThreadStateV2(t *testing.T) {
 		"by another thread's words":          {[]awid.InboxMessage{ask, elsewhere, answeredBy}, "q open"},
 		"by the question":                    {[]awid.InboxMessage{ask, by("b", "q", agent, person)}, "q open"},
 		"by an act of the person":            {[]awid.InboxMessage{ask, noChoice, answeredBy}, "q open"},
+		"by the person's rename":             {[]awid.InboxMessage{ask, rename, answeredBy}, "q open"},
 		"by their failed words":              {[]awid.InboxMessage{ask, as(theirs, awid.Failed), answeredBy}, "q open"},
 		"by their words of any thread":       {[]awid.InboxMessage{ask, as(theirs, awid.VerifiedLegacy), answeredBy}, "q open"},
 		"by their words not checked yet":     {[]awid.InboxMessage{ask, as(theirs, awid.VerificationStale), answeredBy, withdraw}, "q open unknown"},
@@ -707,7 +791,17 @@ func TestThreadStateV2(t *testing.T) {
 // TestThreadActV2Derivation reads each thread of the shared vectors as both
 // participants do: each mail with the status its reader's checks gave it.
 func TestThreadActV2Derivation(t *testing.T) {
-	raw, err := os.ReadFile("../../../../../docs/vectors/thread-act-v2.json")
+	checkActThreads(t, "../../../../../docs/vectors/thread-act-v2.json")
+}
+
+// The same for an ask of several questions.
+func TestThreadActV3Derivation(t *testing.T) {
+	checkActThreads(t, "../../../../../docs/vectors/thread-act-v3.json")
+}
+
+func checkActThreads(t *testing.T, file string) {
+	t.Helper()
+	raw, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -739,6 +833,8 @@ func TestThreadActV2Derivation(t *testing.T) {
 				Choice        *int    `json:"choice"`
 				ClosedBy      *string `json:"closed_by"`
 				AnsweredByAct *string `json:"answered_by_act"`
+				// Answers are those to each of several questions.
+				Answers []awid.ThreadQuestionAnswer `json:"answers"`
 			} `json:"questions"`
 			Resolved   bool    `json:"resolved"`
 			ResolvedBy *string `json:"resolved_by"`
@@ -792,6 +888,15 @@ func TestThreadActV2Derivation(t *testing.T) {
 				q.ClosedBy != text(want.ClosedBy) || q.AnsweredByAct != text(want.AnsweredByAct) {
 				t.Errorf("%s: question %+v; want %+v", thread.Name, q, want)
 			}
+			var answers []awid.ThreadQuestionAnswer
+			for _, part := range q.Parts {
+				if part.Answer != nil {
+					answers = append(answers, *part.Answer)
+				}
+			}
+			if !reflect.DeepEqual(answers, want.Answers) || (len(q.Parts) > 0) != (want.V == awid.ThreadAskV3) {
+				t.Errorf("%s: the answers %+v; want %+v", thread.Name, answers, want.Answers)
+			}
 		}
 	}
 }
@@ -817,12 +922,20 @@ func TestTheirWords(t *testing.T) {
 	elsewhere := words("elsewhere", person, agent, awid.Verified)
 	elsewhere.ConversationID = "other"
 	elsewhere.SignedPayload = strings.Replace(elsewhere.SignedPayload, `"conversation_id":"thread"`, `"conversation_id":"other"`, 1)
-	thread = append(thread, elsewhere)
+	// The person's rename is a line, not words: a mail whose signature covers
+	// its one title line.
+	rename := words("rename", person, agent, awid.Verified)
+	rename.Body = "title: The new name"
+	rename.SignedPayload = strings.Replace(rename.SignedPayload, `"body":"A."`, `"body":"title: The new name"`, 1)
+	if !strings.Contains(rename.SignedPayload, `"body":"title: The new name"`) {
+		t.Fatalf("the rename's signed payload does not hold its body: %s", rename.SignedPayload)
+	}
+	thread = append(thread, elsewhere, rename)
 	state := threadStateOf("thread", thread[:2], [2]string{})
 	question := state.question("q")
 	for by, want := range map[string]int{
 		"m": 0, "custodial": 0,
-		"early": 2, "mine": 2, "theirs-to-another": 2, "failed": 2, "act": 2, "q": 2, "nowhere": 2, "elsewhere": 2,
+		"early": 2, "mine": 2, "theirs-to-another": 2, "failed": 2, "act": 2, "q": 2, "nowhere": 2, "elsewhere": 2, "rename": 2,
 		"stale": exitUnknownOutcome,
 	} {
 		_, err := theirWords("thread", thread, question, by)

@@ -1,0 +1,1 @@
+- `aweb mail show --json` gives `thread_act` in each mail, and `aweb mail sync` gives it beside `mail`, when the mail signed an act and its signature is good: the act as it was signed. So a program needs no reader of its own for the acts, as for `update`, which an app that counts what is owed must pass over.

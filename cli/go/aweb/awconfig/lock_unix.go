@@ -4,6 +4,7 @@ package awconfig
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"syscall"
 )
@@ -57,6 +58,13 @@ func lockFile(lockPath string, nonBlocking, create, exclusive bool) (*fileLock, 
 		return nil, err
 	}
 	return &fileLock{f: f}, nil
+}
+
+// HeldBy hands the lock to cmd, which is not started yet: it stays held until
+// cmd's process ends too, however this one ends. cmd's own children do not
+// hold it when cmd closes what it was handed on exec, as Node does.
+func (l *fileLock) HeldBy(cmd *exec.Cmd) {
+	cmd.ExtraFiles = append(cmd.ExtraFiles, l.f)
 }
 
 func (l *fileLock) Close() error {

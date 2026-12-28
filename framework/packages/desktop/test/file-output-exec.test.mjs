@@ -70,6 +70,16 @@ test('argv, cwd and env are passed; stdin is ignored; stdout and stderr are the 
   assert.deepEqual(readdirSync(tmp).filter((n) => n.startsWith(FILE_OUTPUT_PREFIX)), [], 'nothing left on disk');
 });
 
+test('the private dir and both files are gone before the child starts, so a client that ends right after the spawn leaves nothing', { skip: !POSIX }, async (t) => {
+  const tmp = scratchTmp(t);
+  // Node reads the environment's values as the last thing before it starts the child.
+  let onDisk = null;
+  const env = Object.defineProperty({ ...process.env }, 'FOE_PROBE', { enumerable: true, get() { onDisk = readdirSync(tmp); return 'read'; } });
+  const { error, stdout } = await run(node, script('process.stdout.write(process.env.FOE_PROBE)'), { env });
+  assert.deepEqual([error, stdout], [null, 'read']);
+  assert.deepEqual(onDisk, [], 'nothing is on disk at the spawn');
+});
+
 test('the private dir and both files are gone as soon as the spawn returns', { skip: !POSIX }, async (t) => {
   const tmp = scratchTmp(t);
   let returned;

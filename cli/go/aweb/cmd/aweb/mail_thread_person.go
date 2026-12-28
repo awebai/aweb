@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"strings"
+	"sync"
 
 	"github.com/awebai/aw/aweb/awid"
 )
@@ -14,6 +15,9 @@ import (
 // commands that inspect multiple threads or re-read a thread call executeWho
 // at most once.
 type personIDCache struct {
+	// lock is held while the person is read, so that a command can ask for
+	// them beside its other reads.
+	lock sync.Mutex
 	done bool
 	id   string
 }
@@ -36,18 +40,30 @@ func resolveThreadPersonID(messages []awid.InboxMessage, personID string) string
 	return ""
 }
 
-// isPersonSender reports whether msg was sent by personID.
+// isPersonSender reports whether msg counts as sent by personID. A mail that
+// failed its check (failed, identity_mismatch) or has no signature to check
+// (unverified) is not counted as the person's. Every other mail with their name
+// is, so that no word of theirs is lost: also a row that is not checked yet, a
+// mail whose evidence cannot be got now, one whose signature names no
+// conversation (verified_legacy), and one that this reader cannot decrypt (its
+// status is failed too). A caller that acts on what the person said asks for a
+// verified mail itself.
 func isPersonSender(msg awid.InboxMessage, personID string) bool {
-	if personID == "" {
+	switch msg.VerificationStatus {
+	case awid.IdentityMismatch, awid.Unverified:
 		return false
+	case awid.Failed:
+		if msg.DecryptError == "" {
+			return false
+		}
 	}
-	if msg.FromStableID == personID || msg.FromDID == personID {
-		return true
-	}
-	if sender, _ := msg.SignedMailParties(); sender != "" && sender == personID {
-		return true
-	}
-	return false
+	return namesPersonSender(msg, personID)
+}
+
+// namesPersonSender reports whether msg names personID as its sender, whatever
+// its check says.
+func namesPersonSender(msg awid.InboxMessage, personID string) bool {
+	return personID != "" && (msg.FromStableID == personID || msg.FromDID == personID)
 }
 
 // isMessageFrom reports whether msg was sent by id.
@@ -81,6 +97,8 @@ func filterVisibleMessages(messages []awid.InboxMessage, isLine func(awid.InboxM
 // (for example, mail ask after executeWho).
 func (m messaging) setPersonID(id string) {
 	if m.personCache != nil {
+		m.personCache.lock.Lock()
+		defer m.personCache.lock.Unlock()
 		m.personCache.done = true
 		m.personCache.id = strings.TrimSpace(id)
 	}
@@ -93,8 +111,12 @@ func (m messaging) threadPersonID(ctx context.Context) string {
 	if m.readsAsPerson() {
 		return m.identity().id()
 	}
-	if m.personCache != nil && m.personCache.done {
-		return m.personCache.id
+	if m.personCache != nil {
+		m.personCache.lock.Lock()
+		defer m.personCache.lock.Unlock()
+		if m.personCache.done {
+			return m.personCache.id
+		}
 	}
 	id := ""
 	if m.Home.Root != "" {

@@ -368,6 +368,12 @@ func TestAPersonWhoseKeyTheServiceHoldsReadsTheirMailAndSendsNone(t *testing.T) 
 		}
 	}
 
+	// The threads that somebody started are for an agent or a program: refused, and no other list in their place.
+	if exit, stdout, stderr := read("mail", "threads", "--started", "--json"); exit == 0 || strings.Contains(stdout, "First matter") ||
+		!strings.Contains(stdout+stderr, "--started is only for an agent's or a program's identity") {
+		t.Errorf("mail threads --started: exit %d, %s%s", exit, stdout, stderr)
+	}
+
 	// The events stream, up to the mail that waits.
 	following, stop := context.WithCancel(ctx)
 	defer stop()

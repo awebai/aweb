@@ -1,0 +1,1437 @@
+{
+  "agent": {
+    "seed_hex": "0707070707070707070707070707070707070707070707070707070707070707",
+    "did": "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z",
+    "stable_id": "did:aw:agent",
+    "address": "acme.com/agent"
+  },
+  "person": {
+    "seed_hex": "0808080808080808080808080808080808080808080808080808080808080808",
+    "did": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+    "stable_id": "did:aw:person",
+    "address": "acme.com/person"
+  },
+  "other": {
+    "seed_hex": "0909090909090909090909090909090909090909090909090909090909090909",
+    "did": "did:key:z6MkwVDfCg9LbbY6xjH3EZk8YSFQZujV5Y4y1ZWeER9tDiN3",
+    "stable_id": "did:aw:other",
+    "address": "acme.com/other"
+  },
+  "messages": [
+    {
+      "name": "an ask of three questions",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "The plan is ready.\n\n1. Which colour?\n   1. Red\n   2. Blue\n2. Which size?\n   1. Small\n   2. Large\n3. Does the name stay?\n   1. Keep it\n   2. Another one\n",
+      "signed_payload": "{\"body\":\"The plan is ready.\\n\\n1. Which colour?\\n   1. Red\\n   2. Blue\\n2. Which size?\\n   1. Small\\n   2. Large\\n3. Does the name stay?\\n   1. Keep it\\n   2. Another one\\n\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"questions\":[{\"choices\":[\"Red\",\"Blue\"],\"text\":\"Which colour?\"},{\"choices\":[\"Small\",\"Large\"],\"text\":\"Which size?\"},{\"choices\":[\"Keep it\",\"Another one\"],\"text\":\"Does the name stay?\"}],\"v\":3},\"timestamp\":\"2026-12-24T12:01:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "XGQZuneVCV5esSBjpyXtQGMLZ+kdkiu/wZkUuDoDvshIex+ALh8uTdJnW3KwYvsf0kilwg+d5wxcixu8v2PoCw",
+      "act": {
+        "act": "ask",
+        "questions": [
+          {
+            "choices": [
+              "Red",
+              "Blue"
+            ],
+            "text": "Which colour?"
+          },
+          {
+            "choices": [
+              "Small",
+              "Large"
+            ],
+            "text": "Which size?"
+          },
+          {
+            "choices": [
+              "Keep it",
+              "Another one"
+            ],
+            "text": "Does the name stay?"
+          }
+        ],
+        "v": 3
+      }
+    },
+    {
+      "name": "a v2 question",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0002",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Which colour?\n\n1. Red\n2. Blue\n",
+      "signed_payload": "{\"body\":\"Which colour?\\n\\n1. Red\\n2. Blue\\n\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0002\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"choices\":[\"Red\",\"Blue\"],\"v\":2},\"timestamp\":\"2026-12-24T12:02:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "edtXTDUTQGZIgr37gCeeLced2W0XIlbD33YeP6IbhgWt5fN2fC+FneBGhUI0hlQLl6XTXGncRl8KuX3dlPapCg",
+      "act": {
+        "act": "ask",
+        "choices": [
+          "Red",
+          "Blue"
+        ],
+        "v": 2
+      }
+    },
+    {
+      "name": "an ask at each limit",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0003",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "1. qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq1\n   1. aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n   2. bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n   3. cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\n   4. dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n   5. eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n2. qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq2\n   1. aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n   2. bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n   3. cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\n   4. dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n   5. eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n3. qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq3\n   1. aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n   2. bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n   3. cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\n   4. dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n   5. eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n4. qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq4\n   1. aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n   2. bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n   3. cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\n   4. dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n   5. eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n5. qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq5\n   1. aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n   2. bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n   3. cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\n   4. dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n   5. eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n",
+      "signed_payload": "{\"body\":\"1. qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq1\\n   1. aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n   2. bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\n   3. cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\\n   4. dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\\n   5. eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\\n2. qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq2\\n   1. aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n   2. bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\n   3. cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\\n   4. dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\\n   5. eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\\n3. qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq3\\n   1. aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n   2. bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\n   3. cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\\n   4. dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\\n   5. eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\\n4. qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq4\\n   1. aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n   2. bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\n   3. cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\\n   4. dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\\n   5. eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\\n5. qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq5\\n   1. aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n   2. bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\n   3. cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\\n   4. dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\\n   5. eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\\n\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0003\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"questions\":[{\"choices\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\"],\"text\":\"qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq1\"},{\"choices\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\"],\"text\":\"qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq2\"},{\"choices\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\"],\"text\":\"qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq3\"},{\"choices\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\"],\"text\":\"qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq4\"},{\"choices\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\"],\"text\":\"qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq5\"}],\"v\":3},\"timestamp\":\"2026-12-24T12:03:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "UyE+gpm925SG3H10cKv311hQPObgZ8Z4l8PYajZ3CJYDMsMIe41rRPM+8WqNMT2sCGUUOcHWqUpjIe9jq7K7Dg",
+      "act": {
+        "act": "ask",
+        "questions": [
+          {
+            "choices": [
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            ],
+            "text": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq1"
+          },
+          {
+            "choices": [
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            ],
+            "text": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq2"
+          },
+          {
+            "choices": [
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            ],
+            "text": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq3"
+          },
+          {
+            "choices": [
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            ],
+            "text": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq4"
+          },
+          {
+            "choices": [
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            ],
+            "text": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq5"
+          }
+        ],
+        "v": 3
+      }
+    },
+    {
+      "name": "an ask of one question",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0004",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Which?",
+      "signed_payload": "{\"body\":\"Which?\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0004\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"questions\":[{\"choices\":[\"Red\",\"Blue\"],\"text\":\"Which colour?\"}],\"v\":3},\"timestamp\":\"2026-12-24T12:04:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "ww1eolYp77unJd9Gx2MS/8b+DEm7NLLyopmXMz0Zzn2cOLOY626aXo66dvA0fg5z2zfYqLfI6xm3MCydD0ioAQ",
+      "act": null
+    },
+    {
+      "name": "an ask of no question",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0005",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Which?",
+      "signed_payload": "{\"body\":\"Which?\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0005\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"questions\":[],\"v\":3},\"timestamp\":\"2026-12-24T12:05:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "8LAGFM+tgYLAGmPQW7YFeVE3t0WkhyLDNHN1tGaEbS33S88jA2zo3McOsom05AeNT7fohIUfTUi38DftLeVIBw",
+      "act": null
+    },
+    {
+      "name": "an ask of six questions",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0006",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Which?",
+      "signed_payload": "{\"body\":\"Which?\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0006\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"questions\":[{\"choices\":[\"Yes\"],\"text\":\"Is it 0?\"},{\"choices\":[\"Yes\"],\"text\":\"Is it 1?\"},{\"choices\":[\"Yes\"],\"text\":\"Is it 2?\"},{\"choices\":[\"Yes\"],\"text\":\"Is it 3?\"},{\"choices\":[\"Yes\"],\"text\":\"Is it 4?\"},{\"choices\":[\"Yes\"],\"text\":\"Is it 5?\"}],\"v\":3},\"timestamp\":\"2026-12-24T12:06:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "dZYE8BiA83/KOzWUJbwUArzVUL/7mjALjlGWMk0bkaZxlzX4ObsixBmqpaPTEmG4wUwkcVrq1/sgsl8lYwUkBw",
+      "act": null
+    },
+    {
+      "name": "an ask with choices beside its questions",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0007",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Which?",
+      "signed_payload": "{\"body\":\"Which?\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0007\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"choices\":[\"Red\"],\"questions\":[{\"choices\":[\"Red\",\"Blue\"],\"text\":\"Which colour?\"},{\"choices\":[\"Small\",\"Large\"],\"text\":\"Which size?\"}],\"v\":3},\"timestamp\":\"2026-12-24T12:07:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "5zzSZHxx0h1B2vjZB0HPsEfli10u/ZmA8nadG3Ee2l5UueoqY1gKk2lBiKMOd4NFDaLYD4Kk5y6ekM2qqR7MDg",
+      "act": null
+    },
+    {
+      "name": "an ask of questions with v 2",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0008",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Which?",
+      "signed_payload": "{\"body\":\"Which?\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0008\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"questions\":[{\"choices\":[\"Red\",\"Blue\"],\"text\":\"Which colour?\"},{\"choices\":[\"Small\",\"Large\"],\"text\":\"Which size?\"}],\"v\":2},\"timestamp\":\"2026-12-24T12:08:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "ZSD7++TupZufvnt0TEna0gS5YCzejH8g3HcTX6gOoEk4CDwRFMg8V9Jo68R/n+e9++LnKBpNuRDs3ADRs3nlDQ",
+      "act": null
+    },
+    {
+      "name": "an ask of questions with no v",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0009",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Which?",
+      "signed_payload": "{\"body\":\"Which?\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0009\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"questions\":[{\"choices\":[\"Red\",\"Blue\"],\"text\":\"Which colour?\"},{\"choices\":[\"Small\",\"Large\"],\"text\":\"Which size?\"}]},\"timestamp\":\"2026-12-24T12:09:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "Au5AwNUxx0649AnyUJFX4r+tyDro6aQacgqYTsCQ+fvNx/U40AsQ/7EG5j4pk8kAHSwq750hqD7wtULHwdxlAA",
+      "act": null
+    },
+    {
+      "name": "an ask with v 3 as a string",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a000a",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Which?",
+      "signed_payload": "{\"body\":\"Which?\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a000a\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"questions\":[{\"choices\":[\"Red\",\"Blue\"],\"text\":\"Which colour?\"},{\"choices\":[\"Small\",\"Large\"],\"text\":\"Which size?\"}],\"v\":\"3\"},\"timestamp\":\"2026-12-24T12:10:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "Py1Iln9sUWvTrWFWkA6561+fIjgDuFHc2nHEyW9/1rtMrOHzeQBeBvbMX4lKAx58lO2FGD1xg5Q9H2TcCHpvBg",
+      "act": null
+    },
+    {
+      "name": "an ask with a question of no choice",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a000b",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Which?",
+      "signed_payload": "{\"body\":\"Which?\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a000b\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"questions\":[{\"choices\":[\"Red\",\"Blue\"],\"text\":\"Which colour?\"},{\"choices\":[],\"text\":\"Which size?\"}],\"v\":3},\"timestamp\":\"2026-12-24T12:11:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "UnfpGgjOB3G6Dy6AYe9KpLSeSunZGF9y6/9H4dkvt42/wyvdj8sNHv6cyKDn+NTQIUmLA8XrX4GK8w1IRXBoDg",
+      "act": null
+    },
+    {
+      "name": "an ask with a question of six choices",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a000c",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Which?",
+      "signed_payload": "{\"body\":\"Which?\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a000c\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"questions\":[{\"choices\":[\"Red\",\"Blue\"],\"text\":\"Which colour?\"},{\"choices\":[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\"],\"text\":\"Which size?\"}],\"v\":3},\"timestamp\":\"2026-12-24T12:12:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "H7LEfR3drD5Z3+lutzBNB4mf6GQ6MT3BE2ztXhnXeqDda8KllD3eQcUWSRi6cv+YNHbdK/z0w2j0JmMo6q4gCg",
+      "act": null
+    },
+    {
+      "name": "an ask with the same choice twice",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a000d",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Which?",
+      "signed_payload": "{\"body\":\"Which?\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a000d\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"questions\":[{\"choices\":[\"Red\",\"Blue\"],\"text\":\"Which colour?\"},{\"choices\":[\"Small\",\"Small\"],\"text\":\"Which size?\"}],\"v\":3},\"timestamp\":\"2026-12-24T12:13:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "+7VO88md+F9AabxQnndWO3BtplLlKU1JdrBzRHyqPPERzNDDbSiCA3Qzs58H3mgyWvDwGzRjQW59mkgyBdHXBQ",
+      "act": null
+    },
+    {
+      "name": "an ask with a choice of 201 characters",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a000e",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Which?",
+      "signed_payload": "{\"body\":\"Which?\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a000e\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"questions\":[{\"choices\":[\"Red\",\"Blue\"],\"text\":\"Which colour?\"},{\"choices\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"],\"text\":\"Which size?\"}],\"v\":3},\"timestamp\":\"2026-12-24T12:14:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "y1ovJQbl0t9hcWcDzJVEQOJlih72LFPAS5cJzgAX5zy+RUSm0EZG9A0QtgzNdQmmtzWoDV0e7iQPS9e+9MuOBQ",
+      "act": null
+    },
+    {
+      "name": "an ask with a question of no text",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a000f",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Which?",
+      "signed_payload": "{\"body\":\"Which?\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a000f\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"questions\":[{\"choices\":[\"Red\",\"Blue\"],\"text\":\"Which colour?\"},{\"choices\":[\"Small\"],\"text\":\"\"}],\"v\":3},\"timestamp\":\"2026-12-24T12:15:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "TOuNo13IFVHRyGY1+zlERK7l+GnPgfBsQKFoSPTrFnK8v2igCLB68h7JQkGErIh8vWpikHpJmZt+AalnB9/7AQ",
+      "act": null
+    },
+    {
+      "name": "an ask with a question of 501 characters",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0010",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Which?",
+      "signed_payload": "{\"body\":\"Which?\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0010\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"questions\":[{\"choices\":[\"Red\",\"Blue\"],\"text\":\"Which colour?\"},{\"choices\":[\"Small\"],\"text\":\"qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\"}],\"v\":3},\"timestamp\":\"2026-12-24T12:16:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "wxT+cscdeWKbKVTxWmvPIJIEabIvvJOeunIdCzobKKfVmEUKnJcbJvj1nYx8w0RAfxc5cRNSUmH5PKI+v3JqDQ",
+      "act": null
+    },
+    {
+      "name": "an ask with a question of two lines",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0011",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Which?",
+      "signed_payload": "{\"body\":\"Which?\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0011\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"questions\":[{\"choices\":[\"Red\",\"Blue\"],\"text\":\"Which colour?\"},{\"choices\":[\"Small\"],\"text\":\"Which\\nsize?\"}],\"v\":3},\"timestamp\":\"2026-12-24T12:17:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "d7YGfmsBRIXEArZlL5SiYVrAs4Slmxu8HnLWc96538O7TRZ92v+LG9FX7DqIUdtfgWmQZWgGqljDcFLhG335Cg",
+      "act": null
+    },
+    {
+      "name": "an ask with another field in a question",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0012",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Which?",
+      "signed_payload": "{\"body\":\"Which?\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0012\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"questions\":[{\"choices\":[\"Red\",\"Blue\"],\"text\":\"Which colour?\"},{\"choices\":[\"Small\",\"Large\"],\"id\":2,\"text\":\"Which size?\"}],\"v\":3},\"timestamp\":\"2026-12-24T12:18:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "rNrw3uTbfK4XBRY6exy+JpxAzNTOTUxbpqayAbejQI5z9HexhEuzhsSIwO6CbmSGikPrpdK5ILlkoPtXOnN8Dw",
+      "act": null
+    },
+    {
+      "name": "the answer",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0013",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "My answers.",
+      "signed_payload": "{\"body\":\"My answers.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0013\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"answers\":[{\"choice\":2,\"text\":\"Blue\"},{\"text\":\"Medium, and\\n\\tlarge for the first one.\"},{\"choice\":1,\"text\":\"Keep it\"}],\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:19:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "gRUAGHMR+1PuaRp/ybkw2NwKWepI9pau2PmYij0T1HIlZ3bT2CeXNUhyCCezfYmttDG2OvVBREsC1sigqNysCA",
+      "act": {
+        "act": "answer",
+        "question": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+        "answers": [
+          {
+            "choice": 2,
+            "text": "Blue"
+          },
+          {
+            "text": "Medium, and\n\tlarge for the first one."
+          },
+          {
+            "choice": 1,
+            "text": "Keep it"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an answer of choices alone",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0014",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "My answers.",
+      "signed_payload": "{\"body\":\"My answers.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0014\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"answers\":[{\"choice\":1,\"text\":\"Red\"},{\"choice\":2,\"text\":\"Large\"},{\"choice\":2,\"text\":\"Another one\"}],\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:20:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "l6jvaVojCu6sIKZOgmqQnB0Irdd6dVTxuq7KZZPIm6ElnUCD/0gG8tB/MrJqwSt0ySPyKVII9bOdv5UpNJxPBw",
+      "act": {
+        "act": "answer",
+        "question": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+        "answers": [
+          {
+            "choice": 1,
+            "text": "Red"
+          },
+          {
+            "choice": 2,
+            "text": "Large"
+          },
+          {
+            "choice": 2,
+            "text": "Another one"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an answer in words alone",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0015",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "My answers.",
+      "signed_payload": "{\"body\":\"My answers.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0015\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"answers\":[{\"text\":\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\"},{\"text\":\"2\"},{\"text\":\"Blue\"}],\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:21:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "DASGbnZKqiGeHrBExhd5PyFvuGiyClFi5OiT10QaeQaCHvtn5xjFoomwPRz42HWBgfEEl8hVo2xCXzFMwzuoDA",
+      "act": {
+        "act": "answer",
+        "question": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+        "answers": [
+          {
+            "text": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"
+          },
+          {
+            "text": "2"
+          },
+          {
+            "text": "Blue"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an answer to two of three",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0016",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "My answers.",
+      "signed_payload": "{\"body\":\"My answers.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0016\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"answers\":[{\"choice\":2,\"text\":\"Blue\"},{\"text\":\"Medium, and\\n\\tlarge for the first one.\"}],\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:22:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "y/qMSsrDao2XWQQnl8EAbd/L8m1hsUefGv7AHG+O+ZOKoZAKohqZknMeClUHydybwppoRmMFz9a8x3q37bWdAQ",
+      "act": {
+        "act": "answer",
+        "question": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+        "answers": [
+          {
+            "choice": 2,
+            "text": "Blue"
+          },
+          {
+            "text": "Medium, and\n\tlarge for the first one."
+          }
+        ]
+      }
+    },
+    {
+      "name": "an answer to four of three",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0017",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "My answers.",
+      "signed_payload": "{\"body\":\"My answers.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0017\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"answers\":[{\"choice\":2,\"text\":\"Blue\"},{\"text\":\"Medium, and\\n\\tlarge for the first one.\"},{\"choice\":1,\"text\":\"Keep it\"},{\"text\":\"And this.\"}],\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:23:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "2zmUNT+SJXDJ/vO24F7tM4tyK3xnvUEPBGf9AWCDmxIeigNf3JP/uCZj8IQ/cxSnFMD0rMrEv8nBidUbYDh8Ag",
+      "act": {
+        "act": "answer",
+        "question": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+        "answers": [
+          {
+            "choice": 2,
+            "text": "Blue"
+          },
+          {
+            "text": "Medium, and\n\tlarge for the first one."
+          },
+          {
+            "choice": 1,
+            "text": "Keep it"
+          },
+          {
+            "text": "And this."
+          }
+        ]
+      }
+    },
+    {
+      "name": "an answer with a choice that is not there",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0018",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "My answers.",
+      "signed_payload": "{\"body\":\"My answers.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0018\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"answers\":[{\"choice\":3,\"text\":\"Green\"},{\"text\":\"Medium, and\\n\\tlarge for the first one.\"},{\"choice\":1,\"text\":\"Keep it\"}],\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:24:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "wR5gt3/oiIXZDjw+rD6+1kKUsRTB5N19Ol/mik8uGgmX+5C4efDsqEUcxWzgIEBtAPoOFNRsvId2JF12nRHGBw",
+      "act": {
+        "act": "answer",
+        "question": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+        "answers": [
+          {
+            "choice": 3,
+            "text": "Green"
+          },
+          {
+            "text": "Medium, and\n\tlarge for the first one."
+          },
+          {
+            "choice": 1,
+            "text": "Keep it"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an answer with other words for a choice",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0019",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "My answers.",
+      "signed_payload": "{\"body\":\"My answers.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0019\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"answers\":[{\"choice\":2,\"text\":\"Red\"},{\"text\":\"Medium, and\\n\\tlarge for the first one.\"},{\"choice\":1,\"text\":\"Keep it\"}],\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:25:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "oHg4GIb7XoY4P7UWvlDEclgoO0nc1qErsOUKpPIBFhitCqLKN8/M2eUf32ChB56hvbb7BmIT3Er+lbFQFzeUAg",
+      "act": {
+        "act": "answer",
+        "question": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+        "answers": [
+          {
+            "choice": 2,
+            "text": "Red"
+          },
+          {
+            "text": "Medium, and\n\tlarge for the first one."
+          },
+          {
+            "choice": 1,
+            "text": "Keep it"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an answer of the agent",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a001a",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "My answers.",
+      "signed_payload": "{\"body\":\"My answers.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a001a\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"answers\":[{\"choice\":2,\"text\":\"Blue\"},{\"text\":\"Medium, and\\n\\tlarge for the first one.\"},{\"choice\":1,\"text\":\"Keep it\"}],\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:26:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "47z7Gm8T2JSZz6Rst6iJ8Brfv9K3EgSbmUD8aVttrt7WWJemgY40T46bKGSnSSjhMfdhL1InqoNDqMpqEbqsBQ",
+      "act": {
+        "act": "answer",
+        "question": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+        "answers": [
+          {
+            "choice": 2,
+            "text": "Blue"
+          },
+          {
+            "text": "Medium, and\n\tlarge for the first one."
+          },
+          {
+            "choice": 1,
+            "text": "Keep it"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an answer of one choice",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a001b",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "2. Blue",
+      "signed_payload": "{\"body\":\"2. Blue\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a001b\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"choice\":2,\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\",\"text\":\"Blue\"},\"timestamp\":\"2026-12-24T12:27:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "tudT9yw5qW5kAJQ9oB+yVMObLTO2TSU+HRghlNJNfG6mxmKZC7U9hmLEf23hZax3aQYFFqLJj+ZT4I4tArtiAQ",
+      "act": {
+        "act": "answer",
+        "question": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+        "choice": 2,
+        "text": "Blue"
+      }
+    },
+    {
+      "name": "several answers to the v2 question",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a001c",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "My answers.",
+      "signed_payload": "{\"body\":\"My answers.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a001c\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"answers\":[{\"choice\":2,\"text\":\"Blue\"},{\"choice\":1,\"text\":\"Small\"}],\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0002\"},\"timestamp\":\"2026-12-24T12:28:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "/AzyGqUdjrl/OHfASPTeSy1+nOyk9Np1cevMma5EgxQS9BykgUG9wSQRupMEOCfgJRkeZVN/wXVmPePUTrN5Dw",
+      "act": {
+        "act": "answer",
+        "question": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0002",
+        "answers": [
+          {
+            "choice": 2,
+            "text": "Blue"
+          },
+          {
+            "choice": 1,
+            "text": "Small"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an answer with one entry",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a001d",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "My answers.",
+      "signed_payload": "{\"body\":\"My answers.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a001d\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"answers\":[{\"choice\":2,\"text\":\"Blue\"}],\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:29:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "5p3QibAIlYPCklWtdOn7OCayB4ZVKGUtp13OU4nJmKlvTC1Ofsv5yWBkwOk9mDBAlFkaYRCGEt4+Px4Y+V9eBg",
+      "act": null
+    },
+    {
+      "name": "an answer with six entries",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a001e",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "My answers.",
+      "signed_payload": "{\"body\":\"My answers.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a001e\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"answers\":[{\"text\":\"Yes\"},{\"text\":\"Yes\"},{\"text\":\"Yes\"},{\"text\":\"Yes\"},{\"text\":\"Yes\"},{\"text\":\"Yes\"}],\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:30:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "s/dP3le8SXSl9qJ8ZB+8s0+gaA8zNYwN1jQPlJRQYcqeI5RPkIqkxcbnPnC9BWMI5rtsYyiT072lrmmWCzTXDQ",
+      "act": null
+    },
+    {
+      "name": "an answer with a choice beside its answers",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a001f",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "My answers.",
+      "signed_payload": "{\"body\":\"My answers.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a001f\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"answers\":[{\"choice\":2,\"text\":\"Blue\"},{\"text\":\"Medium, and\\n\\tlarge for the first one.\"},{\"choice\":1,\"text\":\"Keep it\"}],\"choice\":2,\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:31:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "8lBu7hWnUE6yw+RDprFAb+7HECwiW0LtQHp75+1jhpWcRAsMMrkkEHke/rnIc4IRI1OVjKVP6VdgDdhItumTCQ",
+      "act": null
+    },
+    {
+      "name": "an answer with choice 0",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0020",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "My answers.",
+      "signed_payload": "{\"body\":\"My answers.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0020\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"answers\":[{\"choice\":0,\"text\":\"Red\"},{\"text\":\"Medium, and\\n\\tlarge for the first one.\"},{\"choice\":1,\"text\":\"Keep it\"}],\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:32:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "UaVd9cvZ8YeWmN7cc+ejWnnWA0xZNHv9uXeJ8eczPZy7cz/GcATxG3r4WwflWb0V6ckdP2iuu0Dcglm6PEMgBA",
+      "act": null
+    },
+    {
+      "name": "an answer with choice 6",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0021",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "My answers.",
+      "signed_payload": "{\"body\":\"My answers.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0021\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"answers\":[{\"choice\":6,\"text\":\"Red\"},{\"text\":\"Medium, and\\n\\tlarge for the first one.\"},{\"choice\":1,\"text\":\"Keep it\"}],\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:33:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "v4RSbBNQY9j298mrwKrNgrWMJnqBztQiq1VWC9smGgF4mH3aHtUyMc0i/v5n+x7mtJFPFIDAUpXhuX8EkTLEDg",
+      "act": null
+    },
+    {
+      "name": "an answer with no words",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0022",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "My answers.",
+      "signed_payload": "{\"body\":\"My answers.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0022\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"answers\":[{\"text\":\"\"},{\"text\":\"Medium, and\\n\\tlarge for the first one.\"},{\"choice\":1,\"text\":\"Keep it\"}],\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:34:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "QIyAV6XkSiTn48mN74D8SEEdXLXa0GNDbzPn3b0UPytFdtSIE9ii/BtMvJJ++zMLdd95gvhe7T5h9r2OQKCyBQ",
+      "act": null
+    },
+    {
+      "name": "an answer with words of 4001 characters",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0023",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "My answers.",
+      "signed_payload": "{\"body\":\"My answers.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0023\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"answers\":[{\"text\":\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\"},{\"text\":\"Medium, and\\n\\tlarge for the first one.\"},{\"choice\":1,\"text\":\"Keep it\"}],\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:35:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "O16qT/oBwM6d7HxxTN2jek60ygMIGZhlpp7tBmCGusaZ3ROsJcGDEaS+U+duxDuYCmhytK+ylb4+ebnMVU28CQ",
+      "act": null
+    },
+    {
+      "name": "an answer with space around its words",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0024",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "My answers.",
+      "signed_payload": "{\"body\":\"My answers.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0024\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"answers\":[{\"text\":\" Blue\"},{\"text\":\"Medium, and\\n\\tlarge for the first one.\"},{\"choice\":1,\"text\":\"Keep it\"}],\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:36:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "9r6G4DpTb8jVhwZ0IdcQumB/VCA6yN+8Aw8hdmRTaxNPd3pft403jPFiQz3z5ZXRGeR2kjy2LOKziySaz1j7AA",
+      "act": null
+    },
+    {
+      "name": "an answer with a control character",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0025",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "My answers.",
+      "signed_payload": "{\"body\":\"My answers.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0025\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"answers\":[{\"text\":\"Blue\\r\\nor red\"},{\"text\":\"Medium, and\\n\\tlarge for the first one.\"},{\"choice\":1,\"text\":\"Keep it\"}],\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:37:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "Nsv6Iw3ri2xp1OIYb9Mj8uE/C8trt48A1VLBJ8m+bcEAlCOPt+4NVNyL5qRHoha4WwlaHf9sXx98J8YWHWW9DQ",
+      "act": null
+    },
+    {
+      "name": "an answer with another field in an entry",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0026",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "My answers.",
+      "signed_payload": "{\"body\":\"My answers.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0026\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"answers\":[{\"choice\":2,\"text\":\"Blue\",\"why\":\"x\"},{\"text\":\"Medium, and\\n\\tlarge for the first one.\"},{\"choice\":1,\"text\":\"Keep it\"}],\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:38:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "gHjhvBbYkri3II+3N3ZUBs6oswu5za/eR0CZtHORtYpGtrOKfsbkH//zS8YYvVO/0LO37c2/bYJT1RbKlFlrCA",
+      "act": null
+    },
+    {
+      "name": "the person's words",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0027",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Blue, large, and keep the name.",
+      "signed_payload": "{\"body\":\"Blue, large, and keep the name.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0027\",\"priority\":\"normal\",\"subject\":\"Colour\",\"timestamp\":\"2026-12-24T12:39:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "3+LyWCvfSLNcFjJ/Y/zFz0qmonXmEL3Jwr0IS6LMM8O3ZN4K4zSykiIwAvrzfpVXgkQGNHXy2rFC2DIEvNETAQ",
+      "act": null
+    },
+    {
+      "name": "answered_by",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0028",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Your message answers these questions.",
+      "signed_payload": "{\"body\":\"Your message answers these questions.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0028\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answered_by\",\"by\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0027\",\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:40:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "v9tWmKDNQJZZxw1upfcZshasywE/8HAG1phhUDiWuP7pNuSxxDxX+8tuhAv2nB2XqK0010LrrtOgugrmSAhIDQ",
+      "act": {
+        "act": "answered_by",
+        "question": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+        "by": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0027"
+      }
+    },
+    {
+      "name": "the asker withdraws",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0029",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "I have withdrawn this question.",
+      "signed_payload": "{\"body\":\"I have withdrawn this question.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0029\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"withdraw\",\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:41:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "Ks3HDJVzz4SKAslYB9yY1+6fwuhuD2MwBNuW5d7gieucby3eIFBg6LU9v9MOYo13qm0FVUeTlEiWejzmXMILCw",
+      "act": {
+        "act": "withdraw",
+        "question": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001"
+      }
+    },
+    {
+      "name": "the person resolves",
+      "from": "person",
+      "to": "agent",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a002a",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "Resolved.",
+      "signed_payload": "{\"body\":\"Resolved.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a002a\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"resolve\"},\"timestamp\":\"2026-12-24T12:42:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "Xms3N67MARcT3AZfkmJWC6BfRWUaBQ3rNZANMjnuX/curcxvqZinGgrQNB0uyRME/w787qe5lUSpORzDEMqyDw",
+      "act": {
+        "act": "resolve"
+      }
+    },
+    {
+      "name": "an update",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a002b",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "The build runs.",
+      "signed_payload": "{\"body\":\"The build runs.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a002b\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"update\"},\"timestamp\":\"2026-12-24T12:43:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "q+3SrC37Trz6ZfnEndB2foYpigB1YLVAFxXRhIUkdpvu88zAmEghIXm/SGouYmL2K657SRMeyUNFHmXtXBcNAQ",
+      "act": {
+        "act": "update"
+      }
+    },
+    {
+      "name": "an update with another field",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a002c",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "The build runs.",
+      "signed_payload": "{\"body\":\"The build runs.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a002c\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"update\",\"question\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001\"},\"timestamp\":\"2026-12-24T12:44:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "1BtD7lT5wrDK3QXsyuTVA/9SPKjSXIBC+djHIrIiofbyj8umWmMY5XqfJbSPdJCJEiJ3lgCZkuiTRVUlwIBkAQ",
+      "act": null
+    },
+    {
+      "name": "an update with a v",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a002d",
+      "conversation_id": "6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+      "body": "The build runs.",
+      "signed_payload": "{\"body\":\"The build runs.\",\"conversation_id\":\"6b7c8d9e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a002d\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"update\",\"v\":3},\"timestamp\":\"2026-12-24T12:45:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "q+dGjDZi3ishcP7j+TJDGpjllUq0aRbfV4HyoeTvODVArG/nOPIKdKC5B9PxAdIS31nQY8gGuf9Z3wtCSANOCw",
+      "act": null
+    }
+  ],
+  "threads": [
+    {
+      "name": "asked",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "open",
+          "choice": null,
+          "answers": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "answered with choices and words",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        },
+        {
+          "message": "the answer",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "answered",
+          "choice": null,
+          "answers": [
+            {
+              "choice": 2,
+              "text": "Blue"
+            },
+            {
+              "text": "Medium, and\n\tlarge for the first one."
+            },
+            {
+              "choice": 1,
+              "text": "Keep it"
+            }
+          ],
+          "closed_by": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0013",
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "an answer of choices alone",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        },
+        {
+          "message": "an answer of choices alone",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "answered",
+          "choice": null,
+          "answers": [
+            {
+              "choice": 1,
+              "text": "Red"
+            },
+            {
+              "choice": 2,
+              "text": "Large"
+            },
+            {
+              "choice": 2,
+              "text": "Another one"
+            }
+          ],
+          "closed_by": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0014",
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "an answer in words alone",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        },
+        {
+          "message": "an answer in words alone",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "answered",
+          "choice": null,
+          "answers": [
+            {
+              "text": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"
+            },
+            {
+              "text": "2"
+            },
+            {
+              "text": "Blue"
+            }
+          ],
+          "closed_by": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0015",
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "an answer to two of three counts for nothing",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        },
+        {
+          "message": "an answer to two of three",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "open",
+          "choice": null,
+          "answers": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "an answer to four of three counts for nothing",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        },
+        {
+          "message": "an answer to four of three",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "open",
+          "choice": null,
+          "answers": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "an answer with a choice that is not there counts for nothing",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        },
+        {
+          "message": "an answer with a choice that is not there",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "open",
+          "choice": null,
+          "answers": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "an answer with other words for a choice counts for nothing",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        },
+        {
+          "message": "an answer with other words for a choice",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "open",
+          "choice": null,
+          "answers": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "an answer of the agent counts for nothing",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        },
+        {
+          "message": "an answer of the agent",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "open",
+          "choice": null,
+          "answers": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "an answer of one choice counts for nothing",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        },
+        {
+          "message": "an answer of one choice",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "open",
+          "choice": null,
+          "answers": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "an answer with one entry counts for nothing",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        },
+        {
+          "message": "an answer with one entry",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "open",
+          "choice": null,
+          "answers": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "the first answer counts",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        },
+        {
+          "message": "the answer",
+          "status": "verified"
+        },
+        {
+          "message": "an answer of choices alone",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "answered",
+          "choice": null,
+          "answers": [
+            {
+              "choice": 2,
+              "text": "Blue"
+            },
+            {
+              "text": "Medium, and\n\tlarge for the first one."
+            },
+            {
+              "choice": 1,
+              "text": "Keep it"
+            }
+          ],
+          "closed_by": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0013",
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "words leave it open",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "open",
+          "choice": null,
+          "answers": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "words, then the answer",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verified"
+        },
+        {
+          "message": "the answer",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "answered",
+          "choice": null,
+          "answers": [
+            {
+              "choice": 2,
+              "text": "Blue"
+            },
+            {
+              "text": "Medium, and\n\tlarge for the first one."
+            },
+            {
+              "choice": 1,
+              "text": "Keep it"
+            }
+          ],
+          "closed_by": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0013",
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "answered_by names the person's words",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verified"
+        },
+        {
+          "message": "answered_by",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "answered",
+          "choice": null,
+          "answers": null,
+          "closed_by": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0027",
+          "answered_by_act": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0028"
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "an answer after answered_by",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verified"
+        },
+        {
+          "message": "answered_by",
+          "status": "verified"
+        },
+        {
+          "message": "the answer",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "answered",
+          "choice": null,
+          "answers": null,
+          "closed_by": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0027",
+          "answered_by_act": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0028"
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "withdrawn",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        },
+        {
+          "message": "the asker withdraws",
+          "status": "verified"
+        },
+        {
+          "message": "the answer",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "withdrawn",
+          "choice": null,
+          "answers": null,
+          "closed_by": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0029",
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "the person resolves",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        },
+        {
+          "message": "the person resolves",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "dropped",
+          "choice": null,
+          "answers": null,
+          "closed_by": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a002a",
+          "answered_by_act": null
+        }
+      ],
+      "resolved": true,
+      "resolved_by": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a002a",
+      "unknown": false
+    },
+    {
+      "name": "an update leaves it open",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        },
+        {
+          "message": "an update",
+          "status": "verified"
+        },
+        {
+          "message": "the answer",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "answered",
+          "choice": null,
+          "answers": [
+            {
+              "choice": 2,
+              "text": "Blue"
+            },
+            {
+              "text": "Medium, and\n\tlarge for the first one."
+            },
+            {
+              "choice": 1,
+              "text": "Keep it"
+            }
+          ],
+          "closed_by": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0013",
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "a second ask while one is open",
+      "mail": [
+        {
+          "message": "an ask of three questions",
+          "status": "verified"
+        },
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0001",
+          "v": 3,
+          "state": "open",
+          "choice": null,
+          "answers": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "several answers to a v2 question",
+      "mail": [
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "several answers to the v2 question",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "8b2f1c63-4d5e-4f6a-9b7c-2d3e4f5a0002",
+          "v": 2,
+          "state": "open",
+          "choice": null,
+          "answers": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "a thread of updates has no question",
+      "mail": [
+        {
+          "message": "an update",
+          "status": "verified"
+        }
+      ],
+      "questions": [],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    }
+  ]
+}

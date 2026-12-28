@@ -18,6 +18,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	streampolicy "github.com/awebai/aw/aweb/run"
 )
 
@@ -124,7 +125,7 @@ func (h *heldMail) ask(ctx context.Context, request func(*founderauth.Profile) e
 		}
 		if !told {
 			told = true
-			if _, err := fmt.Fprintf(h.asks, "This computer may not read your mail in %s yet. Allow it in your browser:\n  %s\nWaiting for your answer…\n", h.team, refused.ApproveURL); err != nil {
+			if _, err := io.WriteString(h.asks, heldReadingQuestion(h.team, refused.ApproveURL)); err != nil {
 				return err
 			}
 		}
@@ -132,6 +133,12 @@ func (h *heldMail) ask(ctx context.Context, request func(*founderauth.Profile) e
 			return err
 		}
 	}
+}
+
+// heldReadingQuestion tells the person the page where they let this computer
+// read their mail in team.
+func heldReadingQuestion(team, page string) string {
+	return fmt.Sprintf("This computer may not read your mail in %s yet. Allow it in your browser:\n  %s\nWaiting for your answer…\n", termtext.Line(team), termtext.Line(page))
 }
 
 // codeReadingNotAllowed is the service's refusal of a read that the person has
@@ -152,25 +159,32 @@ func (h *heldMail) once(ctx context.Context, request func(*founderauth.Profile) 
 	return heldRefusal(request(held))
 }
 
+// heldThreadAnswer is a thread as `mail show --json` of the service's client
+// prints it.
+type heldThreadAnswer struct {
+	*awid.InboxResponse
+	Thread threadState `json:"thread"`
+}
+
 // heldThread is one thread as the service answers it: raw as it came, and
 // read.
 type heldThread struct {
 	raw json.RawMessage
-	mailThreadAnswer
+	heldThreadAnswer
 	// isLine says of a mail that it is a line of the thread (lineCounts).
 	isLine func(awid.InboxMessage) bool
 }
 
 // thread reads the newest mails of a thread, or those before one of them.
 func (h *heldMail) thread(ctx context.Context, conversationID string, newest int, before string) (heldThread, error) {
-	t := heldThread{mailThreadAnswer: mailThreadAnswer{InboxResponse: &awid.InboxResponse{}}}
+	t := heldThread{heldThreadAnswer: heldThreadAnswer{InboxResponse: &awid.InboxResponse{}}}
 	if err := h.ask(ctx, func(p *founderauth.Profile) (err error) {
 		t.raw, err = p.HeldMailThread(ctx, h.team, conversationID, newest, before)
 		return err
 	}); err != nil {
 		return t, err
 	}
-	if err := json.Unmarshal(t.raw, &t.mailThreadAnswer); err != nil {
+	if err := json.Unmarshal(t.raw, &t.heldThreadAnswer); err != nil {
 		return t, fmt.Errorf("the service's answer is not a mail thread: %w", err)
 	}
 	var pair [2]string

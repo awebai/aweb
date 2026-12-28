@@ -16,7 +16,8 @@ import (
 // can leave its chain out: what ends it is its removal from its team
 // (docs/id-certificates.md, "Request disposition"; aweb-aemf).
 const agentsLeft = "Agents started on it in other directories may still run: to stop one, run aweb stop NAME in its organisation's directory.\n" +
-	"The agents started on it stay members of their teams: to remove one, run aweb retire NAME in its organisation's directory.\n"
+	"The agents started on it stay members of their teams: to remove one, run aweb retire NAME in its organisation's directory.\n" +
+	"So do the programs added on it: to remove one, run aweb program remove NAME there.\n"
 
 // stopAgentsHere stops each running agent that aweb status lists in the
 // directory aweb runs in, through the framework's stop, as aweb stop does

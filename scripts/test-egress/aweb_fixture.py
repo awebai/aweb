@@ -43,7 +43,7 @@ from aweb_naapp_testing.network import (
     local_address,
     make_certificates,
 )
-from awid import registry as awid_registry
+from awid import id_certificates, registry as awid_registry
 from awid.ratelimit import MemoryFixedWindowRateLimiter, parse_rate_limits
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
 from awid.did import did_key_from_signing_key, generate_keypair
@@ -290,7 +290,33 @@ LEASED = {
     "AW_COMMAND_TEAM_REGISTRY_DOMAIN",
     "AW_COMMAND_TEAM_REGISTRY_CONTROLLER",
     "AW_COMMAND_HTTP_RECEIPTS",
+    "AW_COMMAND_EVIDENCE_SECONDS",
 }
+
+# How long the services use what they read of a team's revocations and of an
+# ID's status before they read it again: the product's constants.
+EVIDENCE_WINDOWS = {
+    (module, name): getattr(module, name)
+    for module, name in (
+        (awid_registry, "_TEAM_REVOCATIONS_CACHE_TTL_SECONDS"),
+        (awid_registry, "_ID_STATUS_FRESH_SECONDS"),
+        (id_certificates, "_STATUS_FRESH_SECONDS"),
+    )
+}
+
+
+def set_evidence_windows(settings: Mapping[str, str]) -> int:
+    """Give the services AW_COMMAND_EVIDENCE_SECONDS for each of these windows,
+    for a test that waits for one to pass; unset, the product's own. Return the
+    longest a revocation may then take to reach the server: one fresh window of
+    the cached revocation list plus its stale-while-revalidate window."""
+    seconds = settings.get("AW_COMMAND_EVIDENCE_SECONDS", "")
+    for (module, name), own in EVIDENCE_WINDOWS.items():
+        setattr(module, name, int(seconds) if seconds else own)
+    return (
+        awid_registry._TEAM_REVOCATIONS_CACHE_TTL_SECONDS
+        * awid_registry._STALE_MULTIPLIER
+    )
 
 
 def awid_answers(
@@ -375,7 +401,10 @@ class OriginTransport(httpx.AsyncBaseTransport):
 
 
 def bind_loopback_listener() -> tuple[socket.socket, str]:
-    sock = socket.socket()
+    # The protocol by name: only then does asyncio set TCP_NODELAY on the
+    # connections it accepts. Without it each answer on a kept connection waits
+    # 40 ms, for the client's delayed ACK.
+    sock = socket.socket(proto=socket.IPPROTO_TCP)
     sock.bind(("127.0.0.1", 0))
     sock.listen()
     return sock, f"http://127.0.0.1:{sock.getsockname()[1]}"
@@ -672,6 +701,7 @@ async def main(stop: asyncio.Event) -> None:
                 )
             )
             team_registry.app.state.rate_limiter = MemoryFixedWindowRateLimiter()
+            team_registry.app.state.rate_limits = registry.app.state.rate_limits
             team_registry.app.state.awid_public_origins = (team_registry_url,)
             team_seed, team_verify_key = generate_keypair()
             team_registry.app.state.standing_signer = StandingSigner(
@@ -840,11 +870,7 @@ async def main(stop: asyncio.Event) -> None:
                     "registry_ca_file": str(certificates.ca_file)
                     if certificates
                     else "",
-                    # The longest a revocation may take to reach this server:
-                    # one fresh window of the cached revocation list plus its
-                    # stale-while-revalidate window.
-                    "revocation_window_seconds": awid_registry._TEAM_REVOCATIONS_CACHE_TTL_SECONDS
-                    * awid_registry._STALE_MULTIPLIER,
+                    "revocation_window_seconds": set_evidence_windows(os.environ),
                     # The databases this process created and drops when it
                     # stops; the second only with a second team registry.
                     "database": database,
@@ -868,7 +894,12 @@ async def main(stop: asyncio.Event) -> None:
             for app in registry_apps:
                 app.state.rate_limiter = MemoryFixedWindowRateLimiter()
             print(
-                json.dumps({"leased": settings.get("AW_COMMAND_DOMAIN", "")}),
+                json.dumps(
+                    {
+                        "leased": settings.get("AW_COMMAND_DOMAIN", ""),
+                        "revocation_window_seconds": set_evidence_windows(settings),
+                    }
+                ),
                 flush=True,
             )
 

@@ -755,6 +755,16 @@ func TestHostedOrganisationStartsWithAFirstTeam(t *testing.T) {
 	}
 }
 
+// The refusal of another name than the one created says the name on one line.
+func TestTheNameInTheRefusalOfAnotherNameIsOneLine(t *testing.T) {
+	f := newCompletionPeer(t, true)
+	f.withMain(t, "ada\u2028byron")
+	_, err := f.p.CreateOrganisation(t.Context(), "acme", f.options.Directory, "other", false)
+	if !isCode(err, "organisation_original_conflict") || err.Error() != `You are already in acme as ada\u2028byron. Run the same command without --member-name.` {
+		t.Fatalf("another name than the one created: %v", err)
+	}
+}
+
 // What the service says of the first team is checked as the admin team is.
 func TestHostedFirstTeamIsVerified(t *testing.T) {
 	controller := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, 32))

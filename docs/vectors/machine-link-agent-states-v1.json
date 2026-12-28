@@ -1,0 +1,46 @@
+{
+  "description": "One report of a machine to the app's server (docs/machine-link.md): body is the call's body, signed with the key of seed_hex over signature_prefix and the bytes of body.report.",
+  "signature_prefix": "aweb.machine-link.agent-states/1\n",
+  "seed_hex": "0707070707070707070707070707070707070707070707070707070707070707",
+  "machine": {
+    "id": "did:aw:4Yef3UGmNktJdTnuH2HUCRXVNc8e",
+    "did_key": "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z",
+    "domain": "example.com",
+    "name": "laptop"
+  },
+  "client": "0.1.12",
+  "service_url": "https://app.example.com:4445",
+  "made_at": "2026-12-27T10:00:00.000Z",
+  "agents": [
+    {
+      "name": "reviewer-1",
+      "agent": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+      "soul": "reviewer",
+      "state": "working",
+      "model": "claude-opus-5-6",
+      "harness": "claude",
+      "started_by": "coordinator-1",
+      "started_at": "2026-12-27T09:30:00.000Z",
+      "thread": "2dc48c6e-8030-4aa0-89fc-c6c3913d0f34",
+      "opens_thread": false,
+      "top_level_threads": false
+    },
+    {
+      "name": "writer-1",
+      "agent": "did:key:z6MkwVDfCg9LbbY6xjH3EZk8YSFQZujV5Y4y1ZWeER9tDiN3",
+      "soul": "writer",
+      "state": null,
+      "model": null,
+      "harness": null,
+      "started_by": null,
+      "started_at": null,
+      "thread": null,
+      "opens_thread": null,
+      "top_level_threads": true
+    }
+  ],
+  "body": {
+    "report": "{\"machine\":{\"id\":\"did:aw:4Yef3UGmNktJdTnuH2HUCRXVNc8e\",\"did_key\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"domain\":\"example.com\",\"name\":\"laptop\"},\"client\":\"0.1.12\",\"service_url\":\"https://app.example.com:4445\",\"made_at\":\"2026-12-27T10:00:00.000Z\",\"whole\":true,\"agents\":[{\"name\":\"reviewer-1\",\"agent\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"soul\":\"reviewer\",\"state\":\"working\",\"model\":\"claude-opus-5-6\",\"harness\":\"claude\",\"started_by\":\"coordinator-1\",\"started_at\":\"2026-12-27T09:30:00.000Z\",\"thread\":\"2dc48c6e-8030-4aa0-89fc-c6c3913d0f34\",\"opens_thread\":false,\"top_level_threads\":false},{\"name\":\"writer-1\",\"agent\":\"did:key:z6MkwVDfCg9LbbY6xjH3EZk8YSFQZujV5Y4y1ZWeER9tDiN3\",\"soul\":\"writer\",\"state\":null,\"model\":null,\"harness\":null,\"started_by\":null,\"started_at\":null,\"thread\":null,\"opens_thread\":null,\"top_level_threads\":true}]}",
+    "signature": "zHKLWkrzykkjQaTSSw8viAT+vDdQKlkaS9PYXUObtepRr3b6031MF5XdknAECrDdna6Pr6RAz3KMYBGntLosAA"
+  }
+}

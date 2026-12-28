@@ -113,7 +113,7 @@ test("pull-request CI runs the Desktop suite with only packages/desktop installe
   assert.deepEqual(commands({ steps: build.steps.slice(0, distAt + 1) }).filter(({ line }) => INSTALL.test(line)), [standalone[0]],
     "release desktop-build installs somewhere else too: the desktop-standalone job must install the same way");
   for (const step of build.steps.slice(distAt + 1).filter((entry) => INSTALL.test(entry.run ?? ""))) {
-    assert.equal(step.run.trim(), "npm ci", "after packaging, only the launch fixture's root install");
+    assert.equal(step.run.trim(), "npm ci && npm run check:installed", "after packaging, only the launch fixture's root install");
     assert.equal(step["working-directory"], undefined, "the launch fixture's install is at the root");
     assert.equal(step.if, "runner.os == 'Linux'", "the launch fixture's install runs on the Linux leg only, as the launch does");
   }
@@ -145,7 +145,7 @@ test("pull-request CI runs every schedule of the session-provider lifecycle for 
   const job = workflow.jobs["provider-lifecycle"];
   assert.ok(job, "pull-request CI must have the job that runs every schedule of the session-provider lifecycle");
   const commands = job.steps.filter((step) => step.run).map((step) => step.run.trim());
-  assert.deepEqual(commands, ["node scripts/provider-lifecycle-changed.mjs", "npm ci", "npm run test:provider-lifecycle"]);
+  assert.deepEqual(commands, ["node scripts/provider-lifecycle-changed.mjs", "npm ci && npm run check:installed", "npm run test:provider-lifecycle"]);
   assert.equal(JSON.parse(read("package.json")).scripts["test:provider-lifecycle"], "node scripts/test-provider-lifecycle.mjs");
   assert.match(read("scripts/test-provider-lifecycle.mjs"), /OATS_EXPLORER_COUNT: "all"/, "the script asks for every schedule");
   // The job always runs, and decides in a step of its own whether the change touches the
@@ -154,7 +154,7 @@ test("pull-request CI runs every schedule of the session-provider lifecycle for 
   // is tolerated: a red run stays red.
   const decision = job.steps.find((step) => step.id === "changes");
   assert.deepEqual([job.if, decision.if, { ...decision.env }], [undefined, undefined, { BASE_SHA: "${{ github.event.pull_request.base.sha || github.event.before }}", HEAD_SHA: "${{ github.sha }}" }]);
-  assert.deepEqual(job.steps.filter((step) => step.if !== undefined).map((step) => [step.run, step.if]), [["npm ci", "steps.changes.outputs.run != 'false'"], ["npm run test:provider-lifecycle", "steps.changes.outputs.run != 'false'"]], "only an explicit false skips: a decision that wrote nothing runs every schedule");
+  assert.deepEqual(job.steps.filter((step) => step.if !== undefined).map((step) => [step.run, step.if]), [["npm ci && npm run check:installed", "steps.changes.outputs.run != 'false'"], ["npm run test:provider-lifecycle", "steps.changes.outputs.run != 'false'"]], "only an explicit false skips: a decision that wrote nothing runs every schedule");
   assert.equal(job.steps.find((step) => step.uses?.startsWith("actions/checkout")).with["fetch-depth"], 0, "the decision compares with the base: it needs the history");
   for (const part of [job, ...job.steps]) assert.equal(part["continue-on-error"], undefined, "no failure may be tolerated");
   assert.ok(workflow.jobs.gate.needs.includes("provider-lifecycle"));
@@ -193,7 +193,7 @@ test("pull-request CI runs every schedule of the session-provider lifecycle for 
   assert.ok(Array.isArray(nightly.on.schedule) && typeof nightly.on.schedule[0].cron === "string", "it runs on a schedule");
   assert.deepEqual({ ...nightly.permissions }, { contents: "read" }, "the run of the repository's code may write nothing");
   const every = nightly.jobs["provider-lifecycle"];
-  assert.deepEqual(every.steps.filter((step) => step.run).map((step) => step.run.trim()), ["npm ci", "npm run test:provider-lifecycle"]);
+  assert.deepEqual(every.steps.filter((step) => step.run).map((step) => step.run.trim()), ["npm ci && npm run check:installed", "npm run test:provider-lifecycle"]);
   // It fails loudly. The run is red: nothing is tolerated, nothing skips the schedules, and a
   // schedule that never settles fails its step by the step's own bound (under the job's, whose
   // timeout would cancel the job, and a cancelled job is no failure).
@@ -217,7 +217,7 @@ test("pull-request CI runs the suites that followed a session variable with ever
   assert.ok(job, "pull-request CI must run the suites under a poisoned session");
   assert.equal(job["runs-on"], "ubuntu-latest");
   const commands = job.steps.filter((step) => step.run).map((step) => step.run.trim());
-  assert.deepEqual(commands, ["npm ci", "npm run test:session"], "it installs the root and runs the poisoned session, and nothing else");
+  assert.deepEqual(commands, ["npm ci && npm run check:installed", "npm run test:session"], "it installs the root and runs the poisoned session, and nothing else");
   assert.equal(JSON.parse(read("package.json")).scripts["test:session"], "node scripts/test-session-inheritance.mjs");
   // A red run must stay red: nothing skips the job or a step, no failure is tolerated, and no
   // step gives the run an environment of its own in place of the script's.

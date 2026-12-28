@@ -798,11 +798,45 @@ New entries go in files of their own under `changelog/`; see
   each `message_draft` event as the server's object, and with `--keepalive`
   prints `{"type":"keepalive"}` when the stream is quiet, so that a reader
   can tell a dead stream from a quiet one.
+- `aweb mail sync --json` keeps a program's copy of a person's mail with one
+  process (this fork): a catch-up of every thread, a cursor for the next
+  start, each mail's row as it comes in, and the person's own sends as lines
+  on stdin, all on the event stream's connection. A later start with the
+  cursor asks the service 3 times; a send into a known thread is one request.
+  See `docs/mail-and-chat.md`, "A program's copy of a person's mail".
 - The person asked can answer an open question with a plain mail to its
   asker. The question is `answered` without a `choice`, and `closed_by`
   names the reply. The person can also resolve the thread over the open
   question, leaving it `dropped` with no answer. The asker must withdraw an
   open question before resolving. See [Questions in a thread](docs/mail-and-chat.md#questions-in-a-thread).
+- A command that opens a team's key from a founder home waits for a home
+  that another run holds (this fork): `aweb team invite`, and `aweb id team
+  add-member`, `remove-member`, `register` and `set-server`, each with
+  `--founder-home`; the guarded admission of a seat, also the key holder's;
+  and the service step of `aweb org create` and of `aweb id team create
+  --founder-home`. It asks again every 20 milliseconds for up to 15 seconds,
+  and never past the command's own time. Before, one try refused
+  (`founding_in_progress`, or `seat_binding_unavailable` for a seat), so a
+  person's signed read (`aweb mail threads --human`), which holds the home
+  for moments, could fail the start of an agent. The refusal after the wait
+  has the same code. See `docs/design/aweb-cli.md`.
+- The channel gives each mail and chat message its send time, and reads a
+  message again when its fetch fails (this fork). Each mail and chat message
+  that `aweb channel stdio` and the wake runner hand over carries `sent_at`,
+  the time that the server stamped on it when it was sent, in UTC, so that a
+  host that holds several can give them in the order they were sent. When the
+  read of a message fails for a reason that may pass (no answer, any 5xx, 408
+  or 429), the channel reads it again after 2 s, 5 s, 15 s and 30 s, or after
+  a longer `Retry-After` up to 60 s, and its later messages wait behind it.
+  Before, the message waited for the next stream's snapshot of unread mail, up
+  to 4 minutes. After the fifth read it does so still. See `docs/channel.md`,
+  "Mail".
+- A stopgap for a service that has no live drafts: `aweb mail draft --local`
+  hands each draft to the event streams that the same user runs on the same
+  machine with `aweb events stream --json --local-drafts`, over a socket in
+  the user's runtime folder, and sends nothing to the service. Off by default;
+  one machine, one user, and no server check. See `docs/mail-and-chat.md`,
+  "The local path, a stopgap".
 - Native `aweb org prepare --root-domain DOMAIN` saves protected founder
   custody offline and prints the exact DNS record and finish command.
   `aweb org create --root-domain DOMAIN NAME` resumes the same original or

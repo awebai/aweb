@@ -331,7 +331,7 @@ test("runnerless and hosted builds use the same recursive syntax and validation 
   assert.match(source, /\["version", this\.version, "--no-git-tag-version", "--allow-same-version"\]/);
   assert.doesNotMatch(source, /if \(current === this\.version\)/, "same-version lock roots still get npm's alignment step");
   const build = source.slice(source.indexOf("async build()"), source.indexOf("async desktop()"));
-  for (const command of ["npm run check:pi", "npm run validate", "npm run pack:check", "npm run smoke:tarball"]) {
+  for (const command of ["npm run check:installed", "npm run check:pi", "npm run validate", "npm run pack:check", "npm run smoke:tarball"]) {
     assert.ok(build.indexOf(command) > 0 && build.indexOf(command) < build.indexOf('this.recordPhase("build"'), `${command} gates build completion`);
   }
 });

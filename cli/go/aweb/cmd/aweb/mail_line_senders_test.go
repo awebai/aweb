@@ -58,9 +58,9 @@ func TestTheClientSignsItsLinesAndTheServiceKeepsThemQuiet(t *testing.T) {
 	// first message for the person, and the person's question for the agent.
 	rows := func(run commandRun) awid.ConversationItem {
 		t.Helper()
-		var page awid.ConversationsResponse
+		var page mailThreadRows
 		if run.exit != 0 || json.Unmarshal(run.stdout, &page) != nil || !page.QuietLinesExcluded {
-			t.Fatalf("threads: exit %d: %s %s", run.exit, run.stdout, run.stderr)
+			t.Fatalf("threads --rows-only: exit %d: %s %s", run.exit, run.stdout, run.stderr)
 		}
 		for _, item := range page.Conversations {
 			if item.ConversationID == thread {
@@ -70,7 +70,7 @@ func TestTheClientSignsItsLinesAndTheServiceKeepsThemQuiet(t *testing.T) {
 		t.Fatalf("thread %s is not listed: %s", thread, run.stdout)
 		return awid.ConversationItem{}
 	}
-	if got := rows(h.person("threads")); got.UnreadCount != 1 || got.LastMessagePreview != "Can you look at the login?" {
+	if got := rows(h.person("threads", "--rows-only")); got.UnreadCount != 1 || got.LastMessagePreview != "Can you look at the login?" {
 		t.Fatalf("the person's row: unread %d, last %q; want 1, the question", got.UnreadCount, got.LastMessagePreview)
 	}
 	// The reader does not take them out again.

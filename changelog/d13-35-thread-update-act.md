@@ -1,0 +1,1 @@
+- News from `aweb thread update` is signed as `{"act":"update"}`: ordinary mail that ends no message of the person in the count of what is owed.

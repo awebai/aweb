@@ -66,10 +66,13 @@ import { hookCommandLine, kernelNode } from "./stable-node.mjs";
 import { instanceSoulDir, kernelBin, lifecycleHookEnv, stableSoulId, teamEnv } from "./hook-env.mjs";
 import { capabilityRuntimeOf, compositionOf, homeModulesProblem, kernelModuleDir, moduleCopyProblem, moduleCopyReport, providerHomeTrust, removeModulesStore, trustedCapability, trustedRecord } from "./home-integrity.mjs";
 import { homeReceipt, legacyRetirementBaselinePath } from "./session-receipt.mjs";
+import { finishSwap, LIVE_DIR } from "./live-swap.mjs";
+import { forgetNotices, writeNotice } from "./home-notices.mjs";
+import { dropHold, held as restartHolds, markStarted, QUIET_RESTART, recordStart, release as releaseHold } from "./renewal-record.mjs";
 import { assertNoPartialUpgrade, packageRespawnWarning, packageUpgradeDrift, upgradeCleanupWarnings, upgradeMutexRetry, UPGRADE_RECEIPT_NAME_RE } from "./upgrade-state.mjs";
 
 import { refuseHomeOfAnotherUser } from "./home-owner.mjs";
-import { oatsError, afterEndedSteps, afterFirstEffect, asKernelError, BEFORE_EFFECT_CODES, checkHolderByHand, errorCause, ifItDoesNotEnd, isAnswerCode, isDefect, isKernelCode, kernelCode, lifecycleBusy, nothingAfter, reportDefect, OWN_NAME_FAILURES, OWN_START_REMEDY, herdrInstanceBusy, herdrInstanceRemoved, herdrSettingRemoved, HERDR_REMOVED } from "./errors.mjs";
+import { oatsError, afterEndedSteps, afterFirstEffect, asKernelError, BEFORE_EFFECT_CODES, checkHolderByHand, errorCause, endedMeanwhile, ifItDoesNotEnd, isAnswerCode, isDefect, isKernelCode, kernelCode, lifecycleBusy, nothingAfter, reportDefect, OWN_NAME_FAILURES, OWN_START_REMEDY, herdrInstanceBusy, herdrInstanceRemoved, herdrSettingRemoved, HERDR_REMOVED } from "./errors.mjs";
 import { envRows, recordedTeams } from "./teams.mjs";
 import { safeText } from "./refused-text.mjs";
 import { OLDEST_PI, PI_PACKAGE, tooOldPi } from "./pi-version.mjs";
@@ -136,7 +139,7 @@ export { exactTreeDigest, fingerprintTree, generatedWorkDigest, KERNEL_HOME_RECE
 
 import { canonicalJson, parseStrictJson } from "./canonical-json.mjs";
 import { readPortableBytes } from "./bounded-read.mjs";
-import { copyTreeSafe, entriesAsBytes, joinBytes, pathBytes, treeDisagreement } from "./tree-copy.mjs";
+import { copyTreeSafe, entriesAsBytes, joinBytes, pathBytes, tooLargeToRead, treeDisagreement } from "./tree-copy.mjs";
 import { readAheadConsumed, readingAhead } from "./read-ahead.mjs";
 import { hashFile, readFilePieces, readFileUpTo } from "./file-pieces.mjs";
 import { PROVIDER_TREE_GIT, assertSameWorktreeHead, filterOverrides, gitRead, gitRefPresence, gitRepoRead, gitRepoRun, headName, workTreeOverrides, worktreeCommitUnreached, worktreeHead } from "./instance-git.mjs";
@@ -146,7 +149,7 @@ import { SCOPE_ENV_NAMES, agentScope, agentScopeArgv, agentScopeUnit, creatorPla
 import { syncDirectory, writeThroughPrivateFile } from "./write-through-private-file.mjs";
 import { bearsSpawnReceipt, spawnReceiptMember } from "./spawn-receipt-rows.mjs";
 import { readInstanceBackground, writeInstanceBackground } from "./instance-background.mjs";
-import { declaredTopLevelThreads } from "./top-level-threads.mjs";
+import { declaredTopLevelThreads, threadStays } from "./top-level-threads.mjs";
 import { teamTopLevelThreadsOf } from "./team-souls.mjs";
 import { readForThread } from "./thread-tie.mjs";
 import { START_FAILED_FILE, isStartFailure, startFailedRecord } from "./live-state.mjs";
@@ -163,7 +166,7 @@ import { LAUNCH_CHOICE_DEFAULT, assertLaunchChoices, recordedLaunchChoices, reco
 import { INPUT_LOCK_WAIT_MS, inputLock, lastScreenRead, unsubmittedPaste } from "./session-input-lock.mjs";
 import { ensureSandboxWritePaths, homeSandboxAllowances, sandboxAllowances, sandboxEventsDir, sandboxLaunchInput, sandboxWritePathsRefusal } from "./sandbox-allowances.mjs";
 import { thisBoot } from "./session-seen.mjs";
-import { FRESH_REASON, RESUME_WAITING, SESSION_END } from "./session-resume-contract.mjs";
+import { FRESH_REASON, LOOKUP_FAILED, RESUME_WAITING, SESSION_END } from "./session-resume-contract.mjs";
 import { START_ENV_FILE, START_ENV_KEY_FILE, START_ENV_TMP, checkStartEnv, launchEnvChangedMessage, launchEnvMissingMessage, launchEnvUnverifiedWarning, recordStartEnv } from "./start-env.mjs";
 import { watchResumeConfirmation } from "./launch-prompt-resume.mjs";
 import { lastConversation } from "../packages/record/lib/last-conversation.mjs";
@@ -5367,7 +5370,9 @@ function* spawnBody(root, agent, o = {}) {
     workspaceDir: workspaceOf(root), rootDir: root, resolved: resolvedCfg,
     // OATS_BACKEND: the session backend this instance launches on (`tmux`, or a session provider's
     // name), also for a spawn that launches nothing: it is what a later start launches on.
-    extraEnv: { OATS_TASK: task, OATS_REPO: repoAbs, OATS_BRANCH: branch || "", OATS_WORK: work, OATS_HARNESS: harness, OATS_BACKEND: backend, ...harnessExecutableHanded, OATS_RUNTIME: harness, OATS_KIND: agent.kind || "persistent", ...(triggerEventFile ? { OATS_TRIGGER_EVENT_FILE: triggerEventFile } : {}), ...(spawnedBy ? { OATS_SPAWNER_HOME: spawnedBy.home } : {}) },
+    extraEnv: { OATS_TASK: task, OATS_REPO: repoAbs, OATS_BRANCH: branch || "", OATS_WORK: work, OATS_HARNESS: harness, OATS_BACKEND: backend, ...harnessExecutableHanded, OATS_RUNTIME: harness, OATS_KIND: agent.kind || "persistent", ...(triggerEventFile ? { OATS_TRIGGER_EVENT_FILE: triggerEventFile } : {}), ...(spawnedBy ? { OATS_SPAWNER_HOME: spawnedBy.home } : {}),
+      // The tie as the record will hold it: the record is written after the spawn hooks (feature thread-tie).
+      ...(forThread ? { OATS_FOR_THREAD: JSON.stringify(forThread) } : {}) },
   });
   }
   // The spawn hooks' receipt (their `meta`), on disk as soon as there is one: a retire after a kill
@@ -5755,8 +5760,10 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       policy: { childSpawns: ownChildPolicy },
       // Feature top-level-threads: the spawned soul's `threads.topLevel`, true or false, only when its file
       // has the key (lib/top-level-threads.mjs): with none, no record, which reads as not known. Status rows
-      // say it.
+      // say it, and `instance upgrade --members` keeps it the soul's.
       ...(declaredTopLevelThreads(o.prepared?.soulEntry?.definition) !== null ? { topLevelThreads: declaredTopLevelThreads(o.prepared.soulEntry.definition) } : {}),
+      // Feature thread-stays: its `threads.stays`, by the same rule.
+      ...threadStays.with({}, threadStays.declared(o.prepared?.soulEntry?.definition)),
       // The souls of the agent's team that may hold top-level threads, sorted, when its organisation's file
       // lists that team and every soul the team offers was read (lib/team-souls.mjs); no key otherwise. The
       // aweb client reads it beside `topLevelThreads` before it opens a thread with no parent.
@@ -6487,8 +6494,9 @@ const HARNESS_HOME_SETTINGS = new Set([join(".claude", "settings.json")]);
  *  trees' records (`oats worktree add|remove`) and the `worktree` hooks' logs.
  *  Receipts, not work: the stored digest passes over them as it does over the
  *  kernel's top-level receipts; the exact digest and the home copy hold them.
- *  They live under `.oats`, which a capability may not declare as its own. */
-const KERNEL_HOME_STATE_DIRS = new Set([join(".oats", "trees"), join(".oats", "logs")]);
+ *  They live under `.oats`, which a capability may not declare as its own. So does what the
+ *  renewal of a running agent keeps (feature live-rules, lib/live-swap.mjs LIVE_DIR). */
+const KERNEL_HOME_STATE_DIRS = new Set([join(".oats", "trees"), join(".oats", "logs"), LIVE_DIR]);
 /** The turn record under `.oats/` (feature status-activity, lib/turn-activity.mjs): `turn.json`, which
  *  the harness's own hooks replace at every turn boundary, and the temporary file each such write
  *  renames into place (`turn.json.<suffix>`), which one killed between its two steps leaves. What
@@ -7236,22 +7244,25 @@ function upgradeRetirementBaseline(home) {
   return { path, baseline, digestVersion };
 }
 
-function upgradeHomeFingerprint(home, baseline, digestVersion, transientHomePaths) {
+function upgradeHomeFingerprint(home, baseline, digestVersion, transientHomePaths, { bounded = false } = {}) {
   const transientFiles = retirementTransientFiles(home, transientHomePaths);
   // Retire resolves exclusions from the independent spawn record and verified
   // extra trees, never from the newly installed capability manifests.
   const extraTrees = extraWorktreesOf(home);
   const homeExclusions = resolveHomeExclusions(home, baselineDisposableHome(baseline), extraTrees);
+  if (bounded && tooLargeToRead(home, homeExclusions.excludeRoot)) return null;
   const digest = storedTreeDigest(home, digestVersion, { excludeRoot: homeExclusions.excludeRoot, excludePaths: transientFiles.map(file => file.relative), instanceHome: true });
   assertRetirementTransientsUnchanged(transientFiles);
   return digest;
 }
 
 /** Read before upgrade creates previous copies or staging: the same stored
- * digest and exclusions retire compares with the original spawn baseline. */
+ * digest and exclusions retire compares with the original spawn baseline. A home
+ * too large to read (an agent's build cache in `scratch`) counts as changed: the
+ * apply runs while the agent is stopped. Its retire keeps a recovery copy. */
 export function retirementHomeChanged(home, { transientHomePaths = [] } = {}) {
   const { baseline, digestVersion } = upgradeRetirementBaseline(home);
-  return baseline.homeFingerprint !== upgradeHomeFingerprint(home, baseline, digestVersion, transientHomePaths);
+  return baseline.homeFingerprint !== upgradeHomeFingerprint(home, baseline, digestVersion, transientHomePaths, { bounded: true });
 }
 
 /** A dirty home retains its original baseline byte for byte, so old kernels
@@ -7475,9 +7486,10 @@ export function stopInstanceSession(home, o = {}) {
   // into, and a holder is answered before anything is signalled (lifecycleClaimRefusals:
   // E_INSTANCE_RETIRING beside a retire, E_LIFECYCLE_BUSY beside a stop). A home that is not
   // there has no claim to take and nothing to stop: it answers as it always did.
-  if (o[STOP_UNDER_CLAIM] || !existsSync(home)) return stopSessionClaimed(home, o);
+  const stop = () => { const answer = stopSessionClaimed(home, o); dropHold(home); return answer; };
+  if (o[STOP_UNDER_CLAIM] || !existsSync(home)) return stop();
   const held = claimHomeFor("stop", basename(home), home);
-  try { return stopSessionClaimed(home, o); } finally { releaseHomeClaim(held); }
+  try { return stop(); } finally { releaseHomeClaim(held); }
 }
 /** An option of stopInstanceSession: the caller holds the home's lifecycle claim (claimHomeFor)
  *  for this stop. A symbol, so no caller can set it from parsed arguments or JSON. */
@@ -8372,6 +8384,33 @@ export function resumeConversation(home, meta) {
   catch (e) { const unread = `the last conversation of ${meta.instance} could not be looked up (${e?.message ?? e})`; return { harness, reason: FRESH_REASON.NO_CONVERSATION, unread, warning: `${unread}: it starts a fresh conversation on TASK.md` }; }
   return found?.sessionId ? { harness, sessionId: found.sessionId } : { harness, reason: found?.none === "no-receipts" ? FRESH_REASON.NO_RECEIPTS : FRESH_REASON.NO_CONVERSATION };
 }
+/** The conversation that a start or a restart with `continue` goes on with (resumeConversation), or its one
+ *  refusal: E_CONTINUE_UNAVAILABLE, never a fresh start in its place. `nothing`: what was not done. A lookup
+ *  that failed has a reason of its own: a conversation can be there, so an empty start would lose it. */
+export function continuedConversation(home, meta, nothing) {
+  const resume = resumeConversation(home, meta), reason = resume.unread ? LOOKUP_FAILED : resume.reason;
+  if (!resume.sessionId) throw Object.assign(oatsError("E_CONTINUE_UNAVAILABLE", `${meta.instance} cannot continue its last conversation (${reason})${resume.unread ? `: ${resume.unread}` : ""}; ${nothing}`), { details: { reason, harness: resume.harness } });
+  return resume;
+}
+/** What a start tells its agent (feature live-rules) → `{ turnless, runner }`: whether it starts with no
+ *  turn, and whether a runner that gives notices ran the last program and so runs this one. A program that
+ *  goes on with its conversation (`conversation`) is told at its next turn that it was started again, and
+ *  what changed in its rules since it was last told; one with a new conversation reads its home itself.
+ *  `noTurn` (`start --continue --no-turn`): the conversation is only loaded, and the notice waits for the
+ *  turn that the next message starts. That holds only for a program whose runner gives notices, as the
+ *  last one said (runner.json); any other gets the ordinary prompt. */
+function startNotices(home, { conversation, startedAt, noTurn, warnings }) {
+  try {
+    const { runner, mute } = recordStart(home);
+    // (One that gives no notices reads its home again as it starts, and its prompt says so.)
+    if (!conversation || mute) { forgetNotices(home); return { turnless: false, runner: false }; }
+    writeNotice(home, { restart: { at: startedAt }, stopped: true });
+    return { turnless: noTurn && runner !== null, runner: runner !== null };
+  } catch (e) {
+    warnings.push(`the notice of what changed in the rules could not be written (${e.message}): the agent is not told`);
+    return { turnless: false, runner: false };
+  }
+}
 /** The `resume` object of a `session start --resume` answer (its one producer): what it continued
  *  (resumeConversation's `resume`), and `waiting` when the start succeeded and waits for its human. */
 export function resumeAnswer(resume, waiting = null) {
@@ -8386,10 +8425,12 @@ export function startInstanceSession(home, o = {}) {
   assertHostRunAdmission();
   if (typeof home !== "string" || !isAbsolute(home)) throw oatsError("E_BAD_ARGS", "session start needs an absolute instance home");
   if (o.resume === true && o.continue === true) throw oatsError("E_BAD_ARGS", "choose --resume or --continue, not both");
+  if (o.noTurn === true && o.continue !== true) throw oatsError("E_BAD_ARGS", "--no-turn goes with --continue: a start with no conversation begins with its task");
   if (o.resume !== true && o.continue !== true) return startClaimed("start", home, o);
   const flagName = o.continue === true ? "--continue" : "--resume";
   // --resume (feature session-resume) and --continue run the recorded launch as it is: a launch choice cannot go with them.
-  if (o.restart) throw oatsError("E_BAD_ARGS", o.continue === true ? "--continue starts a stopped home with its last conversation; it is not a restart: use session start --continue" : "--resume brings back a session that was lost; it is not a restart: use session start --resume");
+  // (A restart with `continue` is `oats restart`: lib/agent-restart.mjs.)
+  if (o.restart && o.resume === true) throw oatsError("E_BAD_ARGS", "--resume brings back a session that was lost; it is not a restart: use session start --resume");
   const chosen = [[o.launchConfig !== undefined, "--launch-config"], [o.harness !== undefined, "--harness"], [o.model !== undefined && o.model !== null, "--model"], [o.yolo === true, "--yolo"], [o.yolo === false, "--no-yolo"], [o.reselectLaunch === true, "--reselect-launch"], [o.launchChoices !== undefined && o.launchChoices !== null, "--launch-choice"]].filter(([given]) => given).map(([, name]) => name);
   if (chosen.length) throw oatsError("E_BAD_ARGS", `${flagName} runs the launch this home recorded; it cannot be combined with ${chosen.join(", ")}; nothing was read or started`);
   return startClaimed(o.resume === true ? "resume" : "start", home, o);
@@ -8414,6 +8455,7 @@ export function startInstanceSession(home, o = {}) {
 function startClaimed(verb, home, o) {
   if (readHomeRecord(home).state !== "record") return startSession(home, o);
   const real = canonicalHomePath(home);
+  refuseBesideRestart(real, o);
   let requested = null;
   if (real !== resolve(home)) {
     // The refusals a start of this spelling answered before any guard, in their order, before the
@@ -8423,6 +8465,7 @@ function startClaimed(verb, home, o) {
   }
   const held = claimHomeFor(verb, basename(real), real);
   try {
+    refuseBesideRestart(real, o); // (it can have begun since)
     const keys = isFrameworkPair() ? keysAtStart(real) : [];
     let started;
     try { started = startSession(real, requested ? { ...o, [REQUESTED_HOME_GUARD]: requested } : o); }
@@ -8430,6 +8473,15 @@ function startClaimed(verb, home, o) {
     noteStartFailed(real, null);
     return keys.length ? { ...started, warnings: [...(started.warnings ?? []), ...keys] } : started;
   } finally { releaseHomeClaim(held); }
+}
+/** Feature live-rules: a quiet restart (lib/quiet-restart.mjs) stops an agent and starts it with its
+ *  conversation, in commands of their own. A start by somebody else between the two would begin an empty
+ *  conversation in its place. So one that begins a new conversation is refused while the restart holds the
+ *  home, two minutes at most; the command line waits for the restart's end (bin/oats.mjs). `holdsHome`: the
+ *  caller is the restart that holds it (lib/agent-restart.mjs), and lets it go itself. */
+function refuseBesideRestart(home, o) {
+  if (o.resume === true || o.continue === true || o.holdsHome === true || !restartHolds(home)) return;
+  throw lifecycleBusy("running", `a quiet restart of ${basename(home)} is at work, and brings it back with its conversation; nothing was started`, "wait for it to finish, two minutes at most", { instance: basename(home), home, action: QUIET_RESTART });
 }
 /** Feature thread-tie (lib/live-state.mjs): the home's record of a failed start, under the start's claim.
  *  A start that failed to launch (`error`, isStartFailure) writes it; one that succeeded (`error`
@@ -8566,6 +8618,8 @@ function startSession(home, o) {
   // An upgrade holds the home's claim while it applies, and this start holds it now: what an
   // upgrade left is read from here on.
   assertNoPartialUpgrade(realHome);
+  // New files that a renewal began to put in while the last program ran (lib/live-swap.mjs).
+  finishSwap(realHome);
   cleanupWarnings = upgradeCleanupWarnings(realHome);
   // Compare the frozen package copies with the local deployment lock; starting never moves them.
   const driftDeployment = dirname(dirname(dirname(dirname(realHome))));
@@ -8735,19 +8789,20 @@ function startSession(home, o) {
   // runs. Then the conversation it continues, or the reason it starts fresh (resumeConversation).
   // --continue: any home that does not run, however its session ended, and never a fresh start in its place.
   let resume = null;
+  if (o.mustRun === true && !recordedState().error && !(recordedState().state.present && recordedState().state.state !== "shell")) throw endedMeanwhile(meta.instance);
   if (o.resume === true || o.continue === true) {
     if (!hasRecipe) throw oatsError("E_LAUNCH_LEGACY", `${meta.instance || realHome} records no launch recipe (an earlier kernel spawned it): re-spawn it from the deployment; nothing was changed`);
     const observed = recordedState();
     if (observed.error) { const e = observed.error; throw oatsError("E_SESSION_UNKNOWN", `cannot establish whether ${meta.instance} is running, so nothing was started: ${String(e.stderr ?? e.message ?? "").trim() || e.message}`); }
-    if (observed.state.present && observed.state.state !== "shell") throw oatsError("E_SESSION_RUNNING", `${meta.instance} is running (${observed.state.state}); nothing was started`);
+    if (observed.state.present && observed.state.state !== "shell" && !o.restart) throw oatsError("E_SESSION_RUNNING", `${meta.instance} is running (${observed.state.state}); nothing was started`);
     // A home whose retire runs, cannot be told, failed or was interrupted is owed it, never a
     // resume (read as its status row reads it, under the claim this resume holds).
     const owed = owedRetire(realHome);
     if (owed) throw oatsError("E_INSTANCE_RETIRING", `${owedRetireSaid(meta.instance, owed.state)}; nothing was started`);
     const end = meta.launched === true ? sessionEndOf(realHome, meta) : "never-launched";
     if (o.resume === true && end !== SESSION_END.LOST) throw oatsError("E_RESUME_NOT_LOST", `${meta.instance} did not lose its session (${end === "never-launched" ? "it was never launched" : `it ${end}`}); --resume brings back only a lost session; nothing was started (an ordinary session start opens a fresh conversation)`);
-    resume = resumeConversation(realHome, meta);
-    if (o.continue === true && !resume.sessionId) throw Object.assign(oatsError("E_CONTINUE_UNAVAILABLE", `${meta.instance} cannot continue its last conversation (${resume.reason})${resume.unread ? `: ${resume.unread}` : ""}; nothing was started`), { details: { reason: resume.reason, harness: resume.harness } });
+    // (A restart reads it here too, before its stop below: with none, nothing is stopped.)
+    resume = o.continue === true ? continuedConversation(realHome, meta, o.restart ? "nothing was stopped or started" : "nothing was started") : resumeConversation(realHome, meta);
   }
   if (selected || hasRecipe) {
     // Every start of a home with a recipe (ordinary, model-only, or under a
@@ -8943,6 +8998,7 @@ function startSession(home, o) {
   writeKernelShim(realHome);
   const startedAt = new Date().toISOString();
   const id = randomUUID();
+  const { turnless, runner } = startNotices(realHome, { conversation: !!resume?.sessionId, startedAt, noTurn: o.noTurn === true, warnings });
   if (!engaged) planExtra.launchPrompts = notEngaged(id);
   // This start's launch environment, recorded just before its pane is made (best effort: never a
   // refusal). A home without a recipe renders none and records nothing.
@@ -8951,8 +9007,9 @@ function startSession(home, o) {
   let launchController;
   let launchPromptTarget, launchPrompts, beforeRespawn, promptDispatched = false;
   // A resumed Claude session is watched for its resume-cost dialog once it runs (after the record):
-  // the pane's identity is read at its creation, as the controller reads it.
-  const watchResume = !!resume?.sessionId && launchPlan.harness === "claude";
+  // the pane's identity is read at its creation, as the controller reads it. A runner that gives notices
+  // (the stream bridge) runs Claude with no screen, so with no dialog: there the watch only takes time.
+  const watchResume = !!resume?.sessionId && launchPlan.harness === "claude" && !runner;
   let resumeTarget = null;
   checkRoots();
   // The launch's one native start; every render of its window command reuses it.
@@ -8961,7 +9018,7 @@ function startSession(home, o) {
   // recipe rendered with the harness's resume selector and the resume notice. Only the window carries
   // it: instance.json, the pending receipt and the recipe keep the ordinary launch, so a later start
   // opens a fresh conversation (and the native-record roots never see a recorded --session).
-  const resumeNotice = o.continue === true ? CONTINUE_NOTICE : RESUME_NOTICE;
+  const resumeNotice = turnless ? "" : o.continue === true ? CONTINUE_NOTICE : RESUME_NOTICE;
   const executedCommand = () => resume?.sessionId ? renderLaunchRecipe(launchPlan.recipe, { home: realHome, instance: meta.instance, trustHome: launchPlan.trustHome, resume: { sessionId: resume.sessionId, prompt: resumeNotice } }) : command;
   const windowCommand = (scope) => paneCommand(exitMarked(nativeRecordCommand(executedCommand(), realHome, launchPlan?.harness || harness, { start: nativeStart, scope }), id, exitedPath), removed);
   // Whether the harness runs in a scope of its own (nativeRecordCommand), judged on the pane it
@@ -9084,6 +9141,9 @@ function startSession(home, o) {
   // voids the claims of the session it replaced; its adoption only completes a log it missed.
   // The planned recipe names the configuration (null: the bare harness), never the recorded recipe's.
   recordStartBoundary(realHome, { startId: id, startedAt, harness: launchPlan?.harness || harness, backend: "tmux", launchConfig: launchPlan?.recipe.launchConfig ?? null, phase: o.restart ? "restart" : "start" });
+  // (A restart's hold stays until its program is seen to live: lib/renewal-record.mjs.)
+  if (o.holdsHome === true) { /* lib/agent-restart.mjs lets it go when it has seen that */ }
+  else if (o.continue === true) markStarted(realHome, startedAt); else releaseHold(realHome);
   // Keep launch evidence until the command exits or the target disappears.
   // A transient child (for example the native-start recorder) is not proof that startup
   // has finished. A later start reconciles the receipt without a watcher.
@@ -9179,6 +9239,7 @@ function startProviderSession(realHome, o, { receipt, meta, checkRoots, drift, c
       replaced = true;
     }
   }
+  if (o.mustRun === true && !replaced) throw endedMeanwhile(name);
   // 2. The plan: every preflight, and the launch hooks, before anything is stopped.
   const context = meta.repo && existsSync(meta.repo) ? resolve(meta.repo) : dirname(dirname(dirname(dirname(realHome))));
   const resolvedCfg = resolvedFromHome(realHome, meta, { teams: o.teams, defaultTeam: o.defaultTeam, teamsSource: o.teamsSource });

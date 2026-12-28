@@ -1,1 +1,0 @@
-- `aweb mail threads` is one request. It read the unread mail and then each thread that could hold an agent's line. Its unread counts and last lines are now the service's, which leaves those lines out itself; only a line that an older client sent counts as a mail.

@@ -1,6 +1,6 @@
 ## Changed
 
-- **An agent on the stream bridge answers a chat by its session.** The bridge
+- **An agent on the channel plugin answers a chat by its session.** The plugin
   teaches `chat send --session-id <session_id>` in place of
   `chat send-and-wait <from>`: aweb now shows a sender without a registered ID
   by name, and a member of another team can have the same name as a teammate.

@@ -21,7 +21,7 @@ type pagingService struct {
 	lists   int
 }
 
-func (f *pagingService) syncThreads(_ context.Context, _ int, cursor string) (*syncThreadsPage, error) {
+func (f *pagingService) ListConversationsWithParams(_ context.Context, p awid.ConversationListParams) (*awid.ConversationsResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	rows := map[string]*awid.ConversationItem{}
@@ -35,7 +35,7 @@ func (f *pagingService) syncThreads(_ context.Context, _ int, cursor string) (*s
 	}
 	var all []awid.ConversationItem
 	for _, row := range rows {
-		if cursor == "" || row.LastMessageAt < cursor {
+		if p.Cursor == "" || row.LastMessageAt < p.Cursor {
 			all = append(all, *row)
 		}
 	}
@@ -48,7 +48,7 @@ func (f *pagingService) syncThreads(_ context.Context, _ int, cursor string) (*s
 	page.Conversations = all
 	f.lists++
 	f.mails = append(f.mails, f.atList[f.lists]...)
-	return syncThreadsOf(page), nil
+	return page, nil
 }
 
 func (f *pagingService) MailConversationWithParams(ctx context.Context, p awid.MailConversationParams) (*awid.InboxResponse, error) {

@@ -62,8 +62,11 @@ type agentRow struct {
 	Waiting  *struct {
 		Producer string `json:"producer"`
 	} `json:"waitingOnYou"`
-	SessionEnd string  `json:"sessionEnd"`
-	LiveState  *string `json:"liveState"`
+	// CannotHear is there while the agent cannot hear its mail: somebody has to
+	// look at it, though it asks nothing.
+	CannotHear *struct{} `json:"cannotHearMail"`
+	SessionEnd string    `json:"sessionEnd"`
+	LiveState  *string   `json:"liveState"`
 	Launch     struct {
 		Env   map[string]any `json:"env"`
 		Hooks struct {
@@ -81,7 +84,7 @@ func (r agentRow) state() string {
 		live = *r.LiveState
 	}
 	switch {
-	case (r.Running != nil && *r.Running || r.Activity != nil) && r.Waiting != nil:
+	case (r.Running != nil && *r.Running || r.Activity != nil) && (r.Waiting != nil || r.CannotHear != nil):
 		return "needs-you"
 	case r.Activity != nil && (*r.Activity == "working" || *r.Activity == "idle"):
 		return *r.Activity

@@ -101,6 +101,7 @@ func TestMachineRemoveStopsTheAgentsHere(t *testing.T) {
 		"Stopped here: aweb-agent-1.\n",
 		"Agents started on it in other directories may still run: to stop one, run aweb stop NAME in its organisation's directory.\n",
 		"The agents started on it stay members of their teams: to remove one, run aweb retire NAME in its organisation's directory.\n",
+		"So do the programs added on it: to remove one, run aweb program remove NAME there.\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("remove says\n%s\nwithout %q", text, want)

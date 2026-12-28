@@ -6,11 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -166,6 +170,11 @@ func TestMatterOfEscape(t *testing.T) {
 	dropped := plainMailOf("m2", agent, person, "dropped: The person chose another fix.")
 	moved := plainMailOf("m2", agent, person, "moved: "+testParentUUID1)
 	later := plainMailOf("m3", person, agent, "Wait, I still want it.")
+	checked := func(status awid.VerificationStatus, decryptError string) awid.InboxMessage {
+		row := later
+		row.VerificationStatus, row.DecryptError = status, decryptError
+		return row
+	}
 	for _, tc := range []struct {
 		name string
 		rows []awid.InboxMessage
@@ -177,6 +186,11 @@ func TestMatterOfEscape(t *testing.T) {
 		{"dropped, then the person's message", resolveRows(person, agent, dropped, later), false},
 		{"moved, then the person's message", resolveRows(person, agent, moved, later), false},
 		{"the person's message, then dropped", resolveRows(person, agent, later, plainMailOf("m4", agent, person, "dropped: Dropped again.")), true},
+		{"dropped, then a mail that failed its check", resolveRows(person, agent, dropped, checked(awid.Failed, "")), true},
+		{"dropped, then a mail with an identity mismatch", resolveRows(person, agent, dropped, checked(awid.IdentityMismatch, "")), true},
+		{"dropped, then a mail with no signature", resolveRows(person, agent, dropped, checked(awid.Unverified, "")), true},
+		{"dropped, then a message not checked yet", resolveRows(person, agent, dropped, checked(awid.VerificationStale, "")), false},
+		{"dropped, then a message not decrypted", resolveRows(person, agent, dropped, checked(awid.Failed, "encryption_key_missing")), false},
 		{"dropped, then the person's act", resolveRows(person, agent, dropped, threadMailOf("m3", person, agent, awid.ThreadAct{Act: awid.ThreadReopen})), true},
 		{"dropped, then the person's rename", resolveRows(person, agent, dropped, plainMailOf("m3", person, agent, "title: A better title")), true},
 		{"dropped, then the agent's message", resolveRows(person, agent, dropped, plainMailOf("m3", agent, person, "One more word.")), true},
@@ -335,11 +349,11 @@ func TestWalkChildren(t *testing.T) {
 		var answer mailThreadsAnswer
 		for _, item := range page.Conversations {
 			reads = append(reads, item.ConversationID)
-			answer.Conversations = append(answer.Conversations, mailThreadItem{item, threads[item.ConversationID]})
+			answer.Conversations = append(answer.Conversations, mailThreadItem{ConversationItem: item, Thread: threads[item.ConversationID]})
 		}
 		return answer, nil
 	}
-	got, err := walkChildren(parent, since, list, read)
+	got, err := walkChildren(parent, since, false, list, read)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +369,7 @@ func TestWalkChildren(t *testing.T) {
 
 	// With no time to bound it, the walk reads every page, and at most 20.
 	cursors, reads = nil, nil
-	if got, err := walkChildren(parent, time.Time{}, list, read); err != nil || len(got) != 3 || len(cursors) != 3 {
+	if got, err := walkChildren(parent, time.Time{}, false, list, read); err != nil || len(got) != 3 || len(cursors) != 3 {
 		t.Fatalf("no bound: %+v %v, pages %q", got, err, cursors)
 	}
 	endless := func(cursor string) (*awid.ConversationsResponse, error) {
@@ -363,11 +377,11 @@ func TestWalkChildren(t *testing.T) {
 		return &awid.ConversationsResponse{Conversations: pages[0], NextCursor: "more"}, nil
 	}
 	cursors = nil
-	if _, err := walkChildren(parent, time.Time{}, endless, read); err != nil || len(cursors) != childPages {
+	if _, err := walkChildren(parent, time.Time{}, false, endless, read); err != nil || len(cursors) != childPages {
 		t.Fatalf("an endless list: %v, %d pages; want %d", err, len(cursors), childPages)
 	}
 	failed := errors.New("the read failed")
-	if _, err := walkChildren(parent, since, list, func(*awid.ConversationsResponse) (mailThreadsAnswer, error) { return mailThreadsAnswer{}, failed }); !errors.Is(err, failed) {
+	if _, err := walkChildren(parent, since, false, list, func(*awid.ConversationsResponse) (mailThreadsAnswer, error) { return mailThreadsAnswer{}, failed }); !errors.Is(err, failed) {
 		t.Fatalf("a failed read: %v", err)
 	}
 }
@@ -419,11 +433,60 @@ func TestFormatDroppedOnResolved(t *testing.T) {
 	}
 }
 
+// A thread that the person is not in, the person's own resolve, and a thread
+// whose person cannot be told are not checked: nothing is read for them.
+func TestCheckResolveMatterLeavesOtherThreadsAlone(t *testing.T) {
+	person, agent, other, binding := stateWorld()
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.Error(w, `{"detail":"refused"}`, http.StatusForbidden)
+	}))
+	defer srv.Close()
+	raw, err := awid.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := func(as threadIdentity, personID string) messaging {
+		c := messaging{Client: &aweb.Client{Client: raw}, personCache: &personIDCache{done: true, id: personID}}
+		c.Client.SetStableID(as.stableID)
+		return c
+	}
+	open := resolveRows(person, agent)
+	between := []awid.InboxMessage{
+		plainMailOf("m0", other, agent, "Can you fix the count?"),
+		plainMailOf("m1", agent, other, "points: Two to go\n<items boxes><item>One</item></items>"),
+	}
+	state := threadState{parties: binding}
+	ctx := t.Context()
+	for name, run := range map[string]func() error{
+		"between two agents": func() error {
+			return checkResolveMatter(ctx, reader(agent, person.stableID), "thread", between, state, person.stableID)
+		},
+		"the person's own resolve": func() error {
+			return checkResolveMatter(ctx, reader(person, person.stableID), "thread", open, state, person.stableID)
+		},
+		"no person known": func() error { return checkResolveMatter(ctx, reader(agent, ""), "thread", open, state, "") },
+		"dropped after the person": func() error {
+			return checkResolveMatter(ctx, reader(agent, person.stableID), "thread", resolveRows(person, agent, plainMailOf("m2", agent, person, "dropped: Another fix.")), state, person.stableID)
+		},
+	} {
+		if err := run(); err != nil || requests.Load() != 0 {
+			t.Errorf("%s: %v, %d requests; want no check", name, err, requests.Load())
+		}
+	}
+	// The same open thread with the person is checked: its children are read.
+	if err := checkResolveMatter(ctx, reader(agent, person.stableID), "thread", open, state, person.stableID); err == nil ||
+		!strings.Contains(err.Error(), "threads under this one") || requests.Load() == 0 {
+		t.Fatalf("an open thread with the person: %v, %d requests; want the read of its children", err, requests.Load())
+	}
+}
+
 // The thread state's dropped field: the agent's newest dropped line, or null.
 func TestThreadStateDropped(t *testing.T) {
 	person, agent, other, binding := stateWorld()
 	field := func(rows []awid.InboxMessage, reader threadIdentity) string {
-		state := threadStateOf("thread", rows, binding)
+		state := threadStateOfForPerson("thread", rows, binding, person.stableID)
 		foldThreadDropped("thread", rows, person.stableID, reader, &state)
 		raw, err := json.Marshal(state)
 		if err != nil {

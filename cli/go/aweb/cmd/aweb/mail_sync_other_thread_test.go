@@ -8,7 +8,6 @@ import (
 	"slices"
 	"testing"
 
-	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 )
 
@@ -21,7 +20,7 @@ const (
 // strayRowClient is a client of a service that gives, as a row of the thread
 // strayAsked, a mail that is signed for signedThread and whose row says so. The
 // mail's signature is right, and the client's own check of it runs.
-func strayRowClient(t *testing.T, signedThread string) messaging {
+func strayRowClient(t *testing.T, signedThread string) *awid.Client {
 	t.Helper()
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	did := awid.ComputeDIDKey(key.Public().(ed25519.PublicKey))
@@ -58,7 +57,7 @@ func strayRowClient(t *testing.T, signedThread string) messaging {
 	if status := resp.Messages[0].VerificationStatus; status != awid.Verified {
 		t.Fatalf("the mail by itself is %q; the test needs a mail whose signature is right", status)
 	}
-	return messaging{Client: &aweb.Client{Client: client}}
+	return client
 }
 
 // A mail that is signed for one thread, or for none, is no mail of another

@@ -122,6 +122,8 @@ see the [official catalog](official-catalog.md) for current pins.
 | `workspace-v2` | `onboard`, `sync`, `package`, `workspace status`, `capabilities`, `souls` | `workspaceApi: 2` |
 | `instance-modules` | `instance.json` `modules`/`providers`/`workspace`; module drift in status; preview `modules[]` | |
 | `instance-upgrade` | `oats instance upgrade` plan/apply/undo for stopped local homes; optional `upgrade` hook; `modules.<cap>.previous`; `modules-upgraded` event; start/restart package `drift` | |
+| `live-rules` | `oats instance renew` and `oats instance rest`; `rules` on `oats status --json` rows; `--no-turn` on `oats start --continue`; `live: true` in the `modules-upgraded` event ([New rules while an agent runs](upgrading.md#new-rules-while-an-agent-runs)) | |
+| `agent-restart` | `oats restart <instance> [--now] [--empty]`: the program again with its conversation, or nothing stopped; with an empty one on `--empty`; `restart` in its answer, `details.running` in its refusals, `E_TURN_RUNNING` ([Restart with the conversation](execution-targets.md#restart-with-the-conversation)) | |
 | `spawn-provider-payload` | `oats spawn … --provider <cap> <key>=<value>` | |
 | `served-identity` | `decision.effective.providers`; the served `identity` in inspect and status | |
 | `packages-no-approval` | no package approval anywhere | |
@@ -205,8 +207,9 @@ see the [official catalog](official-catalog.md) for current pins.
 | `settings-set` | `oats settings set <capability> <key> <value>` and `oats settings unset <capability> <key>`: one host setting recorded in the deployment's `oats-local.yaml` by the kernel's own writer and the resolver's own checks, answering `{capability, key, previous, value, effective, changed, file}` ([`oats settings`](#oats-settings)). An operator's command: `E_SETTINGS_OPERATOR_ONLY` inside an instance. Absent: no such command (`E_UNKNOWN_COMMAND`), and a host setting is a hand edit | |
 | `hook-receipt` | a capability's spawn hook may publish its receipt while it runs (`"spawnReceipt": true` in its manifest): frames on fd 3, each acknowledged on fd 4 once it is durably in the home's marker; see [capabilities.md](capabilities.md#commands-and-hooks). A capability that needs it sets its `compatibility.oats` floor to the first kernel that lists it |
 | `spawn-team` | `oats spawn <soul> --team <label>`: one of the soul's teams chosen for the start, its default and only team, bound by the confirmed decision (`effective.team`) and by an idempotency key ([A start's chosen team](workspaces.md#a-souls-default-team-and-its-teams)); `teamChoiceLost` on `oats inspect --home` and the readiness item `team-choice-lost` when the chosen team is no longer offered. Gate on the probe: an older kernel refuses `--team`. A routed spawn with `--team` needs the host's feature (`E_REMOTE_INCOMPATIBLE`, nothing sent) | |
-| `top-level-threads` | a soul's `threads: { topLevel: true \| false }` ([souls-and-instances.md](souls-and-instances.md)): whether an agent of it may hold top-level threads with the person; a soul without the key says nothing (not known). Recorded in the home at spawn only when the soul has the key; `topLevelThreads`, the record, on an `oats status --json` instance row, absent for a home without a record ([the row](#row-top-level-threads)); `topLevelThreads`, the soul's value, on an `oats souls --json` soul row whose soul has the key. Gate on the probe: an older kernel refuses the key and its rows have no `topLevelThreads` | |
-| `thread-tie` | an agent tied to the thread it works for, and its live state on a status row. `oats spawn --for-thread <conversation_id>` with `--thread-title <title>` (the agent opens its own thread under that one) or `--doing <what it does there>` (it works for that thread and opens none), and with `--doing` only `--for-task <slug>`, records the tie in the home, kept for the agent's life ([A spawn tied to a thread](#a-spawn-tied-to-a-thread)); `forThread`, the checked record or `null`, and `liveState` (`working`, `idle`, `stopped`, `failed`, or `null` for not known) on every `oats status --json` instance row ([the rows](#row-for-thread)). Gate on the probe: an older kernel refuses the four flags (`E_BAD_ARGS`) and its rows have neither key. A routed spawn with one of them needs the host's feature (`E_REMOTE_INCOMPATIBLE`, nothing sent) | |
+| `top-level-threads` | a soul's `threads: { topLevel: true \| false }` ([souls-and-instances.md](souls-and-instances.md)): whether an agent of it may hold top-level threads with the person; a soul without the key says nothing (not known). Recorded in the home at spawn only when the soul has the key; `oats instance upgrade --members` writes the soul's value whenever the record is not it, or takes the record away when the soul has no key (its plan's `topLevelThreads: {from, to}`, null for no record); `topLevelThreads`, the record, on an `oats status --json` instance row, absent for a home without a record ([the row](#row-top-level-threads)); `topLevelThreads`, the soul's value, on an `oats souls --json` soul row whose soul has the key. Gate on the probe: an older kernel refuses the key and its rows have no `topLevelThreads` | |
+| `thread-tie` | an agent tied to the thread it works for, and its live state on a status row. `oats spawn --for-thread <conversation_id>` with `--thread-title <title>` (the agent opens its own thread under that one) or `--doing <what it does there>` (it works for that thread and opens none), and with `--doing` only `--for-task <slug>`, records the tie in the home, kept for the agent's life ([A spawn tied to a thread](#a-spawn-tied-to-a-thread)); `forThread`, the checked record or `null`, and `liveState` (`working`, `idle`, `stopped`, `failed`, or `null` for not known) on every `oats status --json` instance row ([the rows](#row-for-thread)). A spawn in an organisation's directory also records `teamTopLevelThreads`, the souls of the agent's team that say `threads.topLevel: true`, and `oats instance upgrade --members` writes it again when it changed (its plan's `teamTopLevelThreads: {from, to}`). Gate on the probe: an older kernel refuses the four flags (`E_BAD_ARGS`) and its rows have neither key. A routed spawn with one of them needs the host's feature (`E_REMOTE_INCOMPATIBLE`, nothing sent) | |
+| `thread-stays` | a soul's `threads: { stays: true \| false }` ([souls-and-instances.md](souls-and-instances.md)): whether an app keeps one thread of an agent of it with the person in its list when nothing is owed in it; without the key it does not. Recorded at spawn, and written by `oats instance upgrade --members` (its plan's `threadStays: {from, to}`, null for no record), as `topLevelThreads` is; `threadStays`, the record, on an `oats status --json` instance row, absent for a home without one ([the row](#row-thread-stays)). Gate on the probe: an older kernel refuses the key and its rows have no `threadStays` | |
 
 Payload-only integers, never in the probe: `onboardApi: 2`, `syncApi: 1`,
 `workspaceStatusApi: 1`, `capabilitiesApi: 1`, the `oats souls` document's
@@ -348,7 +351,9 @@ for `--no-recursive`) is never ignored.
 | `oats spawn` | `<soul>`, `[<task>]` | `--agents-root`, `--answers-to`, `--backend`, `--base`, `--branch`, `--dir`, `--doing`, `--expect-decision`, `--for-task`, `--for-thread`, `--harness`, `--herdr-socket`, `--idempotency-key`, `--instance`, `--launch-choice`, `--launch-config`, `--made-by-automation`, `--max-age`, `--model`, `--name`, `--owner-act`, `--parent`, `--permanent`, `--provider` (2 words), `--purpose`, `--relation`, `--relative-root`, `--relative-to`, `--repo`, `--runtime`, `--server`, `--task`, `--task-file`, `--team`, `--thread-title`, `--trigger-event`, `--wake-cron`, `--wake-every`, `--wake-file`, `--wake-json`, `--wake-message`, `--wake-message-file`, `--wake-tz`, `--work`, `--work-dir` | `--allow-child-spawns`, `--background`, `--json`, `--no-background`, `--no-child-spawns`, `--no-launch`, `--no-yolo`, `--preview`, `--related-work`, `--same-work`, `--suggest-name`, `--yolo` | `--instructions-file`, `--def-file`, `--ephemeral` | an unknown flag, an argument after the last |
 | `oats sync` | none | `--dir` | `--plan`, `--json` | `--approve` | none |
 | `oats instance stop` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--grace-ms`, `--home`, `--dir`, `--server` | `--plan`, `--apply`, `--no-recursive`, `--json` | none | none |
-| `oats instance upgrade` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir` | `--undo`, `--plan`, `--json` | `--server` | none |
+| `oats instance upgrade` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir` | `--members`, `--undo`, `--plan`, `--json` | `--server` | none |
+| `oats instance renew` | `[<instance>]` | `--home`, `--dir` | `--running`, `--json` | `--server` | none |
+| `oats instance rest` | `[<instance>]` | `--home`, `--dir` | `--running`, `--hold`, `--release`, `--json` | `--server` | none |
 | `oats instance color` | `<instance>` `[<color>]` | `--home`, `--dir`, `--server` | `--clear`, `--json` | none | none |
 | `oats instance background` | `<instance>` `<state>` | `--home`, `--dir`, `--server` | `--json` | none | none |
 | `oats instance pin` | `<instance>` `<state>` | `--home`, `--dir`, `--server` | `--json` | none | none |
@@ -363,9 +368,10 @@ for `--no-recursive`) is never ignored.
 | `oats instance suggest-name` | none | `--soul`, `--task`, `--task-file`, `--harness`, `--model`, `--launch-config`, `--dir` | `--json` | `--server` | none |
 | `oats worktree add` | none | `--purpose`, `--branch`, `--base`, `--repo` | `--preview`, `--json` | `--server`, `--dir`, `--home` | none |
 | `oats worktree remove` | none | `--purpose` | `--json` | `--server`, `--dir`, `--home` | none |
-| `oats start` | `<instance>` | `--home`, `--dir`, `--launch-config`, `--harness`, `--model`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume`, `--continue` | none | none |
-| `oats stop` | `<instance>` | `--home`, `--dir` | `--no-recursive`, `--json` | none | none |
-| `oats session start` | none | `--home`, `--instance`, `--launch-config`, `--harness`, `--runtime`, `--model`, `--server`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume`, `--continue` | `--native-record` | none |
+| `oats start` | `<instance>` | `--home`, `--dir`, `--launch-config`, `--harness`, `--model`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume`, `--continue`, `--no-turn` | none | none |
+| `oats restart` | `<instance>` | `--home`, `--dir` | `--now`, `--empty`, `--json` | none | none |
+| `oats stop` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir` | `--plan`, `--no-recursive`, `--json` | none | none |
+| `oats session start` | none | `--home`, `--instance`, `--launch-config`, `--harness`, `--runtime`, `--model`, `--server`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume`, `--continue`, `--no-turn` | `--native-record` | none |
 | `oats session restart` | none | `--home`, `--instance`, `--launch-config`, `--harness`, `--runtime`, `--model`, `--server`, `--launch-choice`, `--stop-grace` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json` | `--native-record`, `--resume`, `--continue` | none |
 | `oats session resume` | none | `--deployment` | `--plan`, `--without-provider-inspect`, `--json` | `--native-record`, `--server` | none |
 | `oats session input` | none | `--home`, `--text-file` | `--json` | `--native-record` | none |
@@ -405,6 +411,9 @@ for `--no-recursive`) is never ignored.
 | `oats launch-config set` | `<name>` | `--file`, `--dir`, `--server` | `--keep-env`, `--json` | `--home`, `--soul` | none |
 | `oats launch-config remove` | `<name>` | `--dir`, `--server` | `--json` | `--home`, `--soul` | none |
 | `oats automations refresh` | none | `--dir` | `--json` | none | none |
+| `oats program add` | `<name>` | `--team`, `--dir` | `--json` | none | none |
+| `oats program list` | none | `--dir` | `--json` | none | none |
+| `oats program remove` | `<name>` | `--dir` | `--json` | none | none |
 | `oats update` | none | `--dir` | `--check`, `--yes`, `--json` | `--to` | an argument after the last |
 
 An argument in brackets (`[<color>]`) is one the command may go without.
@@ -3782,8 +3791,9 @@ by schedule X").
 ### A spawn tied to a thread
 
 From feature `thread-tie`, a spawn may tie the new agent to a thread of the
-person's: the thread it works for. Any mail line that goes with a tie is the
-aweb client's, never the kernel's ([aweb-threads.md](aweb-threads.md)).
+person's: the thread it works for. `aweb spawn` hands the flags over; the
+mail lines that go with a tie (`starting:`, `agent:`) are the aweb client's,
+never the kernel's ([aweb-threads.md](aweb-threads.md)).
 
 - `--for-thread <conversation_id>`: the thread, a lowercase UUID as aweb
   prints it (8-4-4-4-12 hexadecimal digits).
@@ -3802,6 +3812,9 @@ cut at 60 Unicode code points, and trimmed again. The home records the tie in
 "forThread": {"conversationId": "<uuid>", "opensThread": true, "title": "<title>", "doing": null, "task": null}
 "forThread": {"conversationId": "<uuid>", "opensThread": false, "title": null, "doing": "<what>", "task": "<slug>" | null}
 ```
+
+The spawn hooks run before that record is written, and get it as
+`OATS_FOR_THREAD` ([capabilities.md](capabilities.md#commands-and-hooks)).
 
 A home spawned without `--for-thread` has no key. Only the spawn writes it:
 a stop, a start and `oats instance upgrade` (`--members` and `--undo`
@@ -3835,12 +3848,12 @@ organisation's directory also records `teamTopLevelThreads` in
 them does. The agent's team is its start's team (`defaultTeam`). There is no
 key outside an organisation's directory, for a team that `aweb-org.yaml`
 does not list, and when a soul the team offers could not be read on this
-host (a list read in part would be a guess). Only the spawn writes it:
-`oats instance upgrade --members` (`aweb refresh`) leaves it as it is, and
-a home spawned before the record has none. The aweb client reads it beside
-`topLevelThreads`, and refuses a new thread with the person that names no
-parent (`thread_needs_parent`) for an agent whose record says `false` while
-this list names a soul
+host (a list read in part would be a guess). `oats instance upgrade
+--members` (`aweb refresh`) writes the list again whenever it is not what
+the file and the souls say now, also when nothing else moved, and takes it
+away when the team is no longer listed; when a soul of the team cannot be
+read, it keeps the record as it is ([upgrading.md](upgrading.md)). The aweb
+client reads it beside `topLevelThreads`
 ([Who may hold a top-level thread](aweb-threads.md#who-may-hold-a-top-level-thread)).
 No status row carries it.
 
@@ -4145,14 +4158,17 @@ the keyed-spawn fields `decision`, `spawnIdempotencyKey`, `spawnCompleted` and
 ### The roster (`oats status --json`)
 
 ```text
-oats status [--dir <d>] [--max-age <s>] --json [--watch]
+oats status [--dir <d>] [--max-age <s>] --json [--watch [--rows]]
 ```
 
 `--watch` prints the answer on one line, a refusal included, now and again
 whenever an instance's row changes, so a caller need not ask again. It looks
 every two seconds at this machine's instances, asks no session provider, and
 takes no `--server` (`E_BAD_ARGS`). It ends when it is stopped, or when the
-process that started it ends.
+process that started it ends. With `--rows` a line is `{agents}` alone, the
+agent and instance rows as the look read them: no `soulSource`, no `status` of
+a module or a soul, no `workspace`, no `features`. A refusal, and a roster with
+no agent yet, are as without it.
 
 Not an envelope: `{root, agents, observation?, features, workspace?, problems?, warnings?}`
 (`observation` only with [`--max-age`](#observation-reuse-feature-observe-max-age-oats-0311)).
@@ -4257,6 +4273,13 @@ its absence.
   that, with the producer `claude`: the reason `permission` at a permission
   prompt, `question` at a question, `null` at a menu or a dialog. A remote roster row
   carries what the remote kernel reports; an older kernel omits the field.
+  The claim of `aweb.messaging` is never this one: it is `cannotHearMail`.
+- <a id="row-cannot-hear-mail"></a>**`cannotHearMail`**: `{since, message}`
+  while an aweb agent cannot hear its mail, from the claim of
+  `aweb.messaging` ([Waiting on you](#waiting-on-you)) and by the rules of
+  `waitingOnYou`; `message` is one line of text with the reason. It is a note
+  of the machine and asks nothing. Absent otherwise, and on the row of a remote
+  kernel that does not report it.
   From OATS 0.60.0 `running` is the harness's liveness, so a fallback shell
   or a retained dead pane already reads `running: false` and carries no
   claim; the claim still needs the home's session receipt to name a target.
@@ -4454,17 +4477,31 @@ its absence.
   hold top-level threads with the person (`threads: { topLevel: true }`) or
   may not (`false`): the home's record in `instance.json`, `true` or `false`.
   The kernel writes it at spawn, from the soul spawned, only when that soul's
-  file has `threads.topLevel`. A home without the record (a soul with no
-  `threads.topLevel`, or a home spawned before the feature), or whose record
-  is not a boolean, has no `topLevelThreads` key on its row: not known, which
-  a client must not read as `false`. The kernel enforces nothing with it.
-  The aweb client refuses a new thread with the person that names no parent
-  (`aweb mail send --to <the person> --subject` or `aweb mail ask --subject`
-  with no `--parent`: `thread_needs_parent`) for an agent whose record says
-  `false` while its team has a soul that says `true`, which it reads from
-  the home's `teamTopLevelThreads`
+  file has `threads.topLevel`; `oats instance upgrade --members`
+  (`aweb refresh`) writes the value of the soul the home then records
+  whenever the record is not it, also when the soul did not move, and takes
+  the record away when that soul has no key. A home without the record (a
+  soul with no `threads.topLevel`, or a home spawned before the feature), or
+  whose record is not a boolean, has no `topLevelThreads` key on its row:
+  not known, which a client must not read as `false`; an `aweb refresh`
+  gives the record to a home whose soul has the key. The kernel enforces
+  nothing with it. The aweb client refuses a new thread with the person that
+  names no parent (`aweb mail send --to <the person> --subject` or
+  `aweb mail ask --subject` with no `--parent`: `thread_needs_parent`) for
+  an agent whose record says `false` while its team has a soul that says
+  `true`, which it reads from the home's `teamTopLevelThreads`
   ([A spawn tied to a thread](#a-spawn-tied-to-a-thread)). The text rows do
   not show it.
+- <a id="row-thread-stays"></a>**`threadStays`** (feature `thread-stays`):
+  `true` when the instance's soul says that one of its threads with the person
+  stays in an app's list also when nothing is owed in it
+  (`threads: { stays: true }`), `false` when it says that none does: the home's
+  record in `instance.json`, written and refreshed as `topLevelThreads` is. A
+  home without the record, or whose record is not a boolean, has no
+  `threadStays` key on its row, which an app takes as `false`. The kernel does
+  nothing by it; the stream bridge reads the record, and tells such an agent no
+  closing line ([aweb.messaging](aweb-messaging.md#the-stream-form)). The text
+  rows do not show it.
 - <a id="row-for-thread"></a>**`forThread`** (feature `thread-tie`): the
   thread the agent works for, as its spawn's `--for-thread` recorded it
   ([A spawn tied to a thread](#a-spawn-tied-to-a-thread)):
@@ -4515,6 +4552,14 @@ its absence.
   the home holds a valid pin ([Pinned instances](#pinned-instances-oats-instance-pin)),
   absent otherwise; never `false`. A `pinned` in `instance.json` never
   stands in for it. Clients list a pinned row first in its machine's list.
+- <a id="row-rules"></a>**`rules`** (feature `live-rules`): whether an agent that
+  runs has its newest rules, `{state, notice, restart, reason?, checked}`; absent
+  on every other row. `state` is `current`, `waiting` (it is told at its next
+  turn), `restart` (`restart: {since, reasons}` says which parts are old until its
+  program starts again), `behind` (the last renewal did not reach it, or a part
+  of its rules stayed old; `reason` says why, and names the part) or `unchecked` (no renewal read its rules yet, and its program gives
+  no notices, so nobody knows whether they are old). `notice` says that a notice waits for its next turn, also beside a
+  `restart`. `checked` is the time of the last renewal, `null` before the first.
 - <a id="row-board"></a>**`board`** (feature `instance-board`): the agent's
   board, `{facts: [{key, label, value, unit, link, at}], questions: [{id,
   question, options, hasContext, since}]}`, or `null` for a home with no board
@@ -5463,7 +5508,8 @@ oats instance events <instance> [--limit <n>] [--since <iso>] [--home <abs>] [--
   after open), and at most its last 4 MiB is read (`"tail"`).
 - **Kinds:** `spawned`, `launched`, `restarted`, `stopped`, `stop-refused`,
   `modules-upgraded` (`data: {receipt, modules:[{capability, from, to}]}`,
-  written after the module swap and retirement baseline complete),
+  written after the module swap and retirement baseline complete; a renewal of a
+  running agent, feature `live-rules`, writes `{live: true, modules}`),
   `upgrade-refused` (a failure with no successful or uncertain apply-hook outcome,
   naming the failed step or module; older clients tolerate the unknown kind),
   `retire-planned`, `retired`, `retire-refused` (0.53.0,
@@ -5620,7 +5666,8 @@ oats instance events <instance> [--limit <n>] [--since <iso>] [--home <abs>] [--
   newest positive claim that has a message, so a claim with no text never
   hides one with text; when its `reason` is `null`, the newest text-less
   claim's reason fills it. With no message anywhere it is the newest
-  positive claim, or `null` (unknown, not "not waiting"). See
+  positive claim, or `null` (unknown, not "not waiting"). It leaves out the
+  claim of `aweb.messaging`, which `waitingClaims[]` has. See
   [Waiting on you](#waiting-on-you) for the producers and the rules.
 - Errors: `E_SESSION_UNKNOWN`, `E_AMBIGUOUS_INSTANCE`, `E_HOME_MISMATCH`,
   `E_BAD_ARGS`, `E_EVENTS_FAILED`.
@@ -5721,7 +5768,9 @@ oats instance attention [--message=<text>] [--clear] --json
     [capabilities.md](capabilities.md), "oats.core: needs input".
   - `aweb.messaging`: an aweb agent that cannot hear its mail (`attention`, with
     the reason): `aweb channel stdio` in the agent, or the wake service for it,
-    while its event stream is away for 20 seconds or refused.
+    while its event stream is away for 20 seconds or refused. It asks nothing,
+    so `waitingOnYou` leaves it out and it hides no question of the agent: a
+    status row has it as [`cannotHearMail`](#row-cannot-hear-mail).
   - `oats.pi`: the `@awebai/oats-pi` bridge (`question` while a dialog an
     extension opened is open, its title as the message; `attention` on a turn
     a provider error ended, once pi has stopped retrying, cleared by the next
@@ -5741,6 +5790,8 @@ oats instance attention [--message=<text>] [--clear] --json
   the same year, or `YYYY-MM-DD HH:MM` in another year. Elapsed time is floored
   to `under a minute`, `N min`, `N h` or `N d`. A future start omits elapsed
   time; an unparseable start retains the line without any time.
+  `cannotHearMail` is on the status rows only. Its line comes after that one:
+  `! It cannot hear its mail: <reason> (since <start>, <elapsed>)`.
 - **Cost.** To compute the field, `oats status` reads the home log of each
   running row (the workspace log only when the home log is absent), with
   the same bounded read as the events read: at most the last 4 MiB, so a
@@ -6024,6 +6075,18 @@ Children first: SIGTERM to the harness processes and a bounded wait
 (`--grace-ms`, 1–300000, default 20000), never escalated. Home, work,
 transcript and launch configuration are kept; `oats session restart` brings
 the instance back.
+
+```text
+oats stop <instance> --plan [--no-recursive] [--home <abs>] [--dir <d>] --json
+oats stop <instance> --plan-revision <rev> --idempotency-key <key> [--no-recursive] [--home <abs>] [--dir <d>] --json
+```
+
+The same plan and the same receipt, with the same refusals, by the command that
+`aweb` hands over (`aweb stop`; it does not hand over `oats instance`). The two
+flags go together, as in `oats retire`, and not with `--plan` (`E_BAD_ARGS`).
+`--no-recursive` is given to both commands: the plan with it has a revision of
+its own. With none of them, `oats stop` plans and applies at once. A framework
+from before these flags refuses them (`E_BAD_ARGS`) and stops nothing.
 
 <a id="stop-claim"></a>
 **A stop holds the claim of every target** (OATS 0.52.0, feature
@@ -6316,6 +6379,17 @@ nothing, and the command already on the home is not disturbed.
 | a start whose liveness cannot be read holds the claim | `E_LIFECYCLE_BUSY` | `E_LIFECYCLE_BUSY` | `E_LIFECYCLE_BUSY` | not refused | `E_SESSION_START_BUSY` |
 | the claim file is no readable claim | `E_LIFECYCLE_BUSY` | `E_LIFECYCLE_BUSY` | `E_LIFECYCLE_BUSY` | `E_LIFECYCLE_BUSY` | `E_LIFECYCLE_BUSY` |
 | the holder of the claim is gone | not refused | not refused | not refused | not refused | not refused |
+
+A [quiet restart](upgrading.md#the-quiet-restart) (feature `live-rules`) is
+several commands, and between two of them nothing holds the claim. Its hold on
+the home (`.oats/live/hold.json`, two minutes at most) answers there: a start or a
+restart that would begin a new conversation is `E_LIFECYCLE_BUSY` with
+`details.action: "quiet-restart"`. `oats start`, `oats session start` and
+`oats session restart` do not give that answer at once: they say on stderr that
+they wait, and try again until the restart ends. Most often the agent runs then,
+and the answer is `E_SESSION_RUNNING`. A scheduled start is skipped, and tried
+again at its next due minute. A start with `--continue` or `--resume` is not
+refused.
 
 <a id="upgrade-lifecycle-pairs"></a>
 The `instance-upgrade` pairs use the same home's lifecycle claim:
@@ -8821,10 +8895,12 @@ or `lost`). It is the start of `--resume` above, with its `resume` object, its r
 - It is never refused `E_RESUME_NOT_LOST`.
 - It never starts fresh. Without a conversation to continue it is refused
   `E_CONTINUE_UNAVAILABLE`, with the reason in `details.reason`
-  (`no-conversation`, `no-receipts`, `resume-unproven`, or
+  (`no-conversation`, `lookup-failed`, `no-receipts`, `resume-unproven`, or
   `provider-unsupported` for a home on a session provider); nothing was
-  started. When the lookup itself failed, the reason is `no-conversation` and
-  the message says what failed.
+  started. Only `no-conversation` says that there is none. With `lookup-failed`
+  the lookup itself failed, and the message says what failed; with
+  `no-receipts` the home does not say where its conversations are, as one from
+  before OATS recorded it. In both a conversation can be there.
 - It holds the home's lifecycle claim as an ordinary start
   ([Commands that meet on one home](#lifecycle-pairs)): beside a running resume
   it answers `E_SESSION_START_BUSY`, where `--resume` answers
@@ -9115,7 +9191,7 @@ reading asks it for a live read, and every other reading for nothing
   passes through.
 - It sets no deadline. The sweep runs in a process session of its own, and its
   stdout and stderr are files, not pipes: `execFileToFiles`
-  (`packages/client/file-output-exec.mjs`) unlinks them right after the spawn
+  (`packages/client/file-output-exec.mjs`) unlinks them before the spawn
   and reads them back from its own descriptors. Neither the client's exit nor
   a signal to it reaches the sweep, and nothing is left on disk. A caller that
   passes its own exec must keep those three properties: detached, file-backed,

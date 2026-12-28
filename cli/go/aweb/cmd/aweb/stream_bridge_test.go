@@ -118,7 +118,7 @@ func TestStreamBridgeOnTheRealStack(t *testing.T) {
 	if len(receipts) != 1 || receipts[0].ThreadLine().Answers != thanks || receipts[0].VerificationStatus != awid.Verified {
 		t.Fatalf("the bridge's receipts: %+v; want one, verified, that answers %s", receipts, thanks)
 	}
-	row := threadItem(t, asPerson("threads"), thread)
+	row := threadItem(t, asPerson("threads", "--rows-only"), thread)
 	if row.UnreadCount != 1 || row.LastMessagePreview != "Thanks. Go on." {
 		t.Fatalf("the person's row: unread %d, last %q; want 1, the agent's first mail, and the person's own mail", row.UnreadCount, row.LastMessagePreview)
 	}

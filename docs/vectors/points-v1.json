@@ -954,6 +954,133 @@
       }
     },
     {
+      "name": "a list after a look card is read",
+      "rule": "kit-part",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        },
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "One is ready:\n\n<look title=\"The card\">\n<item>Look here</item>\n</look>\n<items boxes>\n<item>One</item>\n<item done>Two</item>\n</items>"
+        }
+      ],
+      "expect": {
+        "total": 2,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": false
+          },
+          {
+            "name": "Two",
+            "done": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "a list in a look card that is never closed is not read, also after words",
+      "rule": "kit-part",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        },
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "One is ready:\n\n<look title=\"The card\">\n<item>Look here</item>\n<items boxes>\n<item>In the card</item>\n</items>"
+        }
+      ],
+      "expect": {
+        "total": 3,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": false
+          },
+          {
+            "name": "Two",
+            "done": true
+          },
+          {
+            "name": "Three",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "a look card ends the paragraph before it, so the end of that paragraph does not end the card",
+      "rule": "nested-ignored",
+      "mails": [
+        {
+          "kind": "points",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n  <item>Three</item>\n</items>"
+        },
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:02.000Z",
+          "body": "<p>One is ready:<look title=\"The card\"></p>\n<items boxes>\n<item>In the card</item>\n</items>"
+        }
+      ],
+      "expect": {
+        "total": 3,
+        "done": 1,
+        "points": [
+          {
+            "name": "One",
+            "done": false
+          },
+          {
+            "name": "Two",
+            "done": true
+          },
+          {
+            "name": "Three",
+            "done": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "an item of a look card does not end the point that holds the card",
+      "rule": "last-top-level",
+      "mails": [
+        {
+          "kind": "message",
+          "at": "2026-12-21T10:00:01.000Z",
+          "body": "<items boxes>\n<item>One <look title=\"The card\"><item>Look here</item>after it</look></item>\n<item done>Two</item>\n</items>"
+        }
+      ],
+      "expect": {
+        "total": 3,
+        "done": 1,
+        "points": [
+          {
+            "name": "One after it",
+            "done": false
+          },
+          {
+            "name": "Look here",
+            "done": false
+          },
+          {
+            "name": "Two",
+            "done": true
+          }
+        ]
+      }
+    },
+    {
       "name": "a long-form message holds no list",
       "rule": "long-form",
       "mails": [

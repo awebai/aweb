@@ -15,6 +15,8 @@ const holdsOnceApplied = "; it holds once aweb-org.yaml is committed and applied
 const (
 	startsReportsChange = "let each team see whether its agents work, and when they ran (report-agents)"
 	stopsReportsChange  = "stop telling teams whether the organization's agents work, and when they ran (report-agents)"
+	threadsCloseChange  = "let threads with a person close by themselves (threads-close-by-themselves)"
+	threadsStayChange   = "let no thread with a person close by itself (threads-close-by-themselves)"
 
 	startsAutomationReportsChange = "let each team see its automations: their names and times, the soul with its description, its program and owner, the watched repositories by their full names, and each run with its cause, a pull request's link too (report-automations). Update aweb on every computer first: an aweb before 0.1.12 can't read a file with this line"
 	idleAutomationReports         = "report-automations does nothing without report-agents: true"
@@ -27,8 +29,9 @@ func (d *orgDefinition) reportsAutomations() bool { return d.ReportAgents && d.R
 
 // compareFiles adds to the plan what definition changes of what an
 // organisation's record does not hold: report-agents, report-automations, souls, automations,
-// packages, default capabilities, repositories and the souls of permanent
-// agents. They are compared with the
+// packages, default capabilities, repositories, the souls of permanent
+// agents, the readers of sessions and Tasks, the warm coordinators and the rule
+// that threads close by themselves. They are compared with the
 // file at the commit that the record names; a record that names none has none
 // of them yet. What cannot be compared is named in uncompared.
 func (p *orgPlan) compareFiles(ctx context.Context, definition *orgDefinition) {
@@ -81,6 +84,24 @@ func fileChanges(applied, next *orgDefinition) []string {
 	} else if applied.reportsAutomations() && !next.reportsAutomations() {
 		changes = append(changes, stopsAutomationReportsChange+holdsOnceApplied)
 	}
+	if next.ThreadsCloseByThemselves && !applied.ThreadsCloseByThemselves {
+		changes = append(changes, threadsCloseChange)
+	} else if applied.ThreadsCloseByThemselves && !next.ThreadsCloseByThemselves {
+		changes = append(changes, threadsStayChange)
+	}
+	// A reader is one command, with its words.
+	reader := func(before, after []string, what string) {
+		if slices.Equal(before, after) {
+			return
+		}
+		if len(after) == 0 {
+			changes = append(changes, fmt.Sprintf("stop reading the organization's %s with %s", what, strings.Join(before, " ")))
+			return
+		}
+		changes = append(changes, fmt.Sprintf("read the organization's %s with %s", what, strings.Join(after, " ")))
+	}
+	reader(applied.SessionReader, next.SessionReader, "sessions")
+	reader(applied.TaskReader, next.TaskReader, "Tasks")
 	lists := func(before, after []string, add, remove string, args ...any) {
 		for _, value := range after {
 			if !slices.Contains(before, value) {
@@ -131,6 +152,11 @@ func fileChanges(applied, next *orgDefinition) []string {
 			if !slices.Contains(is.Souls, soul) {
 				changes = append(changes, fmt.Sprintf("stop team %s from starting agents of soul %s", is.Name, soul))
 			}
+		}
+		lists(was.WarmCoordinators, is.WarmCoordinators, "keep a warm coordinator of soul %s in team %s", "keep no warm coordinator of soul %s in team %s", is.Name)
+		// The first of them answers for the souls that the list does not name.
+		if len(was.WarmCoordinators) > 0 && len(is.WarmCoordinators) > 0 && was.WarmCoordinators[0] != is.WarmCoordinators[0] {
+			changes = append(changes, fmt.Sprintf("let the warm coordinator of soul %s answer for every other soul of team %s", is.WarmCoordinators[0], is.Name))
 		}
 		// The record holds which permanent agents there are, and not their souls.
 		for _, agent := range is.PermanentAgents {

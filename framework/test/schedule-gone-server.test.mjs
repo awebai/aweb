@@ -76,7 +76,9 @@ function startableHome(fx, purpose, runs = "exec sleep 600") {
   return { home, instance };
 }
 /** What `runs` for a Claude that is told things: it says that it waits at its input line, as Claude Code does (the
- *  kernel types nothing into one that does not), keeps each line in `<home>/told`, and says so again after it. */
+ *  kernel types nothing into one that does not), keeps each line in `<home>/told`, and says so again after it.
+ *  When its terminal goes away it ends by the hangup's signal, also when its read fails before the signal is there:
+ *  else it would end with a status of its own, and the end of its session would read `exited`. */
 function toldClaude(fx) {
   const program = join(fx.base, "told-claude.mjs");
   writeFileSync(program, `import { appendFileSync, writeFileSync } from "node:fs";
@@ -87,6 +89,8 @@ const home = process.env.OATS_INSTANCE_HOME;
 let since = 0;
 const waits = () => writeClaudeStatus(join(homedir(), ".claude"), process.pid, { since: ++since });
 process.stdin.on("data", (data) => { appendFileSync(join(home, "told"), data); if (String(data).includes("\\n")) waits(); });
+const hungUp = () => process.kill(process.pid, "SIGHUP");
+process.stdin.on("error", hungUp).on("end", hungUp);
 waits();
 writeFileSync(join(home, "waits"), String(process.pid));
 `);

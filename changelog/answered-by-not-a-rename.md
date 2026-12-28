@@ -1,0 +1,1 @@
+- `aweb mail answered --by` refuses the person's rename (a mail that is one `title: ` line) with `not_their_words`, and a thread's state does not count an `answered_by` act that names one: a rename is a line, not the person's words.

@@ -21,6 +21,7 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/localdrafts"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/awebai/aw/aweb/internal/wake"
@@ -43,7 +44,11 @@ func newEventsCommand() *cobra.Command {
 			"arrives for them. It ends with the process that started it.\n\n" +
 			"A message_draft event is a mail that its author is still writing. It is unsigned\n" +
 			"and never stored: with --json its line is the server's event as it is, and the\n" +
-			"mail with the same message_id replaces it.",
+			"mail with the same message_id replaces it.\n\n" +
+			"With --json --local-drafts, also print the drafts that this user's agents on this\n" +
+			"machine write with `aweb mail draft --local`. It is a stopgap for a server that\n" +
+			"has no live drafts: such a draft is from some process of this user, and no server\n" +
+			"checked its author or its conversation.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runEventsStream(cmd, timeout)
@@ -51,6 +56,7 @@ func newEventsCommand() *cobra.Command {
 	}
 	stream.Flags().IntVar(&timeout, "timeout", 0, "Stop after N seconds (0 = indefinite)")
 	stream.Flags().Bool("keepalive", false, "With --json, print {\"type\":\"keepalive\"} when the server is heard and no line was printed for "+eventsKeepaliveEvery.String())
+	stream.Flags().Bool("local-drafts", false, "A stopgap, with --json: also print the drafts that this user's agents on this machine write with 'mail draft --local'; for a person whose key the service holds it does nothing")
 	addPersonFlags(stream, &human, &humanDomain, "Listen")
 	events.AddCommand(stream)
 	addSubscriptionCommands(events)
@@ -71,9 +77,13 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 
 	asJSON, _ := cmd.Flags().GetBool("json")
 	keepalive, _ := cmd.Flags().GetBool("keepalive")
+	localDrafts, _ := cmd.Flags().GetBool("local-drafts")
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	if keepalive && !asJSON {
 		return errors.New("--keepalive is for --json: its line is a JSON object")
+	}
+	if localDrafts && !asJSON {
+		return errors.New("--local-drafts is for --json: its line is a JSON object")
 	}
 	lines := &eventOutput{out: out, enc: json.NewEncoder(out)}
 	if held, err := heldMailOf(cmd); err != nil {
@@ -86,6 +96,15 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 		return err
 	}
 
+	if localDrafts {
+		// For the whole subscription, also between two streams: a local draft
+		// needs no server.
+		listener, err := localdrafts.Listen(func(line []byte) { lines.localDraft(line, errOut) })
+		if err != nil {
+			return err
+		}
+		defer listener.Close()
+	}
 	return followEvents(ctx, eventsFollow{source: source, lines: lines, asJSON: asJSON, keepalive: keepalive, out: out, errOut: errOut, name: "aweb events stream"})
 }
 
@@ -459,8 +478,9 @@ func openEventStreamFrom(ctx context.Context, client *awid.Client, after *string
 const eventsKeepaliveEvery = 25 * time.Second
 
 // eventOutput writes the JSON lines of a subscription and knows when the last
-// one was written. The stream's reader writes them, and for `aweb mail sync` so
-// does each act of the process: mu makes every line whole.
+// one was written. The stream's reader writes them, and so do each sender of
+// a local draft (--local-drafts) and each act of `aweb mail sync`: mu makes
+// every line whole.
 type eventOutput struct {
 	mu       sync.Mutex
 	out      io.Writer
@@ -539,8 +559,26 @@ func (l *eventOutput) keepalive() {
 	_, l.writeErr = io.WriteString(l.out, "{\"type\":\"keepalive\"}\n")
 }
 
-// failed is the output failure of a keepalive line, which its caller, a read
-// of the stream, cannot return.
+// localDraft writes the message_draft line of raw, a line from the local path
+// (--local-drafts). A line that is not a well-formed draft is reported on
+// errOut and dropped.
+func (l *eventOutput) localDraft(raw []byte, errOut io.Writer) {
+	line, err := checkedLocalDraft(raw)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err != nil {
+		fmt.Fprintf(errOut, "aweb events stream: a local line is not a draft: %v\n", err)
+		return
+	}
+	if l.writeErr != nil {
+		return
+	}
+	l.last = time.Now()
+	_, l.writeErr = l.out.Write(append(line, '\n'))
+}
+
+// failed is the output failure of a keepalive line or of a local draft's,
+// which its caller cannot return.
 func (l *eventOutput) failed() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()

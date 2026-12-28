@@ -18,6 +18,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -767,7 +768,7 @@ func isAwebHostedNamespace(domain string) bool {
 func formatWorkspaceDelete(v any) string {
 	out := v.(workspaceRetireOutput)
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Deleted workspace %s (%s)\n", out.Alias, out.WorkspaceID))
+	sb.WriteString(fmt.Sprintf("Deleted workspace %s (%s)\n", termtext.Line(out.Alias), out.WorkspaceID))
 	if out.IdentityDeleted {
 		sb.WriteString("Deleted local identity: true\n")
 	} else {

@@ -65,7 +65,7 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci && npm run check:installed
 
       - name: Run the TUI's tests, one file at a time
         run: node --test --test-concurrency=1 --test-timeout=300000 packages/tui/test/*.test.mjs test/tui-*.test.mjs

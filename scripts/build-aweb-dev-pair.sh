@@ -8,7 +8,7 @@
 #
 # From the committed HEAD, with framework/ and cli/go clean:
 #   1. framework/'s exact committed tree is exported outside the checkout and
-#      its locked runtime closure installed (npm ci --omit=dev, no scripts);
+#      its locked runtime closure installed (npm ci --omit=dev, no scripts) and checked;
 #      In that export only, the package catalog's oats.framework entry gains
 #      "pair": this commit, as "<component version>+<its first 12 digits>",
 #      so what the pair takes from that package is its own revision;
@@ -57,7 +57,7 @@ mkdir "$OUT"
 SRC="$OUT/source/framework"
 mkdir -p "$SRC"
 git archive "$TREE" | tar -x -C "$SRC"
-(cd "$SRC" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund >/dev/null)
+(cd "$SRC" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund >/dev/null && node scripts/check-installed-packages.mjs --omit=dev >/dev/null)
 (cd "$SRC" && npm pack --dry-run --json --ignore-scripts 2>/dev/null) > "$OUT/source/pack.json"
 # The pair's permanent foreground runs the bundled aweb.messaging hook
 # (framework/lib/permanent-run-foreground.mjs), and so does each later start of

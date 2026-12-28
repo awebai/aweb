@@ -180,11 +180,15 @@ func (c *messaging) publishPersonKey(ctx context.Context, registry *awid.Registr
 	return nil
 }
 
+// errPersonNeedsKey refuses a mail into an encrypted thread from a person who
+// has no published encryption key.
+var errPersonNeedsKey = refuse(encryptedNeedsKeyCode, "this conversation is end-to-end encrypted, and you have no published encryption key, so this mail cannot be encrypted; nothing was sent. --plaintext sends server-readable text into it on purpose")
+
 // preparePersonKey makes the person's current key ready for an encrypted
-// send: the first key, published with custody self, when none is published;
-// the published one otherwise, signed again when a home's would be
-// (standinghome.RenewalDue).
-func (c *messaging) preparePersonKey(ctx context.Context) error {
+// send: the published one, signed again when a home's would be
+// (standinghome.RenewalDue). When none is published it is the first key,
+// published with custody self, or, without first, errPersonNeedsKey.
+func (c *messaging) preparePersonKey(ctx context.Context, first bool) error {
 	if c.personKeys.ready {
 		return nil
 	}
@@ -197,6 +201,9 @@ func (c *messaging) preparePersonKey(ctx context.Context) error {
 		return err
 	}
 	now := time.Now().UTC()
+	if published == nil && !first {
+		return errPersonNeedsKey
+	}
 	if published == nil {
 		assertion, key, err := c.signPersonKey(0, awid.EncryptionKeyCustodySelf, "", now)
 		if err != nil {

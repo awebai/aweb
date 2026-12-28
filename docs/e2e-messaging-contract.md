@@ -380,6 +380,8 @@ first.
 - **The current key.** A person publishes key 0, with `custody: "self"`, when
   they connect to a team, and each later key has the next number, whatever its
   custody, published with `previous_encryption_key_id` naming the one before.
+  A reply into an encrypted thread publishes no first key: it is refused while
+  the person has no published key.
   The number only goes up. A client finds the current number from the published
   assertion's `encryption_key_id`, deriving both keys of each number from 0, and
   the key of an older mail from the key ID its wrap names; it tries at most 1024

@@ -101,6 +101,12 @@ authority.
   identity/workspace mapping, consume events, reconnect, reply, and retire
   without surrendering runtime ownership.
 - [Teams](teams.md) — team membership, roster, and coordination concepts.
+- [The coordinators' channel](coordinators.md) — what each coordinator of an
+  organization took, and the one that is kept warm: commands, setting and store.
+- [A seat for a program that is no agent](program-seats.md) — let a script on a
+  timer send mail to the person of a team, and nothing else.
+- [The Task reader](task-reader.md) — the contract for the command that tells aweb
+  how an item of an organization's Task system is now.
 - [Identity and teams guide](identity-guide.md) — practical identity, namespace,
   team, and trust operations.
 - [Invite inspection](invite-inspection.md) — inspect an invite without redeeming
@@ -176,6 +182,9 @@ presented as shipped.
 - [Agent state](agent-state.md) — built, not yet released: how a computer
   tells the service whether its agents work, are idle, have stopped or need
   somebody, and what a member of their team reads.
+- [The link from a machine to the app's server](machine-link.md) — experimental
+  contract for the report by which each of a person's machines tells the
+  person's own app which agents it has and what they do.
 - [Automation runs](automation-runs.md) — built, not yet released: which
   automations a team has, when each ran, what started it and how it ended.
 - [The commands an agent runs without asking its person](agent-commands.md) —

@@ -459,6 +459,15 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+// writeTableRow writes one row of a tabwriter's table: each cell is one line
+// and one column.
+func writeTableRow(w io.Writer, cells ...string) {
+	for i, cell := range cells {
+		cells[i] = termtext.Line(cell)
+	}
+	_, _ = io.WriteString(w, strings.Join(cells, "\t")+"\n")
+}
+
 func formatTeamList(v any) string {
 	out := v.(teamListOutput)
 	if len(out.Memberships) == 0 {
@@ -476,7 +485,7 @@ func formatTeamList(v any) string {
 		if strings.TrimSpace(item.IdentityScope) != "" {
 			identityClass = awid.NormalizeIdentityScope(item.IdentityScope)
 		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", active, item.TeamID, item.Alias, identityClass, firstNonEmpty(item.IssuedAt, "-"))
+		writeTableRow(tw, active, item.TeamID, item.Alias, identityClass, firstNonEmpty(item.IssuedAt, "-"))
 	}
 	_ = tw.Flush()
 	return sb.String()
@@ -499,8 +508,7 @@ func formatTeamMembers(v any) string {
 		if strings.TrimSpace(item.IdentityScope) != "" {
 			identity = awid.NormalizeIdentityScope(item.IdentityScope)
 		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			firstNonEmpty(item.Alias, "-"), member, did, identity,
+		writeTableRow(tw, firstNonEmpty(item.Alias, "-"), member, did, identity,
 			firstNonEmpty(item.IssuedAt, "-"), firstNonEmpty(item.RevokedAt, "-"), firstNonEmpty(item.CertificateID, "-"))
 	}
 	_ = tw.Flush()

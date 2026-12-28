@@ -92,7 +92,7 @@ jobs:
       # From here on the ref's own code runs (its install scripts, then its tests), as
       # pull-request CI runs every branch's. The installs are pull-request CI's shards'.
       - name: Install supported-node dependencies
-        run: npm ci
+        run: npm ci && npm run check:installed
         working-directory: tested
 
       - name: Install desktop package dependencies

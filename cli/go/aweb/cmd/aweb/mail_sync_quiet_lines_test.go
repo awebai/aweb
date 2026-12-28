@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/http"
 	"reflect"
 	"slices"
 	"sort"
@@ -15,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 )
 
@@ -53,7 +51,7 @@ type quietService struct {
 	lists       int
 }
 
-func (f *quietService) syncThreads(_ context.Context, _ int, cursor string) (*syncThreadsPage, error) {
+func (f *quietService) ListConversationsWithParams(_ context.Context, p awid.ConversationListParams) (*awid.ConversationsResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lists++
@@ -62,9 +60,6 @@ func (f *quietService) syncThreads(_ context.Context, _ int, cursor string) (*sy
 		row := rows[mail.ConversationID]
 		if row == nil {
 			row = &awid.ConversationItem{ConversationType: "mail", ConversationID: mail.ConversationID, FirstMessageID: mail.MessageID}
-			if f.threadLines {
-				row.ThreadLines = new([]awid.InboxMessage{})
-			}
 			rows[mail.ConversationID] = row
 		}
 		line := mail.ThreadLine()
@@ -76,66 +71,23 @@ func (f *quietService) syncThreads(_ context.Context, _ int, cursor string) (*sy
 			// The service points at no thinking line.
 			continue
 		}
-		// The newest line of each key.
-		lines := slices.DeleteFunc(*row.ThreadLines, func(other awid.InboxMessage) bool { return other.ThreadLine().Key == line.Key })
-		*row.ThreadLines = append(lines, mail)
+		row.NewestLineAt = max(row.NewestLineAt, mail.CreatedAt)
+		if line.Key == awid.LineState {
+			row.Working = *line.Value == awid.LineWorking
+		}
 	}
 	var all []awid.ConversationItem
 	for _, row := range rows {
 		all = append(all, *row)
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].LastMessageAt > all[j].LastMessageAt })
-	from, _ := strconv.Atoi(cursor)
+	from, _ := strconv.Atoi(p.Cursor)
 	to := min(from+2, len(all))
 	page := &awid.ConversationsResponse{Conversations: all[from:to], QuietLinesExcluded: f.threadLines}
 	if to < len(all) {
 		page.NextCursor = strconv.Itoa(to)
 	}
-	return syncThreadsOf(page), nil
-}
-
-// The list says when a thread's newest quiet line came and whether its agent
-// works, as the service gives the lines, and a row carries no line itself:
-// nobody checked them.
-func TestMailSyncThreadsNoteTheNewestQuietLine(t *testing.T) {
-	asked := ""
-	origin := eventsProxyServing(t, func(w http.ResponseWriter, r *http.Request) {
-		asked = r.URL.RequestURI()
-		row := func(id string, lines ...awid.InboxMessage) awid.ConversationItem {
-			return awid.ConversationItem{ConversationType: "mail", ConversationID: id, ThreadLines: &lines, StateEvidence: &lines}
-		}
-		_ = json.NewEncoder(w).Encode(awid.ConversationsResponse{QuietLinesExcluded: true, NextCursor: "c-2", Conversations: []awid.ConversationItem{
-			row(quietWorks, quietMailAt("m1", quietWorks, "title: One", 1), quietMailAt("m2", quietWorks, "state: working", 2)),
-			row(quietStill, quietMailAt("m3", quietStill, "state: idle", 3), quietMailAt("m4", quietStill, "title: Two", 4)),
-			row(quietRecent),
-			{ConversationType: "mail", ConversationID: quietWaits},
-		}})
-	})
-	client, err := awid.New(origin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	page, err := messaging{Client: &aweb.Client{Client: client}}.syncThreads(t.Context(), 100, "c-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if asked != "/v1/conversations?conversation_type=mail&cursor=c-1&limit=100" || page.next != "c-2" || !page.quietLinesExcluded {
-		t.Fatalf("asked %s, got %+v", asked, page)
-	}
-	type noted struct {
-		at      string
-		working bool
-	}
-	var got []noted
-	for _, row := range page.threads {
-		got = append(got, noted{row.newestLineAt, row.working})
-		if row.ThreadLines != nil || row.StateEvidence != nil {
-			t.Errorf("%s: the row carries mails that nobody checked", row.ConversationID)
-		}
-	}
-	if want := []noted{{syncTestTime(2), true}, {syncTestTime(4), false}, {}, {}}; !slices.Equal(got, want) {
-		t.Fatalf("the rows say %v; want %v", got, want)
-	}
+	return page, nil
 }
 
 func quietMails() []awid.InboxMessage {

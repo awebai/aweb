@@ -145,10 +145,54 @@ provider that OATS recorded stopped while its provider runs a harness there
 `E_PLAN_STALE` and a fresh plan to review.
 
 Modules move whole, with skills, instructions and hooks recomposed from the
-same sources as spawn. The soul body stays at its recorded commit, and member
-modules stay unchanged. `oats status` drift clears after the move. Start and
-restart keep the recorded copies; when they lag the lock they report drift
-and print the stop/upgrade command.
+same sources as spawn. By default the soul body stays at its recorded commit,
+and member modules stay unchanged. With `--members`, the upgrade also moves
+member modules to the member's current commit, recomposes the soul body from
+its current member commit (recording the new soul commit; a package soul stays
+at its recorded one), and adds or removes member capabilities to match the
+soul's present list when those capabilities declare no lifecycle hooks and fill
+no provider slot (adding or removing a capability with any hook or provider slot
+refuses the whole plan with `E_UPGRADE_REFUSED` — respawn instead). It also writes the home's record of
+top-level threads (feature `top-level-threads`, `instance.json`
+`topLevelThreads`) when the record is not the value of the soul the home will
+record (a package soul's at its recorded commit), and takes the record away
+when that soul has no `threads.topLevel`: the plan's
+`topLevelThreads: {from, to}`, null for no record. That
+alone is a change, so a home spawned before the feature gets its record from
+`aweb refresh` when nothing else moves; an undo restores the previous home's
+record, or its lack of one. The record of `threads.stays` (feature
+`thread-stays`, `instance.json` `threadStays`) goes by the same rules: the
+plan's `threadStays: {from, to}`. In an organisation directory it also writes
+the record of the souls of the home's team that may hold top-level threads
+(feature `thread-tie`, `instance.json` `teamTopLevelThreads`: the sorted
+names of the souls the team offers whose `threads.topLevel` is `true`, `[]`
+for none) whenever it is not what `aweb-org.yaml` and the souls say now, and
+takes it away when the file no longer lists the home's team, or outside an
+organisation directory: the plan's `teamTopLevelThreads: {from, to}`, null
+for no record. That alone is a change too. When a soul the team may offer
+could not be read on this host, it keeps the record as it is; an undo
+restores the previous home's. The record of the thread the agent works for
+(`forThread`) is never changed by an upgrade. `--members --plan` is read-only and
+works on a running home too; applying still requires a stopped home. In an
+organisation directory (`aweb-org.yaml`), `--members` resolves `oats.framework`
+from the running build's own bound `pair` in memory rather than trusting a
+stale `oats-lock.json`, and refuses any package downgrade (lower semver, or
+same semver whose target commit is not a Git descendant of the recorded commit)
+with `E_UPGRADE_DOWNGRADE`. Under `--members`, a package module whose provider
+refuses the move (for example it declares no upgrade hook) does not refuse the
+plan: it stays as it is, with its record, digest and files unchanged, and the
+plan names it in `kept` with `needsRespawn: true` and a reason that starts with
+`kept at <version> @ <commit>`; the rest of the plan applies, and that module
+moves only by a respawn. Without `--members` such a module still refuses the
+whole move. A refused member capability refuses the plan in both forms. The
+undo of a `--members` move that also moved a package module with no upgrade
+hook refuses (`--undo` asks every moved module's provider), and changes
+nothing: respawn instead. (A module whose restored copy has no upgrade hook,
+but whose current copy has one, is asked through the current copy's hook:
+see below.) `oats status` drift clears after the move. Start
+and restart keep the recorded
+copies; when they lag the lock they report drift and print the stop/upgrade
+command.
 
 Before commit, a failure restores composed home bytes only when no provider
 apply hook succeeded and no outcome is uncertain. A non-zero result must be
@@ -176,12 +220,222 @@ The latest previous state is kept in `.oats/previous/<receipt>/`. To request
 the reverse move, use `oats instance upgrade <instance> --undo --plan --json`,
 then apply with `--undo --plan-revision <revision> --idempotency-key <key>`.
 Undo verifies that copy and asks the version being restored to adopt the
-current state through its own `upgrade` hook. A version lacking that hook
-cannot be restored through undo; respawn instead. Each successful move replaces
+current state through its own `upgrade` hook. When that version lacks the hook
+and the current copy declares one, the current copy's hook answers instead,
+from the home's own copy, verified against the home's record (not in a home on
+a session provider). That hook is told that it is an undo, and must say that
+it handles one, or the undo is refused. A module with no hook in either copy cannot be restored
+through undo; respawn instead. Each successful move replaces
 the one previous state, and retirement carries it into recovery.
 
 This act handles one local home at a time. A deployment loops over its homes;
 it does not upgrade automatically or through `--server`.
+
+### The agent's client moves with `aweb.messaging`
+
+In an organisation directory, `--members` (what `aweb refresh` runs) also
+moves an agent's aweb client to the running build's client. The kernel names
+that client and its digest in the module's settings after the move
+(`client_path`, `client_sha256`), and the plan's moving entry for
+`aweb.messaging` shows both in `settings`, as `{from, to}`. The module's
+upgrade hook checks the move: the client is there with the pinned digest,
+`version --json` runs, and `--identity-home <seat home> who --json` reads the
+seat. The apply then sets `AWEB_STANDING_CLIENT` in the home's launch
+environment, so the next start runs the new client
+([aweb.messaging](aweb-messaging.md#upgrade)). `aweb refresh` makes that
+start itself.
+
+The agent keeps its name, its identity, its seat and its threads. These stay
+byte for byte the same: the seat's identity home, its binding artifacts, the
+seat receipt (its binding keeps naming the client of the start), and the wake
+registration, which names no client.
+
+- **A check that fails in the plan keeps the client.** The seat cannot be
+  read by the new client, the client is not the bytes its digest pins, or the
+  running build has no client: the plan names `aweb.messaging` in `kept`, with
+  the reason, and the rest applies. The agent starts with the client it had.
+  A package downgrade is refused whole, as before (`E_UPGRADE_DOWNGRADE`).
+- **A check that fails in the apply rolls the move back whole.** The kernel
+  answers `E_UPGRADE_REFUSED` with `details.capability`, `details.phase:
+  "apply"` and `details.rolledBack: true`, and the home is as it was.
+  `aweb refresh` then plans once more, and only once: when that plan keeps
+  the module, it applies the rest and starts the agent. Else it starts the
+  agent as it was and answers the error.
+- **An undo goes back to the old client.** The undo asks the hook of the copy
+  it leaves (older copies of `aweb.messaging` declare no upgrade hook), told
+  that it is an undo, with the settings of the record it goes back to. That
+  hook checks the old client the same way, and says that it handles the undo.
+  The settings, the launch environment and the module's copy move back
+  together, or none of them does. When the old client is missing, is not the
+  bytes its digest pins, or cannot read the seat, the undo is refused whole,
+  and the agent keeps the new client.
+- **When the old client may be removed.** A home can undo only its latest
+  move: each applied move replaces the one previous state. So a client stays
+  needed while it is the client of some home's previous state. It may be
+  removed once every home that moved away from it has applied a later move
+  (a refresh or an upgrade that moved anything) or has been retired.
+- **Retire** runs the client the settings pin when a move set another client
+  there and its bytes match the digest; else the binding's client, as before.
+
+### New rules while an agent runs
+
+`oats instance renew <instance>`, or `oats instance renew --running` for every
+agent of the deployment that runs, gives a running agent its new rules with no
+stop: its rule text (`AGENTS.md`), its skills and its modules' files. The plan
+and the rendering are those of `instance upgrade --members`. `aweb refresh
+--live` runs it, and a machine can run it after each deploy: a second run with
+nothing new does nothing.
+
+- **What the running program holds does not move.** A module that gave
+  something to the launch stays as it is: its launch hook, its environment, its
+  layer (`aweb.messaging`, with the agent's client and its bridge; `oats.core`,
+  with its hook lines). So does a module whose upgrade hook does not say that
+  it can move under a running program ([The upgrade
+  event](capabilities.md#the-upgrade-event)). The answer and the status name
+  each one: that agent needs a restart.
+- **The agent is told at its next turn.** The kernel writes one notice in the
+  home, `.oats/live/notices/`: each part of the rules that no longer holds,
+  each that changed (it was, it is now), each new one, and each skill that is
+  new, changed or gone, with its path. The bridge puts it at the top of the
+  next turn ([The stream form](aweb-messaging.md#the-stream-form)). It wakes no
+  agent. A change of more than about 8,000 tokens names its parts only, and
+  tells the agent to read them in its home.
+- **Only the kernel's own text is told.** The kernel keeps what it last rendered
+  (`.oats/live/notices/rendered.json`) and compares that, never the `AGENTS.md`
+  and the skills as they are now: the agent can write there, and a text that it
+  noted from a mail must not come back as a rule.
+- **Several changes are one notice:** the difference between what the agent was
+  last told and what the kernel rendered last. A change that was taken back before the
+  agent's next turn is no notice.
+- **A home is never half new.** The new files are made beside the old ones, and
+  a journal swaps them, in some milliseconds. A SIGTERM waits for the end of the
+  swap. A command that is killed in it leaves a home that the next command (a
+  renewal, a look for the quiet restart, a start, an upgrade) finishes first; a
+  step that fails puts every file back.
+- **The agent's own files are not read.** `scratch` can hold a build cache of
+  many gigabytes, and the agents after this one wait. So a renewal does not
+  compare the home with the one that its spawn made, and leaves the spawn
+  baseline as it is. A renewed home counts as changed since its spawn, and its
+  retire keeps a recovery copy.
+- **There is no undo.** To go back, take the change of the rules back and run
+  it again. A renewal also ends the undo of the home's last upgrade.
+- **An agent whose soul is from a package** gets the new rules of its member
+  capabilities too; the soul itself stays at its recorded commit. When the
+  workspace no longer offers that soul, they cannot move, and the agent is
+  `behind`: its row and its status name them.
+- **When a repository does not answer,** no home changes, each agent's row says
+  `sources unreachable: …`, and the next run catches up.
+
+The answer names each agent, `{status, code?, behind?, agents: [{agent, status,
+reason?, told?, restart?, respawn?}]}`. `status` is `done`, `nothing` or `failed`
+(for one agent or more: the others are done, and the exit status is 1). An agent's
+is `renewed`, `current`, `behind` or `failed`. `behind` counts the agents with that
+status. They do not fail a run over every agent, because no next run mends them; a
+run for that one agent has the status `behind` and the exit status 1. A failed row has a `code` when the next run
+mends it with no help: `sources_unreachable` (a repository did not answer) or
+`busy` (another command had the agent for all of the 45 seconds that the renewal
+waits for it). The run has the `code` only when each of its failed rows has one,
+so it never hides a fault.
+
+`oats status` says how far each running agent is, on its `rules:` line
+(`rules.state` with `--json`):
+
+- `current`;
+- `told at its next turn` (`waiting`);
+- `needs a restart` (`restart`), with the reasons;
+- `not renewed` (`behind`): the last renewal did not reach it, a member capability
+  of it stayed old, or only a new agent gets a part;
+- `not checked yet` (`unchecked`): no renewal read its rules, and its program
+  gives no notices, so nobody knows whether they are old. The first `--live` run
+  ends that.
+
+An agent that is retired while the run goes on is left out of the answer, and
+nothing is written into its home.
+
+The agents are renewed one after the other, each in 60 seconds at most. One that
+takes longer is `failed`, with `not done in 60 seconds` as its reason and no
+`code`; its home stays as it was, and the run goes on with the next. When not even
+the organisation's file came in that time, each row says `sources unreachable: …`.
+The limit ends a wait for git or the network.
+
+A run that is ended before the last
+one (a time limit) leaves the ones that it did whole, the others as they were,
+and the rest to the next run. A run that is killed also leaves its temporary
+folder (`oats-renew-<process>-…`, or `oats-upgrade-plan-<process>-…` for an
+upgrade): the first renewal or upgrade after an hour removes it, when that process
+is gone.
+
+Only a Claude Code agent behind the stream bridge is told of new rules in its
+next turn. The others:
+
+- A program from before the notices (an `old bridge`) gets its new files, and is
+  told nothing until its next start. The notice then holds the whole difference
+  since that program started.
+- A Claude that still gives no notices after such a start (one on its own
+  screen) needs a restart each time that its rules changed. It reads its home
+  again as it starts.
+- For another harness nothing moves, and the agent needs a restart.
+- The files of a home on a session provider are the provider's: no renewal
+  reaches them, and the row says so.
+
+### The quiet restart
+
+`aweb refresh --when-quiet` restarts, with their conversations, only the agents
+that need a restart, one after the other, each when it is due:
+
+- it did nothing for an hour, and it waits for no timer and no background
+  command of its own, which a restart would end;
+- or it has needed the restart for 24 hours, and is between two turns.
+
+When `old client` is its only reason, an agent is due only 24 hours after its last
+start, or after 24 hours of that need: a plain start brings no newer client. So
+builds alone restart it at most once in 24 hours. Each merge of aweb makes a build,
+and each build is another client, because its bytes hold the commit; most of them
+bring a running agent nothing. A client that cannot wait comes with `aweb refresh
+<agent>`. With any other reason, such as `old aweb.messaging`, which comes only from
+a change of that module's content, the agent is due as above.
+
+The program that runs the agent says what it waits for (`.oats/live/runner.json`,
+which the stream bridge writes). For one that says nothing, nobody knows it: that
+agent does not count as quiet, and only the 24 hours make it due.
+
+What an agent needs is what the last renewal recorded, so run `--live` first. One
+need the bridge says itself, with no renewal: `old bridge rules`. The
+organisation switched [threads that close by
+themselves](aweb-messaging.md#the-stream-form) on or off after the agent started,
+and Claude gets the bridge's rules for that only at a start.
+
+- **Two commands never work on one agent.** `--when-quiet` leaves an agent that
+  another command restarts, stops or upgrades (`waiting`). `--live` waits for it,
+  up to 45 seconds, and then names it as failed (`busy`): the next run renews
+  it.
+- **A restart that brings nothing is not made.** What only a new agent gets (a
+  module whose upgrade hook refuses the move) is named, and the agent is left
+  as it is.
+- **The conversation goes on, or nothing is stopped.** An agent whose
+  conversation cannot be found is left as it is, and named as failed. It never
+  starts with an empty one.
+- **No turn is cut.** `oats instance rest <instance> --hold` holds the agent's
+  next turn for at most two minutes. A turn that starts at that moment wins,
+  and the restart waits for the next run.
+- **Somebody else's start waits.** Between the stop and the start of the restart
+  the agent is stopped, and a plain `aweb start` would begin an empty
+  conversation there. It waits for the restart's end, two minutes at most.
+- **The agent is told** at its next turn that its program was started again,
+  when, and that its timers and background commands ended. A quiet agent gets
+  no turn for it (`oats start --continue --no-turn`). One that can have had a
+  timer or a background command gets a turn, so that it can start it again.
+- **A restart that was killed** after the stop, or whose new program died, is
+  finished by the next run: the hold stays in the home until a run finds the
+  program alive. A stop by hand ends it.
+- **A program that does not start stops no other agent.** The new program must
+  live for some seconds before the next agent is stopped. When it does not, the
+  run stops nobody else, and the next run first starts that one again. While it
+  cannot start, all the others wait, and the row of each names it. When it is not
+  to run now, `aweb stop <agent>` ends its restart, and the others go on.
+
+`oats instance rest (<instance> | --running)` only says which agents need a
+restart, which are due, and why the others are not.
 
 ## The move to the oats-project organisation
 
