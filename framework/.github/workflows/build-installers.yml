@@ -77,6 +77,7 @@ jobs:
       - name: Install deps (root + packages/desktop)
         run: |
           npm ci
+          npm run check:installed
           npm --prefix packages/desktop ci
 
       # macos-15 is arm64. Install Rosetta before the x64 cross-build smoke so

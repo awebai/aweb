@@ -76,6 +76,7 @@ jobs:
           # Release checkout is fresh too: root tests need ajv and expose the
           # dev-installed pi binary through npm's node_modules/.bin PATH.
           npm ci --ignore-scripts
+          npm run check:installed
           # Root `npm test` discovers packages/desktop suites (jsdom/marked
           # imports) — install its dev deps like PR CI does; Electron binary
           # is not needed for tests.
@@ -155,6 +156,7 @@ jobs:
           # dev-installed pi binary (npm's node_modules/.bin PATH). The test
           # suite runs in the sharded `tests` job.
           npm ci --ignore-scripts
+          npm run check:installed
           npm run check
           npm run check:pi
           npm run validate
@@ -315,7 +317,7 @@ jobs:
       # (test/continuous-integration.test.mjs). build-installers.yml installs both.
       - name: Install root deps for the launch fixture (Linux only)
         if: runner.os == 'Linux'
-        run: npm ci
+        run: npm ci && npm run check:installed
 
       - name: Packaged window launch (smoke with the launch phase, Linux only)
         if: runner.os == 'Linux'

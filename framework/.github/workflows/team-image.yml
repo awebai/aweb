@@ -50,6 +50,7 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.default_payload_proof }}
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
+          npm run check:installed
           node --test test/team-image-packed-kernel.test.mjs test/team-image-release-context.test.mjs test/team-image-workflow.test.mjs test/workflow-no-cache.test.mjs
 
       - name: Build the reviewed image

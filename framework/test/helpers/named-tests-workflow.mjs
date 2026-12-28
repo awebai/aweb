@@ -90,14 +90,14 @@ export function assertTwoTrees({ workflow, job, steps }, { script, request, cond
   // Every step that works in the ref's tree comes after the validation, and the run is the last.
   const inTree = steps.map((step, i) => ({ step, i })).filter(({ step }) => step["working-directory"] !== undefined);
   assert.deepEqual(inTree.map(({ step }) => [step.run, step["working-directory"], step.env ?? null]), [
-    ["npm ci", "tested", null],
+    ["npm ci && npm run check:installed", "tested", null],
     ["npm ci", "tested/packages/desktop", { ELECTRON_SKIP_BINARY_DOWNLOAD: "1" }],
   ], "the installs are pull-request CI's shards', in the ref's tree");
   assert.ok(inTree.every(({ i }) => i > prepare && i < run));
   assert.equal(run, steps.length - 1);
   // The same installs as the shards: change how pull-request CI installs and this fails until the
   // workflow is changed with it.
-  const shard = read("pull-request.yml").jobs.tests.steps.filter((step) => step.run === "npm ci");
+  const shard = read("pull-request.yml").jobs.tests.steps.filter((step) => ["npm ci && npm run check:installed", "npm ci"].includes(step.run));
   assert.deepEqual(shard.map((step) => [step["working-directory"] ?? ".", step.env ?? null]), [[".", null], ["packages/desktop", { ELECTRON_SKIP_BINARY_DOWNLOAD: "1" }]]);
   // A red step stays red, and only the steps named are conditional.
   for (const part of [job, ...steps]) assert.equal(part["continue-on-error"], undefined);

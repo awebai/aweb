@@ -29,7 +29,7 @@ jobs:
           node-version: 22
 
       - name: Install supported-node dependencies
-        run: npm ci
+        run: npm ci && npm run check:installed
 
       # (Its own bound, under the job's: a schedule that never settles fails this step, and so the
       # job, where the job's own timeout would only cancel it.)
