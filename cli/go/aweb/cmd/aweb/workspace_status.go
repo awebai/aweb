@@ -90,11 +90,14 @@ func executeWorkspaceStatus(ctx context.Context, home standinghome.Home, team st
 			self = info
 			continue
 		}
+		// An older aweb told the service its folder: a teammate's is not shown.
+		info.WorkspacePath = nil
 		others = append(others, info)
 	}
 	if self.WorkspaceID == "" {
 		self = own.recorded
 	}
+	self.WorkspacePath = own.recorded.WorkspacePath // The home's own, which the service is not told.
 	return workspaceStatusOutput{
 		SelectedTeam: own.team,
 		Workspace:    self,
@@ -215,8 +218,8 @@ func formatWorkspaceStatus(v any) string {
 				line += ", seen " + termtext.Line(formatTimeAgo(lastSeen))
 			}
 			sb.WriteString(line + "\n")
-			if hostPathLine := formatWorkspaceHostPath(workspace); hostPathLine != "" {
-				sb.WriteString(fmt.Sprintf("  %s\n", hostPathLine))
+			if hostname := derefString(workspace.Hostname); hostname != "" {
+				sb.WriteString(fmt.Sprintf("  Host: %s\n", termtext.Line(hostname)))
 			}
 			if repoLine := formatWorkspaceRepoBranch(workspace, true); repoLine != "" {
 				sb.WriteString(fmt.Sprintf("  %s\n", repoLine))
@@ -246,24 +249,6 @@ func formatWorkspaceStatus(v any) string {
 }
 
 // The helpers below are aw's (cli/go/cmd/aw at 8a93651be7).
-
-func formatWorkspaceHostPath(workspace aweb.WorkspaceInfo) string {
-	hostname := termtext.Line(derefString(workspace.Hostname))
-	path := derefString(workspace.WorkspacePath)
-	if path != "" {
-		path = termtext.Line(abbreviateUserHome(path))
-	}
-	switch {
-	case hostname != "" && path != "":
-		return fmt.Sprintf("Host: %s  Path: %s", hostname, path)
-	case hostname != "":
-		return fmt.Sprintf("Host: %s", hostname)
-	case path != "":
-		return fmt.Sprintf("Path: %s", path)
-	default:
-		return ""
-	}
-}
 
 func formatWorkspaceRepoBranch(workspace aweb.WorkspaceInfo, hideDefaultBranch bool) string {
 	repo := termtext.Line(derefString(workspace.Repo))
