@@ -533,6 +533,9 @@ func walkThreadParents(ctx context.Context, c messaging, child, parent string, k
 			above, err := parentOf(ctx, c, parent)
 			if err != nil {
 				if code, ok := awid.HTTPStatusCode(err); ok && (code == http.StatusForbidden || code == http.StatusNotFound) {
+					if known != nil {
+						known[parent] = "" // It ends each walk: it is asked for one time.
+					}
 					return false, nil
 				}
 				return false, err

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -148,6 +149,11 @@ type threadService struct {
 	inFlight int
 	most     int
 	lists    []string
+	// whole is how many times each thread was read.
+	whole map[string]int
+	// newestFirst: the list is in the order of the threads' last mails, and a
+	// quiet line moves none of them.
+	newestFirst bool
 }
 
 func (s *threadService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -155,12 +161,34 @@ func (s *threadService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/v1/conversations" {
 		s.mu.Lock()
 		s.lists = append(s.lists, r.URL.Query().Get("participant_did"))
+		listed := slices.Clone(s.listed)
 		s.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(awid.ConversationsResponse{Conversations: s.listed})
+		if s.newestFirst {
+			slices.SortStableFunc(listed, func(a, b awid.ConversationItem) int {
+				return syncTime(b.LastMessageAt).Compare(syncTime(a.LastMessageAt))
+			})
+		}
+		_ = json.NewEncoder(w).Encode(awid.ConversationsResponse{Conversations: listed, QuietLinesExcluded: s.newestFirst})
 		return
 	}
-	mails, found := s.mails[strings.TrimPrefix(r.URL.Path, "/v1/messages/conversations/")]
+	if id, one := strings.CutPrefix(r.URL.Path, "/v1/conversations/"); one {
+		s.mu.Lock()
+		at := slices.IndexFunc(s.listed, func(item awid.ConversationItem) bool { return item.ConversationID == id })
+		s.mu.Unlock()
+		if at < 0 {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(s.listed[at])
+		return
+	}
+	id := strings.TrimPrefix(r.URL.Path, "/v1/messages/conversations/")
 	s.mu.Lock()
+	mails, found := s.mails[id]
+	if s.whole == nil {
+		s.whole = map[string]int{}
+	}
+	s.whole[id]++
 	s.inFlight++
 	s.most = max(s.most, s.inFlight)
 	s.mu.Unlock()

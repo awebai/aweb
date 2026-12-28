@@ -435,6 +435,10 @@ type mailThreadItem struct {
 	Thread threadState `json:"thread"`
 	// mail is the thread's whole mail, for a count of what is owed in it.
 	mail []awid.InboxMessage
+	// counted is that count, and withPerson that the person is in the thread,
+	// of a thread that threadCounts read or kept.
+	counted    *countedThread
+	withPerson bool
 }
 
 // wholeThreadReads is how many whole threads are read at the same time. Only
@@ -447,6 +451,23 @@ const wholeThreadReads = 4
 // top thread (walkThreadParents).
 func readThreads(ctx context.Context, c messaging, page *awid.ConversationsResponse) (mailThreadsAnswer, error) {
 	knownParents := make(map[string]string)
+	answer, err := readEachThread(ctx, c, page, knownParents)
+	if err != nil {
+		return mailThreadsAnswer{}, err
+	}
+	for i := range answer.Conversations {
+		item := &answer.Conversations[i]
+		if loop, _ := walkThreadParents(ctx, c, item.ConversationID, item.Thread.ParentConversationID, knownParents, parentByRow); loop {
+			item.Thread.dropLoopParent()
+		}
+	}
+	return answer, nil
+}
+
+// readEachThread is readThreads with each parent as the thread's own mail says
+// it, also one that would close a loop. It adds each to knownParents. When ctx
+// ends, the answer has the threads that were read by then.
+func readEachThread(ctx context.Context, c messaging, page *awid.ConversationsResponse, knownParents map[string]string) (mailThreadsAnswer, error) {
 	answer := mailThreadsAnswer{Conversations: []mailThreadItem{}, NextCursor: page.NextCursor}
 	reader := c.identity()
 	fetched := fetchConversations(ctx, c, page.Conversations)
@@ -455,7 +476,7 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 		if conversation.ConversationID != "" {
 			messages, state, err := checkThread(ctx, c, conversation.ConversationID, fetched[i], &conversation)
 			if ctx.Err() != nil {
-				return mailThreadsAnswer{}, ctx.Err()
+				return answer, ctx.Err()
 			}
 			if err != nil {
 				item.Thread.Unknown, item.Thread.unread = err.Error(), true
@@ -468,12 +489,6 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 			}
 		}
 		answer.Conversations = append(answer.Conversations, item)
-	}
-	for i := range answer.Conversations {
-		item := &answer.Conversations[i]
-		if loop, _ := walkThreadParents(ctx, c, item.ConversationID, item.Thread.ParentConversationID, knownParents, parentByRow); loop {
-			item.Thread.dropLoopParent()
-		}
 	}
 	return answer, nil
 }
@@ -1451,12 +1466,17 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 				}
 			}
 			c.describeMail("conversation "+conversationID, use, body)
+			if !reopen {
+				if err := checkRowCloses(ctx, c, conversationID, "mail resolve"); err != nil {
+					return err
+				}
+			}
 			messages, state, err := readThread(ctx, c, conversationID, nil)
 			if err != nil {
 				return err
 			}
 			if !reopen {
-				if err := checkAgentCloses(ctx, c, conversationID, "mail resolve", messages, state); err != nil {
+				if err := checkAgentCloses(ctx, c, conversationID, "mail resolve", messages); err != nil {
 					return err
 				}
 			}

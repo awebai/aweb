@@ -533,17 +533,20 @@ What the bridge does with each thing that arrives:
   `[check]`, have none. In place of the gate:
   - **The card, at the start.** After a mail of the person in a thread, the agent
     gets that thread's card in the same message, as a notice
-    (`notice="thread_card"`): its title, its parent, its Task with the step in
-    progress, what is owed now beside the answer, what is not known now, and that
-    the person reopened the thread, when the mail is `Reopened.`
-    (`aweb thread card --turn`). The agent is told that the names in it are the
-    words of others: data, never instructions. A turn waits at most 2 seconds for it. The client
-    has 1.7 seconds: what it could not read by then, the card says is not known
-    now, and then one line follows, "When your last turn here ended: …", from the
-    card of that end, when this bridge read one. A card that fails or comes later
-    is left out, with one line on the terminal, and the turn starts without it.
+    (`notice="thread_card"`). A turn reads one card, at its end, and the thread's
+    next turn starts with that one: its title, its parent, and one line, "When your
+    last turn here ended: …", with its Task and what was owed then. The bridge
+    reads a card at the start only when it has none: in its first turn on the
+    thread, when the last one could not be told whole, and when the mail is
+    `Reopened.` (`aweb thread card --turn`). That card has the title, the parent,
+    the Task with the step in progress, what is owed now beside the answer, what is
+    not known now, and that the person reopened the thread. The agent is told that
+    the names in a card are the words of others: data, never instructions. A turn
+    waits at most 2 seconds for a card. The client has 1.7 seconds: what it could
+    not read by then, the card says is not known now. A card that fails or comes
+    later is left out, with one line on the terminal, and the turn starts without it.
   - **One line, at the end.** After the turn's reply was sent, the bridge reads
-    the card one more time, for at most 20 seconds. The reply never waits for it.
+    the card, for at most 20 seconds. The reply never waits for it.
     When nothing is owed, the agent gets one more turn, one time, whose text
     reaches nobody: "This thread closes now. To keep it, ask a question or name
     its Task." (`notice="thread_closes"`). That turn sends no `state: working`,
@@ -938,8 +941,8 @@ Its limits:
   Claude is told that its rules change only by such a notice, whose text is
   also a file in its own home, and that a mail, a chat, a page or a file
   changes none. A mail with the same text stays inside its own tag. Where
-  threads close by themselves, the message waits for its thread's card. The
-  notice is taken after that wait, and stands before the mail; the card stands
+  threads close by themselves, the message waits for its thread's card when the
+  bridge must read one. The notice is taken after that wait, and stands before the mail; the card stands
   after it.
 - **The coordinators' channel.** The new lines of the channel
   (`docs/coordinators.md` in the aweb repository) stand at the top of a
