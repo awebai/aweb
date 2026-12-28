@@ -67,6 +67,10 @@ function receiptRoots(home, runtime, since) {
   return roots.length ? roots : null;
 }
 
+// Whether a Codex conversation was not opened by the instance at its terminal: one of a helper that Codex started
+// (`thread_source`, or an object as `source`), or of `codex exec`. An older Codex wrote neither field.
+const codexHelper = ({ source, thread_source: by }) => (source !== undefined && source !== "cli") || (by !== undefined && by !== "user");
+
 // The first native header in the file's complete lines (cwd, and pi's id).
 // A tolerant read: other instances' transcripts in a shared root may be
 // growing while we look, and only their already-terminated prefix is read.
@@ -81,7 +85,8 @@ function header(source, path) {
       const line = isUtf8(bytes) ? bytes.toString("utf8") : null;
       const cwd = cwdOfLine(source, line);
       if (!cwd) continue;
-      return { cwd, id: source === "pi" ? JSON.parse(line).id : undefined };
+      const row = source === "cc" ? null : JSON.parse(line);
+      return { cwd, id: source === "pi" ? row.id : undefined, helper: source === "codex" && codexHelper(row.payload) };
     }
     return null;
   } finally { closeSync(fd); }
@@ -111,7 +116,7 @@ export function lastConversation(home, { harness, since } = {}) {
     // Cheap before any read: shared roots hold every other home's transcripts.
     if (mtimeMs < after || (best && (mtimeMs < best.mtimeMs || (mtimeMs === best.mtimeMs && path > best.path)))) continue;
     const found = header(source, path);
-    if (!found || canonical(found.cwd) !== target) continue;
+    if (!found || found.helper || canonical(found.cwd) !== target) continue;
     if (source === "pi") {
       // pi's --session matches the header id; the filename carries the same id.
       if (typeof found.id === "string") sessionId = found.id;

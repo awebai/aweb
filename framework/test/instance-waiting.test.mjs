@@ -378,6 +378,16 @@ test("CLI: waiting set/clear answer and idempotency; status rows carry waitingOn
   const plain = cli(["status"]);
   assert.match(plain.stdout, /• w-run\s+RUNNING[^\n]*\n {10}! needs input \(attention\) since (?:[A-Z][a-z]{2} \d{1,2} |\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}, under a minute: need the npm token from Alex\n/, plain.stdout);
   assert.doesNotMatch(plain.stdout, /• w-idle[^\n]*\n {10}! needs input/, "no marker on a row that is not running");
+  // The note that the agent cannot hear its mail has a field and a line of its own, and hides no question.
+  assert.equal(Object.hasOwn(statusRows()["w-run"], "cannotHearMail"), false, "absent while it hears");
+  const deaf = cli(["instance", "waiting", "set", "--producer", "aweb.messaging", "--reason", "attention", "--message=It cannot hear its mail: HTTP 503", "--home", run, "--json"]).doc.result.waitingOnYou;
+  cli(["instance", "waiting", "set", "--producer", "aweb.messaging", "--reason", "attention", "--message=It cannot hear its mail: HTTP 503", "--home", idle, "--json"]);
+  rows = statusRows();
+  assert.deepEqual([rows["w-run"].waitingOnYou.producer, rows["w-run"].cannotHearMail], ["agent", { since: deaf.since, message: "It cannot hear its mail: HTTP 503" }]);
+  assert.equal(Object.hasOwn(rows["w-idle"], "cannotHearMail"), false, "not running: absent whatever the log says");
+  assert.match(cli(["status"]).stdout, /\n {10}! needs input \(attention\) since [^\n]*: need the npm token from Alex\n {10}! It cannot hear its mail: HTTP 503 \(since [^\n]*, under a minute\)\n/);
+  cli(["instance", "waiting", "clear", "--producer", "aweb.messaging", "--home", run, "--json"]);
+  assert.equal(Object.hasOwn(statusRows()["w-run"], "cannotHearMail"), false);
   // The emitter-style clear of oats.core leaves the agent's claim; --clear clears it.
   cli(["instance", "waiting", "clear", "--producer", "oats.core", "--home", run, "--json"]);
   assert.equal(statusRows()["w-run"].waitingOnYou.producer, "agent");

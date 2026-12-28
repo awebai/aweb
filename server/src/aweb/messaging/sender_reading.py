@@ -65,8 +65,17 @@ class SenderStatus(StrEnum):
     FAILED = "failed"
 
 
-# As channel-core's withholdsMessageContent (docs/receiving-events.md).
-WITHHELD = frozenset({SenderStatus.FAILED, SenderStatus.IDENTITY_MISMATCH})
+# The statuses whose text is shown; every other is withheld, also one that
+# nobody has decided on yet. As channel-core's withholdsMessageContent
+# (docs/receiving-events.md).
+SHOWN = frozenset(
+    {
+        SenderStatus.VERIFIED,
+        SenderStatus.VERIFIED_LEGACY,
+        SenderStatus.UNVERIFIED,
+        SenderStatus.VERIFICATION_STALE,
+    }
+)
 
 _SAID = {
     SenderStatus.FAILED: "The text is withheld: the message's signature does not verify.",
@@ -74,6 +83,7 @@ _SAID = {
     SenderStatus.VERIFICATION_STALE: "Who sent this message could not be checked now.",
     SenderStatus.UNVERIFIED: "This message is not signed: nothing proves who sent it.",
 }
+_UNDECIDED = "The text is withheld: this reader does not know the message's status."
 # Of mail whose signing key is not the one the registry gives (docs/trust-model.md,
 # "Mail signed by a retired key"). The ID's log can prove it; it is not read here.
 _REPLACED_KEY = (
@@ -93,7 +103,7 @@ class SenderReading:
 
     @property
     def withheld(self) -> bool:
-        return self.status in WITHHELD
+        return self.status not in SHOWN
 
     def fields(self) -> dict[str, Any]:
         """The members of a shown message that say whose its words are."""
@@ -297,7 +307,7 @@ async def _registry_word(
 
 
 def _said(status: SenderStatus) -> tuple[SenderStatus, str]:
-    return status, _SAID.get(status, "")
+    return status, _SAID.get(status, "" if status in SHOWN else _UNDECIDED)
 
 
 async def _registry_words(

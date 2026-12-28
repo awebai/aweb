@@ -417,6 +417,24 @@ test("the upgrade hook adopts only a seat this home holds, with a client that ru
   assert.match(refused(env("plan", { OATS_UPGRADE_DIRECTION: "sideways" })), /direction "sideways" is neither forward nor undo/);
 });
 
+test("a refresh also moves the kernel and the Node that say for an agent that it cannot hear, where its start recorded them; an undo leaves them to the kernel", (t) => {
+  const h = hostOf(t);
+  const home = join(h.host, "dev-1"), seat = join(home, ".aweb-standing-seat");
+  mkdirSync(seat, { recursive: true });
+  const receipt = initialReceipt({ binding_id: "b-1", instance_home: home, seat_home: seat, client: { path: h.old.path } });
+  const settings = { ...h.settings, client_path: h.next.path, client_sha256: h.next.sha256 };
+  const origins = Object.fromEntries(Object.keys(settings).map((k) => [`/${k}`, { kind: "host", at: "oats-local.yaml" }]));
+  const runs = (argv) => argv[1] === "version" ? { status: 0, json: { version: "1.2.3" } } : { status: 0, json: { id: "did:key:z6MkS" } };
+  const moved = (names, over = {}) => {
+    writeFileSync(join(home, "instance.json"), JSON.stringify({ launch: { hooks: { contributions: [{ capability: "acme.env", env: ["AWEB_STANDING_NODE"] }, { capability: MESSAGING, env: names }] } } }));
+    return upgradeSeat({ OATS_UPGRADE_PHASE: "apply", OATS_INSTANCE_HOME: home, OATS_META: JSON.stringify(receipt), OATS_SETTINGS: JSON.stringify(settings), OATS_SETTINGS_ORIGINS: JSON.stringify(origins), OATS_CLI_BIN: "/new/oats.mjs", OATS_NODE_BIN: "/new/node", ...over }, runs).answer.env;
+  };
+  const client = { AWEB_STANDING_CLIENT: h.next.path };
+  assert.deepEqual(moved(["AWEB_STANDING_CLIENT", "AWEB_STANDING_KERNEL", "AWEB_STANDING_NODE"]), { ...client, AWEB_STANDING_KERNEL: "/new/oats.mjs", AWEB_STANDING_NODE: "/new/node" });
+  assert.deepEqual(moved(["AWEB_STANDING_CLIENT"]), client, "a start before these names: the kernel takes no new one");
+  assert.deepEqual(moved(["AWEB_STANDING_CLIENT", "AWEB_STANDING_KERNEL", "AWEB_STANDING_NODE"], { OATS_UPGRADE_DIRECTION: "undo" }), client);
+});
+
 // ---- the kernel's side, for any module ---------------------------------------------------------
 
 /** A package module acme.env whose spawn hook contributes ACME_TOOL to the launch (and records meta),

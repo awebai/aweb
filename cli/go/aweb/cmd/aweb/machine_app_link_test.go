@@ -232,7 +232,7 @@ func (m *linkMachine) says(text string) bool {
 func linkAgentHome(t *testing.T) (home, did string) {
 	t.Helper()
 	home, key := canonicalDir(t), newKey(t)
-	seat := filepath.Join(home, agentSeatDir)
+	seat := filepath.Join(home, standinghome.SeatDirName)
 	if err := os.Mkdir(seat, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -476,11 +476,11 @@ func TestAReportHoldsNamesAndStatesOnly(t *testing.T) {
 		t.Errorf("an agent with no key, and one with no name, are reported: %s", left)
 	}
 	// An agent can write its own identity: a text in the place of its key.
-	writeIdentity(t, filepath.Join(home, agentSeatDir), awconfig.WorktreeIdentity{DID: "a text of words\nTOKEN=secret"})
+	writeIdentity(t, filepath.Join(home, standinghome.SeatDirName), awconfig.WorktreeIdentity{DID: "a text of words\nTOKEN=secret"})
 	if left := report(row(nil)); left != "[]" {
 		t.Errorf("an agent whose key is a text is reported: %s", left)
 	}
-	writeIdentity(t, filepath.Join(home, agentSeatDir), awconfig.WorktreeIdentity{DID: did})
+	writeIdentity(t, filepath.Join(home, standinghome.SeatDirName), awconfig.WorktreeIdentity{DID: did})
 	if never := report(row(map[string]any{"startedAt": nil, "createdAt": "2026-12-26T09:30:00.000Z"})); !strings.Contains(never, `"started_at":null`) {
 		t.Errorf("an agent that never started has a start: %s", never)
 	}

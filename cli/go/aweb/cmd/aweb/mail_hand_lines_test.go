@@ -5,9 +5,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 )
 
@@ -274,7 +276,7 @@ func TestSendMailWithLines(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var log []sent
-			resp, lines, err := sendMailWithLines(record(&log), tc.req, tc.parent, tc.task, tc.bodyless)
+			resp, lines, err := sendMailWithLines(keyless(), record(&log), tc.req, tc.parent, tc.task, tc.bodyless, sendAgain{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -314,7 +316,7 @@ func TestSendMailWithLines(t *testing.T) {
 	var log []sent
 	req := inThread()
 	chooseMessageID(req, chosen)
-	if _, _, err := sendMailWithLines(record(&log), req, parent, "task-d13-28", false); err != nil {
+	if _, _, err := sendMailWithLines(keyless(), record(&log), req, parent, "task-d13-28", false, sendAgain{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(log) != 3 || log[0].id != parentLineMessageID(chosen) || log[1].id != taskLineMessageID(chosen) || log[2].id != chosen {
@@ -323,7 +325,7 @@ func TestSendMailWithLines(t *testing.T) {
 	log = nil
 	req = inThread()
 	chooseMessageID(req, chosen)
-	if _, _, err := sendMailWithLines(record(&log), req, parent, "task-d13-28", true); err != nil {
+	if _, _, err := sendMailWithLines(keyless(), record(&log), req, parent, "task-d13-28", true, sendAgain{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(log) != 2 || log[0].id != parentLineMessageID(chosen) || log[1].id != chosen || log[1].body != "task: task-d13-28" {
@@ -359,13 +361,13 @@ func TestSendMailWithLinesFailure(t *testing.T) {
 		want         []string
 		not          []string
 	}{
-		{"the task line after the parent opened it", newThread(), parent, "t", 2, []string{"thread " + child + " exists (its parent line opened it)", "the task line, the mail", "--conversation-id " + child, "never open the thread again"}, nil},
-		{"the mail after the parent and the task", newThread(), parent, "t", 3, []string{"thread " + child + " exists", "not sent, or not known to be sent: the mail.", "never open the thread again"}, []string{"the task line"}},
-		{"the task line after the mail opened it", newThread(), "", "t", 2, []string{"thread " + child + " exists (the mail opened it)", "to be sent: the task line.", "never open the thread again"}, []string{"the task line, the mail"}},
-		{"the mail in a thread", &awid.SendMessageRequest{Body: "Hello", ConversationID: child}, "", "t", 2, []string{"thread " + child + ": not sent, or not known to be sent: the mail."}, []string{"open"}},
+		{"the task line after the parent opened it", newThread(), parent, "t", 2, []string{"thread " + child + " exists (its parent line opened it)", "the task line, the mail", "aweb mail send --conversation-id " + child + " --task t --body-file FILE"}, []string{"send it again"}},
+		{"the mail after the parent and the task", newThread(), parent, "t", 3, []string{"thread " + child + " exists", "not sent, or not known to be sent: the mail.", "aweb mail send --conversation-id " + child + " --body-file FILE"}, []string{"the task line"}},
+		{"the task line after the mail opened it", newThread(), "", "t", 2, []string{"thread " + child + " exists (the mail opened it)", "to be sent: the task line.", "aweb mail send --conversation-id " + child + " --task t\n"}, []string{"the task line, the mail"}},
+		{"the mail in a thread", &awid.SendMessageRequest{Body: "Hello", ConversationID: child}, "", "t", 2, []string{"the task line is in thread " + child + "; not sent, or not known to be sent: the mail."}, []string{"open"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := sendMailWithLines(failAt(tc.at), tc.req, tc.parent, tc.task, false)
+			_, _, err := sendMailWithLines(keyless(), failAt(tc.at), tc.req, tc.parent, tc.task, false, sendAgain{})
 			if err == nil {
 				t.Fatal("no error")
 			}
@@ -382,10 +384,84 @@ func TestSendMailWithLinesFailure(t *testing.T) {
 		})
 	}
 	// The opening's own failure opened nothing: it is the send's error.
-	if _, _, err := sendMailWithLines(failAt(1), newThread(), parent, "t", false); err == nil || strings.Contains(err.Error(), "exists") {
+	if _, _, err := sendMailWithLines(keyless(), failAt(1), newThread(), parent, "t", false, sendAgain{}); err == nil || strings.Contains(err.Error(), "exists") {
 		t.Fatalf("the opening's failure: %v", err)
 	}
 }
+
+// What a command of `aweb thread` could not send, `aweb mail` cannot send
+// either: the command for the rest is the thread's own, with each word that the
+// first one was given.
+func TestTheRestOfAThreadCommandIsItsOwnCommand(t *testing.T) {
+	const (
+		child  = "22222222-3333-4444-8555-666666666666"
+		parent = "11111111-2222-4333-8444-555555555555"
+		chosen = "33333333-4444-4555-8666-777777777777"
+	)
+	questions := questionFlags{asked: []awid.ThreadQuestion{{Text: "Which day?", Choices: []string{"Monday", "It's Friday"}}, {Text: "Go?", Choices: []string{"Yes"}}}}
+	one := questionFlags{asked: questions.asked[:1]}
+	asked := ` --question 'Which day?' --choice Monday --choice 'It'\''s Friday'`
+	points, err := pointsLine([]threadPoint{{Name: "Read <it>", Done: true}, {Name: "Ship"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		questions *questionFlags
+		text      string
+		line      threadLine
+		went      int
+		want      []string
+	}{
+		{"open, after the parent line", &questions, "Context.", threadLine{}, 1, []string{
+			"aweb mail send --team x --conversation-id " + child + " --task t --message-id " + taskLineMessageID(chosen),
+			"aweb thread ask --team x --conversation-id " + child + asked + " --question 'Go?' --choice Yes --message-id " + chosen + " --body-file FILE"}},
+		{"open, one question and no text", &one, "", threadLine{}, 2, []string{
+			"aweb thread ask --team x --conversation-id " + child + asked + " --message-id " + chosen}},
+		{"update, before the points", nil, "News.", points, 0, []string{
+			"aweb thread update --team x --conversation-id " + child + " --done 'Read <it>' --point Ship --message-id " + chosen + " --body-file FILE"}},
+		{"update, after the points", nil, "News.", points, 1, []string{
+			"aweb thread update --team x --conversation-id " + child + " --message-id " + chosen + " --body-file FILE"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			went := 0
+			send := func(*awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
+				if went == tc.went {
+					return nil, errors.New("http 503")
+				}
+				went++
+				return &awid.SendMessageResponse{ConversationID: child, MessageID: "m"}, nil
+			}
+			mail := personMail{text: tc.text, act: &awid.ThreadAct{Act: awid.ThreadUpdate}}
+			if tc.questions != nil {
+				if err := tc.questions.ask(&mail); err != nil {
+					t.Fatal(err)
+				}
+			}
+			again := sendAgain{mailbox: " --team x", asked: mail.asked, noText: mail.noText}
+			req := &awid.SendMessageRequest{Body: mail.text + mail.after, ThreadAct: mail.act, ConversationID: child, MessageID: chosen, SettleByMessageID: true}
+			var err error
+			if tc.line.name != "" {
+				_, _, err = sendMailAfterLine(keyless(), send, req, tc.line, again)
+			} else {
+				req.Subject, req.NewConversation = "Fix", true
+				_, _, err = sendMailWithLines(keyless(), send, req, parent, "t", false, again)
+			}
+			if err == nil {
+				t.Fatal("no error")
+			}
+			_, commands, _ := strings.Cut(err.Error(), "only what is missing, into that thread:\n\n  ")
+			commands, _, _ = strings.Cut(commands, "\n\n")
+			if got := strings.Split(commands, "\n  "); !slices.Equal(got, tc.want) {
+				t.Fatalf("the rest is sent by\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+			}
+		})
+	}
+}
+
+// keyless is a client that has no key: it signs no mail, so a command of it
+// chooses no message ID.
+func keyless() messaging { return messaging{Client: &aweb.Client{Client: &awid.Client{}}} }
 
 // asOlderClient makes the commands that run until the function that it gives
 // back is called send a line by hand, as a client before the check did.

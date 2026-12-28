@@ -58,7 +58,7 @@ func identityRegistry(t *testing.T, id checkpointIdentity, currentDID string, lo
 		case "/v1/namespaces/acme.com/addresses/alice":
 			_ = json.NewEncoder(w).Encode(map[string]any{"address_id": "addr-alice", "domain": "acme.com", "name": "alice", "did_aw": id.stableID, "current_did_key": currentDID, "created_at": "2026-11-01T00:00:00Z"})
 		case "/v1/did/" + id.stableID + "/key":
-			_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": id.stableID, "current_did_key": currentDID, "log_head": head})
+			_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": id.stableID, "current_did_key": currentDID, "id_tree": map[string]any{"enrolled": false}, "log_head": head})
 		case "/v1/did/" + id.stableID + "/log":
 			_ = json.NewEncoder(w).Encode(entries)
 		default:

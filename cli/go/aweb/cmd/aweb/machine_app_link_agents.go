@@ -173,7 +173,7 @@ func agentKey(agentHome string) string {
 		return ""
 	}
 	key := ""
-	if identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(agentHome, agentSeatDir, standinghome.IdentityFile)); err == nil {
+	if identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(agentHome, standinghome.SeatDirName, standinghome.IdentityFile)); err == nil {
 		key = strings.TrimSpace(identity.DID)
 	} else if grant, err := awconfig.LoadGrantHome(filepath.Join(agentHome, permanentGrantDir)); err == nil {
 		key = strings.TrimSpace(grant.Subject.DIDKey)
@@ -195,7 +195,7 @@ func watchLinkedAgents(ctx context.Context, framework frameworkbundle.Framework,
 	defer stop()
 	var stderr tail
 	run := exec.CommandContext(ctx, interpreter.Path, proof.Launcher, "status", "--json", "--watch", "--rows")
-	run.Dir, run.Env, run.Stderr = dir, foregroundExecEnv(), &stderr
+	run.Dir, run.Env, run.Stderr = dir, os.Environ(), &stderr
 	run.WaitDelay = 5 * time.Second
 	out, err := run.StdoutPipe()
 	if err != nil {

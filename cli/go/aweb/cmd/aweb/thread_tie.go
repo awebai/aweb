@@ -34,7 +34,6 @@ const (
 	agentLinePrefix                 = "agent: "
 	taskLinePrefix                  = "task: "
 	agentRecordFile                 = "instance.json"
-	agentSeatDir                    = ".aweb-standing-seat"
 	maxAgentLineDoingRunes          = maxStartingTitleRunes
 	liveStateWorking, liveStateIdle = "working", "idle"
 	liveStateStopped                = "stopped"
@@ -94,7 +93,7 @@ type agentRecord struct {
 // cannot be read is an error.
 func agentRecordOf(home standinghome.Home) (*agentRecord, error) {
 	root := strings.TrimSpace(home.Root)
-	if root == "" || filepath.Base(root) != agentSeatDir {
+	if root == "" || filepath.Base(root) != standinghome.SeatDirName {
 		return nil, nil
 	}
 	instanceHome := filepath.Dir(root)

@@ -20,6 +20,7 @@ import { setWaiting } from "../lib/instance-events.mjs";
 import { PROVIDER_RESUME_NOTICE, RESUME_LIMIT, RESUME_QUIET_WAIT_MS, resumeQuietWait } from "../lib/provider-resume.mjs";
 import { SESSION_PROVIDER_WIRE, sessionProviderTimeout } from "../lib/session-providers.mjs";
 import { parseRemoteEnvelope, rosterGroups, writeServers } from "../lib/servers.mjs";
+import { kernelNodeDir } from "./helpers/host-fixture.mjs";
 import { FAKE_CAPABILITY, FAKE_SERVER, LOST, fakeFiles, fakeManifest, fakeProvider, providerDeployment } from "./helpers/session-provider-fixture.mjs";
 
 const HOST_STOP_CHILD = join(dirname(fileURLToPath(import.meta.url)), "..", "lib", "host-stop-child.mjs");
@@ -74,7 +75,7 @@ test("T1: a spawn with --backend fake launches through the provider and records 
       { name: "OATS_INSTANCE_HOME", value: home, source: "kernel" },
       { name: "ACME_FAKE_TOKEN_FILE", value: "/nowhere/token", source: "capability", capability: FAKE_CAPABILITY },
     ],
-    unset: [], pathPrepend: [join(home, ".oats", "bin")], args: [], promptFile: join(home, "TASK.md"), previous: null,
+    unset: [], pathPrepend: [join(home, ".oats", "bin")], pathAppend: [kernelNodeDir()], args: [], promptFile: join(home, "TASK.md"), previous: null,
     // The allowances (test/session-providers-sandbox.test.mjs): no capability here asks for a host.
     sandbox: { domains: [], write: [{ path: join(realpathSync(fx.dep), ".agents", "events"), reason: "oats events" }], missing: [] },
     // The home's trees (test/provider-home-integrity.test.mjs): work/, and no extra tree here.
@@ -204,6 +205,12 @@ test("T3: waitingOnYou is the producers' claim, read while the session is there 
   assert.deepEqual(waiting({ present: true, state: "unknown", running: null }), ["Which branch?", "Which branch?"], "an idle session can be the one waiting");
   assert.deepEqual(waiting({ present: true, state: "shell", running: false }), [null, null]);
   assert.deepEqual(waiting({ present: false, state: "stopped", running: false }), [null, null], "a session that is gone, a lost one included");
+  // That the agent cannot hear its mail is a field of its own, by the same rule.
+  setWaiting(home, { producer: "aweb.messaging", waiting: true, reason: "attention", message: "It cannot hear its mail: HTTP 503" });
+  assert.deepEqual(waiting({ present: true, state: "unknown", running: null }), ["Which branch?", "Which branch?"]);
+  assert.equal(rowOf(fx, "asker").cannotHearMail.message, "It cannot hear its mail: HTTP 503");
+  waiting({ present: false, state: "stopped", running: false });
+  assert.equal(Object.hasOwn(rowOf(fx, "asker"), "cannotHearMail"), false);
   // A home OATS stopped carries none, and inspect does not ask its provider.
   fx.control({});
   await fx.inEnv(() => stopInstanceSession(home, {}));

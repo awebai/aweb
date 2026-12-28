@@ -465,8 +465,9 @@ func TestOpeningMailSendParentFirstAndFailureRecovery(t *testing.T) {
 		msg := err.Error()
 		for _, want := range []string{
 			childConvID,
-			"exists with its parent",
-			"--conversation-id " + childConvID,
+			"exists (its parent line opened it)",
+			"Then send only what is missing",
+			"aweb mail send --conversation-id " + childConvID,
 		} {
 			if !strings.Contains(msg, want) {
 				t.Fatalf("error = %q, missing %q", msg, want)

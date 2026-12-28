@@ -1021,10 +1021,10 @@ func (r *RegistryResolver) getJSONWithHeaders(ctx context.Context, baseURL, path
 	}
 	data, err := ReadAllBounded(resp.Body, r.answerMax(baseURL, path))
 	if err != nil {
-		return err
+		return unheard(resp, err)
 	}
 	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("%w: %w", errUnreadable, err)
+		return unheard(resp, fmt.Errorf("%w: %w", errUnreadable, err))
 	}
 	return nil
 }

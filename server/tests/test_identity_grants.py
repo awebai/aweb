@@ -1564,6 +1564,8 @@ def test_route_grant_scope_declarations_are_known_and_reviewable():
         ("POST", "/v1/messaging/prepare", "mail.send"),
         ("POST", "/v1/messaging/resolve", GRANT_SCOPE_ANY),
         ("POST", "/v1/workspaces/heartbeat", "presence.write"),
+        # A run names its computer, whatever its scopes (docs/agent-state.md).
+        ("PUT", "/v1/agents/me/machine", GRANT_SCOPE_ANY),
     ]
     assert all(scope in known for _, _, scope in table)
     assert table == expected

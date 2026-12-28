@@ -15,7 +15,6 @@ from conftest import controller_auth
 from test_certificates import (
     _setup_team,
     _signed_certificate_blob,
-    _register_member_address,
 )
 from test_team_routes import _register_identity, _register_namespace
 
@@ -44,16 +43,6 @@ async def _signup_operation(client, controller_identity, operation):
         team_key, team_did, _ = await _setup_team(
             client, ns_key, ns_did, domain, team_name
         )
-        if operation == "certificate_global":
-            member_did_aw = await _register_member_address(
-                client,
-                ns_key,
-                ns_did,
-                domain,
-                "member",
-                member_key,
-                member_did,
-            )
     else:
         await _register_namespace(client, ns_key, ns_did, domain)
         if operation == "address_register":
@@ -108,21 +97,22 @@ async def _signup_operation(client, controller_identity, operation):
             team_name=team_name,
             certificate_id=name,
         )
-        body = {"certificate_id": name, "member_did_key": member_did, "alias": name}
+        # Each signup is another member: one has one standing certificate.
+        own_did = did_from_public_key(generate_keypair()[1])
+        body = {"certificate_id": name, "member_did_key": own_did, "alias": name}
         global_member = operation == "certificate_global"
         body["identity_scope"] = "global" if global_member else "local"
         if global_member:
-            body.update(member_did_aw=member_did_aw, member_address=f"{domain}/member")
+            body["member_did_aw"] = stable_id_from_did_key(own_did)
         certificate = _signed_certificate_blob(
             team_key,
             certificate_id=name,
             team_id=f"{team_name}:{domain}",
             team_did_key=team_did,
-            member_did_key=member_did,
+            member_did_key=own_did,
             alias=name,
             lifetime="persistent" if global_member else "ephemeral",
             member_did_aw=body.get("member_did_aw"),
-            member_address=body.get("member_address"),
         )
         if bad_certificate:
             document = json.loads(base64.b64decode(certificate))

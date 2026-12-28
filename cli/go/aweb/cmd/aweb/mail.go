@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -342,9 +344,22 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		return messaging{}, err
 	}
 	configureE2EEForRead(c, home, keyring, keys)
+	if home.Source == standinghome.SourceAgentDirectory {
+		// Nobody named the agent, and a person may stand here.
+		if err := writeActingAsAgentHere(cmd.ErrOrStderr(), actingVerb(cmd), service); err != nil {
+			return messaging{}, err
+		}
+	}
 	m := messaging{Client: c, Keys: keys, Service: service, Home: home, personCache: &personIDCache{}, parentStatus: &parentStatus{}}
 	m.maybeRenewEncryptionKey(ctx, cmd.ErrOrStderr())
 	return m, nil
+}
+
+// writeActingAsAgentHere says as which agent, the one of this directory, a
+// command acts.
+func writeActingAsAgentHere(w io.Writer, verb string, s standinghome.Service) error {
+	_, err := fmt.Fprintf(w, "%s as %s in %s, the agent of this directory.\n", verb, termtext.Line(s.Alias), s.Team)
+	return err
 }
 
 // seatMessaging is the messaging client of a grant seat.

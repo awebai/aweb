@@ -173,12 +173,21 @@ func checkHostedOrgPlan(t *testing.T, hosted hostedOrganization) {
 		t.Fatalf("the file of a new hosted organization: %q, %v", out, err)
 	}
 	hosted.define(t, "  admin: { machines: { build-1: {} } }\n")
-	want := "add machine build-1 to team admin\n1 change, not applied yet. Apply it with aweb org apply.\n"
+	want := "add machine build-1 to team admin\n1 change, not applied yet. Commit aweb-org.yaml, then apply it with aweb org apply.\n"
 	if out, err := hosted.plan(t); err != nil || out != want {
 		t.Fatalf("one change to a hosted organization: %q, %v", out, err)
 	}
 
 	hosted.define(t, "  admin: {}\n  product: {}\n")
+	definition, _, err := readOrgDefinition(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	me := "did:aw:36BhQPTiSs6zPR3yMoBoPQ5zJQXL"
+	maker := permanentAgentMaker{resolver: hosted.stack.TXTResolver(), person: func() *personSelection { t.Error("asked for a person"); return nil }}
+	if err := maker.start(t.Context(), definition, "product", orgPermanentAgent{Name: "librarian", Address: hosted.domain + "/librarian", Soul: "s", Owner: &me}); refusalCode(err) != "permanent_agent_not_declared" || !strings.Contains(err.Error(), "Ask an administrator of "+hosted.domain) {
+		t.Fatalf("a missing entry in a hosted organization: %v", err)
+	}
 	if _, err := hosted.plan(t); err == nil || !strings.Contains(err.Error(), "aweb id team create --name product, or") || strings.Contains(err.Error(), "founder-home") {
 		t.Fatalf("a team a hosted organization does not have: %v", err)
 	}
@@ -193,7 +202,7 @@ func checkHostedOrgPlan(t *testing.T, hosted hostedOrganization) {
 }
 
 func checkOrgPlan(t *testing.T, o foundedOrg) {
-	if out, err := o.plan(t); err != nil || out != "aweb-org.yaml changes nothing in the registry. There is nothing to apply.\nNot compared: souls. The registry's record does not hold them.\n" {
+	if out, err := o.plan(t); err != nil || out != "aweb-org.yaml changes nothing in the registry. There is nothing to apply.\nNot compared: souls, report-agents: true (nothing is told yet; it holds once aweb-org.yaml is committed and applied). The registry's record does not hold them.\n" {
 		t.Fatalf("the file org create wrote: %q, %v", out, err)
 	}
 
@@ -202,7 +211,7 @@ func checkOrgPlan(t *testing.T, o foundedOrg) {
 		t.Fatalf("a team the registry does not have: %v", err)
 	}
 	o.createTeam(t, "product")
-	want := "add machine build-1 to team admin\nadd team product\n2 changes, not applied yet. Apply them with aweb org apply.\n"
+	want := "add machine build-1 to team admin\nadd team product\n2 changes, not applied yet. Commit aweb-org.yaml, then apply it with aweb org apply.\n"
 	if out, err := o.plan(t); err != nil || out != want {
 		t.Fatalf("two changes: %q, %v", out, err)
 	}
@@ -232,7 +241,7 @@ func checkOrgPlan(t *testing.T, o foundedOrg) {
 	}
 
 	o.define(t, "  admin: { souls: [reviewer], warm-coordinator: reviewer, machines: { m: {} }, automations: { nightly: { soul: reviewer, owner: ana, runs: m, schedule: \"0 6 * * *\" } } }\n  main: {}\ndefaults: { capabilities: [tasks] }\nmemory: { reader: [sessions-of, the-log] }\ntasks: { reader: [tasks-of, acme] }\n")
-	want = "add machine m to team admin\n1 change, not applied yet. Apply it with aweb org apply.\nNot compared: souls, automations, default capabilities, session reader, Task reader, the warm coordinator of team admin (reviewer). The registry's record does not hold them.\n"
+	want = "add machine m to team admin\n1 change, not applied yet. Commit aweb-org.yaml, then apply it with aweb org apply.\nNot compared: souls, automations, default capabilities, session reader, Task reader, the warm coordinator of team admin (reviewer). The registry's record does not hold them.\n"
 	if out, err := o.plan(t); err != nil || out != want {
 		t.Fatalf("a change, beside what the record does not hold: %q, %v", out, err)
 	}

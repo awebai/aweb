@@ -81,7 +81,7 @@ func registryWithHistory(t *testing.T, address string, key ed25519.PrivateKey) (
 		case "/v1/namespaces/" + domain + "/addresses/" + name:
 			_ = json.NewEncoder(w).Encode(map[string]any{"address_id": "a", "domain": domain, "name": name, "did_aw": stableID, "current_did_key": did, "created_at": "2026-01-01T00:00:00Z"})
 		case "/v1/did/" + stableID + "/key":
-			_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": stableID, "current_did_key": did, "log_head": head})
+			_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": stableID, "current_did_key": did, "id_tree": map[string]any{"enrolled": false}, "log_head": head})
 		case "/v1/did/" + stableID + "/log":
 			_ = json.NewEncoder(w).Encode([]DidKeyEvidence{*head})
 		default:

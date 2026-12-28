@@ -316,7 +316,7 @@ func restartWhenQuiet(ctx context.Context, fw frameworkRunner, out, errOut io.Wr
 			agent.Status, agent.Restart = "current", nil
 		}
 	case err != nil:
-		agent.Status, agent.Reason = "failed", oneLine(err.Error())
+		agent.Status, agent.Reason = "failed", firstLine(err.Error())
 		if unreachable {
 			agent.Reason, agent.Code = "sources unreachable: "+agent.Reason, codeSourcesUnreachable
 		}
@@ -342,11 +342,6 @@ func sourcesUnreachable(err error) bool {
 		SourcesUnreachable bool `json:"sourcesUnreachable"`
 	}
 	return json.Unmarshal(fwErr.Details, &details) == nil && details.SourcesUnreachable
-}
-
-func oneLine(text string) string {
-	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
-	return line
 }
 
 // notDueError is an agent whose moment passed before its stop: nothing was

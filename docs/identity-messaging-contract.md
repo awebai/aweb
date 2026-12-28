@@ -244,8 +244,9 @@ self-asserted `did:key -> origin` claim is not enough.
 
 A receiving service keeps its configured home AWID client for its own
 identities, teams, and ordinary same-registry reads. It does not widen that
-client, use its fallback registry, or key a cache by bare `did:aw` when a global
-sender's address belongs to another registry. `POST /v1/federation/messages` is
+client or key a cache by bare `did:aw` when a global sender's address belongs to
+another registry. Which registry answers for a domain, including one that has no
+`_awid` record, is stated in `docs/aweb-sot.md`, "Which registry answers". `POST /v1/federation/messages` is
 the single inbound route for plaintext-v1 and encrypted-v2. Cross-registry
 ingress uses a separate strict external-address authority path:
 
@@ -273,6 +274,9 @@ ingress uses a separate strict external-address authority path:
    effects are accepted.
 
 A successful cohort may be reused for at most 60 seconds.
+After a send was refused because its recipient has no delivery origin, that answer
+is kept for at most 5 seconds more, as a failure is, so that a send soon finds the
+one that its owner sets.
 `AWEB_FEDERATION_AUTHORITY_REUSE_SECONDS` defaults to 60 and accepts only 1..60.
 Expiry forces a complete DNS/namespace/address/key-or-log/origin read,
 even while general caches remain live. This is a receiver reuse ceiling, not a
@@ -837,7 +841,8 @@ through one function (`aweb.messaging.sender_reading`):
   longer in the team `<team ID>`." It is empty when there is nothing to say.
   `check_mail` marks what it lists as read, so beside a mail that it withholds it
   says how to list it again.
-- `content_withheld`, true for `failed` and `identity_mismatch`, as
+- `content_withheld`, true for `failed` and `identity_mismatch`, and for any
+  status that is not one of those shown, as
   [channel-core withholds](receiving-events.md#autonomous-message-presentation).
   The text, its subject and attachments, and the signed bytes, which hold the
   text too, are then left out.

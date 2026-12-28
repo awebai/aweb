@@ -347,7 +347,7 @@ for `--no-recursive`) is never ignored.
 | Command | Arguments | Flags that take a value | Switches | Refused in their own words | Its own answers |
 |---|---|---|---|---|---|
 | `oats retire` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir`, `--server` | `--plan`, `--self`, `--discard-worktree`, `--keep-dir`, `--force`, `--json` | `--delete-branch` | none |
-| `oats spawn` | `<soul>`, `[<task>]` | `--agents-root`, `--backend`, `--base`, `--branch`, `--dir`, `--doing`, `--expect-decision`, `--for-task`, `--for-thread`, `--harness`, `--herdr-socket`, `--idempotency-key`, `--instance`, `--launch-choice`, `--launch-config`, `--made-by-automation`, `--max-age`, `--model`, `--name`, `--owner-act`, `--parent`, `--permanent`, `--provider` (2 words), `--purpose`, `--relation`, `--relative-root`, `--relative-to`, `--repo`, `--runtime`, `--server`, `--task`, `--task-file`, `--team`, `--thread-title`, `--trigger-event`, `--wake-cron`, `--wake-every`, `--wake-file`, `--wake-json`, `--wake-message`, `--wake-message-file`, `--wake-tz`, `--work`, `--work-dir` | `--allow-child-spawns`, `--background`, `--json`, `--no-background`, `--no-child-spawns`, `--no-launch`, `--no-yolo`, `--preview`, `--related-work`, `--same-work`, `--suggest-name`, `--yolo` | `--instructions-file`, `--def-file`, `--ephemeral` | an unknown flag, an argument after the last |
+| `oats spawn` | `<soul>`, `[<task>]` | `--agents-root`, `--answers-to`, `--backend`, `--base`, `--branch`, `--dir`, `--doing`, `--expect-decision`, `--for-task`, `--for-thread`, `--harness`, `--herdr-socket`, `--idempotency-key`, `--instance`, `--launch-choice`, `--launch-config`, `--made-by-automation`, `--max-age`, `--model`, `--name`, `--owner-act`, `--parent`, `--permanent`, `--provider` (2 words), `--purpose`, `--relation`, `--relative-root`, `--relative-to`, `--repo`, `--runtime`, `--server`, `--task`, `--task-file`, `--team`, `--thread-title`, `--trigger-event`, `--wake-cron`, `--wake-every`, `--wake-file`, `--wake-json`, `--wake-message`, `--wake-message-file`, `--wake-tz`, `--work`, `--work-dir` | `--allow-child-spawns`, `--background`, `--json`, `--no-background`, `--no-child-spawns`, `--no-launch`, `--no-yolo`, `--preview`, `--related-work`, `--same-work`, `--suggest-name`, `--yolo` | `--instructions-file`, `--def-file`, `--ephemeral` | an unknown flag, an argument after the last |
 | `oats sync` | none | `--dir` | `--plan`, `--json` | `--approve` | none |
 | `oats instance stop` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--grace-ms`, `--home`, `--dir`, `--server` | `--plan`, `--apply`, `--no-recursive`, `--json` | none | none |
 | `oats instance upgrade` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir` | `--members`, `--undo`, `--plan`, `--json` | `--server` | none |
@@ -4270,6 +4270,13 @@ its absence.
   that, with the producer `claude`: the reason `permission` at a permission
   prompt, `question` at a question, `null` at a menu or a dialog. A remote roster row
   carries what the remote kernel reports; an older kernel omits the field.
+  The claim of `aweb.messaging` is never this one: it is `cannotHearMail`.
+- <a id="row-cannot-hear-mail"></a>**`cannotHearMail`**: `{since, message}`
+  while an aweb agent cannot hear its mail, from the claim of
+  `aweb.messaging` ([Waiting on you](#waiting-on-you)) and by the rules of
+  `waitingOnYou`; `message` is one line of text with the reason. It is a note
+  of the machine and asks nothing. Absent otherwise, and on the row of a remote
+  kernel that does not report it.
   From OATS 0.60.0 `running` is the harness's liveness, so a fallback shell
   or a retained dead pane already reads `running: false` and carries no
   claim; the claim still needs the home's session receipt to name a target.
@@ -5653,7 +5660,8 @@ oats instance events <instance> [--limit <n>] [--since <iso>] [--home <abs>] [--
   newest positive claim that has a message, so a claim with no text never
   hides one with text; when its `reason` is `null`, the newest text-less
   claim's reason fills it. With no message anywhere it is the newest
-  positive claim, or `null` (unknown, not "not waiting"). See
+  positive claim, or `null` (unknown, not "not waiting"). It leaves out the
+  claim of `aweb.messaging`, which `waitingClaims[]` has. See
   [Waiting on you](#waiting-on-you) for the producers and the rules.
 - Errors: `E_SESSION_UNKNOWN`, `E_AMBIGUOUS_INSTANCE`, `E_HOME_MISMATCH`,
   `E_BAD_ARGS`, `E_EVENTS_FAILED`.
@@ -5753,6 +5761,11 @@ oats instance attention [--message=<text>] [--clear] --json
     on a turn an API error ended, or `question` for an error class that can
     open a menu, cleared when the session moves on). See
     [capabilities.md](capabilities.md), "oats.core: needs input".
+  - `aweb.messaging`: an aweb agent that cannot hear its mail (`attention`, with
+    the reason): `aweb channel stdio` in the agent, or the wake service for it,
+    while its event stream is away for 20 seconds or refused. It asks nothing,
+    so `waitingOnYou` leaves it out and it hides no question of the agent: a
+    status row has it as [`cannotHearMail`](#row-cannot-hear-mail).
   - `oats.pi`: the `@awebai/oats-pi` bridge (`question` while a dialog an
     extension opened is open, its title as the message; `attention` on a turn
     a provider error ended, once pi has stopped retrying, cleared by the next
@@ -5772,6 +5785,8 @@ oats instance attention [--message=<text>] [--clear] --json
   the same year, or `YYYY-MM-DD HH:MM` in another year. Elapsed time is floored
   to `under a minute`, `N min`, `N h` or `N d`. A future start omits elapsed
   time; an unparseable start retains the line without any time.
+  `cannotHearMail` is on the status rows only. Its line comes after that one:
+  `! It cannot hear its mail: <reason> (since <start>, <elapsed>)`.
 - **Cost.** To compute the field, `oats status` reads the home log of each
   running row (the workspace log only when the home log is absent), with
   the same bounded read as the events read: at most the last 4 MiB, so a
@@ -8807,8 +8822,8 @@ answer is the ordinary start answer plus one object:
   `resumed: false` with `reason` when it started fresh on `TASK.md` instead:
   `no-conversation` (no transcript of this incarnation whose cwd is the
   home), `no-receipts` (no native-record receipt of this incarnation names
-  where the harness writes), `resume-unproven` (Codex, until a resume of it
-  is proven end to end on a signed-in host).
+  where the harness writes), `resume-unproven` (Antigravity, until a resume
+  of it is proven end to end on a signed-in host).
 - `waiting: "resume-confirmation"`: the start **succeeded** (exit 0, the
   session runs and is kept) and Claude is waiting for its human to choose how
   to resume a long conversation (its resume-cost dialog). No key was sent.

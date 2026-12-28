@@ -23,15 +23,16 @@ const orgDefinitionFile = "aweb-org.yaml"
 // orgDefinition is what an aweb-org.yaml declares, as the framework's
 // lib/org-definition.mjs reads it.
 type orgDefinition struct {
-	Organization               string            `json:"organization"`
-	EveryAgentAnswersToAPerson bool              `json:"everyAgentAnswersToAPerson"`
-	ThreadsCloseByThemselves   bool              `json:"threadsCloseByThemselves"`
-	Repositories               []string          `json:"repositories"`
-	Packages                   []json.RawMessage `json:"packages"`
-	DefaultCapabilities        []string          `json:"defaultCapabilities"`
-	SessionReader              []string          `json:"sessionReader"`
-	TaskReader                 []string          `json:"taskReader"`
-	Teams                      []orgTeam         `json:"teams"`
+	Organization               string       `json:"organization"`
+	EveryAgentAnswersToAPerson bool         `json:"everyAgentAnswersToAPerson"`
+	ReportAgents               bool         `json:"reportAgents"`
+	ThreadsCloseByThemselves   bool         `json:"threadsCloseByThemselves"`
+	Repositories               []string     `json:"repositories"`
+	Packages                   []orgPackage `json:"packages"`
+	DefaultCapabilities        []string     `json:"defaultCapabilities"`
+	SessionReader              []string     `json:"sessionReader"`
+	TaskReader                 []string     `json:"taskReader"`
+	Teams                      []orgTeam    `json:"teams"`
 	// source is the file's content.
 	source []byte
 	// node and launcher are the framework that read the file, proved.
@@ -45,7 +46,7 @@ type orgTeam struct {
 	Souls           []string            `json:"souls"`
 	Machines        []orgMachine        `json:"machines"`
 	PermanentAgents []orgPermanentAgent `json:"permanentAgents"`
-	Automations     []json.RawMessage   `json:"automations"`
+	Automations     []orgAutomation     `json:"automations"`
 	Operations      []string            `json:"operations"`
 	// WarmCoordinators is the souls that `aweb coordinators` keeps one agent
 	// of warm for the team, in the file's order; with none, nothing is
@@ -54,6 +55,23 @@ type orgTeam struct {
 	// `aweb org check --json` that knows one only.
 	WarmCoordinator  *string  `json:"warmCoordinator"`
 	WarmCoordinators []string `json:"warmCoordinators"`
+}
+
+type orgPackage struct {
+	ID      string `json:"id"`
+	Version string `json:"version"`
+}
+
+// orgAutomation is one automation: PermanentAgent or, with none, a new agent of
+// Soul; Schedule or On, or neither for one that is always on.
+type orgAutomation struct {
+	ID             string  `json:"id"`
+	PermanentAgent *string `json:"permanentAgent"`
+	Soul           *string `json:"soul"`
+	Owner          *string `json:"owner"`
+	Runs           *string `json:"runs"`
+	Schedule       *string `json:"schedule"`
+	On             *string `json:"on"`
 }
 
 type orgMachine struct {
@@ -89,7 +107,7 @@ func newOrgCheckCommand() *cobra.Command {
 				return err
 			}
 			unchecked := definition.unchecked()
-			threads := definition.topLevelThreads(cmd.Context())
+			threads, defaults := definition.readSouls(cmd.Context())
 			problems, warmUnchecked := definition.warmCoordinatorsSaid(threads)
 			if len(problems) > 0 {
 				if err := writeOrgProblems(out, problems, asJSON); err != nil {
@@ -97,10 +115,14 @@ func newOrgCheckCommand() *cobra.Command {
 				}
 				return orgDefinitionNotValid()
 			}
-			warnings, threadsUnchecked := threads.said()
-			threadsUnchecked = append(threadsUnchecked, warmUnchecked...)
+			warnings, soulsUnchecked := threads.said()
+			soulsUnchecked = append(soulsUnchecked, warmUnchecked...)
+			if defaults != nil {
+				defaultWarnings, defaultsUnchecked := defaults.said(definition.Organization)
+				warnings, soulsUnchecked = append(warnings, defaultWarnings...), append(soulsUnchecked, defaultsUnchecked...)
+			}
 			if asJSON {
-				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams, "not_checked": unchecked, "warnings": warnings, "top_level_threads": threads, "task_reader": definition.TaskReader, "threads_close_by_themselves": definition.ThreadsCloseByThemselves})
+				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams, "not_checked": unchecked, "warnings": warnings, "top_level_threads": threads, "defaults": defaults, "task_reader": definition.TaskReader, "threads_close_by_themselves": definition.ThreadsCloseByThemselves})
 			}
 			names := make([]string, len(definition.Teams))
 			for i, team := range definition.Teams {
@@ -119,7 +141,7 @@ func newOrgCheckCommand() *cobra.Command {
 					return err
 				}
 			}
-			for _, line := range threadsUnchecked {
+			for _, line := range soulsUnchecked {
 				if _, err := fmt.Fprintf(out, "Not checked: %s.\n", strings.TrimRight(termtext.Line(line), ".")); err != nil {
 					return err
 				}
@@ -137,6 +159,25 @@ func newOrgCheckCommand() *cobra.Command {
 type orgTopLevelThreads struct {
 	Teams []orgTeamThreads `json:"teams"`
 	Error *orgReadError    `json:"error,omitempty"`
+}
+
+// orgDefaults is what the same read says of an organization that lists no
+// repository: the default capabilities that keep their files in one, which an
+// agent whose soul comes from a package starts without, and those whose
+// package this host has not read.
+type orgDefaults struct {
+	WithoutRepository []string `json:"withoutRepository"`
+	Unread            []string `json:"unread"`
+}
+
+func (d *orgDefaults) said(organization string) (warnings, unchecked []string) {
+	for _, name := range d.WithoutRepository {
+		warnings = append(warnings, fmt.Sprintf("an agent whose soul comes from a package starts without %s, unless the soul itself names it: %s has no repository to keep it in. List one under repositories", name, organization))
+	}
+	for _, name := range d.Unread {
+		unchecked = append(unchecked, fmt.Sprintf("whether the default %s needs a repository", name))
+	}
+	return warnings, unchecked
 }
 
 type orgTeamThreads struct {
@@ -160,19 +201,20 @@ type orgReadError struct {
 	Message string `json:"message"`
 }
 
-// topLevelThreads reads, from this host's cache only, whether each team of d
-// has a soul that may hold top-level threads. It never fails the check: what
-// it could not read, it says it did not check.
-func (d *orgDefinition) topLevelThreads(ctx context.Context) orgTopLevelThreads {
-	lists := false
+// readSouls reads, from this host's cache only, whether each team of d has a
+// soul that may hold top-level threads, and which defaults wait for a
+// repository. It never fails the check: what it could not read, it says it did
+// not check.
+func (d *orgDefinition) readSouls(ctx context.Context) (orgTopLevelThreads, *orgDefaults) {
+	lists := len(d.DefaultCapabilities) > 0 && len(d.Repositories) == 0
 	for _, team := range d.Teams {
 		lists = lists || (team.Name != "admin" && len(team.Souls) > 0)
 	}
 	if !lists {
-		return orgTopLevelThreads{Teams: []orgTeamThreads{}}
+		return orgTopLevelThreads{Teams: []orgTeamThreads{}}, nil
 	}
-	unread := func(format string, args ...any) orgTopLevelThreads {
-		return orgTopLevelThreads{Error: &orgReadError{Code: "souls_reader_failed", Message: fmt.Sprintf(format, args...)}}
+	unread := func(format string, args ...any) (orgTopLevelThreads, *orgDefaults) {
+		return orgTopLevelThreads{Error: &orgReadError{Code: "souls_reader_failed", Message: fmt.Sprintf(format, args...)}}, nil
 	}
 	var stdout, stderr bytes.Buffer
 	reader := exec.CommandContext(ctx, d.node, d.launcher, "org-souls")
@@ -181,7 +223,10 @@ func (d *orgDefinition) topLevelThreads(ctx context.Context) orgTopLevelThreads 
 	if err := reader.Run(); err != nil {
 		return unread("the framework could not read the souls: %v %s", err, strings.TrimSpace(stderr.String()))
 	}
-	var answer orgTopLevelThreads
+	var answer struct {
+		orgTopLevelThreads
+		Defaults *orgDefaults `json:"defaults"`
+	}
 	if err := json.Unmarshal(stdout.Bytes(), &answer); err != nil || (answer.Teams == nil) == (answer.Error == nil) {
 		return unread("the framework's answer about the souls is malformed")
 	}
@@ -191,7 +236,7 @@ func (d *orgDefinition) topLevelThreads(ctx context.Context) orgTopLevelThreads 
 			return unread("the framework's answer about the souls is malformed")
 		}
 	}
-	return answer
+	return answer.orgTopLevelThreads, answer.Defaults
 }
 
 // said is what the check says of t: a warning for each team none of whose
@@ -311,35 +356,56 @@ func readOrgDefinitionOf(ctx context.Context, source []byte, err error) (*orgDef
 	if err != nil {
 		return nil, nil, refuse(codeFrameworkRefused, "%v", err)
 	}
-	return orgDefinitionOf(ctx, framework, source)
+	return readDefinitionBy(ctx, framework, source)
 }
 
-// orgDefinitionOf is readOrgDefinition for the file content source, read by
-// framework.
-func orgDefinitionOf(ctx context.Context, framework frameworkbundle.Framework, source []byte) (*orgDefinition, []orgProblem, error) {
-	proof, interpreter, err := framework.Prove()
-	if err != nil {
-		return nil, nil, refuse(codeFrameworkRefused, "%v", err)
+// standingOrgDefinition is the file content source as the organisation has it:
+// one that was applied, maybe with an earlier version, or that starts read.
+// It is not refused whole for one permanent agent that has no owner.
+func standingOrgDefinition(ctx context.Context, framework frameworkbundle.Framework, source []byte) (*orgDefinition, error) {
+	definition, problems, err := readDefinitionBy(ctx, framework, source, "--standing")
+	if err == nil && definition == nil {
+		err = fmt.Errorf("it is not valid here: %s", problems[0].Message)
 	}
-	var stdout, stderr bytes.Buffer
-	reader := exec.CommandContext(ctx, interpreter.Path, proof.Launcher, "org-definition")
-	reader.Stdin = bytes.NewReader(source)
-	reader.Stdout = &stdout
-	reader.Stderr = &stderr
-	if err := reader.Run(); err != nil {
-		return nil, nil, refuse("definition_reader_failed", "the framework could not read %s: %v\n%s", orgDefinitionFile, err, strings.TrimSpace(stderr.String()))
+	return definition, err
+}
+
+// readDefinitionBy is the file content source as framework reads it: strictly,
+// as somebody is about to apply it, or as how says.
+func readDefinitionBy(ctx context.Context, framework frameworkbundle.Framework, source []byte, how ...string) (*orgDefinition, []orgProblem, error) {
+	said, node, launcher, err := askDefinitionReader(ctx, framework, source, how...)
+	if err != nil {
+		return nil, nil, err
 	}
 	var answer struct {
 		Valid      bool           `json:"valid"`
 		Definition *orgDefinition `json:"definition"`
 		Problems   []orgProblem   `json:"problems"`
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &answer); err != nil || answer.Valid != (answer.Definition != nil) || answer.Valid != (len(answer.Problems) == 0) {
+	if err := json.Unmarshal(said, &answer); err != nil || answer.Valid != (answer.Definition != nil) || answer.Valid != (len(answer.Problems) == 0) {
 		return nil, nil, refuse("definition_reader_failed", "the framework's answer about %s is malformed", orgDefinitionFile)
 	}
 	if answer.Definition != nil {
 		answer.Definition.source = source
-		answer.Definition.node, answer.Definition.launcher = interpreter.Path, proof.Launcher
+		answer.Definition.node, answer.Definition.launcher = node, launcher
 	}
 	return answer.Definition, answer.Problems, nil
+}
+
+// askDefinitionReader is what framework's org-definition command says, given
+// how, of the file content source, and the node and launcher that said it.
+func askDefinitionReader(ctx context.Context, framework frameworkbundle.Framework, source []byte, how ...string) (said []byte, node, launcher string, err error) {
+	proof, interpreter, err := framework.Prove()
+	if err != nil {
+		return nil, "", "", refuse(codeFrameworkRefused, "%v", err)
+	}
+	var stdout, stderr bytes.Buffer
+	reader := exec.CommandContext(ctx, interpreter.Path, append([]string{proof.Launcher, "org-definition"}, how...)...)
+	reader.Stdin = bytes.NewReader(source)
+	reader.Stdout = &stdout
+	reader.Stderr = &stderr
+	if err := reader.Run(); err != nil {
+		return nil, "", "", refuse("definition_reader_failed", "the framework could not read %s: %v\n%s", orgDefinitionFile, err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.Bytes(), interpreter.Path, proof.Launcher, nil
 }

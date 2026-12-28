@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -57,7 +58,11 @@ func TestWhoJoinsCanStartAnAgent(t *testing.T) {
 	if said := start(main); said != "To run agents of yours on this computer:\n\n  aweb machine add\n"+foundercli.FirstAgent()+"\n" {
 		t.Fatalf("said %q", said)
 	}
-	if left, err := os.ReadFile(orgDefinitionFile); err != nil || !bytes.Equal(afterFirstLine(left), afterFirstLine(founders)) {
+	// Whether the organisation's agents are reported is the organisation's to
+	// say: the founder's file has the line, the joiner's has not, and the rest is
+	// the same.
+	rest := regexp.MustCompile(`(?m)^  (#.*|report-agents: true)\n`).ReplaceAll(founders, nil)
+	if left, err := os.ReadFile(orgDefinitionFile); err != nil || !bytes.Contains(founders, []byte("\n  report-agents: true\n")) || bytes.Contains(left, []byte("report-agents")) || !bytes.Equal(afterFirstLine(left), afterFirstLine(rest)) {
 		t.Fatalf("left %s, %v; the founder has %s", left, err, founders)
 	}
 	if out, err := o.plan(t); err != nil || !strings.HasPrefix(out, nothingToApply+"\n") {

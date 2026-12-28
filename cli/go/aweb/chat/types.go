@@ -45,6 +45,8 @@ type Event struct {
 	ReplacementAnnouncement *awid.ReplacementAnnouncement `json:"replacement_announcement,omitempty"`
 	VerificationStatus      awid.VerificationStatus       `json:"verification_status,omitempty"`
 	IsContact               *bool                         `json:"is_contact,omitempty"`
+	// Responsibility is awid.ChatMessage's: this client's finding.
+	Responsibility *awid.SenderAnswers `json:"responsibility,omitempty"`
 	// DecryptError marks a history placeholder this identity could not decrypt.
 	DecryptError string `json:"decrypt_error,omitempty"`
 	// SenderName is awid.ChatMessage's SenderName, for text only: JSON has the

@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -23,6 +24,10 @@ const (
 // ErrMalformedIDStatus is a successful status answer that is not a JSON
 // object within the response size bound.
 var ErrMalformedIDStatus = errors.New("malformed identity-tree status answer")
+
+// errNoNamespaceRecord: DNS answered that neither the domain nor one above it has
+// an _awid record, so nobody can say under whom its status counts.
+var errNoNamespaceRecord = fmt.Errorf("the domain has no _awid record: %w", idCertificateRefusal(IDRefusalEvidenceUnavailable))
 
 // IDStatusClient reads identity-tree status for the chain verifier. Evidence
 // aged 60 seconds or less is reused with no DNS or HTTP work. Older evidence
@@ -236,7 +241,10 @@ func (c *IDStatusClient) refresh(reading *senderReading, key, domain string, req
 	}
 	authority, err := c.Authority(ctx, domain)
 	var status map[string]any
-	if err == nil && (authority.ControllerDID == "" || authority.DNSName == "") {
+	if err == nil && authority.DNSName == "" {
+		err = errNoNamespaceRecord
+	}
+	if err == nil && authority.ControllerDID == "" {
 		err = idCertificateRefusal(IDRefusalEvidenceUnavailable)
 	}
 	if err == nil {

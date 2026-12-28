@@ -5,6 +5,7 @@ import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 from awid.did import did_key_from_signing_key
 from awid.external_authority import canonical_registry_origin
@@ -17,8 +18,14 @@ from awid_service.id_tree_clock import Clock, system_clock
 
 _MAX_POSITION = (1 << 63) - 1
 _RANGE_PURPOSE = b"aweb.revocation-feed/1\n"
+_MARKED_RANGE_PURPOSE = b"aweb.revocation-feed/2\n"
 _MEMBER_PURPOSE = b"aweb.member-standing/1\n"
 _MEMBER_LIFETIME = timedelta(minutes=30)
+# A server without a place in this feed begins with the ends of this time. A
+# statement that it can still accept was issued within the last 30 minutes, for
+# a member who had not ended then, so an end that matters to it is younger than
+# the statement. The other half hour is for clocks and for long transactions.
+_RECENT_ENDS = timedelta(hours=1)
 
 
 @dataclass(frozen=True)
@@ -133,6 +140,45 @@ def sign_member_standing(
     return MemberStandingStatement(**claims, signature=_base64url(signature))
 
 
+@dataclass(frozen=True)
+class FeedPlace:
+    """A server's place in the feed: a position, and the mark that it had there.
+
+    Position 0, the empty prefix, has no mark."""
+
+    after: int
+    mark: str | None
+
+
+async def _mark_at(tx, position: int) -> str | None:
+    mark = await tx.fetch_value(
+        "SELECT mark FROM {{tables.standing_feed_entries}} WHERE position = $1",
+        position,
+    )
+    return None if mark is None else str(mark)
+
+
+async def _place_or_recent_ends(tx, asked: FeedPlace | None, head: int) -> int:
+    """The position that ``asked`` names in this feed; for a place that the
+    feed does not have, or none, the one before the ends of the last hour."""
+    if (
+        asked is not None
+        and asked.after <= head
+        and asked.mark == await _mark_at(tx, asked.after)
+    ):
+        return asked.after
+    before = await tx.fetch_value(
+        """
+        SELECT position FROM {{tables.standing_feed_entries}}
+        WHERE appended_at <= now() - $1::interval
+        ORDER BY appended_at DESC, position DESC
+        LIMIT 1
+        """,
+        _RECENT_ENDS,
+    )
+    return 0 if before is None else before
+
+
 async def read_signed_range(
     db,
     *,
@@ -142,8 +188,54 @@ async def read_signed_range(
     limit: int,
     clock: Clock = system_clock,
 ) -> dict[str, str | list[str] | None]:
-    """Sign a complete range from one primary snapshot, outside its transaction."""
-    if type(after) is not int or not 0 <= after <= _MAX_POSITION:
+    """Sign a complete range after a position, for a server without marks."""
+    claims, _ = await _read_range(
+        db, issuer=issuer, after=after, asked=None, limit=limit, clock=clock
+    )
+    return _signed(claims, signing_key, _RANGE_PURPOSE)
+
+
+async def read_marked_range(
+    db,
+    *,
+    issuer: str,
+    signing_key: bytes,
+    asked: FeedPlace | None,
+    limit: int,
+    clock: Clock = system_clock,
+) -> dict[str, Any]:
+    """Sign a complete range from the place that a server names; else, and for
+    a server without one, from the ends of the last hour. The answer says what
+    it was asked, and the mark of its cut."""
+    claims, mark = await _read_range(
+        db, issuer=issuer, after=None, asked=asked, limit=limit, clock=clock
+    )
+    named = None if asked is None else {"after": str(asked.after), "mark": asked.mark}
+    return _signed(
+        {**claims, "asked": named, "mark": mark}, signing_key, _MARKED_RANGE_PURPOSE
+    )
+
+
+def _signed(claims: dict[str, Any], signing_key: bytes, purpose: bytes) -> dict:
+    signature = sign_bytes(
+        key=signing_key, payload=purpose + canonical_json_bytes(claims)
+    )
+    return {**claims, "signature": _base64url(signature)}
+
+
+async def _read_range(
+    db,
+    *,
+    issuer: str,
+    after: int | None,
+    asked: FeedPlace | None,
+    limit: int,
+    clock: Clock,
+) -> tuple[dict[str, Any], str | None]:
+    """A complete range from one primary snapshot, and the mark of its cut.
+
+    After ``after``, or, without it, from the place that ``asked`` names."""
+    if after is not None and not 0 <= after <= _MAX_POSITION:
         raise ValueError("Invalid after position")
     if type(limit) is not int or limit <= 0:
         raise ValueError("Feed range limit must be positive")
@@ -158,18 +250,21 @@ async def read_signed_range(
         )
         if head is None:
             raise StandingFeedUnavailableError("Missing committed feed head")
+        if after is None:
+            after = await _place_or_recent_ends(tx, asked, head)
         if after > head:
             raise ValueError("after exceeds the committed feed head")
         cut = min(head, after + limit)
         rows = await tx.fetch_all(
             """
-            SELECT position, handle FROM {{tables.standing_feed_entries}}
+            SELECT position, handle, mark FROM {{tables.standing_feed_entries}}
             WHERE position > $1 AND position <= $2
             ORDER BY position
             """,
             after,
             cut,
         )
+        mark = str(rows[-1]["mark"]) if rows else await _mark_at(tx, cut)
 
     if len(rows) != cut - after or any(
         row["position"] != position
@@ -187,14 +282,11 @@ async def read_signed_range(
             .isoformat(timespec="seconds")
             .replace("+00:00", "Z")
         )
-    claims: dict[str, str | list[str] | None] = {
+    claims = {
         "issuer": issuer,
         "after": str(after),
         "cut": str(cut),
         "handles": [_base64url(row["handle"]) for row in rows],
         "observed_at": observed_at,
     }
-    signature = sign_bytes(
-        key=signing_key, payload=_RANGE_PURPOSE + canonical_json_bytes(claims)
-    )
-    return {**claims, "signature": _base64url(signature)}
+    return claims, mark

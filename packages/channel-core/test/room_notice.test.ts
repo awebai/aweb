@@ -147,3 +147,23 @@ test.each([["a signature that is wrong", "signature"], ["a sender who cannot be 
   expect(f.presented.filter(({ kind }) => kind === "room")).toHaveLength(1);
   expect(f.client.post).toHaveBeenCalledTimes(1);
 });
+
+// A status that this reader does not know withholds the text (identity/signing.ts), so what waits under
+// it is said, and tried again, as what is refused; one that cannot be checked now is not.
+test.each([["a_status_nobody_has_defined", "refused"], ["identity_mismatch", "refused"], ["verification_stale", "whose sender"]])("mail, a chat and a room post with the status %s wait as %s", async (status, said) => {
+  const f = await fixture(), key = new Uint8Array(32).fill(23), did = f.row.from_did, conversation_id = "33333333-3333-4333-8333-333333333333", timestamp = "2026-10-31T00:00:00Z";
+  const row = async (type: "mail" | "chat", message_id: string) => {
+    const signed: MessageEnvelope = { type, from: "alice", from_did: did, to: "bob", to_did: "", conversation_id, message_id, subject: type === "mail" ? "S" : "", body: "the text", timestamp };
+    return { message_id, conversation_id, from_alias: "alice", from_agent: "alice", from_did: did, to_did: "", subject: signed.subject, body: signed.body, created_at: timestamp, timestamp, signed_payload: canonicalJSON(signed), signature: await signMessage(key, signed), signing_key_id: did };
+  };
+  const [mail, chat] = ["44444444-4444-4444-8444-444444444444", "55555555-5555-4555-8555-555555555555"], rows = { mail: await row("mail", mail), chat: await row("chat", chat) };
+  f.client.get.mockImplementation((async (path: string) => path.startsWith("/v1/room/") ? { ...f.row } : { messages: [{ ...(path.includes("/chat/") ? rows.chat : rows.mail) }] }) as never);
+  Object.assign(f.options.trust, { normalizeResolvedTrust: async () => ({ status, stored: false }) });
+  async function* events() {
+    yield { type: "mail_message", message_id: mail, conversation_id }; yield { type: "chat_message", session_id: conversation_id, message_id: chat }; yield f.event;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  await consumeAgentEvents({ ...f.options, roomReader: "", setAside: { command: "aweb", everyMs: 5, now: () => Date.now() * 10_000 } } as never, new Set(), events() as never, () => {});
+  expect(f.presented.map(({ kind }) => kind)).not.toEqual(expect.arrayContaining(["mail", "chat", "room"]));
+  expect(f.presented.at(-1)?.content).toMatch(new RegExp(`: 3 ${said}`));
+});

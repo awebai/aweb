@@ -139,6 +139,16 @@ test('positive claims are attributed; cleared producers stay false and top must 
   assert.deepEqual(eventsData(out, target, 100, { publicView: true }), out);
   value.waitingOnYou.producer = 'provider.a'; assert.equal(eventsData(value, target), null);
 });
+test('the note that an agent cannot hear its mail is listed and is never the top claim', () => {
+  const value = data(), note = { producer: 'aweb.messaging', since: '2026-09-22T02:00:00.000Z', reason: 'attention', message: 'It cannot hear its mail: HTTP 503' };
+  const asked = { producer: 'agent', since: '2026-09-22T01:00:00.000Z', reason: 'attention', message: 'Which branch?' };
+  value.waitingClaims = [{ ...asked, waiting: true }, { ...note, waiting: true }];
+  value.waitingOnYou = asked;
+  const out = eventsData(value, target); assert.ok(out); assert.equal(out.waitingOnYou.message, 'Which branch?'); assert.equal(out.waitingClaims.length, 2);
+  value.waitingOnYou = note; assert.equal(eventsData(value, target), null);
+  value.waitingClaims = [{ ...note, waiting: true }]; value.waitingOnYou = null;
+  assert.ok(eventsData(value, target));
+});
 test('claim can predate row window; consumer does not infer a clear from absence in selected rows', () => {
   const value = data(Array.from({ length: 50 }, () => event())); value.count = 500; value.truncated = true;
   value.waitingClaims = [{ producer: 'provider.a', waiting: true, since: birth, reason: null }];

@@ -179,6 +179,9 @@ presented as shipped.
 - [Machine act](machine-act.md) — experimental contract for the request a
   machine's owner signs so that the machine starts or stops an agent, or says
   what it runs, and for the machine's signed answer.
+- [Agent state](agent-state.md) — built, not yet released: how a computer
+  tells the service whether its agents work, are idle, have stopped or need
+  somebody, and what a member of their team reads.
 - [The link from a machine to the app's server](machine-link.md) — experimental
   contract for the report by which each of a person's machines tells the
   person's own app which agents it has and what they do.

@@ -131,16 +131,12 @@ type ownStatus func(registry, domain string, authority awid.DomainAuthority) (id
 // status, when it is not nil: a command's parent checks share their reads
 // (mail_parent.go). With nil, the check has a status client of its own.
 func executeWhoReading(ctx context.Context, home standinghome.Home, registry string, resolver awid.TXTResolver, status ownStatus) (whoAnswer, error) {
-	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+	identity, bundle, err := ownIdentity(home)
 	if err != nil {
 		return whoAnswer{}, err
 	}
 	if registry != "" && !awid.SameRegistryOrigin(registry, identity.RegistryURL) {
 		return whoAnswer{}, fmt.Errorf("--registry %s is not this home's pinned registry %q", registry, identity.RegistryURL)
-	}
-	bundle, err := standinghome.LoadInstalledChain(home.Root)
-	if err != nil {
-		return whoAnswer{}, err
 	}
 	result, err := verifyOwnIdentityReading(ctx, identity, bundle, resolver, status)
 	if err != nil {
@@ -151,6 +147,39 @@ func executeWhoReading(ctx context.Context, home standinghome.Home, registry str
 		answer.MachineMoved = machineMovedSince(bundle)
 	}
 	return answer, nil
+}
+
+// codeRunWithoutCertificate is a permanent agent's session that an aweb
+// started which gave it no copy of the agent's certificate.
+const codeRunWithoutCertificate = "run_without_certificate"
+
+// ownIdentity is the identity that home speaks as, with its ID chain: its own
+// records, or, in the session of a permanent agent, what the run's grant
+// names, as the mint copied it. Both are only a presentation, which the
+// registry's current status confirms or refuses.
+func ownIdentity(home standinghome.Home) (*awconfig.WorktreeIdentity, map[string]any, error) {
+	if home.State == standinghome.StateGrantSeat {
+		seat, err := standinghome.LoadGrantSeat(home, "")
+		if err != nil {
+			return nil, nil, err
+		}
+		chain, err := standinghome.LoadSeatChain(home.Root)
+		if err != nil {
+			return nil, nil, err
+		}
+		if chain == nil {
+			return nil, nil, refuse(codeRunWithoutCertificate, "This session has no copy of its agent's certificate, so it can't tell which person the agent answers to. An earlier aweb started it: stop and start the agent once.")
+		}
+		subject := seat.Grant.Subject
+		return &awconfig.WorktreeIdentity{DID: strings.TrimSpace(subject.DIDKey), StableID: strings.TrimSpace(subject.DIDAW),
+			RegistryURL: seat.Service.IdentityRegistry}, chain, nil
+	}
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+	if err != nil {
+		return nil, nil, err
+	}
+	bundle, err := standinghome.LoadInstalledChain(home.Root)
+	return identity, bundle, err
 }
 
 // machineMovedSince reports whether bundle, a local agent's carried chain,

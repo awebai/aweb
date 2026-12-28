@@ -184,7 +184,7 @@ func (s *threadService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // client is the agent's messaging client of the service, its pins, the file
 // that they would be written to, and the resolver that a check asks.
-func (s *threadService) client(t *testing.T, agent, person string) (messaging, *awid.PinStore, string, *countingResolver) {
+func (s *threadService) client(t *testing.T, agent, person string) (messaging, *awid.PinStore, string, *recordingResolver) {
 	t.Helper()
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
@@ -192,7 +192,7 @@ func (s *threadService) client(t *testing.T, agent, person string) (messaging, *
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolver, pins, file := &countingResolver{}, awid.NewPinStore(), filepath.Join(t.TempDir(), "known_agents.yaml")
+	resolver, pins, file := &recordingResolver{}, awid.NewPinStore(), filepath.Join(t.TempDir(), "known_agents.yaml")
 	raw.SetResolver(resolver)
 	raw.SetPinStore(pins, file)
 	raw.SetStableID(agent)

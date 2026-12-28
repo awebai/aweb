@@ -139,9 +139,10 @@ export function eventsData(v, expected, limit = 100, { publicView = false } = {}
     // lacks. With no message anywhere, the newest positive claim. (Before, this read the newest positive claim alone,
     // and refused as a protocol error every answer where a text-less claim, a harness's dialog, came after one with
     // text, such as the board's own question.)
+    // The machine's note that an agent cannot hear its mail (producer aweb.messaging) is no claim of it: it asks nothing.
     // The message is compared raw when either side owns it (a missing key is null): one-sided is a mismatch.
     const message = side => Object.hasOwn(side, 'message') ? side.message : null;
-    const positives = v.waitingClaims.filter(c => c.waiting).sort((a, b) => a.since.localeCompare(b.since));
+    const positives = v.waitingClaims.filter(c => c.waiting && c.producer !== 'aweb.messaging').sort((a, b) => a.since.localeCompare(b.since));
     const said = positives.filter(c => message(c) !== null).at(-1), unsaid = positives.filter(c => message(c) === null).at(-1);
     const positive = said ? (said.reason === null && unsaid ? { ...said, reason: unsaid.reason } : said) : unsaid;
     let waitingOnYou = null;

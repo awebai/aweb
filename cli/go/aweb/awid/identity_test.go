@@ -993,10 +993,10 @@ func TestRegistryResolverRefreshesCachedKeyForExpectedSignedMessageKey(t *testin
 			_ = json.NewEncoder(w).Encode(map[string]any{"address_id": "addr-1", "domain": "acme.com", "name": "alice", "did_aw": stableID, "current_did_key": newDID, "created_at": "2026-04-04T00:00:00Z"})
 		case "/v1/did/" + stableID + "/key":
 			if keyCalls.Add(1) == 1 {
-				_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": stableID, "current_did_key": oldDID, "log_head": createEntry})
+				_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": stableID, "current_did_key": oldDID, "id_tree": map[string]any{"enrolled": false}, "log_head": createEntry})
 			} else {
 				refreshBypassedCache.Store(r.Header.Get("Cache-Control") == "no-cache")
-				_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": stableID, "current_did_key": newDID, "log_head": rotateEntry})
+				_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": stableID, "current_did_key": newDID, "id_tree": map[string]any{"enrolled": false}, "log_head": rotateEntry})
 			}
 		case "/v1/did/" + stableID + "/log":
 			_ = json.NewEncoder(w).Encode([]DidKeyEvidence{*createEntry})
@@ -1053,7 +1053,7 @@ func TestRegistryResolverReportsStaleCacheWhenExpectedKeyRefreshFails(t *testing
 				http.Error(w, "registry unavailable during refresh", http.StatusServiceUnavailable)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": stableID, "current_did_key": oldDID, "log_head": createEntry})
+			_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": stableID, "current_did_key": oldDID, "id_tree": map[string]any{"enrolled": false}, "log_head": createEntry})
 		case "/v1/did/" + stableID + "/log":
 			_ = json.NewEncoder(w).Encode([]DidKeyEvidence{*createEntry})
 		default:
@@ -1120,7 +1120,7 @@ func TestStableIdentityVerificationCarriesTheReadThatFailed(t *testing.T) {
 				case address:
 					_ = json.NewEncoder(w).Encode(map[string]any{"address_id": "addr-1", "domain": "acme.com", "name": "alice", "did_aw": c.addressed, "current_did_key": didKey, "created_at": "2026-04-04T00:00:00Z"})
 				case keyPath:
-					_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": stableID, "current_did_key": didKey, "log_head": entry})
+					_ = json.NewEncoder(w).Encode(map[string]any{"did_aw": stableID, "current_did_key": didKey, "id_tree": map[string]any{"enrolled": false}, "log_head": entry})
 				case logPath:
 					_ = json.NewEncoder(w).Encode([]DidKeyEvidence{*entry})
 				default:

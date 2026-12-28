@@ -741,7 +741,8 @@ the host's own facts from its `status --json`: `identity`,
 `repo` a path on the host. A fact the host does not supply is `null`
 (an older host, or a saved route the host no longer lists). A row also
 carries `waitingOnYou` (needs input) when the host's kernel reports it, and
-only then: an older host's row has no such key. `retire` (0.59.0, a retire
+only then: an older host's row has no such key. `cannotHearMail` (the agent
+cannot hear its mail) is relayed the same way. `retire` (0.59.0, a retire
 of the home running, unknown, failed or interrupted) is relayed the same
 way, through the kernel's own read of it, and a value that read refuses is
 dropped ([`retire`](desktop-cli-api.md#row-retire)). `relatedWork` (feature

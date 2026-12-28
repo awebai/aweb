@@ -476,13 +476,13 @@ func TestThreadListWalkMatchesWholeReadsOnTheService(t *testing.T) {
 	}
 }
 
-// countingResolver records each identity that a client asks it for.
-type countingResolver struct {
+// recordingResolver records each identity that a client asks it for.
+type recordingResolver struct {
 	mu    sync.Mutex
 	asked []string
 }
 
-func (r *countingResolver) Resolve(_ context.Context, identifier string) (*awid.ResolvedIdentity, error) {
+func (r *recordingResolver) Resolve(_ context.Context, identifier string) (*awid.ResolvedIdentity, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.asked = append(r.asked, identifier)
@@ -560,7 +560,7 @@ func TestThreadNewestReadsCheckNoSenderAndWriteNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolver := &countingResolver{}
+	resolver := &recordingResolver{}
 	raw.SetResolver(resolver)
 	pins, pinFile := awid.NewPinStore(), filepath.Join(t.TempDir(), "known_agents.yaml")
 	raw.SetPinStore(pins, pinFile)

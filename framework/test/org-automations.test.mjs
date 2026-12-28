@@ -233,6 +233,31 @@ test("aweb-local.yaml says which declared machine this is, with its two keys and
   assert.match(machine("organization: github.com/acme/org\nmachine: build-1\n").reason, /machine: names this machine as <team>\/<machine>/);
   assert.match(machine("organization: github.com/acme/other\nmachine: product/build-1\n").reason, /names organization github\.com\/acme\/other, but this directory's origin is github\.com\/acme\/org/);
   assert.match(machine("machine: product/build-1\n").reason, /organization: names the repository/);
+  // A directory that no other computer has, a repository with no origin, has no address to name.
+  execFileSync("git", ["-C", o.dir, "remote", "remove", "origin"]);
+  const alone = O.originOf(o.dir, { parseRepoRef });
+  assert.equal(alone, null);
+  assert.deepEqual(O.machineOf(o.dir, { origin: alone, parseRepoRef }), { machine: "product/build-1" });
+  // An origin that cannot be named, a directory that is no repository and a configuration that cannot be read
+  // are not that: the file still has to name the repository.
+  const refused = (dir) => {
+    const origin = O.originOf(dir, { parseRepoRef });
+    assert.equal(origin, undefined);
+    assert.match(O.machineOf(dir, { origin, parseRepoRef }).reason, /organization: names the repository/);
+  };
+  execFileSync("git", ["-C", o.dir, "config", "remote.origin.url", "../elsewhere"]);
+  refused(o.dir);
+  execFileSync("git", ["-C", o.dir, "remote", "remove", "origin"]);
+  const bare = mkdtempSync(join(tmpdir(), "no-repository-"));
+  t.after(() => rmSync(bare, { recursive: true, force: true }));
+  writeFileSync(join(bare, "aweb-local.yaml"), "machine: product/build-1\n");
+  refused(bare);
+  const config = join(o.dir, ".git", "config"), kept = readFileSync(config, "utf8");
+  writeFileSync(config, "[broken\n");
+  refused(o.dir);
+  writeFileSync(config, kept);
+  writeFileSync(join(o.dir, "aweb-local.yaml"), "organization: github.com/acme/org\nmachine: product/build-1\n");
+  assert.match(O.machineOf(o.dir, { origin: alone, parseRepoRef }).reason, /names organization github\.com\/acme\/org, but this directory's origin is not a repository/);
 });
 
 test("an organisation's automation runs on the machine it names, with no owner or trust check", async (t) => {
@@ -273,12 +298,50 @@ test("an organisation's automation starts its agent in the team that declared it
   S.runNow(o.dir, "product/nightly", { now: new Date("2026-12-21T05:00:00Z"), io: { oatsBin: oats.bin, noLaunch: true }, ctx });
   const [preview, spawned] = oats.calls();
   assert.deepEqual([preview[0], preview[1], preview.includes("--preview")], ["spawn", "reviewer", true]);
-  assert.ok(preview.includes("--team=product"), `the schedule's preview names its team: ${JSON.stringify(preview)}`);
+  assert.ok(preview.includes("--team=product") && preview.includes("--answers-to=carla"), `the schedule's preview names its team and owner: ${JSON.stringify(preview)}`);
   assert.deepEqual([spawned[0], spawned[1], spawned.includes("--preview")], ["spawn", "reviewer", false]);
-  assert.ok(spawned.includes("--team=product"), `the scheduled spawn names its team: ${JSON.stringify(spawned)}`);
+  assert.ok(spawned.includes("--team=product") && spawned.includes("--answers-to=carla"), `the scheduled spawn names its team and owner: ${JSON.stringify(spawned)}`);
   // The trigger's own path (trigger test, through its run definition) names it too.
   const gh = (args) => (args[0] === "auth" ? { status: 0, stdout: "Logged in to github.com account kb-bot (keyring)\n", stderr: "" } : { status: 0, stdout: "{}", stderr: "" });
   await T.testTrigger(o.dir, REVIEW_ID, { io: { oatsBin: oats.bin, gh }, ctx });
   const triggered = oats.calls().slice(2);
-  assert.ok(triggered.length > 0 && triggered.every((argv) => argv.includes("--team=product")), `the trigger's spawn names its team: ${JSON.stringify(triggered)}`);
+  assert.ok(triggered.length > 0 && triggered.every((argv) => argv.includes("--team=product") && argv.includes("--answers-to=carla")), `the trigger's spawn names its team and owner: ${JSON.stringify(triggered)}`);
+});
+
+test("a permanent agent's automations are messages to it, never new agents of its soul", async (t) => {
+  const o = organisation(t, orgFile('      nightly: { permanent-agent: librarian, runs: build-1, schedule: "0 6 * * *" }\n      review: { permanent-agent: librarian, runs: build-1, on: pull_request.opened }\n      desk: { permanent-agent: librarian, runs: build-1 }\n')
+    .replace("    automations:\n", "    permanent-agents: { librarian: { soul: reviewer, owner: did:aw:36BhQPTiSs6zPR3yMoBoPQ5zJQXL } }\n    automations:\n"));
+  const found = await discover(o.dir, { applied: answered(o.head) });
+  assert.deepEqual(found.problems, []);
+  const librarian = { name: "librarian", soul: "reviewer", team: "product" };
+  const [nightly, desk] = found.byKind.schedule, [review] = found.byKind.trigger;
+  // One with neither a time nor an event is always on.
+  assert.deepEqual([desk.definition.kind, desk.definition.alwaysOn, desk.definition.cron, desk.definition.permanentAgent], ["wake", true, "* * * * *", librarian]);
+  assert.equal(nightly.definition.alwaysOn, undefined);
+  assert.match(desk.definition.message, /^Automation desk of team product \(acme\.test\) keeps you on, and has just started you\./);
+  assert.deepEqual([nightly.definition.kind, nightly.definition.permanentAgent, nightly.definition.agent], ["wake", librarian, undefined]);
+  assert.match(nightly.definition.message, /^Automation nightly of team product \(acme\.test\) started you on its schedule/);
+  assert.deepEqual(review.definition.spawn.permanentAgent, librarian);
+  // Only the organisation's own file may name one.
+  await assert.rejects(T.triggerKind().expand({ name: "x", origin: { kind: "workspace" }, source: { definition: review.definition } }), { code: "E_TRIGGER_INVALID" });
+});
+
+test("an applied file whose permanent agent has no owner stops that agent and its automations, and nothing else", async (t) => {
+  const text = orgFile('      nightly: { soul: reviewer, owner: carla, runs: build-1, schedule: "0 6 * * *" }\n      watch: { permanent-agent: librarian, runs: build-1, schedule: "0 7 * * *" }\n')
+    .replace("    automations:\n", "    permanent-agents: { librarian: { soul: reviewer } }\n    automations:\n")
+    .replace("teams:\n", "rules: { every-agent-answers-to-a-person: false }\nteams:\n"); // what 0.1.9 took
+  const o = organisation(t, text);
+  const found = await discover(o.dir, { applied: answered(o.head) });
+  assert.deepEqual(ids(found), ["product/nightly"]);
+  assert.equal(found.problems.length, 1);
+  assert.match(found.problems[0].message, /automation watch of team product does not run: permanent agent librarian has no owner.*Add owner:/);
+  // Every start of the organisation reads its file: another agent starts, and this one is refused with what to add.
+  const { readOrganisation } = await import("../lib/organisation.mjs");
+  assert.deepEqual(readOrganisation(Buffer.from(text), "aweb-org.yaml").teams[1].souls, ["reviewer"]);
+  const { locatePermanentAgent } = await import("../lib/permanent-agent-definition.mjs");
+  assert.throws(() => locatePermanentAgent(join(o.dir, "aweb-org.yaml"), { name: "librarian", team: "product", soul: "reviewer" }),
+    (e) => e.code === "E_PERMANENT_AGENT_UNAVAILABLE" && /librarian has no owner in aweb-org\.yaml.*add owner:/.test(e.message));
+  // Nobody writes it anew: the check, and with it the plan and the apply, refuses the file.
+  const checked = await O.checkOrgDefinition(Buffer.from(text), { kinds: KINDS(o.dir) });
+  assert.deepEqual([checked.valid, checked.problems.map((p) => p.pointer)], [false, ["/teams/product/permanent-agents/librarian"]]);
 });

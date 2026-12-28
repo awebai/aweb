@@ -723,6 +723,18 @@ func TestHostedOrganisationStartsWithAFirstTeam(t *testing.T) {
 	if err != nil || !strings.Contains(string(definition), "main: {souls: [aweb-agent]}") {
 		t.Fatalf("definition: %q, %v", definition, err)
 	}
+	// The file as an aweb before 0.1.11 wrote it is this organization's too, and
+	// is kept: a create may be taken up after an update.
+	older := []byte("# acme\norganization: " + f.domain + "\nrepositories: []\npackages: {}\ndefaults:\n  capabilities: []\nrules:\n  every-agent-answers-to-a-person: true\nteams:\n  admin: {}\n  main: {souls: [aweb-agent]}\n")
+	if err := os.WriteFile(filepath.Join(f.options.Directory, "aweb-org.yaml"), older, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := create(""); err != nil || result.Status != "created" {
+		t.Fatalf("taken up with the file of an older aweb: %+v, %v", result, err)
+	}
+	if kept, _ := os.ReadFile(filepath.Join(f.options.Directory, "aweb-org.yaml")); string(kept) != string(older) {
+		t.Fatalf("the older file was changed: %q", kept)
+	}
 	// Another organization's file in the directory is kept, and the person is
 	// told where to go (the first-run analysis, J14).
 	other := []byte("organization: other.example\nteams:\n  admin: {}\n")
