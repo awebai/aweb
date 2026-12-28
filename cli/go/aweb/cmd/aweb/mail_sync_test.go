@@ -505,8 +505,8 @@ func TestMailSyncKeepsAProgramsCopyOfAPersonsMail(t *testing.T) {
 	}
 	asked = proxy.since(mark, bob)
 	t.Logf("a send into a listed thread asked the service %d times:\n%s", len(asked), counted(asked))
-	if posts := countOf(asked, "POST /api/v1/messages"); posts != 1 || len(asked) != 4 {
-		t.Fatalf("a send into a listed thread sent %d times, of %d requests; it may ask 4:\n%s", posts, len(asked), counted(asked))
+	if posts := countOf(asked, "POST /api/v1/messages"); posts != 1 || len(asked) != 3 {
+		t.Fatalf("a send into a listed thread sent %d times, of %d requests; it may ask 3:\n%s", posts, len(asked), counted(asked))
 	}
 	inbox := run(append([]string{"mail", "inbox"}, asBob...)...).inbox(t)
 	if got := message(t, inbox, a4); got.Body != "Again, from the founder" || got.VerificationStatus != awid.Verified || got.FromStableID != founder.ID {
@@ -538,9 +538,9 @@ func TestMailSyncKeepsAProgramsCopyOfAPersonsMail(t *testing.T) {
 		`{"op":"send","id":"x-2","conversation_id":"` + threadA + `","subject":"A title","body":"b"}`:      "x-2",
 		`{"op":"send","id":"x-3","to":"bob","body":"no subject"}`:                                          "x-3",
 		`{"op":"send","id":"x-4","to":"bob","conversation_id":"` + threadA + `","subject":"s","body":"b"}`: "x-4",
-		`{"op":"dance","id":"x-5"}`:                                                                        "x-5",
-		`{"op":"sync","id":"x-6"}`:                                                                         "x-6",
-		`{"op":"send","id":"x-7","conversation_id":"` + threadA + `","body":"b","mesage_id":"m"}`:          "x-7",
+		`{"op":"dance","id":"x-5"}`: "x-5",
+		`{"op":"sync","id":"x-6"}`:  "x-6",
+		`{"op":"send","id":"x-7","conversation_id":"` + threadA + `","body":"b","mesage_id":"m"}`: "x-7",
 	} {
 		first.write(line)
 		refused := first.until("error line", lineIs("error"))
@@ -637,7 +637,7 @@ func TestMailSyncKeepsAProgramsCopyOfAPersonsMail(t *testing.T) {
 // activity that the program holds.
 func TestMailSyncCursor(t *testing.T) {
 	scope := syncCursorScope("did:aw:person", "acme.example", "main:acme.example", "https://aweb.example")
-	at := time.Date(2026, 12, 13, 22, 59, 1, 47531000, time.UTC)
+	at := time.Date(2026, 1, 2, 3, 4, 5, 6000, time.UTC)
 	cursor := syncCursor(scope, at)
 	if got, ok := parseSyncCursor(cursor, scope); !ok || !got.Equal(at) {
 		t.Fatalf("the cursor %q is read as %v, %v; want %v", cursor, got, ok, at)

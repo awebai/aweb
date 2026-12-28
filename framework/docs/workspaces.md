@@ -110,6 +110,15 @@ below it, reads the organisation from it:
   starts in it, whatever its `souls:` says (`E_TEAM_ADMIN`);
 - the soul `aweb-agent` comes with aweb: a team that lists it offers it, with no
   repository or package. Its agents add a soul or a team to the file;
+- `warm-coordinator: <soul>` in a team names one of the team's `souls:`, the
+  soul of the coordinator that `aweb coordinators` keeps running for the
+  person's next message (`docs/coordinators.md` in the aweb repository).
+  `warm-coordinator: [<soul>, <soul>]` names several, each one time, and one
+  agent of each is kept running. No two of them have the same last name
+  (`a/planner` and `b/planner`). Each soul holds top-level threads, which
+  `aweb org check` checks. The kernel starts nothing by it, and `aweb org
+  apply` sends it nowhere. An aweb that does not know the key, or that does not
+  know the list, refuses the file;
 - a default capability comes from the first of the organisation's repositories
   that has it, else from a package;
 - a package is pinned to a full commit, `git:<repository>@<40-hex commit>`. A
@@ -118,7 +127,23 @@ below it, reads the organisation from it:
   content under the same signed definition (aweb-adyx.56);
 - every soul takes the `aweb.messaging` that comes with aweb, at aweb's own
   version, unless its `soul.yaml` says `messaging: none`. The file does not name
-  its package, `oats.framework`, and is refused if it does.
+  its package, `oats.framework`, and is refused if it does;
+- `memory: { reader: [<command>, <argument>, …] }` names the command that reads
+  the organisation's sessions, for the souls that take `aweb.memory`. The file
+  is the one an agent's own machine holds, so this counts as a host setting
+  ([The session reader](session-reader.md));
+- `tasks: { reader: [<command>, <argument>, …] }`, in the same form, names the
+  command that says how an item of the organisation's Task system is now. The
+  kernel runs it nowhere: `aweb thread card` and the aweb app do
+  (`docs/task-reader.md` in the aweb repository). An aweb that does not know the
+  key refuses the file;
+- `rules: { threads-close-by-themselves: true }` says that a thread between a
+  person and an agent of the organisation is open exactly while something is owed
+  in it, so that no agent closes one or keeps one open by an act of its own. It is
+  `false` without the key. The kernel does nothing by it: the aweb client and the
+  stream bridge read it ("Threads that close by themselves" in
+  `docs/mail-and-chat.md` of the aweb repository). An aweb that does not know the
+  key refuses the file.
 
 `aweb spawn` there joins the agent to its team and needs no settings. It checks,
 with aweb, that the person signed in on this machine is a member of the team
@@ -138,10 +163,10 @@ The agents of an organisation's directory are its own `agents/`, whatever
 session is the directory's own: `aweb-agents-` and the first 8 hex digits of
 the SHA-256 of the directory's real path. Two organisations' directories on one
 machine can each have an `aweb-agent-1`. An agent keeps the session it was
-started in. `aweb spawn`, `status`, `stop`, `start` and `retire`
+started in. `aweb spawn`, `status`, `stop`, `start`, `restart` and `retire`
 act on those alone, on this machine. They refuse a directory whose nearest
 file is an `oats-local.yaml`, or that has neither (`E_LOCAL_MISSING`), and
-`--server` (`E_BAD_ARGS`). `stop`, `start` and `retire` refuse an agent whose
+`--server` (`E_BAD_ARGS`). `stop`, `start`, `restart` and `retire` refuse an agent whose
 record is not of an organisation's directory, such as one OATS made there
 before it became one (`E_HOME_MISMATCH`). Before its first agent the
 directory has no `agents/`: `aweb status` answers that there are no agents yet,
@@ -150,7 +175,7 @@ command for the first soul a team other than admin offers, in that team, as
 shell words; a soul value that is not a name or `repository/name` is not
 offered. When no team offers one it says to add a soul to the souls of a team
 the file already has, or, when there is none, as in the file `aweb org create`
-writes, to add a team that offers one. `stop`, `start` and `retire` say there are no agents yet,
+writes, to add a team that offers one. `stop`, `start`, `restart` and `retire` say there are no agents yet,
 point to `aweb status`, and refuse (`E_NO_DEPLOYMENT`). A spawn of a soul no team offers names the ones the teams
 do, and the command that starts one (`E_SOUL_UNKNOWN`).
 
@@ -776,13 +801,17 @@ The merged payload is the manifest's setting defaults ⊕ the workspace's
 `messaging:` (for the messaging-slot capability only) or `tasks:` (for the
 tasks-slot capability only) ⊕ soul slot payload ⊕ `local.settings[cap]` ⊕
 `spawn.providers[cap]` — objects deep-merge, later wins on scalars and arrays.
+In an [organisation's directory](#aweb-orgyaml-an-organisations-directory),
+`aweb-org.yaml` holds the host layer of one capability: its `memory:` is the
+`reader` of `aweb.memory`.
 There is no workspace `knowledge:` payload. A workspace `tasks:` needs a kernel
 with the feature `workspace-tasks-payload`: an older one refuses the file
 (unknown property). The provider's own `binding` contract (its readiness
 check) runs over the merged payload.
 
 A capability's manifest may pin a setting to one of these layers. A key it
-marks `hostOnly` comes only from `oats-local.yaml`; a key it marks
+marks `hostOnly` comes only from `oats-local.yaml` (or an organisation's
+`memory:`, above); a key it marks
 `committedOnly` never comes from `oats-local.yaml` or `--provider`: it is set
 in the workspace's `messaging:` or `tasks:`, a soul's slot payload, or left at
 the manifest default, so every deployment shares one value. Either one set in

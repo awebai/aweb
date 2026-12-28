@@ -159,6 +159,15 @@ func verifyExportedMessage(ctx context.Context, raw []byte, opts verifyOptions) 
 		address = signed.From
 	}
 	message.VerificationStatus = awid.Verified
+	return verifySender(ctx, message, func(subject awid.IDChainSubject) (string, error) {
+		return exportedMessageKeyDomain(address, export.IDChain, subject)
+	}, opts)
+}
+
+// verifySender answers who the sender of an authenticated message is, by the
+// status that each domain's registry gives now. domainOf names the domain of a
+// registered sender.
+func verifySender(ctx context.Context, message awid.InboxMessage, domainOf func(awid.IDChainSubject) (string, error), opts verifyOptions) whoAnswer {
 	subject := awid.IDChainSubject{ID: message.FromStableID, DIDKey: message.FromDID}
 	if subject.ID == "" {
 		subject.ID = subject.DIDKey
@@ -168,7 +177,7 @@ func verifyExportedMessage(ctx context.Context, raw []byte, opts verifyOptions) 
 	}
 	// Reject structurally invalid presentations before any DNS or registry
 	// lookup.
-	preflight := awid.VerifyIDChain(export.IDChain, subject, nil, "")
+	preflight := awid.VerifyIDChain(message.IDChain, subject, nil, "")
 	if preflight.Reason != "evidence_unavailable" {
 		return whoAnswer{ID: subject.ID, IDChainResult: preflight}
 	}
@@ -197,7 +206,7 @@ func verifyExportedMessage(ctx context.Context, raw []byte, opts verifyOptions) 
 		// An addressless proof supplies its domain through the certificate.
 		// DNS selects the registry; only its coherent key response names
 		// enrollment.
-		domain, err := exportedMessageKeyDomain(address, export.IDChain, subject)
+		domain, err := domainOf(subject)
 		if err != nil {
 			return messageVerificationFailure(subject.ID, "malformed_envelope", true)
 		}

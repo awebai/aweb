@@ -633,6 +633,21 @@ question, after a withdraw, a second time, or when `by` names an act; and a
 `by` that cannot be checked stops the derivation. See
 [questions in a thread](../mail-and-chat.md#questions-in-a-thread), "Words and a question".
 
+### `thread-act-v3.json`
+
+An ask of several questions, its answers and the act `update`, in the form of
+`thread-act-v2.json`: the signed mails, among them an ask and an answer at each
+limit and one past each (one question, six, a question of no choice, of six, of
+two lines or of 501 characters, a choice of 201, `choices` beside `questions`,
+another `v`; one answer, six, a choice 0 or 6, empty words, words of 4001
+characters, with white space around them or with a control character, an unknown
+field), which are no act; and threads of those mails. Each question of a thread
+has `answers`, one for each part, or null: an answer counts only when it has one
+entry for each question and each choice is that question's, by its number and
+its words; an answer in the v2 form does not close a v3 ask, nor the reverse;
+`update` changes nothing. See
+[questions in a thread](../mail-and-chat.md#questions-in-a-thread), "Several questions in one mail".
+
 ### `thread-line-v1.json`
 
 Plain mails between an agent and its person whose signed payload carries a
@@ -974,6 +989,16 @@ machine. Negatives are `seal_invalid`, for a status answer opened under another
 `cli/go/aweb/awid/machineact_seal_test.go`, which also seals and opens with
 fresh keys.
 
+### `machine-link-agent-states-v1.json`
+
+One report by which a machine tells the app's server which agents it has and
+what they do (contract in [`machine-link.md`](../machine-link.md)).
+The file carries the signature's prefix, the seed of the machine's key, the
+fields of the report, and `body`, the call's body: the report's exact text and
+its signature. One agent has every field and one has only those that are always
+there. Read by `cli/go/aweb/cmd/aweb/machine_app_link_test.go`, which makes
+`body` again from the fields, byte for byte.
+
 ### `owner-act-v1.json`
 
 The `aweb.owner-act/1` artifact, signed by a team's current controller key
@@ -1244,6 +1269,7 @@ reference duplication are mutation-tested failures.
 | `stable-id-v1.json` | Python AWID and aweb conformance tests; Go shared `conformance_test.go` |
 | `machine-act-v1.json` | Go AWID in the aweb client, `machineact_test.go` |
 | `machine-act-seal-v1.json` | Go AWID in the aweb client, `machineact_seal_test.go` |
+| `machine-link-agent-states-v1.json` | The aweb client's `machine_app_link_test.go`; the aweb app's server keeps a copy for its own test |
 | `thread-act-v1.json` | Go AWID in the aweb client, `thread_act_test.go`; TypeScript channel-core `thread_act.test.ts` |
 | `thread-act-v2.json` | Go AWID in the aweb client, `thread_act_test.go`; the aweb client's thread state, `mail_question_test.go`; TypeScript channel-core `thread_act.test.ts` |
 | `thread-line-v1.json` | Go AWID in the aweb client, `thread_line_test.go`; Python aweb `test_thread_lines.py` |

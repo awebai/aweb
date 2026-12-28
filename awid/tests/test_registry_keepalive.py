@@ -67,7 +67,9 @@ async def test_registry_pool_idle_close(
             if self.scope["path"] == "/health":
                 fault.server = self
 
-    sock = socket.socket()
+    # The protocol by name: only then does asyncio set TCP_NODELAY on the
+    # connections it accepts, so no answer waits 40 ms for a delayed ACK.
+    sock = socket.socket(proto=socket.IPPROTO_TCP)
     sock.bind(("127.0.0.1", 0))
     origin = f"https://127.0.0.1:{sock.getsockname()[1]}"
     server = uvicorn.Server(

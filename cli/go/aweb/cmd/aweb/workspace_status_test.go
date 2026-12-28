@@ -11,6 +11,7 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -211,6 +212,52 @@ func TestWorkspaceStatusEscapesTerminalControls(t *testing.T) {
 	if err := json.Unmarshal(encoded.Bytes(), &decoded); err != nil || decoded.Team[0].Alias != hostile {
 		t.Fatalf("--json roster %+v (%v), want the alias as given", decoded.Team, err)
 	}
+}
+
+// Each field of a workspace is one line, in your own part and in the team's.
+func TestWorkspaceStatusPrintsEachFieldAsOneLine(t *testing.T) {
+	for field, set := range map[string]func(w *aweb.WorkspaceInfo, value string){
+		"role":     func(w *aweb.WorkspaceInfo, value string) { w.Role = &value },
+		"status":   func(w *aweb.WorkspaceInfo, value string) { w.Status = value },
+		"hostname": func(w *aweb.WorkspaceInfo, value string) { w.Hostname = &value },
+		"path":     func(w *aweb.WorkspaceInfo, value string) { w.WorkspacePath = &value },
+		"repo":     func(w *aweb.WorkspaceInfo, value string) { w.Repo = &value },
+		"branch":   func(w *aweb.WorkspaceInfo, value string) { w.Branch = &value },
+	} {
+		// The other fields of a line are there too, so each form of it is read.
+		workspace := func(value string) aweb.WorkspaceInfo {
+			role, host, path, repo, branch := "developer", "laptop", "/srv/acme", "acme.com/app", "dev"
+			w := aweb.WorkspaceInfo{Alias: "ann", Status: "active", Role: &role, Hostname: &host, WorkspacePath: &path, Repo: &repo, Branch: &branch}
+			set(&w, value)
+			return w
+		}
+		alone := func(value string) aweb.WorkspaceInfo {
+			w := aweb.WorkspaceInfo{Alias: "ann", Status: "active"}
+			set(&w, value)
+			return w
+		}
+		for part, out := range map[string]func(value string) workspaceStatusOutput{
+			"self": func(value string) workspaceStatusOutput { return workspaceStatusOutput{Workspace: workspace(value)} },
+			"team": func(value string) workspaceStatusOutput {
+				return workspaceStatusOutput{Team: []aweb.WorkspaceInfo{workspace(value)}}
+			},
+			"team, alone": func(value string) workspaceStatusOutput {
+				return workspaceStatusOutput{Team: []aweb.WorkspaceInfo{alone(value)}}
+			},
+		} {
+			t.Run(field+", "+part, func(t *testing.T) {
+				printsOneLine(t, func(value string) string { return termtext.Body(formatWorkspaceStatus(out(value))) })
+			})
+		}
+	}
+}
+
+// The time a workspace was last seen is one line too when it is shown as the
+// service gave it, as it is when it is not a time.
+func TestWorkspaceStatusPrintsTheLastSeenAsOneLine(t *testing.T) {
+	printsOneLine(t, func(value string) string {
+		return termtext.Body(formatWorkspaceStatus(workspaceStatusOutput{Team: []aweb.WorkspaceInfo{{Alias: "ann", Status: "offline", LastSeen: &value}}}))
+	})
 }
 
 // --limit is the bound status reports, so a bound the service would not

@@ -29,12 +29,15 @@ reference pages ([workspaces](workspaces.md), [souls and instances](souls-and-in
   order is in [its README](../packages/pi/README.md)).
 - **`oats.framework`** (`oats-package/`): the `oats.core`, `oats.setup`,
   `oats.onboarding`, `oats.coordination-setup`, `oats.support`,
-  `oats.knowledge-theory` and `aweb.messaging` capabilities and the `knowledge-theory-expert`
+  `oats.knowledge-theory`, `aweb.messaging`, `aweb.threads`,
+  `aweb.threads-starter-roles` and `aweb.memory` capabilities and the `knowledge-theory-expert`
   and `oats-setup-expert` souls,
   released as a package under its own `framework/v<version>` tags in the aweb
   repository.
-  `oats.core` is the one with executables: its spawn and launch hook and the
-  Claude Code waiting emitter (`capabilities/oats-core/bin/`).
+  Three have executables: `oats.core`, its spawn and launch hook and the
+  Claude Code waiting emitter (`capabilities/oats-core/bin/`); `aweb.messaging`
+  ([its page](aweb-messaging.md)); and `aweb.memory`, its hook and the agent's
+  `bin/memory` ([its page](session-reader.md)).
 
 The OATS Desktop (`packages/desktop/`) is an Electron app with a bundled,
 dependency-free localhost server; it is released with the kernel but not
@@ -104,6 +107,10 @@ and the rules its tests pin.
 | `capability-show.mjs` | `oats capabilities show`: one catalog row's inject and skill files, read at its commit. Its text rules (`decodeText`, `skillDocDescription`, the limits) are also the rules of `inspect --soul --skills` (`instance-inspect.mjs` `soulSkills`), which reads a soul copy's own skills locally, and of `--composed-skills` (`composedSkillsIn`), which adds the capability skills of the scratch composition |
 | `materialize.mjs` | the shared home composer for spawn and module upgrade: `stageMaterialize` stages module copies and derived files, then a durable rename journal commits or rolls back a replacement in an existing home (a rollback records its direction and each row's progress, so it is finished, never resumed forward); `moduleSkills` is the one rule for which skills a module gives, read over the fetched tree, or over a remote listing for the spawn preview (`plannedModuleSkills`) |
 | `instance-upgrade.mjs` | `planUpgrade` and `applyUpgrade`: verified package-module staging, provider adoption, idempotent forward completion, undo and retirement baseline refresh for a stopped local home, using the shared composer for derived home files |
+| `live-renewal.mjs`, `live-swap.mjs` | new rules for an agent that runs (feature `live-rules`, [New rules while an agent runs](upgrading.md#new-rules-while-an-agent-runs)): `renewRunning` plans and renders as `instance-upgrade.mjs` does (`prepare` with `live`), and replaces only what differs, under the home's claim; `live-swap.mjs` is the journalled swap (`.oats/live/swap.json`) and its `finishSwap`; `run-folder.mjs` is the temporary folder of a renewal or an upgrade, and removes the one that a killed run left |
+| `rule-changes.mjs`, `home-notices.mjs` | what the agent is told of it: `rule-changes.mjs` compares two rule texts part by part (a leaf, no I/O); `home-notices.mjs` keeps the one notice of a home in `.oats/live/notices/`, from `waiting.json` to `given.json` and `known.json`, which the stream bridge renames |
+| `agent-restart.mjs` | `oats restart`: the conversation looked up first, the wait for the end of the turn, then the stop and the start under one claim (`core.mjs` `restartInstanceSession` with `continue`) |
+| `renewal-record.mjs`, `quiet-restart.mjs` | what still needs a restart (`renewal.json`), what the program says of itself (`runner.json`), the hold before a restart (`hold.json`), the status row's `rules`; and which agents are due for [the quiet restart](upgrading.md#the-quiet-restart) |
 | `node-version.mjs` | the CLI startup check and `E_NODE_UNSUPPORTED` envelope for a Node outside `SUPPORTED_NODE`, which is package.json's `engines.node` (a unit test holds the two equal), shared with unit tests. No imports or effects; `bin/oats.mjs` loads it alone, before the install stamp, compile cache or any other framework module. CI runs the actual CLI on real Node at each side of each patch boundary (`scripts/check-unsupported-node.mjs`, Node 20, 22.12.0, 22.13.0, 23.3.0 and 23.4.0) to prove the refusal precedes every dispatch path with only the check loaded, and that a Node inside the range answers |
 | `compile-cache.mjs` | the CLI's Node compile cache (awebai/oats#1630): `$OATS_HOME_DIR/compile-cache`, made 0700, unless the caller's `NODE_COMPILE_CACHE` or `NODE_DISABLE_COMPILE_CACHE` decides; any failure is no cache and prints nothing, and `NODE_COMPILE_CACHE` is never put in the environment children inherit ([configuration](configuration.md#the-compile-cache)). Node built-ins only; kernel-private, not in `./core` |
 | `hot-reads.mjs` | the CLI's hot reads (awebai/oats#1630), and the warm reader's start (`oats reader --stdio`, whose reads `reader.mjs` imports itself): each one's form (its words and the flags it takes) and, for each import line of `bin/oats.mjs`, the leaves it loads in that line's place; a line it does not list loads nothing, and any other argv loads everything. A name a read does not list is a tripwire: destructuring it is free, and any use throws a `HotReadUnlisted` defect naming the read, the line and the name. `test/cli-hot-reads.test.mjs` runs each read with a load hook and pins what it must not load. Kernel-private, not in `./core` |
@@ -214,7 +221,11 @@ byte, so older kernels also recover its edits at retire. A clean home updates
 only `homeFingerprint`; work fingerprints, digest versions, exclusions and
 runtime authority remain as recorded. `retirementHomeChanged` and
 `rebaseUpgradeRetirementBaseline` use retirement's existing comparison and
-exclusions, without changing recovery or copy semantics.
+exclusions, without changing recovery or copy semantics. A home of more than
+5,000 entries or 256 MB outside those exclusions is a dirty one, and no file of it
+is read (`tooLargeToRead`, lib/tree-copy.mjs): the apply runs while the agent is
+stopped. The renewal of a running agent makes no comparison and leaves the
+baseline.
 
 The fingerprint helpers accept call-scoped `transientHomePaths`: exact
 relative paths, no globs, each an existing regular file. Upgrade projects out
@@ -646,8 +657,13 @@ top-level threads (`orgSouls(dir)`). It discovers the directory as a start
 does, but with an offline, read-only session (`lib/remote.mjs`, READ-ONLY):
 from this host's cache only, writing nothing there. A team that may take a
 soul from a repository or a package the cache does not hold is not known
-(`topLevelThreads: null`, with what was not read), never `false`. The
+(`topLevelThreads: null`, with what was not read), never `false`. A team whose
+file names warm coordinators has the same answer for each of their souls
+(`warmCoordinators`, and `warmCoordinator`, the first). The
 launcher's private `org-souls` command prints its answer as one JSON line.
+It takes each team's souls from `lib/team-souls.mjs` (`teamSouls`), which a
+spawn and `oats instance upgrade --members` also read, from the discovery they
+already made, for the home's `teamTopLevelThreads` (`teamTopLevelThreadsOf`).
 
 `lib/pi-version.mjs` tells which pi package an executable is part of and
 whether it is older than the oldest that agents run in (`OLDEST_PI`), for the
@@ -693,6 +709,7 @@ the removed opt-ins and source checks, with their reasons.
 | `npm test` | every suite under `test/` (`node --test`), through `scripts/run-tests.mjs`, which also fails the run when an `oats: warning:` line is left in a test file's output, or a test file leaves something in its temporary directory |
 | `npm run test:session` | the suites that have followed a variable of the session that runs them, with every such variable set to a value that cannot work (`scripts/test-session-inheritance.mjs`) |
 | `npm run check` | syntax of every shipped file |
+| `npm run check:installed` | after each install from `package-lock.json`: the package that brings a list of its own, and each package that this list names with no checksum, are the archives whose checksums the lock holds, file by file. It works from the installed files, the lock and npm's cache, with no network, and refuses what it cannot compare. After an install with `--omit=dev`: `node scripts/check-installed-packages.mjs --omit=dev` |
 | `npm run check:pi` | the pi adapter's TypeScript |
 | `npm run validate` | the JSON schemas, the example manifests and configs, every local link and anchor in the public docs (a release-notes entry under `docs/release-notes/next/` has its links read from `docs/release-notes/`, where its text is moved), the repository's own `oats-workspace.yaml` and `package-catalog.json` read by the kernel's readers, and no unresolved merge-conflict marker in a tracked text file (`scripts/check-workspace-files.mjs`) |
 | `npm run pack:check` | an `npm pack` dry run of both packages: nothing missing, nothing leaked |

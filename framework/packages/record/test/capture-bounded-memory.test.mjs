@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-const HEAP_MB = 64;
+const HEAP_MB = 32;
 const PAD = "x".repeat(1800);
 
 async function writeLines(path, count, line) {
@@ -34,10 +34,10 @@ test(`synchronous capture over a record several times the heap captures a grown 
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const home = join(base, "home"), logs = join(home, ".config", "aw", "logs"), proj = join(home, ".claude", "projects", "-w");
   mkdirSync(logs, { recursive: true }); mkdirSync(proj, { recursive: true });
-  // About 150 MB of aw log over two accounts and a 100 MB session.
-  await writeLines(join(logs, "acme-a.jsonl"), 40000, (i) => awEntry(i, "a"));
-  await writeLines(join(logs, "acme-b.jsonl"), 40000, (i) => awEntry(i, "b"));
-  await writeLines(join(proj, "big.jsonl"), 50000, ccLine);
+  // About 75 MB of aw log over two accounts and a 47 MB session.
+  await writeLines(join(logs, "acme-a.jsonl"), 20000, (i) => awEntry(i, "a"));
+  await writeLines(join(logs, "acme-b.jsonl"), 20000, (i) => awEntry(i, "b"));
+  await writeLines(join(proj, "big.jsonl"), 25000, ccLine);
   const root = join(base, "record");
   const env = { HOME: home, PATH: process.env.PATH, TMPDIR: base, XDG_CACHE_HOME: base, TURN_RECORD_ROOT: root, TURN_RECORD_OWNER: "host" };
   const driver = join(base, "capture-library.mjs"), url = name => JSON.stringify(new URL(`../lib/${name}.mjs`, import.meta.url).href);
@@ -58,7 +58,7 @@ test(`synchronous capture over a record several times the heap captures a grown 
 
   // The host's periodic pass: one new message in one log, one new line in the session.
   appendFileSync(join(logs, "acme-a.jsonl"), awEntry(0, "new") + "\n");
-  appendFileSync(join(proj, "big.jsonl"), ccLine(50000) + "\n");
+  appendFileSync(join(proj, "big.jsonl"), ccLine(25000) + "\n");
   const before = { aw: journal("host~aw"), cc: journal("host~cc.big") };
   const pass = run(HEAP_MB);
   assert.equal(pass.status, 0, `the pass died: ${pass.signal ?? ""} ${pass.stderr.slice(-600)}`);
@@ -75,7 +75,7 @@ test(`synchronous capture over a record several times the heap captures a grown 
 
   // The session offsets are derived state: lost, the pass rebuilds them from the journal, also in bounded memory.
   rmSync(join(root, "index", "capture.db"), { force: true });
-  appendFileSync(join(proj, "big.jsonl"), ccLine(50001) + "\n");
+  appendFileSync(join(proj, "big.jsonl"), ccLine(25001) + "\n");
   const rebuilt = run(HEAP_MB);
   assert.equal(rebuilt.status, 0, `the pass died: ${rebuilt.signal ?? ""} ${rebuilt.stderr.slice(-600)}`);
   assert.ok(journal("host~cc.big") > after.cc, "the line after the rebuilt offset was captured");
@@ -83,7 +83,7 @@ test(`synchronous capture over a record several times the heap captures a grown 
   // A session first seen after a long gap (the host job was off for weeks): its whole backlog in one pass.
   const late = join(home, ".claude", "projects", "-late");
   mkdirSync(late, { recursive: true });
-  await writeLines(join(late, "late.jsonl"), 50000, ccLine);
+  await writeLines(join(late, "late.jsonl"), 25000, ccLine);
   const backlog = run(HEAP_MB);
   assert.equal(backlog.status, 0, `the pass died: ${backlog.signal ?? ""} ${backlog.stderr.slice(-600)}`);
   assert.ok(journal("host~cc.late") > HEAP_MB * 1024 * 1024, "the late session's backlog was captured");

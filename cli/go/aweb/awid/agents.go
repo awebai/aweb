@@ -373,7 +373,7 @@ func (r *TeamRosterResolver) readRoster(ctx context.Context, teamID, alias strin
 // team certificate or grant.
 func (r *TeamRosterResolver) authenticatedFor(teamID string) bool {
 	return strings.TrimSpace(r.Client.teamID) == teamID && (len(r.Client.signingKey) != 0 || r.Client.interactiveSigner != nil) &&
-		(strings.TrimSpace(r.Client.teamCertHeader) != "" || strings.TrimSpace(r.Client.grantID) != "")
+		(strings.TrimSpace(r.Client.teamCertificateHeader()) != "" || strings.TrimSpace(r.Client.grantID) != "")
 }
 
 func (r *TeamRosterResolver) fetchRoster(ctx context.Context, teamID string, forceRefresh bool) (teamRosterSnapshot, error) {

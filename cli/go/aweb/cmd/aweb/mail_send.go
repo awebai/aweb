@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 
@@ -74,6 +75,9 @@ func newMailSendCmd() *cobra.Command {
 			}
 			var parent, task string
 			if cmd.Flags().Changed("parent") {
+				if personRequested(cmd) {
+					return usage("--parent is only for an agent's identity, not --human")
+				}
 				var err error
 				if parent, err = parentFlag(f.parent); err != nil {
 					return err
@@ -101,6 +105,9 @@ func newMailSendCmd() *cobra.Command {
 				if text, err = resolveMailBody(f.body, f.bodyFile); err != nil {
 					return err
 				}
+			}
+			if err := checkProgramBody(cmd, text); err != nil {
+				return err
 			}
 			targetKind, targetValue, err := resolveMailTarget(f)
 			if err != nil {
@@ -137,6 +144,9 @@ func newMailSendCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
+			if parent != "" && c.person != nil {
+				return usage("--parent is only for an agent's identity")
+			}
 			if task != "" && c.person != nil {
 				return usage("--task is only for an agent's identity")
 			}
@@ -148,6 +158,9 @@ func newMailSendCmd() *cobra.Command {
 				if err := checkHandLine(ctx, c, text, into); err != nil {
 					return err
 				}
+			}
+			if err := checkLineCloses(ctx, c, text, into); err != nil {
+				return err
 			}
 			if err := checkMailStateLine(ctx, c, text, into); err != nil {
 				return err
@@ -175,6 +188,14 @@ func newMailSendCmd() *cobra.Command {
 			}
 			// --encrypt is asked of this mail, whatever its thread holds.
 			encrypt, inherited := choice == awid.E2EERequired || f.encrypt, false
+			if targetKind == "conversation" {
+				if err := checkProgramThread(ctx, c, into); err != nil {
+					return err
+				}
+				if err := checkVerbLineIn(ctx, c, text, into); err != nil {
+					return err
+				}
+			}
 			switch {
 			case targetKind == "conversation" && f.encrypt:
 			case targetKind == "conversation":
@@ -182,20 +203,32 @@ func newMailSendCmd() *cobra.Command {
 					return err
 				}
 			default:
+				if targetKind == "address" && programSeatAt(c.Home.Root) != nil {
+					if targetValue, err = programAddressAlias(c, targetValue); err != nil {
+						return err
+					}
+					targetKind = "alias"
+				}
 				if targetKind, targetValue, err = nameMailRecipient(ctx, c, req, targetKind, targetValue, !encrypt, byStableTeamID); err != nil {
+					return err
+				}
+				if err := checkProgramRecipient(ctx, c, req, recipientLabel); err != nil {
+					return err
+				}
+				if err := checkVerbLine(ctx, c, text, into, func() (bool, error) { return newThreadIsWithPerson(ctx, c, req) }); err != nil {
 					return err
 				}
 				// A new thread with the person has its parent from its
 				// first mail, when the agent's record says so
 				// (docs/mail-and-chat.md, "A new thread with the person").
-				if err := checkNewThreadParent(c, parent, func() (bool, error) {
+				if err := checkNewThreadParent(ctx, c, parent, func() (bool, error) {
 					return newThreadIsWithPerson(ctx, c, req)
 				}); err != nil {
 					return err
 				}
 			}
 			if encrypt {
-				if err := c.prepareToEncrypt(ctx); err != nil {
+				if err := c.prepareToContinue(ctx, inherited); err != nil {
 					return err
 				}
 			}
@@ -223,7 +256,7 @@ func newMailSendCmd() *cobra.Command {
 				if targetKind == "conversation" {
 					return fmt.Sprintf("Sent mail in conversation %s (message_id=%s)\n", targetValue, resp.MessageID)
 				}
-				return newThreadSent(recipientLabel, f.subject, resp.ConversationID, resp.MessageID, mailSelectionOf(cmd))
+				return newThreadText(recipientLabel, f.subject, resp.ConversationID, resp.MessageID, mailSelectionOf(cmd))
 			})
 		},
 	}
@@ -243,6 +276,29 @@ func newMailSendCmd() *cobra.Command {
 	addMessageIDFlag(cmd, &f.messageID)
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
 	return cmd
+}
+
+// newThreadText is newThreadSent, but for an agent (AWEB_STANDING_CLIENT is set
+// in its shell): its answer comes to it as mail in its session,
+// and `mail inbox` would mark that mail read before it comes. So an agent is
+// told only that the thread is started.
+func newThreadText(recipient, subject, conversationID, messageID string, selection mailSelection) string {
+	if os.Getenv("AWEB_STANDING_CLIENT") == "" {
+		return newThreadSent(recipient, subject, conversationID, messageID, selection)
+	}
+	return fmt.Sprintf("Started a new thread with %s: \"%s\" (conversation_id=%s, message_id=%s)\n",
+		termtext.Line(recipient), termtext.Line(strings.TrimSpace(subject)), conversationID, messageID)
+}
+
+// newThreadSent is what a new thread's send says (the first-run analysis,
+// J35): to whom it went, where the answer comes and how to read it, and the
+// ids on a trailing Detail line; --json has them as fields. The inbox
+// command repeats the mailbox selection the send was made with, as the
+// answer comes to that mailbox (aweb-expert-reviewer's second return of
+// PR 565, item 2).
+func newThreadSent(recipient, subject, conversationID, messageID string, selection mailSelection) string {
+	return fmt.Sprintf("Sent to %s: \"%s\". The answer comes by mail; read it with:\n\n  aweb mail inbox%s\n\nDetail: conversation_id=%s, message_id=%s\n",
+		termtext.Line(recipient), termtext.Line(strings.TrimSpace(subject)), selection.flags(), conversationID, messageID)
 }
 
 // mailSendAnswer is `mail send --json`'s answer: the service's answer to the
@@ -646,15 +702,4 @@ func httpErrorReason(err error) string {
 		return ""
 	}
 	return strings.TrimSpace(envelope.Reason)
-}
-
-// newThreadSent is what a new thread's send says (the first-run analysis,
-// J35): to whom it went, where the answer comes and how to read it, and the
-// ids on a trailing Detail line; --json has them as fields. The inbox
-// command repeats the mailbox selection the send was made with, as the
-// answer comes to that mailbox (aweb-expert-reviewer's second return of
-// PR 565, item 2).
-func newThreadSent(recipient, subject, conversationID, messageID string, selection mailSelection) string {
-	return fmt.Sprintf("Sent to %s: \"%s\". The answer comes by mail; read it with:\n\n  aweb mail inbox%s\n\nDetail: conversation_id=%s, message_id=%s\n",
-		termtext.Line(recipient), termtext.Line(strings.TrimSpace(subject)), selection.flags(), conversationID, messageID)
 }

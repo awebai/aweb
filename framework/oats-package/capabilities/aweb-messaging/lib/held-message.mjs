@@ -1,5 +1,6 @@
 // A message that the stream bridge holds until Claude took it and it is marked read (stream-bridge.mjs,
-// WaitingStore), and the second read of one that waited across a stop.
+// WaitingStore), and the second read of one that waited across a stop, or of a live mail whose sender
+// could not be checked when it came (uncheckedLive).
 //
 // The record in the home says which message waits, and never what it says nor whether its sender was
 // verified: the text of an encrypted mail is not kept in plain words, and a file in the home is no
@@ -8,12 +9,13 @@
 //
 // What a turn says of its sender follows the seat's channel (packages/channel-core
 // message_presentation.ts, messageTrustMetadata and withheldMessageNotice, and
-// identity/id_verification.ts, idRequestDisposition): a change of the rule there is a change here.
+// identity/id_verification.ts, idRequestDisposition): a change of the rule there is a change here. After it
+// comes the bridge's own rule: what counts as from inside the seat's team (insideTeam, asCounted).
 
 import { TEAM_NOT_KNOWN, senderAddress } from "./mail-waits.mjs";
 
 /** What a record keeps of a message's metadata: which message it is, and what the hook tells of one
- *  that waits (lib/mail-waits.mjs). `from` is the address that the message claims. */
+ *  that waits (lib/mail-waits.mjs). `from` is the sender as the channel shows it. */
 const HELD_META = ["from", "message_id", "conversation_id", "session_id", "sent_at", "sender_waiting"];
 
 /** A mail or a chat message as its record holds it: no text, no subject and no verdict. */
@@ -38,18 +40,23 @@ export function messageAgain({ kind, meta }, answer) {
   return message.decrypt_error ? null : message;
 }
 
-const TRUSTED = new Set(["verified", "verified_legacy", "verified_custodial"]);
-/** The other statuses whose text is shown, with none at all ("unknown"). Every status but these and
- *  the trusted is withheld, also one that nobody has defined yet (identity/signing.ts). */
-const SHOWN = new Set(["unverified", "verification_stale", "pin_conflict", "unknown"]);
-const WITHHELD = new Set(["failed", "identity_mismatch"]);
+/** Every status of a sender that the bridge knows, and what it does with the message: a `trusted` and a
+ *  `shown` one is given with its text ("unknown" is a message with no status). A `withheld` one is not,
+ *  nor is one with any other word: the client can be newer than this bridge. */
+const STATUSES = new Map(Object.entries({
+  verified: "trusted", verified_legacy: "trusted", verified_custodial: "trusted",
+  unverified: "shown", verification_stale: "shown", pin_conflict: "shown", unknown: "shown",
+  failed: "withheld", identity_mismatch: "withheld",
+}));
+const trusted = (status) => STATUSES.get(status) === "trusted";
+const readable = (status) => trusted(status) || STATUSES.get(status) === "shown";
 const senderOf = (message) => message.from_stable_id || message.from_did || "";
 
-/** Whether the turn still needs the check of the sender's ID chain (`aweb verify`): the client verified
- *  the sender, who is not the seat's person `humanId`. The person needs none: `aweb who` proved who
- *  the person is, and the client proved that the sender is that ID. */
-export function needsVerdict(message, humanId) {
-  return TRUSTED.has(message.verification_status) && !(humanId && senderOf(message) === humanId);
+/** Whether the turn still needs the check of the sender's ID chain (`aweb verify`): always when the
+ *  client verified the message, whoever the sender is. Only that check says who is behind the sender's
+ *  ID, so a message is the person's only by its answer. */
+export function needsVerdict(message) {
+  return trusted(message.verification_status);
 }
 
 /** The answer of `aweb verify --json` on the message's envelope, or null when it is not one. */
@@ -63,23 +70,67 @@ export function verdictOf(answer) {
 
 /** The ID evidence could not be read now, which says nothing against the sender. */
 const UNAVAILABLE = new Set(["stale_issuer_key", "status_expired", "evidence_unavailable"]);
+export const evidenceUnavailable = (reason) => UNAVAILABLE.has(reason);
 const ACCEPTED = new Set(["verified", "legacy_no_chain", "unregistered_identity"]);
 
-/** Whether what proves the sender cannot be read now, which another try can mend: the client could not
- *  compare the sender's key with the registry, or `verify` could not read the evidence of a registered
- *  sender's chain. (A local agent's key goes on without it, and a chat message has no such check.) */
-export function uncheckedNow(message, humanId, verdict) {
-  if (message.verification_status === "verification_stale") return true;
-  return Boolean(verdict) && needsVerdict(message, humanId) && verdict.id === senderOf(message) && verdict.id.startsWith("did:aw:") && UNAVAILABLE.has(verdict.responsibility.reason);
+/** Whether what proves a mail's sender cannot be read now, which another try can mend. `meta` says it, in the
+ *  channel's own words (messageTrustMetadata), for a live mail and for one that was read again
+ *  (awakeningAgain): the client could not compare the sender's key with the registry, or could not read the
+ *  evidence of its ID chain. Also of a mail that the client verified, while it cannot be told whether it is from
+ *  inside the team (insideTeam). Not of a chat message: it goes on at once, because the client has no check
+ *  that a second read could make, and its sender can be waiting. */
+export function uncheckedLive({ kind, meta }, seat) {
+  if (kind !== "mail") return false;
+  if (meta.verified === "true") return insideTeam({ meta }, seat) === "unread";
+  return meta.trust_status === "verification_stale" || meta.responsibility_status === "responsibility_unavailable";
 }
 
-function trustOf(message, humanId, verdict) {
+/** Who answers for the sender, as the client's check of the ID chain said it, or null. */
+function responsibilityOf(meta) {
+  try { return JSON.parse(meta.responsibility ?? "") ?? null; } catch { return null; }
+}
+
+/** Whether a message counts as from inside the seat's team: "yes", "no", or "unread" when nothing says no and
+ *  a part of it cannot be read now. It counts so only when all of this holds:
+ *  - the client verified the message;
+ *  - the service names the seat's own team as the sender's (`sender_team_id`), and the sender as `active` in it;
+ *  - the sender's ID chain, which the client itself checked from the signed certificates, is valid and ends at
+ *    the seat's own person.
+ *  `seat`: `{ team, humanId }`, the seat's own team and person: undefined while it is not known, and "" where the
+ *  client says that there is none. */
+export function insideTeam({ meta }, { team, humanId }) {
+  const chain = responsibilityOf(meta), state = meta.sender_membership_state;
+  if (meta.verified !== "true" || !chain) return "no";
+  const isOwn = (value, own) => (own === undefined ? "unread" : own && value === own ? "yes" : "no");
+  const proved = chain.outcome === "nearest_human" && chain.identity_valid === true && chain.reason === "verified";
+  const parts = [
+    isOwn(meta.sender_team_id, team),
+    state === "active" ? "yes" : state === "unknown" ? "unread" : "no",
+    proved ? isOwn(chain.human_id, humanId) : UNAVAILABLE.has(chain.reason) ? "unread" : "no",
+  ];
+  return parts.includes("no") ? "no" : parts.includes("unread") ? "unread" : "yes";
+}
+
+/** The awakenings that a sender wrote. The notice of a room's post names no team of its sender
+ *  (`sender_team_id`), so it never counts as from inside. */
+const SENT = new Set(["mail", "chat", "room"]);
+
+/** The message as its turn gives it. One from inside the team stays as it came. Every other one is not
+ *  verified, and says neither the sender's checked ID nor who answers for the sender; its text stays, as data. */
+export function asCounted(awakening, seat) {
+  const { kind, meta: { responsibility, sender_id, ...meta } } = awakening;
+  if (!SENT.has(kind) || insideTeam(awakening, seat) === "yes") return awakening;
+  if (meta.verified === "true" || !meta.trust_status || trusted(meta.trust_status)) meta.trust_status = "unverified";
+  if (UNAVAILABLE.has(responsibilityOf({ responsibility })?.reason)) meta.responsibility_status = "responsibility_unavailable";
+  return { ...awakening, meta: { ...meta, verified: "false" } };
+}
+
+function trustOf(message, verdict) {
   const status = message.verification_status || "unknown";
-  // A word that is not known is not repeated: it could be any text.
-  if (!TRUSTED.has(status)) return { trust_status: SHOWN.has(status) || WITHHELD.has(status) ? status : "unrecognized_status", verified: "false" };
+  // A word that the bridge does not know is not repeated: it could be any text.
+  if (!trusted(status)) return { trust_status: STATUSES.has(status) ? status : "unrecognized_status", verified: "false" };
   const proved = (responsibility) => ({ trust_status: status, verified: "true", sender_id: senderOf(message), responsibility: JSON.stringify(responsibility) });
-  if (!needsVerdict(message, humanId)) return proved({ outcome: "nearest_human", human_id: humanId, identity_valid: true, kind: "human", reason: "verified" });
-  // The client has no such check for a chat message.
+  // The client has no such check for a chat message, so one that waited is never given as the person's.
   const { id, responsibility } = verdict ?? { id: senderOf(message), responsibility: { outcome: "unavailable", human_id: null, identity_valid: null, kind: null, reason: "evidence_unavailable" } };
   if (id === senderOf(message)) {
     if (ACCEPTED.has(responsibility.reason)) return proved(responsibility);
@@ -103,15 +154,15 @@ export function shownSender(message, team) {
 
 /** The awakening of a held message from what the client says of it now (messageAgain), with the verdict
  *  on its sender's ID chain (verdictOf) where needsVerdict asks for it. A message whose sender fails
- *  the check comes with neither its text nor its subject, as from the channel. `client` is how a
- *  command names the seat's client. */
-export function awakeningAgain(held, message, { humanId = "", verdict = null, client, team = "" }) {
+ *  the check, or whose status the bridge does not know, comes with neither its text nor its subject,
+ *  as from the channel. `client` is how a command names the seat's client, and `team` the seat's own team. */
+export function awakeningAgain(held, message, { verdict = null, client, team = "" }) {
   const { kind, meta: { message_id, conversation_id, session_id, sender_waiting } } = held;
   const from = shownSender(message, team);
   const encrypted = message.encrypted_envelope || message.content_mode === "encrypted_v2" ? { encrypted: "true", decrypted: "true" } : {};
   const ids = { ...(session_id ? { session_id } : {}), message_id, ...(conversation_id ? { conversation_id } : {}) };
-  const trust = trustOf(message, humanId, verdict);
-  if (!TRUSTED.has(trust.trust_status) && !SHOWN.has(trust.trust_status)) {
+  const trust = trustOf(message, verdict);
+  if (!readable(trust.trust_status)) {
     const claimed = senderAddress(from);
     const read = kind === "mail" ? `mail show --message-id ${message_id}` : `chat history --session-id ${session_id} --message-id ${message_id}`;
     return { kind, meta: { type: kind, content_withheld: "true", ...trust, ...encrypted, ...(claimed ? { from: claimed } : {}), ...ids },

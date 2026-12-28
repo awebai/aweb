@@ -32,7 +32,7 @@ test("macOS tests: the token reads contents only, no secret is named, and no ste
 test("macOS tests: no input is written into a shell line", () => {
   assertNoInputInShell(macos, {
     inputCount: 5, inputsWhy: "the ref and the files, twice each as environment variables, and the tmux condition",
-    runLines: ["brew install tmux", `${SCRIPT} prepare tested`, "npm ci", "npm ci", `${SCRIPT} run tested`],
+    runLines: ["brew install tmux", `${SCRIPT} prepare tested`, "npm ci && npm run check:installed", "npm ci", `${SCRIPT} run tested`],
   });
 });
 

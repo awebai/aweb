@@ -44,6 +44,7 @@ SITE_DEPLOY_BRANCH ?= deploy-awid-landing
 help:
 	@echo "Targets:"
 	@echo "  build        Build the aw CLI binary"
+	@echo "  check-fast   Check only what this branch changed, in one to two minutes (AGENTS.md)"
 	@echo "  test         Run all tests (server + CLI + channel + awid)"
 	@echo "  test-server  Run server tests"
 	@echo "  test-awid    Run awid service tests"
@@ -153,6 +154,11 @@ check-doc-links:
 # These cheap committed-source controls run first on every ordinary test run.
 # The expensive complete release proof is owned by the clean local-Docker gate.
 test: test-egress-controls check-aw-commit-repo-stamp check-cli-go-tidy test-identity-primitives test-scripts test-python-locks test-sot-source-inventories test-vector-provenance test-federation-error-reference test-federation-authority-mutations test-federation-harness test-cli-reference test-mcp-tools-reference test-server test-awid test-key-holder test-mailbox-verifier test-hermes-platform-source test-cli test-aweb-cli test-framework check-framework test-server-wheel test-channel test-channel-standing test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-pi-extension test-pi-standing test-oats test-oats-proof-helpers test-tmux-guard test-npm-exact-publish test-pypi-exact-publish test-oci-exact-publish test-go-vulnerability-audit
+
+# What a change touches, before it is pushed: AGENTS.md, "The fast check".
+.PHONY: check-fast
+check-fast:
+	@python3 scripts/check_fast.py
 
 # Discover the host/script controls together, including generators that import
 # the server's MCP registration. Use the locked server environment rather than
@@ -505,7 +511,7 @@ test-awid-pooler:
 # only where Git is new enough (framework/test/helpers/partial-git.mjs).
 .PHONY: prepare-framework test-framework check-framework check-framework-static
 prepare-framework:
-	cd framework && npm ci
+	cd framework && npm ci && npm run check:installed
 	cd framework/packages/desktop && npm ci
 
 test-framework: prepare-framework
@@ -554,7 +560,7 @@ prepare-native-cli-tests: production-awid-sync
 		uv sync --frozen --project "$$project"; \
 	done
 	cd cli/go && go mod download
-	cd framework && npm ci --ignore-scripts
+	cd framework && npm ci --ignore-scripts && npm run check:installed
 
 test-cli: production-awid-sync
 	cd cli/go && go mod download

@@ -15,7 +15,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// A thread's state line (reyero.app-threads, "Three quiet lines, v1", "A
+// A thread's state line (the app's document docs/mail-forms-v1.md of
+// github.com/awebai/aweb-ui, branch reyero, "Three quiet lines, v1", "A
 // thread's state"): an agent's mail whose body is `state: ` and one word,
 // working, waiting, idle or read, and then a note. working says that the agent
 // works on the thread's matter now: the stream bridge sends it while a turn
@@ -533,9 +534,9 @@ func newMailStateCmd() *cobra.Command {
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := strings.TrimSpace(conversationID)
-			line, err := stateLineBody(args, on, cmd.Flags().Changed("on"), id)
-			if err != nil {
-				return err
+			line, lineErr := stateLineBody(args, on, cmd.Flags().Changed("on"), id)
+			if lineErr != nil && !(len(args) > 0 && closesThread(args[0]) && conversationUUID.MatchString(id)) {
+				return lineErr
 			}
 			if id == "" {
 				return usage("mail state needs --conversation-id: the thread whose state it says")
@@ -544,11 +545,23 @@ func newMailStateCmd() *cobra.Command {
 				return usage("%q is not a conversation ID", id)
 			}
 			ctx := commandContext(cmd)
+			if lineErr != nil {
+				// Where threads close by themselves, no --on makes the line right.
+				if home, err := selectedMessagingHome(cmd); err != nil || !agentMayCloseThreads(home) {
+					return lineErr
+				}
+			}
 			c, err := newContinuationClient(ctx, cmd, keysForReading)
 			if err != nil {
 				return err
 			}
 			defer c.Close()
+			if err := checkWordCloses(ctx, c, args[0], id); err != nil {
+				return err
+			}
+			if lineErr != nil {
+				return lineErr
+			}
 			if err := checkWaitingOn(ctx, line, id, strings.TrimSpace(c.Service.Alias), func() (whoAnswer, error) {
 				return executeWho(ctx, c.Home, "", teamServiceResolver)
 			}, teamMemberStableID(c)); err != nil {

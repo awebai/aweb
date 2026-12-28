@@ -34,7 +34,7 @@ func (c messaging) cannotEncrypt() string {
 // key.
 func (c *messaging) prepareToEncrypt(ctx context.Context) error {
 	if c.person != nil {
-		return c.preparePersonKey(ctx)
+		return c.preparePersonKey(ctx, true)
 	}
 	if c.seatReadsOnly {
 		return errReadingSeat
@@ -63,6 +63,17 @@ func (c *messaging) prepareToEncrypt(ctx context.Context) error {
 	configureE2EEForRead(c.Client, c.Home, true, &key)
 	c.Keys = &key
 	return nil
+}
+
+// prepareToContinue is prepareToEncrypt for a mail into a thread. With
+// inherited the mail is encrypted only because its thread is, and nobody asked
+// for it: then a person's first key is not published, and the mail of a person
+// who has no published key is refused (errPersonNeedsKey).
+func (c *messaging) prepareToContinue(ctx context.Context, inherited bool) error {
+	if c.person != nil {
+		return c.preparePersonKey(ctx, !inherited)
+	}
+	return c.prepareToEncrypt(ctx)
 }
 
 // keyOutput is aw's idEncryptionKeyOutput (cli/go/cmd/aw/id_encryption_key.go),

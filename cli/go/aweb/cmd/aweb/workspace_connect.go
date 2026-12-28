@@ -17,6 +17,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -30,6 +31,9 @@ import (
 type connectRequest struct {
 	Hostname      string `json:"hostname"`
 	WorkspacePath string `json:"workspace_path"`
+	// AgentType is the member's label in its team. Only a program's seat sends
+	// one (agentTypeProgram): without it the service writes "agent".
+	AgentType string `json:"agent_type,omitempty"`
 }
 
 type connectResponse struct {
@@ -51,6 +55,8 @@ type connectOutput struct {
 	StableID      string `json:"stable_id,omitempty"`
 	Address       string `json:"address,omitempty"`
 	IdentityScope string `json:"identity_scope,omitempty"`
+	// AgentType is the label that the service gave a program's seat.
+	AgentType string `json:"agent_type,omitempty"`
 }
 
 func newWorkspaceCommand() *cobra.Command {
@@ -171,9 +177,17 @@ func executeWorkspaceConnectWith(ctx context.Context, home standinghome.Home, se
 	}
 
 	hostname, _ := os.Hostname()
+	request := connectRequest{Hostname: hostname, WorkspacePath: home.Root}
+	program, err := standinghome.ReadProgram(home.Root)
+	if err != nil {
+		return connectOutput{}, err
+	}
+	if program != nil {
+		request.AgentType = agentTypeProgram
+	}
 	cert := selection.cert
 	identity := newIDStatementSource(selection.identity, selection.chain, signingKey, selection.identityRegistry, nil, resolver)
-	resp, err := postConnect(ctx, base, signingKey, cert, selection.chain, connectRequest{Hostname: hostname, WorkspacePath: home.Root}, identity, selection.registry)
+	resp, err := postConnect(ctx, base, signingKey, cert, selection.chain, request, identity, selection.registry)
 	if err != nil {
 		return connectOutput{}, err
 	}
@@ -191,7 +205,7 @@ func executeWorkspaceConnectWith(ctx context.Context, home standinghome.Home, se
 	if err := recordConnect(home, selection, base, hostname, resp, expect); err != nil {
 		return connectOutput{}, err
 	}
-	return connectOutput{
+	out := connectOutput{
 		Status:        "connected",
 		TeamID:        resp.TeamID,
 		Alias:         resp.Alias,
@@ -200,7 +214,12 @@ func executeWorkspaceConnectWith(ctx context.Context, home standinghome.Home, se
 		StableID:      strings.TrimSpace(cert.MemberDIDAW),
 		Address:       strings.TrimSpace(cert.MemberAddress),
 		IdentityScope: awid.NormalizeIdentityScope(cert.IdentityScope),
-	}, nil
+	}
+	if program != nil {
+		// Whoever makes the seat checks it (framework/lib/programs.mjs).
+		out.AgentType = resp.AgentType
+	}
+	return out, nil
 }
 
 // checkServiceBase is --service as an exact canonical base, mount included.
@@ -675,5 +694,5 @@ func upsertWorkspaceMembership(workspace *awconfig.WorktreeWorkspace, membership
 
 func formatConnect(v any) string {
 	out := v.(connectOutput)
-	return fmt.Sprintf("Connected %s to %s as %s (workspace %s)\n", out.TeamID, out.AwebURL, out.Alias, firstNonEmpty(out.WorkspaceID, "-"))
+	return fmt.Sprintf("Connected %s to %s as %s (workspace %s)\n", out.TeamID, out.AwebURL, termtext.Line(out.Alias), firstNonEmpty(out.WorkspaceID, "-"))
 }

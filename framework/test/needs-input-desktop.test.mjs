@@ -62,6 +62,14 @@ test("rosterGroups relays a host row's waitingOnYou: the claim as the host read 
   assert.deepEqual(Object.keys(rest).sort(), Object.keys(rowOf(await roster([hostRow("dev-a")]), "dev-a")).sort());
 });
 
+test("rosterGroups relays a host row's cannotHearMail beside its waitingOnYou, and drops a value that its read refuses", async () => {
+  const deaf = { since: CLAIM.since, message: "It cannot hear its mail: HTTP 503" };
+  const refused = [null, true, "deaf", [], {}, { message: deaf.message }, { since: deaf.since }, { since: "soon", message: deaf.message }, { ...deaf, message: "two\nlines" }];
+  const g = await roster([hostRow("dev-a", { waitingOnYou: CLAIM, cannotHearMail: { ...deaf, more: 1 } }), hostRow("dev-b", { waitingOnYou: null }), ...refused.map((cannotHearMail, i) => hostRow(`bad-${i}`, { cannotHearMail }))]);
+  assert.deepEqual([rowOf(g, "dev-a").waitingOnYou, rowOf(g, "dev-a").cannotHearMail], [CLAIM, deaf]);
+  for (const name of ["dev-b", ...refused.map((_, i) => `bad-${i}`)]) assert.equal(Object.hasOwn(rowOf(g, name), "cannotHearMail"), false, name);
+});
+
 test("rosterGroups: a host whose kernel does not report waitingOnYou gives a row with NO key, and a saved route the host does not list never has one", async () => {
   const g = await roster([hostRow("dev-old"), hostRow("dev-a", { waitingOnYou: CLAIM })]);
   assert.equal(Object.hasOwn(rowOf(g, "dev-old"), "waitingOnYou"), false, "absent stays absent: not reported is not null");

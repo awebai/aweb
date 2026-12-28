@@ -23,7 +23,9 @@ var shownCommands = []string{
 	"team", "team invite", "team join", "team connect", "team remove",
 	"machine", "machine add", "machine remove",
 	// Agents.
-	"spawn", "start", "stop", "status", "retire", "who",
+	"spawn", "start", "restart", "stop", "status", "retire", "who",
+	// A program that is no agent and sends its person mail.
+	"program",
 	"wake", "wake service", "wake service install", "wake service remove", "wake service status",
 	// Mail and chat between members. mail sync is a program's stream
 	// (docs/mail-and-chat.md), not a person's.

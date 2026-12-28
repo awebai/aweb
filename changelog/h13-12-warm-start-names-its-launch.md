@@ -1,0 +1,1 @@
+- `aweb coordinators warm --ensure` and `take` say with which launch configuration they started the warm coordinator, or that they named none: a clause in the text, and `launch_config` (a name or `null`) on the started agent in `--json`.

@@ -83,7 +83,8 @@ type SendMessageRequest struct {
 	SettleByMessageID bool `json:"-"`
 
 	// conversationAddressed says that this request's conversation was already
-	// asked for its recipient (AddressMailConversation).
+	// asked for its recipient (AddressMailConversation, or
+	// AddressMailConversationFrom on its row).
 	conversationAddressed bool
 	// conversationParticipants are the IDs of its other participants, when known.
 	conversationParticipants []string
@@ -153,6 +154,35 @@ func (c *Client) AddressMailConversation(ctx context.Context, req *SendMessageRe
 	}
 	req.addressTo(target)
 	return nil
+}
+
+// AddressMailConversationFrom is AddressMailConversation for a caller that
+// already holds the conversation's row of its list of conversations
+// (ListConversationsWithParams): it reads nothing. It reports whether item
+// names the recipient. When it does not, the request is left as it was, and
+// AddressMailConversation, or the send, reads for the recipient as before.
+func (c *Client) AddressMailConversationFrom(req *SendMessageRequest, item ConversationItem) (bool, error) {
+	if req == nil || req.conversationAddressed || req.namesRecipient() {
+		return true, nil
+	}
+	conversationID := strings.TrimSpace(req.ConversationID)
+	if conversationID == "" || strings.TrimSpace(item.ConversationID) != conversationID {
+		return false, nil
+	}
+	target := c.mailConversationItemTarget(item, req.EncryptE2EE)
+	if target.err != nil {
+		return false, target.err
+	}
+	if target.value == "" && target.recipient == nil {
+		return false, nil
+	}
+	// As targetForMailConversation: an encrypted send does not go by a bare
+	// key that the row names.
+	if req.EncryptE2EE && target.kind == "did" && strings.HasPrefix(strings.TrimSpace(target.value), "did:key:") {
+		return false, nil
+	}
+	req.addressTo(target)
+	return true, nil
 }
 
 // addressTo names target as the recipient of r's conversation.
@@ -260,6 +290,11 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 	from := c.address
 	if c.canAttachPlainMessageSignature() {
 		from = c.signedPayloadFrom(identityTarget, payload.ToAlias != "" && !strings.Contains(payload.ToAlias, "/"))
+		// A mail to another organisation signs the name the service gives
+		// this sender there; a mail inside the organisation is unchanged.
+		if teamAddress := c.teamAddressOutsideNamespace(payload.ToAddress); teamAddress != "" {
+			from = teamAddress
+		}
 	}
 	env := &MessageEnvelope{
 		From:                          from,
@@ -1048,6 +1083,28 @@ type ConversationItem struct {
 	// reader is no current member of it, and empty when the service does not
 	// say.
 	TeamID ThreadTeam `json:"team_id,omitempty"`
+	// NewestLineAt is the time of the newest mail in the service's
+	// thread_lines, and Working says that the newest state line there is
+	// `working`. The client fills both on every read, also when it does not
+	// keep ThreadLines, and checks neither: a quiet line does not move
+	// LastMessageAt, so they say only that a thread is worth a read.
+	NewestLineAt string `json:"-"`
+	Working      bool   `json:"-"`
+}
+
+// noteLines fills NewestLineAt and Working from the lines that the service
+// gave, which are in the thread's order.
+func (item *ConversationItem) noteLines() {
+	item.NewestLineAt, item.Working = "", false
+	if item.ThreadLines == nil {
+		return
+	}
+	for _, mail := range *item.ThreadLines {
+		item.NewestLineAt = mail.CreatedAt
+		if line := mail.ThreadLine(); line != nil && line.Key == LineState && line.Value != nil {
+			item.Working = *line.Value == LineWorking
+		}
+	}
 }
 
 // ThreadTeam is a team ID or null, in JSON, or empty for a team not said.
@@ -1177,8 +1234,10 @@ func (c *Client) GetConversation(ctx context.Context, id string, stateEvidence b
 }
 
 // checkConversationEvidence verifies an item's carried mails as received
-// mail of the item's conversation, or drops them when not asked for.
+// mail of the item's conversation, or drops them when not asked for. It notes
+// first what the lines say (noteLines).
 func (c *Client) checkConversationEvidence(ctx context.Context, item *ConversationItem, keep bool) error {
+	item.noteLines()
 	for _, mails := range []**[]InboxMessage{&item.StateEvidence, &item.ThreadLines} {
 		if *mails == nil {
 			continue
@@ -1227,6 +1286,26 @@ func (c *Client) MailConversation(ctx context.Context, conversationID string, li
 }
 
 func (c *Client) MailConversationWithParams(ctx context.Context, p MailConversationParams) (*InboxResponse, error) {
+	out, err := c.UncheckedMailConversation(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return c.CheckMailConversation(ctx, out, p.ConversationID, p.KeepUndecryptable)
+}
+
+// CheckMailConversation checks the sender of each mail that
+// UncheckedMailConversation read, and that it is a mail of conversationID, the
+// thread that was asked for; and it opens the encrypted ones.
+func (c *Client) CheckMailConversation(ctx context.Context, out *InboxResponse, conversationID string, keepUndecryptable bool) (*InboxResponse, error) {
+	c.markAuthenticatedSenderMessages(out)
+	return c.normalizeMailRows(ctx, out, strings.TrimSpace(conversationID), false, keepUndecryptable)
+}
+
+// UncheckedMailConversation is MailConversationWithParams before its checks:
+// the mail as the service sent it. No sender is checked, so it says nothing
+// about who wrote a mail until CheckMailConversation did. It writes no state
+// of the client: several can run at the same time.
+func (c *Client) UncheckedMailConversation(ctx context.Context, p MailConversationParams) (*InboxResponse, error) {
 	conversationID := strings.TrimSpace(p.ConversationID)
 	if conversationID == "" {
 		return nil, errors.New("aweb: conversation_id is required")
@@ -1248,8 +1327,7 @@ func (c *Client) MailConversationWithParams(ctx context.Context, p MailConversat
 	if err := c.Get(ctx, path, &out); err != nil {
 		return nil, err
 	}
-	c.markAuthenticatedSenderMessages(&out)
-	return c.normalizeMailRows(ctx, &out, conversationID, false, p.KeepUndecryptable)
+	return &out, nil
 }
 
 // Message returns one exact message when the authenticated identity is either

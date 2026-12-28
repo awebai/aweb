@@ -37,7 +37,8 @@ class RecipientListener:
         self.app, self.port, self.server, self.task = app, 0, None, None
 
     async def start(self):
-        sock = socket.socket()
+        # The protocol by name, as in privacy_stack: no 40 ms wait for each answer.
+        sock = socket.socket(proto=socket.IPPROTO_TCP)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", self.port))
         self.port = sock.getsockname()[1]

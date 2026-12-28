@@ -868,7 +868,7 @@ async function supervisorFixture(t, { ready = true, statusTrueAfterBrokerExit = 
   const childReceived = () => JSON.parse(readFileSync(childSeen, "utf8"));
   // Requests made once the budget was spent, by the supervisor's own clock (the first is the pre-start one, before any reading).
   const requestsAfterBudget = () => requests.filter(({ lastClock }) => lastClock !== undefined && lastClock >= clock[0] + 1000).length;
-  return { running, children, said, timeOf: line => saidAt[said.indexOf(line)], requestsAfterBudget, requestCount: () => requests.length, pendingDestroyed: () => pendingDestroyed, text, until, term: () => signal("SIGTERM"), spawned, fileCalls, childReceived, statusHits: () => statusHits, declared, childPort };
+  return { running, children, said, timeOf: line => saidAt[said.indexOf(line)], lastTimeOf: line => saidAt[said.lastIndexOf(line)], requestsAfterBudget, requestCount: () => requests.length, pendingDestroyed: () => pendingDestroyed, text, until, term: () => signal("SIGTERM"), spawned, fileCalls, childReceived, statusHits: () => statusHits, declared, childPort };
 }
 
 test("broker TERM at its started checkpoint drains the real fixture child", async t => {
@@ -1812,25 +1812,26 @@ test("the child restarts after 1 s doubling to 60 s, and from 1 s again after fi
   const fx = await supervisorFixture(t, {child: "extra", restartBackoffMs: 100, restartBackoffMaxMs: 300, restartStableMs: 1000});
   await fx.until(() => fx.text().includes("host started"));
   const starts = () => fx.spawned.filter(entry => entry.role === "child");
-  // Kills the newest child and answers how long the supervisor waited to start the next.
+  // Kills the newest child and answers how long the supervisor waited to start the next:
+  // from its own report of the exit, not from when a poll here saw the report, which is
+  // later by as much as the machine is busy.
   const restartAfterKill = async () => {
-    const count = starts().length, exits = fx.said.filter(line => line === "extra exited (SIGKILL)").length;
+    const count = starts().length;
     fx.children.get("child").kill("SIGKILL");
-    await fx.until(() => fx.said.filter(line => line === "extra exited (SIGKILL)").length > exits);
-    const exited = Date.now();
     await fx.until(() => starts().length > count);
-    return { atLeast: starts().at(-1).at - exited + 15, atMost: starts().at(-1).at - exited };
+    return starts().at(-1).at - fx.lastTimeOf("extra exited (SIGKILL)");
   };
-  // `atLeast` allows for the checkpoint's 10 ms poll after the exit was reported.
+  // Both times are whole milliseconds, so a full wait can read 1 ms short.
+  const waited = (ms, expected) => ms >= expected - 1;
   const waits = [];
   for (let i = 0; i < 4; i += 1) waits.push(await restartAfterKill());
-  for (const [i, expected] of [100, 200, 300, 300].entries()) assert.ok(waits[i].atLeast >= expected, `restart ${i + 1} waited ${waits[i].atMost} ms, expected ${expected}`);
-  assert.ok(waits[1].atMost < 300 && waits[3].atMost < 600, "doubling, capped: " + JSON.stringify(waits));
+  for (const [i, expected] of [100, 200, 300, 300].entries()) assert.ok(waited(waits[i], expected), `restart ${i + 1} waited ${waits[i]} ms, expected ${expected}`);
+  assert.ok(waits[1] < 300 && waits[3] < 600, "doubling, capped: " + JSON.stringify(waits));
   await delay(1100);
   const afterStable = await restartAfterKill();
-  assert.ok(afterStable.atLeast >= 100 && afterStable.atMost < 250, "a child that stayed up starts the schedule over: " + JSON.stringify(afterStable));
+  assert.ok(waited(afterStable, 100) && afterStable < 250, `a child that stayed up starts the schedule over: ${afterStable} ms`);
   const afterShort = await restartAfterKill();
-  assert.ok(afterShort.atLeast >= 200, "and it doubles again: " + JSON.stringify(afterShort));
+  assert.ok(waited(afterShort, 200), `and it doubles again: ${afterShort} ms`);
   fx.term();
   assert.equal(await fx.running, 0);
   // The schedule the image runs with.

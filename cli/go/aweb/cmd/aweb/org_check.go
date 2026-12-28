@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
@@ -25,10 +26,13 @@ type orgDefinition struct {
 	Organization               string       `json:"organization"`
 	EveryAgentAnswersToAPerson bool         `json:"everyAgentAnswersToAPerson"`
 	ReportAgents               bool         `json:"reportAgents"`
+	ThreadsCloseByThemselves   bool         `json:"threadsCloseByThemselves"`
 	ReportAutomations          bool         `json:"reportAutomations"`
 	Repositories               []string     `json:"repositories"`
 	Packages                   []orgPackage `json:"packages"`
 	DefaultCapabilities        []string     `json:"defaultCapabilities"`
+	SessionReader              []string     `json:"sessionReader"`
+	TaskReader                 []string     `json:"taskReader"`
 	Teams                      []orgTeam    `json:"teams"`
 	// source is the file's content.
 	source []byte
@@ -45,6 +49,13 @@ type orgTeam struct {
 	PermanentAgents []orgPermanentAgent `json:"permanentAgents"`
 	Automations     []orgAutomation     `json:"automations"`
 	Operations      []string            `json:"operations"`
+	// WarmCoordinators is the souls that `aweb coordinators` keeps one agent
+	// of warm for the team, in the file's order; with none, nothing is
+	// started. They are this machine's: no record of the organisation holds
+	// them. WarmCoordinator is the first of them, or nil, for a reader of
+	// `aweb org check --json` that knows one only.
+	WarmCoordinator  *string  `json:"warmCoordinator"`
+	WarmCoordinators []string `json:"warmCoordinators"`
 }
 
 type orgPackage struct {
@@ -76,7 +87,8 @@ type orgPermanentAgent struct {
 }
 
 // orgProblem is one thing wrong with the file: where, and what with what to
-// change. Line is nil when the file could not be decoded.
+// change. Line is nil when the file could not be decoded, or when the problem
+// is in what the file names (warmCoordinatorsSaid).
 type orgProblem struct {
 	Pointer string `json:"pointer"`
 	Line    *int   `json:"line"`
@@ -97,13 +109,21 @@ func newOrgCheckCommand() *cobra.Command {
 			}
 			unchecked := definition.unchecked()
 			threads, defaults := definition.readSouls(cmd.Context())
+			problems, warmUnchecked := definition.warmCoordinatorsSaid(threads)
+			if len(problems) > 0 {
+				if err := writeOrgProblems(out, problems, asJSON); err != nil {
+					return err
+				}
+				return orgDefinitionNotValid()
+			}
 			warnings, soulsUnchecked := threads.said()
+			soulsUnchecked = append(soulsUnchecked, warmUnchecked...)
 			if defaults != nil {
 				defaultWarnings, defaultsUnchecked := defaults.said(definition.Organization)
 				warnings, soulsUnchecked = append(warnings, defaultWarnings...), append(soulsUnchecked, defaultsUnchecked...)
 			}
 			if asJSON {
-				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams, "not_checked": unchecked, "warnings": warnings, "top_level_threads": threads, "defaults": defaults})
+				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams, "not_checked": unchecked, "warnings": warnings, "top_level_threads": threads, "defaults": defaults, "task_reader": definition.TaskReader, "threads_close_by_themselves": definition.ThreadsCloseByThemselves})
 			}
 			names := make([]string, len(definition.Teams))
 			for i, team := range definition.Teams {
@@ -165,6 +185,16 @@ type orgTeamThreads struct {
 	Team            string   `json:"team"`
 	TopLevelThreads *bool    `json:"topLevelThreads"`
 	Unread          []string `json:"unread,omitempty"`
+	// WarmCoordinators is the same answer for each soul that the team's
+	// warm-coordinator names, and WarmCoordinator the first of them, or nil.
+	WarmCoordinator  *orgWarmSoul  `json:"warmCoordinator,omitempty"`
+	WarmCoordinators []orgWarmSoul `json:"warmCoordinators,omitempty"`
+}
+
+type orgWarmSoul struct {
+	Soul            string   `json:"soul"`
+	TopLevelThreads *bool    `json:"topLevelThreads"`
+	Unread          []string `json:"unread,omitempty"`
 }
 
 type orgReadError struct {
@@ -202,7 +232,8 @@ func (d *orgDefinition) readSouls(ctx context.Context) (orgTopLevelThreads, *org
 		return unread("the framework's answer about the souls is malformed")
 	}
 	for _, team := range answer.Teams {
-		if team.Team == "" || (team.TopLevelThreads == nil) != (len(team.Unread) > 0) {
+		if team.Team == "" || (team.TopLevelThreads == nil) != (len(team.Unread) > 0) ||
+			slices.ContainsFunc(team.WarmCoordinators, func(warm orgWarmSoul) bool { return (warm.TopLevelThreads == nil) != (len(warm.Unread) > 0) }) {
 			return unread("the framework's answer about the souls is malformed")
 		}
 	}
@@ -225,6 +256,39 @@ func (t orgTopLevelThreads) said() (warnings, unchecked []string) {
 		}
 	}
 	return warnings, unchecked
+}
+
+// warmCoordinatorsSaid is what the read t of the souls says of the warm
+// coordinators that d names: a problem for each whose soul may not hold
+// top-level threads, since only an agent that may can take what the person
+// writes, and what could not be checked.
+func (d *orgDefinition) warmCoordinatorsSaid(t orgTopLevelThreads) (problems []orgProblem, unchecked []string) {
+	read := map[string][]orgWarmSoul{}
+	for _, team := range t.Teams {
+		read[team.Team] = team.WarmCoordinators
+	}
+	for _, team := range d.Teams {
+		for i, soul := range team.WarmCoordinators {
+			pointer, the, leave := "/teams/"+team.Name+"/warm-coordinator", "the", "remove warm-coordinator:"
+			if len(team.WarmCoordinators) > 1 {
+				pointer, the, leave = fmt.Sprintf("%s/%d", pointer, i), "a", "take it out of warm-coordinator:"
+			}
+			at := slices.IndexFunc(read[team.Name], func(warm orgWarmSoul) bool { return warm.Soul == soul })
+			if at < 0 {
+				unchecked = append(unchecked, fmt.Sprintf("whether %s, %s warm coordinator of team %s, may hold top-level threads", soul, the, team.Name))
+				continue
+			}
+			warm := read[team.Name][at]
+			switch {
+			case warm.TopLevelThreads == nil:
+				unchecked = append(unchecked, fmt.Sprintf("whether %s, %s warm coordinator of team %s, may hold top-level threads: this host has not read %s", soul, the, team.Name, strings.Join(warm.Unread, ", ")))
+			case !*warm.TopLevelThreads:
+				problems = append(problems, orgProblem{Pointer: pointer,
+					Message: fmt.Sprintf("%s warm coordinator of team %s is %s, and no soul.yaml of it says threads: { topLevel: true }. Name a soul of the team that says it, or %s.", the, team.Name, soul, leave)})
+			}
+		}
+	}
+	return problems, unchecked
 }
 
 // unchecked is what d names that its file alone cannot show to exist.
@@ -280,6 +344,12 @@ func readOrgDefinition(ctx context.Context) (*orgDefinition, []orgProblem, error
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, refuse("definition_missing", "There is no aweb-org.yaml here. Run this in the organization's directory.")
 	}
+	return readOrgDefinitionOf(ctx, source, err)
+}
+
+// readOrgDefinitionOf is readOrgDefinition of source, the content of an
+// aweb-org.yaml as it was read (err: its read failed).
+func readOrgDefinitionOf(ctx context.Context, source []byte, err error) (*orgDefinition, []orgProblem, error) {
 	if err != nil {
 		return nil, nil, refuse("definition_unreadable", "%v", err)
 	}

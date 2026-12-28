@@ -1,8 +1,12 @@
 # Framework capability payload
 
-The **oats.framework** package: the Git-distributed payload that ships six
-independently selected capabilities, all resource-only but `oats.core`, and
-two package souls, `knowledge-theory-expert` and `oats-setup-expert`. Package
+The **oats.framework** package: the Git-distributed payload that ships
+independently selected capabilities and two package souls,
+`knowledge-theory-expert` and `oats-setup-expert`. `oats.core`, `aweb.memory`
+and `aweb.messaging` have executables; the others are resource-only.
+[`aweb.messaging`](../docs/aweb-messaging.md),
+[`aweb.threads`](../docs/aweb-threads.md) and its starter roles are not in the
+table below. Package
 identity and
 version live in `oats-package.json`; each capability's identity, version and
 floor live in its own `oats.json`. The package root is `oats-package/`, not the
@@ -16,6 +20,7 @@ npm root; the kernel npm tarball does not contain it.
 | `oats.coordination-setup` | `coordination-best-practices`, `adapt-to-the-organisation`, `design-the-roster`, `set-landing-rules`, `review-the-setup`, and the coordination-setup inject (the package soul `oats-setup-expert` uses it) | How the setup expert shapes OATS's coordination practices to an organisation: its roster of souls, its landing rules and its ownership record across people; resource-only, proposes for the people's yes |
 | `oats.support` | `support-intake`, `support-safety`, `support-ticket`, `support-handoff`, `support-relay`, and the support inject | The support desk role: tickets requests and hands them to the project's support maintainer; never changes code, reviews, merges, releases or deploys |
 | `oats.knowledge-theory` | `knowledge-capability-authoring` with its complete local references (the package soul `knowledge-theory-expert` uses it) | Optional authoring theory; no mandatory runtime doctrine, judge or OKF dependency |
+| `aweb.memory` | The `memory` command, a spawn hook that gives a new agent its start card, and the inject | How an agent reads what the agents of its own soul did before it, through the session reader that the organisation names ([the contract](../docs/session-reader.md)); it keeps no session itself, and is quiet when no reader is named |
 
 ## How a workspace selects them
 
@@ -40,7 +45,8 @@ capabilities:
 In the standalone view (a member whose workspace host the operator cannot
 read) `oats.core` is the kernel's default, resolved from the catalog through
 the operator's own lock. Either way the package is locked like any other, and
-declaring it is the trust decision; its capabilities add no commands or hooks.
+declaring it is the trust decision, also for the hooks of the capabilities
+that have them.
 
 ## What the skills teach, and from where
 

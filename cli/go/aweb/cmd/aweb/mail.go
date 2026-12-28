@@ -18,6 +18,7 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -106,7 +107,7 @@ func newMailShowCmd() *cobra.Command {
 					}
 					return json.NewEncoder(cmd.OutOrStdout()).Encode(export)
 				}
-				return printOutput(cmd, resp, func(v any) string { return formatMailShowResponse(v.(*awid.InboxResponse), "", mailSelectionOf(cmd)) })
+				return printOutput(cmd, shownMailsOf(resp), func(any) string { return formatMailShowResponse(resp, "", mailSelectionOf(cmd)) })
 			}
 			// A program's JSON has every question of the thread, and so its whole
 			// mail; the text of the newest mails has what it shows.
@@ -118,7 +119,7 @@ func newMailShowCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			resp, state := answer.InboxResponse, answer.Thread
+			resp, state := answer.read, answer.Thread
 			// The text carries the notice inline; JSON stays a clean document,
 			// so the notice goes to stderr, as aw's does.
 			if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" && notice != "" {
@@ -184,7 +185,7 @@ func withoutLoop(ctx context.Context, c messaging, conversationID string, resp *
 	if loop, _ := walkThreadParents(ctx, c, conversationID, state.ParentConversationID, nil, parentByRow); loop {
 		state.dropLoopParent()
 	}
-	return mailThreadAnswer{resp, state}
+	return mailThreadAnswer{shownMailsOf(resp), state}
 }
 
 // readNewest is the newest mails of a conversation, or the newest before the
@@ -374,13 +375,18 @@ func newMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse) (me
 	return m.namingHeldPersons(cmd.ErrOrStderr(), "Note: "), err
 }
 
+// heldPersonNotice says that the service of recipient can read a mail.
+func heldPersonNotice(prefix, recipient string) string {
+	return fmt.Sprintf("%sthe service that holds %s's encryption key can read this mail.\n", prefix, termtext.Line(recipient))
+}
+
 // namingHeldPersons makes m say on w, before it sends an encrypted mail to a
 // person whose key a service holds, that this service can read the mail
 // (docs/e2e-messaging-contract.md, "Mail with a person").
 func (m messaging) namingHeldPersons(w io.Writer, prefix string) messaging {
 	if m.Client != nil {
 		m.Client.Client.SetHeldPersonNotice(func(recipient string) {
-			fmt.Fprintf(w, "%sthe service that holds %s's encryption key can read this mail.\n", prefix, recipient)
+			_, _ = io.WriteString(w, heldPersonNotice(prefix, recipient))
 		})
 	}
 	return m
@@ -433,7 +439,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 	configureE2EEForRead(c, home, keyring, keys)
 	if home.Source == standinghome.SourceAgentDirectory {
 		// Nobody named the agent, and a person may stand here.
-		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "%s as %s in %s, the agent of this directory.\n", actingVerb(cmd), service.Alias, service.Team); err != nil {
+		if err := writeActingAsAgentHere(cmd.ErrOrStderr(), actingVerb(cmd), service); err != nil {
 			return messaging{}, err
 		}
 	}
@@ -442,9 +448,16 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 	return m, nil
 }
 
+// writeActingAsAgentHere says as which agent, the one of this directory, a
+// command acts.
+func writeActingAsAgentHere(w io.Writer, verb string, s standinghome.Service) error {
+	_, err := fmt.Fprintf(w, "%s as %s in %s, the agent of this directory.\n", verb, termtext.Line(s.Alias), s.Team)
+	return err
+}
+
 // seatMessaging is the messaging client of a grant seat.
 func seatMessaging(c *aweb.Client, seat standinghome.GrantSeat, home standinghome.Home) messaging {
-	return messaging{Client: c, Service: seat.Service, Home: home, seatPerson: seatOfPerson(seat), seatReadsOnly: seatReadsOnly(seat), parentStatus: &parentStatus{}}
+	return messaging{Client: c, Service: seat.Service, Home: home, seatPerson: seatOfPerson(seat), seatReadsOnly: seatReadsOnly(seat), personCache: &personIDCache{}, parentStatus: &parentStatus{}}
 }
 
 // messaging is a team client with the home's keys set, the keys, nil when the

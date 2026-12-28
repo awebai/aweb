@@ -45,7 +45,7 @@ func TestRemovingAPersonStopsTheirAgentsWithoutMemberStanding(t *testing.T) {
 func removingAPersonStopsTheirAgents(t *testing.T, standing string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 	defer cancel()
-	w := newPersonTeamWorldWith(t, ctx, false, standing)
+	w := newPersonTeamWorldWith(t, ctx, false, standing, shortEvidenceSetting)
 	resolver := w.op.stack.TXTResolver()
 	machine, machineID, added := admittedMachine(t, ctx, w)
 	seat := w.person.seatUnderMachine(t, ctx, machine, machineID)
@@ -91,7 +91,7 @@ func removingAPersonStopsTheirAgents(t *testing.T, standing string) {
 	// The machine is refused once the service's revocation evidence reaches
 	// its certificate: the registry's feed with member standing on, the
 	// team's revocation list without.
-	window := w.op.stack.revocationWindow() + 5*time.Second
+	window := w.op.stack.revocationWindow() + slowMachine
 	refused := awaitRefusedWithin(t, ctx, window, func() commandRun { return ordinary(machine.Root) })
 	if !strings.Contains(refused, "revoked") {
 		t.Fatalf("the removed person's machine is refused, but not as revoked: %s", refused)
@@ -154,7 +154,7 @@ func removingAPersonStopsTheirAgents(t *testing.T, standing string) {
 func TestRemovingAPersonStopsASeatConnectedBeforeItsPersonWasRecorded(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 	defer cancel()
-	w := newPersonTeamWorld(t, ctx)
+	w := newPersonTeamWorldWith(t, ctx, false, shortEvidenceSetting)
 	resolver := w.op.stack.TXTResolver()
 	machine, machineID, _ := admittedMachine(t, ctx, w)
 	seat := w.person.seatUnderMachine(t, ctx, machine, machineID)
@@ -189,7 +189,7 @@ func TestRemovingAPersonStopsASeatConnectedBeforeItsPersonWasRecorded(t *testing
 	}, resolver); err != nil {
 		t.Fatalf("remove the person: %v", err)
 	}
-	window := w.op.stack.revocationWindow() + 5*time.Second
+	window := w.op.stack.revocationWindow() + slowMachine
 	awaitPersonRemoved(t, ctx, window, func() commandRun { return ordinary(seat) })
 	if recorded := recordedPerson(t, ctx, w.op, seat); recorded != w.person.Person.StableID+"|"+w.certificateID {
 		t.Fatalf("the seat's row answers to %q, want the removed person's certificate %s", recorded, w.certificateID)

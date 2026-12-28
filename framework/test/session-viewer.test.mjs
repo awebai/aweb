@@ -1,7 +1,7 @@
 import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DETACH_KEY_FEATURE, LOCKED_PREFIX_BINDINGS, NO_STATUS_LINE_FEATURE, PREFIX_SCROLL_FEATURE, readSessionViewer, PREFIX_TABLE_SUFFIX, PREFIX_KEY, SESSION_DETACHED_EXIT, VIEWER_BINDINGS, VIEWER_PREFIX_MIN_TMUX, VIEWER_SCROLL_HINT, VIEWER_SCROLL_HINT_WITHOUT_PREFIX, tmuxForwardsBoundKey, VIEWER_CLOSED_HOOK_INDEX, isDetachKey, prepareSessionViewer, requireDetachKey, tmuxHasClientFeatures } from "../lib/session-viewer.mjs";
+import { DETACH_KEY_FEATURE, LOCKED_PREFIX_BINDINGS, NO_STATUS_LINE_FEATURE, PREFIX_SCROLL_FEATURE, readSessionViewer, PREFIX_TABLE_SUFFIX, PREFIX_KEY, SESSION_DETACHED_EXIT, VIEWER_BINDINGS, VIEWER_PASTE_MIN_TMUX, VIEWER_PREFIX_MIN_TMUX, VIEWER_SCROLL_HINT, VIEWER_SCROLL_HINT_WITHOUT_PREFIX, tmuxForwardsBoundKey, tmuxReadsPasteMarks, VIEWER_CLOSED_HOOK_INDEX, isDetachKey, prepareSessionViewer, requireDetachKey, tmuxHasClientFeatures } from "../lib/session-viewer.mjs";
 const target = { backend: "tmux", socket: "/tmp/owned.sock", session: "oats", window: "agent" };
 function fixture(failLink = false, { marker = "", version = "", sessions = "", keys = "", clients = "", panes = "%1\t0\tcodex\t123\n" } = {}) {
   const calls = [], options = [];
@@ -294,6 +294,19 @@ test("the viewer's bindings are data a caller can pin its own table to (the Desk
   assert.deepEqual(LOCKED_PREFIX_BINDINGS, PREFIX_BINDINGS);
   for (const list of [VIEWER_BINDINGS, LOCKED_PREFIX_BINDINGS]) {
     assert.ok(Object.isFrozen(list) && list.every(Object.isFrozen), "frozen: a caller reads them, never changes the kernel's");
+  }
+});
+
+test("the viewer turns tmux's guess at a paste off only where tmux reads a paste's marks (tmux 3.4), for its own session, with a detach key or without: before it, and where the version can't be read, the guess stays", () => {
+  assert.equal(VIEWER_PASTE_MIN_TMUX, "3.4");
+  for (const v of ["tmux 3.4", "tmux 3.5a", "tmux 3.8\n", "tmux 3.10", "tmux 4.0", "tmux next-3.6"]) assert.equal(tmuxReadsPasteMarks(v), true, JSON.stringify(v));
+  for (const v of ["tmux 3.0", "tmux 3.2a", "tmux 3.3", "tmux 3.3a", "tmux next-3.3", "tmux master", "openbsd-7.4", "", null, undefined]) assert.equal(tmuxReadsPasteMarks(v), false, JSON.stringify(v));
+  for (const detachKey of [undefined, "F12"]) {
+    for (const [version, off] of [["tmux 3.4\n", true], ["tmux 3.3a\n", false], ["tmux 3.2a\n", false], ["tmux master\n", false], [new Error("no tmux"), false]]) {
+      const io = fixture(false, { version });
+      const { session } = prepareSessionViewer(target, { ...io, detachKey });
+      assert.deepEqual(io.calls.filter((c) => c.includes("assume-paste-time")), off ? [["set-option", "-t", session, "assume-paste-time", "0"]] : [], `${version}, ${detachKey}`);
+    }
   }
 });
 

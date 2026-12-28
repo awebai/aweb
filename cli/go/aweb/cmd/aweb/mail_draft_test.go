@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -480,6 +483,165 @@ func TestSendDraftLinesWaitsTheIntervalAfterEachSend(t *testing.T) {
 		if gap := starts[i].Sub(ends[i-1]); gap < interval {
 			t.Fatalf("send %d started %v after the last one ended, want at least %v", i, gap, interval)
 		}
+	}
+}
+
+// A server answers 429 to a draft that comes too fast. The final draft and a
+// step are sent one time more after the wait, and only one time; a text
+// draft that is not final is dropped, like every other draft that fails.
+func TestSendDraftLinesSendsAFinalOrAStepOneTimeMoreAfterA429(t *testing.T) {
+	t.Parallel()
+	const (
+		text  = "1b2c3d4e-0000-4000-8000-000000000001"
+		final = "1b2c3d4e-0000-4000-8000-000000000002"
+		step  = "1b2c3d4e-0000-4000-8000-000000000003"
+	)
+	var mu sync.Mutex
+	posts := map[string]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/draft") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var draft awid.MessageDraft
+		if err := json.NewDecoder(r.Body).Decode(&draft); err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		posts[draft.MessageID]++
+		first := posts[draft.MessageID] == 1
+		mu.Unlock()
+		// Each mail's first draft is refused; the step's mail every time,
+		// with a Retry-After.
+		if draft.MessageID == step {
+			w.Header().Set("Retry-After", "0")
+		}
+		if first || draft.MessageID == step {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"detail":"At most one draft of a mail every 100 ms"}`))
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"status":"accepted"}`))
+	}))
+	t.Cleanup(server.Close)
+	client, err := awid.New(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := draftJSON(t, text, 1, "so far", false) +
+		draftJSON(t, final, 1, "The whole mail.", true) +
+		draftKindJSON(t, step, 1, "step", "Run the tests", false)
+	var errOut bytes.Buffer
+	if err := sendDraftLines(context.Background(), strings.NewReader(input), &errOut, 5*time.Millisecond, client.SendMessageDraft); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for id, want := range map[string]int{text: 1, final: 2, step: 2} {
+		if posts[id] != want {
+			t.Fatalf("message %s was posted %d times, want %d (%v)", id, posts[id], want, posts)
+		}
+	}
+	report := errOut.String()
+	if !strings.Contains(report, "message "+text+":") || !strings.Contains(report, "message "+step+":") || strings.Contains(report, "message "+final+":") {
+		t.Fatalf("stderr:\n%s", report)
+	}
+}
+
+// The gate (plaintextDrafts) and the resend after a 429 meet in
+// sendDraftLines. In a plaintext conversation a step and a final draft that
+// the server refused as too fast still go one time more, on the one reading
+// of their mail. In any other conversation neither is posted, not the first
+// time and not again, and one line says why.
+func TestSendDraftLinesReadsTheConversationOnceAndResendsOnlyWhatTheGateLetThrough(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, rows string
+		status     int
+		posts      map[int]int
+		why        string
+	}{
+		{name: "plaintext", rows: `{"encrypted":false,"messages":[{"message_version":1}]}`, status: http.StatusOK, posts: map[int]int{1: 2, 2: 2}},
+		{name: "encrypted", rows: `{"encrypted":true,"messages":[{"message_version":1}]}`, status: http.StatusOK, posts: map[int]int{}, why: "the conversation is end-to-end encrypted"},
+		{name: "unreadable", rows: `{"detail":"Forbidden"}`, status: http.StatusForbidden, posts: map[int]int{}, why: "could not be read"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			reads, posts := 0, map[int]int{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.URL.Path == "/health" { // The client asks it after a refusal.
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				if r.Method == http.MethodGet {
+					reads++
+					w.WriteHeader(c.status)
+					_, _ = w.Write([]byte(c.rows))
+					return
+				}
+				var draft awid.MessageDraft
+				if err := json.NewDecoder(r.Body).Decode(&draft); err != nil {
+					t.Error(err)
+				}
+				posts[draft.Seq]++
+				if posts[draft.Seq] == 1 {
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = w.Write([]byte(`{"status":"accepted"}`))
+			}))
+			t.Cleanup(server.Close)
+			client, err := awid.New(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := draftKindJSON(t, mail1, 1, "step", "Run the tests", false) + draftJSON(t, mail1, 2, "The whole mail.", true)
+			var errOut bytes.Buffer
+			if err := sendDraftLines(context.Background(), strings.NewReader(input), &errOut, 5*time.Millisecond, plaintextDrafts(client.MailConversationEncryption, client.SendMessageDraft)); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if reads != 1 || !maps.Equal(posts, c.posts) {
+				t.Fatalf("%d reads and posts by seq %v, want 1 and %v; stderr:\n%s", reads, posts, c.posts, errOut.String())
+			}
+			report := errOut.String()
+			if c.why == "" && report != "" || c.why != "" && (strings.Count(report, "\n") != 1 || !strings.Contains(report, c.why)) {
+				t.Fatalf("stderr, want %q one time:\n%s", c.why, report)
+			}
+		})
+	}
+}
+
+// A 429's Retry-After is read by run.RetryAfterWait, the one parser: seconds
+// or an HTTP-date. A value that it reads as its cap (one it cannot read, or
+// one of 5 minutes or more) is no hint, so a live draft waits only interval.
+func TestDraftResendAfterReadsRetryAfterBelowItsCap(t *testing.T) {
+	final := awid.MessageDraft{Final: true}
+	interval := 250 * time.Millisecond
+	for _, c := range []struct {
+		header string
+		want   time.Duration
+	}{
+		{"0", 0},
+		{"3", 3 * time.Second},
+		{time.Now().Add(time.Minute).UTC().Format(http.TimeFormat), time.Minute},
+		{"soon", interval},
+		{"300", interval},
+		{"", interval},
+	} {
+		wait, again := draftResendAfter(&awid.APIError{StatusCode: http.StatusTooManyRequests, RetryAfter: c.header}, final, interval)
+		if !again || wait > c.want || wait < c.want-2*time.Second {
+			t.Errorf("Retry-After %q: wait %v, again %v; want about %v", c.header, wait, again, c.want)
+		}
+	}
+	if _, again := draftResendAfter(&awid.APIError{StatusCode: http.StatusTooManyRequests, RetryAfter: "1"}, awid.MessageDraft{}, interval); again {
+		t.Error("a draft that is neither final nor a step is resent")
 	}
 }
 

@@ -110,7 +110,9 @@ ZWNJ, LRM, RLM and ALM are kept. It is optional:
 a kernel without it omits the key, which reads as `null`. An invalid or empty message is `null` and the claim is kept. When
 either `waitingOnYou` or the newest positive claim owns `message`, the raw values
 must be equal (a missing key counts as `null`), as for producer, since and
-reason. The summary shows it after the producer and time, as plain text.
+reason. The claim of `aweb.messaging` (the agent cannot hear its mail) is listed
+and is never that newest claim. The summary shows it after the producer and
+time, as plain text.
 
 The kernel also writes each claim change as a lifecycle event of kind `waiting`
 (producer-attributed). The list titles it "Waiting claim", a neutral title,

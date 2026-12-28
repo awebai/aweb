@@ -15,6 +15,10 @@ export const SESSION_END = Object.freeze({ LOST: "lost", STOPPED: "stopped", EXI
  *  row `fresh` carries it as its `reason`. */
 export const FRESH_REASON = Object.freeze({ NO_CONVERSATION: "no-conversation", NO_RECEIPTS: "no-receipts", RESUME_UNPROVEN: "resume-unproven" });
 
+/** `details.reason` of an E_CONTINUE_UNAVAILABLE, beside FRESH_REASON's: whether there is a conversation could
+ *  not be read. (`--resume` starts fresh then, and says NO_CONVERSATION with a warning.) */
+export const LOOKUP_FAILED = "lookup-failed";
+
 /** `resume.waiting` of a start that succeeded and waits for its human. */
 export const RESUME_WAITING = Object.freeze({ RESUME_CONFIRMATION: "resume-confirmation" });
 

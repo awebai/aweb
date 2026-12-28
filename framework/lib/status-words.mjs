@@ -29,9 +29,22 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 /** Plain status's claim line, or null unless running. The clock defaults to the CLI machine's
  *  timezone; explicit `now` and `timeZone` keep calendar-boundary tests independent of the host.
  *  Elapsed words match the client's waitedText without a dependency on packages/client. */
-export function waitingLine(i, { now = Date.now(), timeZone } = {}) {
+export function waitingLine(i, clock) {
   if (i.running !== true || !i.waitingOnYou) return null;
-  const claim = i.waitingOnYou, since = Date.parse(claim.since);
+  const claim = i.waitingOnYou;
+  return `! needs input (${claim.reason ?? "unknown"})${sinceWords(claim.since, clock)}${claim.message ? `: ${claim.message}` : ""}`;
+}
+
+/** Plain status's line of an agent that cannot hear its mail, or null: `cannotHearMail`'s own words. */
+export function hearingLine(i, clock) {
+  if (i.running !== true || !i.cannotHearMail) return null;
+  const since = sinceWords(i.cannotHearMail.since, clock).trim();
+  return `! ${i.cannotHearMail.message}${since && ` (${since})`}`;
+}
+
+/** ` since <start>, <elapsed>`, or "" for a start that does not parse. */
+function sinceWords(from, { now = Date.now(), timeZone } = {}) {
+  const since = Date.parse(from);
   let timing = "";
   if (Number.isFinite(since)) {
     const clock = new Intl.DateTimeFormat("en-US", {
@@ -53,7 +66,7 @@ export function waitingLine(i, { now = Date.now(), timeZone } = {}) {
       timing += `, ${elapsed}`;
     }
   }
-  return `! needs input (${claim.reason ?? "unknown"})${timing}${claim.message ? `: ${claim.message}` : ""}`;
+  return timing;
 }
 
 /** What a lost row says of why it was lost, by the reason its home records (lib/session-end.mjs). */

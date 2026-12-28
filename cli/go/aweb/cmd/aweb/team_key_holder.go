@@ -617,7 +617,7 @@ func serviceFault(err error) bool {
 func startKeyHolder(ctx context.Context, service func() (wakeservice.Service, error), errOut io.Writer) {
 	out, err := startWakeService(ctx, service)
 	if err != nil {
-		fmt.Fprintf(errOut, "Warning: %v. New agent starts in ordinary teams, including yours, wait for the holder on this computer.\n", err)
+		fmt.Fprintf(errOut, "Warning: %v. New agent starts in ordinary teams, including yours from another computer, wait for the holder on this computer.\n", err)
 		// Where nothing can keep a service, the warning's own command is the
 		// one that works.
 		var not *refusal
@@ -626,7 +626,7 @@ func startKeyHolder(ctx context.Context, service func() (wakeservice.Service, er
 		}
 		return
 	}
-	fmt.Fprintln(errOut, "While the wake service runs here, it admits agents that members start into ordinary teams, including yours.")
+	fmt.Fprintln(errOut, "While the wake service runs here, it admits agents that members start into ordinary teams, including yours from another computer.")
 	for _, warning := range out.Warnings {
 		fmt.Fprintf(errOut, "Warning: %s\n", warning)
 	}

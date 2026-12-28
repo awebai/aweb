@@ -23,8 +23,8 @@ teams:
 `), {
     valid: true, problems: [],
     definition: {
-      organization: "acme.com", everyAgentAnswersToAPerson: true, reportAgents: true, reportAutomations: false, repositories: [], packages: [], defaultCapabilities: [],
-      teams: [{ name: "admin", teamId: "admin:acme.com", repositories: [], souls: [], machines: [], permanentAgents: [], automations: [], operations: [] }],
+      organization: "acme.com", everyAgentAnswersToAPerson: true, reportAgents: true, reportAutomations: false, threadsCloseByThemselves: false, repositories: [], packages: [], defaultCapabilities: [], sessionReader: null, taskReader: null,
+      teams: [{ name: "admin", teamId: "admin:acme.com", repositories: [], souls: [], machines: [], permanentAgents: [], automations: [], operations: [], warmCoordinator: null, warmCoordinators: [] }],
     },
   });
 });
@@ -63,6 +63,7 @@ teams:
     operations: [teams.rotate]
   product:
     souls: [oats-product-expert, oats.okf/knowledge-maintainer]
+    warm-coordinator: oats-product-expert
     machines: { build-1: {} }
     automations:
       proposal-review: { soul: oats.okf/knowledge-maintainer, owner: carla, runs: build-1, on: pull_request.opened }
@@ -83,8 +84,9 @@ teams:
     name: "release", teamId: "release:oats.example", repositories: [], souls: ["oats-maintainer"], machines: [{ id: "release-1" }],
     permanentAgents: [{ name: "release-maintainer", address: "oats.example/release-maintainer", soul: "oats-maintainer", owner: ownerDID }],
     automations: [{ id: "release", permanentAgent: null, soul: "oats-maintainer", owner: "ana", runs: "release-1", schedule: "30 2 * * 1", on: null }],
-    operations: ["teams.rotate"],
+    operations: ["teams.rotate"], warmCoordinator: null, warmCoordinators: [],
   });
+  assert.deepEqual([product.warmCoordinator, product.warmCoordinators], ["oats-product-expert", ["oats-product-expert"]]);
   assert.deepEqual(product.automations.map((a) => [a.soul, a.schedule, a.on]), [["oats.okf/knowledge-maintainer", null, "pull_request.opened"], ["oats-product-expert", "0 6 * * *", null]]);
   assert.deepEqual(design.repositories, ["git:github.com/oats/design"]);
 });
@@ -99,6 +101,59 @@ test("a refused file has no definition, and each problem says where, what, and w
 const team = (body) => `organization: acme.com\nteams:\n  product: { ${body} }\n`;
 const withRule = (rule, body) => `rules: { every-agent-answers-to-a-person: ${rule} }\n${team(body)}`;
 const at = (text) => parse(text).problems.map((p) => p.pointer);
+
+test("a team names one warm coordinator, or a list of them in its order", () => {
+  for (const [value, souls] of [["planner", ["planner"]], ["[planner]", ["planner"]], ["[a/assistant, planner]", ["a/assistant", "planner"]]]) {
+    const { definition, problems } = parse(team(`souls: [planner, a/assistant], warm-coordinator: ${value}`));
+    assert.deepEqual(problems, []);
+    assert.deepEqual([definition.teams[0].warmCoordinator, definition.teams[0].warmCoordinators], [souls[0], souls], value);
+  }
+});
+
+test("the switch that lets threads close by themselves is on only when the file says true", () => {
+  for (const [rules, on] of [["threads-close-by-themselves: true", true], ["threads-close-by-themselves: false", false], ["every-agent-answers-to-a-person: true", false]]) {
+    const { definition, problems } = parse(`rules: { ${rules} }\n${team("")}`);
+    assert.deepEqual(problems, []);
+    assert.equal(definition.threadsCloseByThemselves, on, rules);
+  }
+});
+
+// The form of the file that runs this line, each key of it, with invented names: a build that refuses one of
+// them starts none of its agents, and one that reads the switch as off lets no thread close.
+test("a file of the form of the one that runs this line is taken whole, with its threads that close by themselves", () => {
+  const { valid, problems, definition } = parse(`# acme
+organization: acme.com
+repositories:
+  - github.com/acme/universe
+  - github.com/acme/voice
+defaults:
+  capabilities: [oats.core, acme.helper, aweb.memory]   # acme.helper is for one soul only
+memory:
+  reader: [desk, sessions]
+tasks:
+  reader: [desk, work, item]
+rules:
+  every-agent-answers-to-a-person: true
+  threads-close-by-themselves: true
+teams:
+  admin: {}
+  main:
+    warm-coordinator: planner
+    souls:
+      # the organisation's own agent
+      - helper
+      - planner
+      - developer
+`);
+  assert.deepEqual(problems, []);
+  assert.equal(valid, true);
+  assert.equal(definition.threadsCloseByThemselves, true);
+  assert.equal(definition.everyAgentAnswersToAPerson, true);
+  assert.equal(definition.reportAgents, false, "a file that does not say it reports nothing");
+  assert.deepEqual([definition.sessionReader, definition.taskReader], [["desk", "sessions"], ["desk", "work", "item"]]);
+  assert.deepEqual(definition.defaultCapabilities, ["oats.core", "acme.helper", "aweb.memory"]);
+  assert.deepEqual(definition.teams.map((team) => [team.name, team.souls, team.warmCoordinators]), [["admin", [], []], ["main", ["helper", "planner", "developer"], ["planner"]]]);
+});
 
 for (const [name, text, pointer] of [
   ["no organization", "teams: { admin: {} }\n", ""],
@@ -117,6 +172,8 @@ for (const [name, text, pointer] of [
   ["a package pinned to a short commit (aweb-adyx.56)", `packages: { oats.okf: "git:github.com/oats/okf@0123456" }\n${team("")}`, "/packages/oats.okf"],
   ["a rule that is not true or false", withRule("maybe", ""), "/rules/every-agent-answers-to-a-person"],
   ["a rule left empty", withRule("", ""), "/rules/every-agent-answers-to-a-person"],
+  ["the threads' rule that is not true or false", `rules: { threads-close-by-themselves: "yes" }\n${team("")}`, "/rules/threads-close-by-themselves"],
+  ["the threads' rule left empty", `rules: { threads-close-by-themselves: }\n${team("")}`, "/rules/threads-close-by-themselves"],
   ["an agent with no owner", team("souls: [s], permanent-agents: { a: { soul: s } }"), "/teams/product/permanent-agents/a"],
   ["an agent with an owner alias", team("souls: [s], permanent-agents: { a: { soul: s, owner: ana } }"), "/teams/product/permanent-agents/a/owner"],
   ["an agent with an owner DID of the wrong byte length", team("souls: [s], permanent-agents: { a: { soul: s, owner: did:aw:111111111111111111111 } }"), "/teams/product/permanent-agents/a/owner"],
@@ -132,9 +189,39 @@ for (const [name, text, pointer] of [
   ["an automation on a schedule the scheduler cannot run", team('souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m, schedule: "not-a-cron" } }'), "/teams/product/automations/n/schedule"],
   ["an automation on a schedule with a field out of range", team('souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m, schedule: "0 25 * * *" } }'), "/teams/product/automations/n/schedule"],
   ["an automation on an event aweb does not watch", team("souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m, on: push } }"), "/teams/product/automations/n/on"],
+  ["a warm coordinator of a soul not offered", team("souls: [s], warm-coordinator: other"), "/teams/product/warm-coordinator"],
+  ["a warm coordinator left empty", team("souls: [s], warm-coordinator: "), "/teams/product/warm-coordinator"],
+  ["a warm coordinator that is a map", team("souls: [s], warm-coordinator: { s: {} }"), "/teams/product/warm-coordinator"],
+  ["a list of warm coordinators that names no soul", team("souls: [s], warm-coordinator: []"), "/teams/product/warm-coordinator"],
+  ["a list of warm coordinators with a soul not offered", team("souls: [s], warm-coordinator: [s, other]"), "/teams/product/warm-coordinator/1"],
+  ["a list of warm coordinators with a list in it", team("souls: [s], warm-coordinator: [s, [s]]"), "/teams/product/warm-coordinator/1"],
+  ["a warm coordinator named two times", team("souls: [s, t], warm-coordinator: [s, t, s]"), "/teams/product/warm-coordinator/2"],
+  ["two warm coordinators with one last name", team("souls: [a/s, b/s], warm-coordinator: [a/s, b/s]"), "/teams/product/warm-coordinator/1"],
   ["a name no operation has", "organization: acme.com\nteams:\n  admin: { operations: [teams.rotate, nonsense] }\n", "/teams/admin/operations/1"],
   ["an operation in two teams", "organization: acme.com\nteams:\n  admin: { operations: [teams.rotate] }\n  b: { operations: [teams.create, teams.rotate] }\n", "/teams/b/operations/1"],
 ]) test(`${name} is refused at its place`, () => assert.deepEqual(at(text), [pointer]));
+
+for (const [key, field] of [["memory", "sessionReader"], ["tasks", "taskReader"]]) test(`the reader of ${key} is one command of 1 to 8 plain words`, () => {
+  const read = (value) => parse(`organization: acme.com\n${key}: ${value}\nteams: { admin: {} }\n`);
+  for (const [value, reader] of [["{ reader: [sessions-of, the-log] }", ["sessions-of", "the-log"]], ["{ reader: [/opt/log/bin/read, --as=agent@acme.com, a:b, 5%] }", ["/opt/log/bin/read", "--as=agent@acme.com", "a:b", "5%"]],
+    [`{ reader: [${Array(8).fill("w").join(", ")}] }`, Array(8).fill("w")]]) {
+    const { valid, problems, definition } = read(value);
+    assert.deepEqual([valid, problems, definition?.[field]], [true, [], reader], value);
+  }
+  for (const [value, pointer, message] of [
+    ["{}", "", /names no reader/], ["[sessions-of]", "", /./], ["{ reader: [r], store: s }", "/store", /store is not a field here/],
+    ["{ reader: sessions-of the-log }", "/reader", /./], ["{ reader: [] }", "/reader", /1 to 8 words/], [`{ reader: [${Array(9).fill("w").join(", ")}] }`, "/reader", /1 to 8 words/],
+    ["{ reader: [sessions-of, 7] }", "/reader/1", /plain word/], ['{ reader: [sessions-of, "the log"] }', "/reader/1", /plain word/], ['{ reader: [sessions-of, "$(id)"] }', "/reader/1", /plain word/],
+    ['{ reader: ["a;b"] }', "/reader/0", /plain word/], ['{ reader: [""] }', "/reader/0", /plain word/],
+    ["{ reader: [--help] }", "/reader/0", /not a command/], ["{ reader: [bin/read] }", "/reader/0", /not a command/], ["{ reader: [./read] }", "/reader/0", /not a command/],
+  ]) {
+    const { valid, problems, definition } = read(value);
+    assert.equal(valid, false, value);
+    assert.equal(definition, undefined, value);
+    assert.equal(problems[0].pointer, `/${key}${pointer}`, `${value}: ${JSON.stringify(problems)}`);
+    assert.match(problems[0].message, message, value);
+  }
+});
 
 test("owners are not needed when agents need not answer to a person", () => {
   assert.deepEqual(at(withRule("false", "souls: [s], machines: { m: {} }, automations: { n: { soul: s, runs: m, schedule: \"0 6 * * *\" } }")), []);

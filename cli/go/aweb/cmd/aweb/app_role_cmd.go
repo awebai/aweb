@@ -34,6 +34,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/handoff"
 	"github.com/awebai/aw/aweb/internal/idexchange"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -292,7 +293,7 @@ func formatHumanRoleAct(fields map[string]any, r humanRoleActRequest, holder *ho
 	fmt.Fprintf(&b, "  role:       %s (%s, %s)\n", r.Role.Name, r.AppID, r.Role.Label)
 	fmt.Fprintf(&b, "  principal:  %s\n", r.Principal)
 	if holder != nil {
-		fmt.Fprintf(&b, "              alias %s, address %s, kind %s\n", holder.Alias, holder.Address, holder.Kind)
+		termtext.Fprintln(&b, "              alias %s, address %s, kind %s", holder.Alias, holder.Address, holder.Kind)
 	}
 	if r.Credential != nil {
 		digest, _ := r.Credential.SHA256()

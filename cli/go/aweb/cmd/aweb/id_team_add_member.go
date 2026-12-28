@@ -13,6 +13,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -280,10 +281,10 @@ func addTeamMember(ctx context.Context, request teamAddMemberRequest, resolver a
 // of teamDomain has turned off the rule that every agent answers to one. A
 // person is admitted as before.
 func checkSignedFor(ctx context.Context, resolver awid.TXTResolver, registry *awid.RegistryClient, registryURL, teamDomain string, address *awid.RegistryAddress) error {
-	who := address.Domain + "/" + address.Name
+	who := termtext.Line(address.Domain + "/" + address.Name)
 	missing := func(why string) error {
 		return refuse("agent_owner_missing", "%s %s, so it is not admitted and nothing was signed. The person who answers for it starts with %s.",
-			who, why, ownerInvite("", address.DIDAW, address.Name))
+			who, why, ownerInvite("", termtext.Line(address.DIDAW), termtext.Line(address.Name)))
 	}
 	checked, inTree, err := registeredIDChain(ctx, resolver, registry, registryURL, address)
 	if err != nil {
@@ -421,14 +422,14 @@ func validateMemberAddressForCertificate(ctx context.Context, registry *awid.Reg
 	}
 	resolvedDIDAW := strings.TrimSpace(address.DIDAW)
 	if resolvedDIDAW != memberDIDAW {
-		return nil, fmt.Errorf("member address %s belongs to %s, not %s", memberAddress, resolvedDIDAW, memberDIDAW)
+		return nil, fmt.Errorf("member address %s belongs to %s, not %s", termtext.Line(memberAddress), termtext.Line(resolvedDIDAW), termtext.Line(memberDIDAW))
 	}
 	resolvedDIDKey := strings.TrimSpace(address.CurrentDIDKey)
 	if resolvedDIDKey == "" {
 		return nil, fmt.Errorf("member address %s registry record is missing current_did_key", memberAddress)
 	}
 	if resolvedDIDKey != memberDIDKey {
-		return nil, fmt.Errorf("member address %s resolves to did:key %s, not %s", memberAddress, resolvedDIDKey, memberDIDKey)
+		return nil, fmt.Errorf("member address %s resolves to did:key %s, not %s", termtext.Line(memberAddress), termtext.Line(resolvedDIDKey), termtext.Line(memberDIDKey))
 	}
 	return address, nil
 }

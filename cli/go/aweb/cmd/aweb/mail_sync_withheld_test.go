@@ -64,10 +64,10 @@ func (f *syncReaderFake) Message(_ context.Context, messageID string) (*awid.Inb
 	return nil, &awid.APIError{StatusCode: http.StatusNotFound, Body: `{"detail":"Message not found"}`}
 }
 
-// syncThreads gives a row for each conversation, as the service makes it: its
-// title from its first mail, and its subject, preview and sender from its
-// newest.
-func (f *syncReaderFake) syncThreads(context.Context, int, string) (*syncThreadsPage, error) {
+// ListConversationsWithParams gives a row for each conversation, as the
+// service makes it: its title from its first mail, and its subject, preview
+// and sender from its newest.
+func (f *syncReaderFake) ListConversationsWithParams(context.Context, awid.ConversationListParams) (*awid.ConversationsResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	first, last := map[string]awid.InboxMessage{}, map[string]awid.InboxMessage{}
@@ -90,7 +90,7 @@ func (f *syncReaderFake) syncThreads(context.Context, int, string) (*syncThreads
 	sort.Slice(page.Conversations, func(i, j int) bool {
 		return page.Conversations[i].LastMessageAt > page.Conversations[j].LastMessageAt
 	})
-	return syncThreadsOf(&page), nil
+	return &page, nil
 }
 
 func (f *syncReaderFake) MailConversationWithParams(_ context.Context, p awid.MailConversationParams) (*awid.InboxResponse, error) {
@@ -671,7 +671,7 @@ func TestMailSyncEventLineLeavesOutWhatNobodyChecked(t *testing.T) {
 // prints its withheld line, live and in a catch-up, and the next mail still
 // comes. A proxy before the service changes the body of one mail in every
 // read, so the client's own check refuses it; the signed payload is a string
-// of its own, which the proxy leaves alone (aweb-aegm.13).
+// of its own, which the proxy leaves alone.
 func TestMailSyncWithholdsAMailThatCannotBeVerified(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()

@@ -11,9 +11,7 @@ const vectors = JSON.parse(
 };
 
 type Party = { did: string; stable_id: string };
-const vectorsV2 = JSON.parse(
-  readFileSync(new URL("../../../docs/vectors/thread-act-v2.json", import.meta.url), "utf-8"),
-) as {
+type ActVectors = {
   agent: Party;
   person: Party;
   other: Party;
@@ -27,6 +25,10 @@ const vectorsV2 = JSON.parse(
     signed_payload: string;
     signature: string;
   }[];
+};
+const byVersion: Record<string, ActVectors> = {
+  v2: JSON.parse(readFileSync(new URL("../../../docs/vectors/thread-act-v2.json", import.meta.url), "utf-8")),
+  v3: JSON.parse(readFileSync(new URL("../../../docs/vectors/thread-act-v3.json", import.meta.url), "utf-8")),
 };
 
 // The channel knows nothing of thread acts: a mail with one is verified and
@@ -46,12 +48,13 @@ test("mail with a thread act is verified mail", async () => {
   }
 });
 
-// The same holds for the acts of a v2 question, from either party.
-test("mail with a v2 question's act is verified mail", async () => {
-  expect(vectorsV2.messages.length).toBeGreaterThan(0);
-  for (const m of vectorsV2.messages) {
-    const sender = vectorsV2[m.from];
-    const recipient = vectorsV2[m.to];
+// The same holds for the acts of a v2 question and of several questions, from
+// either party.
+test.each(Object.entries(byVersion))("mail with an act of a %s question is verified mail", async (_version, vectors) => {
+  expect(vectors.messages.length).toBeGreaterThan(0);
+  for (const m of vectors.messages) {
+    const sender = vectors[m.from];
+    const recipient = vectors[m.to];
     expect(await verifySignedPayload(m.signed_payload, m.signature, sender.did, sender.did), m.name).toBe("verified");
     expect(signedPayloadConversationStatus(m.signed_payload, m.conversation_id), m.name).toBe("verified");
     expect(

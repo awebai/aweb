@@ -23,6 +23,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/founderauth"
+	"github.com/awebai/aw/aweb/internal/termtext"
 )
 
 // agentRuntimeMarkers are environment variables an agent runtime sets for
@@ -170,7 +171,7 @@ func newHumanSigningSession(rec *awconfig.HumanRecord, store awid.HumanKeyStore,
 			var passphrase []byte
 			var key ed25519.PrivateKey
 			if err == nil {
-				passphrase, err = prompt(fmt.Sprintf("Unlock human %s for %s.\nPassphrase for that human key: ", id, h.operation))
+				passphrase, err = prompt(fmt.Sprintf("Unlock human %s for %s.\nPassphrase for that human key: ", id, termtext.Line(h.operation)))
 			}
 			h.keyMu.Lock()
 			// Hold the key lock through decryption and ownership transfer, so
@@ -207,7 +208,7 @@ func newHumanSigningSession(rec *awconfig.HumanRecord, store awid.HumanKeyStore,
 	h.sign = func(payload []byte, description string) (signer string, signature []byte, err error) {
 		err = unlocked(func() error {
 			n++
-			_, err := fmt.Fprintf(h.output, "Sign as %s to signature %d: %s; %s.\n", id, n, h.operation, description)
+			_, err := fmt.Fprintf(h.output, "Sign as %s to signature %d: %s; %s.\n", id, n, termtext.Line(h.operation), termtext.Line(description))
 			return err
 		}, func(key ed25519.PrivateKey) error {
 			signer, signature, err = awid.KeySigner(key)(payload)
@@ -253,7 +254,7 @@ func newSelectedSigningSession(rec *awconfig.HumanRecord, signer founderauth.Per
 		}
 		defer done()
 		if !h.told {
-			if _, err := fmt.Fprintf(h.output, "Signing as %s: %s.\n", h.name, h.operation); err != nil {
+			if _, err := fmt.Fprintf(h.output, "Signing as %s: %s.\n", h.name, termtext.Line(h.operation)); err != nil {
 				return "", nil, err
 			}
 			h.told = true

@@ -103,8 +103,9 @@ their effect:
    `$GITHUB_ENV`, so that `systemctl --user` finds the manager.
 
 After the validation, the job installs as pull-request CI does: `npm ci` at
-the root, then in `packages/desktop` without the Electron binary. Then it runs
-each file alone, one after another, as a developer does: `node --test <file>`
+the root and the check of what it installed (`npm run check:installed`, so the
+ref must have that script), then `npm ci` in `packages/desktop` without the
+Electron binary. Then it runs each file alone, one after another, as a developer does: `node --test <file>`
 from the root of the ref's tree.
 
 The step **Validate the request and check out its commit** prints a header,

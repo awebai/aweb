@@ -13,14 +13,21 @@
  * The answer: { teams: [{ team, topLevelThreads, unread? }] } in the file's order, for each team but ADMIN
  * that lists a soul. `topLevelThreads` is true when a soul the team offers holds the key, false when every
  * place a soul of the team may come from was read and none holds it, and null when not known: then `unread`
- * names each place not read ("<repository key> (<reason>)" or "package <id> (<reason>)"). When the
- * directory cannot be discovered at all: { teams: null, error: { code, message } }.
+ * names each place not read ("<repository key> (<reason>)" or "package <id> (<reason>)"). A team whose
+ * file names warm coordinators (`warm-coordinator:`) also has `warmCoordinators: [{ soul, topLevelThreads,
+ * unread? }]`, the same three answers for each of those souls, in the file's order, and `warmCoordinator`, the
+ * first of them. When the directory cannot be discovered at all:
+ * { teams: null, error: { code, message } }.
  *
  * An organisation that lists no repository also gets `defaults: { withoutRepository, unread }`: its default
  * capabilities that a soul from a package starts without (manifest `requiresRepository`, lib/resolve.mjs), and
  * those whose manifest this host has not read, each named with the reason.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { discoverOrStandalone, deploymentLock } from "./member-clone.mjs";
+import { ORG_FILE } from "./deployment-path.mjs";
+import { readOrganisation } from "./organisation.mjs";
 import { createReadSession, remoteCacheDirOf } from "./remote.mjs";
 import { packageDefaultManifest } from "./resolve.mjs";
 import { teamSouls } from "./team-souls.mjs";
@@ -28,10 +35,12 @@ import { loadLocal } from "./workspace.mjs";
 
 export async function orgSouls(dir) {
   const session = createReadSession({ offline: true, readOnly: true });
-  let discovery, defaults;
+  let discovery, warm, defaults;
   try {
     const { local } = loadLocal(dir);
     if (typeof local.organisation !== "string") return unknown("E_ORG_INVALID", `${dir} holds no aweb-org.yaml`);
+    const path = join(local.organisation, ORG_FILE);
+    warm = new Map(readOrganisation(readFileSync(path), path).teams.map((team) => [team.name, team.warmCoordinators]));
     const lock = deploymentLock(local.organisation), remoteOptions = { session, cacheDir: remoteCacheDirOf(process.env) };
     discovery = await discoverOrStandalone(local, { lock, remoteOptions });
     defaults = await defaultsOf(discovery, { lock, remoteOptions });
@@ -39,7 +48,7 @@ export async function orgSouls(dir) {
     if (typeof e?.code === "string" && e.code.startsWith("E_")) return unknown(e.code, e.message);
     throw e;
   } finally { await session.close(); }
-  return { teams: teamsOf(discovery), ...(defaults ? { defaults } : {}) };
+  return { teams: teamsOf(discovery, warm), ...(defaults ? { defaults } : {}) };
 }
 
 async function defaultsOf(discovery, options) {
@@ -60,12 +69,25 @@ const unknown = (code, message) => ({ teams: null, error: { code, message } });
 
 /** Each team's answer, from the workspace's `souls:` (lib/organisation.mjs organisationWorkspace: each key
  *  `<repository name | package id>/<soul>`, with the teams that offer it) and what the discovery read
- *  (lib/team-souls.mjs teamSouls). */
-function teamsOf(discovery) {
+ *  (lib/team-souls.mjs teamSouls). `warm`: the souls of each team's warm coordinators, as the file names them. */
+function teamsOf(discovery, warm) {
   const answer = teamSouls(discovery);
   return Object.keys(discovery.workspace.teams || {}).filter((team) => answer.has(team)).map((team) => {
-    const { holders, unread } = answer.get(team);
-    if (holders.size) return { team, topLevelThreads: true };
-    return unread.size ? { team, topLevelThreads: null, unread: [...unread].sort() } : { team, topLevelThreads: false };
+    const { holders, unread, offers } = answer.get(team);
+    const row = { team, ...known(holders.size > 0, unread) };
+    const warmCoordinators = (warm.get(team) ?? []).map((soul) => ({ soul, ...soulOf(offers, soul) }));
+    return warmCoordinators.length ? { ...row, warmCoordinator: warmCoordinators[0], warmCoordinators } : row;
   });
+}
+
+/** `{ topLevelThreads: true }` when `holds`, `{ topLevelThreads: null, unread }` when a place was not read, else false. */
+const known = (holds, unread) => (holds ? { topLevelThreads: true }
+  : unread.size ? { topLevelThreads: null, unread: [...unread].sort() } : { topLevelThreads: false });
+
+/** What `offers` (a team's) say of `soul`, the name its `souls:` lists: a plain name may come from any place. The
+ *  one that was read answers alone: a start refuses a plain name that two places have. */
+function soulOf(offers, soul) {
+  const from = [...offers].filter(([key]) => key === soul || (!soul.includes("/") && key.endsWith(`/${soul}`))).map(([, offer]) => offer);
+  const read = from.filter((offer) => "holds" in offer);
+  return known(read.some((offer) => offer.holds), new Set(read.length ? [] : from.flatMap((offer) => offer.unread ?? [])));
 }

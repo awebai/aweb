@@ -3,6 +3,8 @@
 //   spawn          the seat start (required; publishes its receipt on fd 3, reads acks on fd 4)
 //   launch         every later start: a permanent agent's new grant; another agent's launch stays as recorded
 //   retire         reconciliation within the seat receipt, answered as the last JSON line
+//   upgrade        a move of this module moves the agent's client: plan answers {adopt}, apply
+//                  {meta, env}, or exits 1 with its reason as the warning (lib/seat-upgrade.mjs)
 //   binding-check  the readiness check: one JSON request on stdin, one answer on stdout
 // binding-normalize and binding-bind are declared because the binding interface names them; the
 // kernel asks only for the check, and they refuse.
@@ -14,6 +16,7 @@ import { recordedLaunch } from "../lib/recorded-launch.mjs";
 import { receiptPublisher } from "../lib/receipt.mjs";
 import { retireSeat } from "../lib/seat-retire.mjs";
 import { startSeat } from "../lib/seat-start.mjs";
+import { upgradeSeat } from "../lib/seat-upgrade.mjs";
 import { writeCodexRules } from "../lib/unasked.mjs";
 
 /** What a start in Codex writes into the home for `answer`, the hook's: its warnings, with why it could not. */
@@ -56,9 +59,9 @@ if (event === "spawn") {
 } else if (event === "launch") {
   let receipt;
   try { receipt = JSON.parse(process.env.OATS_META || "{}"); } catch { receipt = null; }
-  if (!hasPermanentReceipt(receipt) && process.env.OATS_LAUNCH_UNCHANGED === "1") console.log(JSON.stringify({ unchanged: true, warning: withCodexRules(recordedLaunch(process.env)) }));
+  const { ok, code, message, moved, ...answer } = hasPermanentReceipt(receipt) ? relaunchPermanentRun(process.env, receipt) : recordedLaunch(process.env);
+  if (!hasPermanentReceipt(receipt) && !moved && process.env.OATS_LAUNCH_UNCHANGED === "1") console.log(JSON.stringify({ unchanged: true, warning: withCodexRules(answer) }));
   else {
-    const { ok, code, message, ...answer } = hasPermanentReceipt(receipt) ? relaunchPermanentRun(process.env, receipt) : recordedLaunch(process.env);
     if (!ok) {
       const reason = `aweb.messaging: ${code}: ${message}`;
       process.stderr.write(`${reason}\n`);
@@ -74,6 +77,10 @@ if (event === "spawn") {
   const answer = Object.hasOwn(settings, "permanent_run") || hasPermanentReceipt(receipt) || hasPermanentGrant(process.env.OATS_INSTANCE_HOME)
     ? retirePermanentRun(process.env, receipt) : retireSeat(process.env);
   console.log(JSON.stringify(answer));
+} else if (event === "upgrade") {
+  const { status, answer } = upgradeSeat(process.env);
+  console.log(JSON.stringify(answer));
+  process.exitCode = status;
 } else if (event === "binding-check" || event === "binding-normalize" || event === "binding-bind") {
   let req;
   try { req = JSON.parse(readFileSync(0, "utf8")); } catch { req = {}; }

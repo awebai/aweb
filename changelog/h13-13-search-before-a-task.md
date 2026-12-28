@@ -1,0 +1,1 @@
+- The `aweb-tasks` skill asks an agent to search the team's open tasks before it creates one: when one holds the work, the agent adds it there with a comment; when none does, the new task's description names the closest one that it found.

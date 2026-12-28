@@ -484,6 +484,7 @@ func TestTheStateOfARowOfTheFramework(t *testing.T) {
 		// Codex: the framework's live state says idle where it cannot tell.
 		{map[string]any{"activity": nil, "liveState": "idle"}, ""},
 		{map[string]any{"waitingOnYou": map[string]any{"producer": "claude", "reason": "permission"}}, "needs-you"},
+		{map[string]any{"cannotHearMail": map[string]any{"since": "2026-12-27T06:33:14.457Z", "message": "It cannot hear its mail: HTTP 503"}}, "needs-you"},
 		{map[string]any{"running": false, "activity": nil, "liveState": "stopped", "sessionEnd": "lost"}, "lost"},
 		{map[string]any{"running": false, "activity": nil, "liveState": "failed"}, "failed"},
 		{map[string]any{"running": false, "activity": nil, "liveState": "stopped", "sessionEnd": "exited"}, "stopped"},

@@ -1,0 +1,4 @@
+#!/usr/bin/env node
+// The agent's command, run by its path in the agent's home: lib/command.mjs says what it does. It has no
+// file extension, so it loads that module in the one way that Node takes in a script of either kind.
+import("../lib/command.mjs").then(({ main }) => main(process.argv.slice(2)));

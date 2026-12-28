@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -72,6 +73,11 @@ func runCLIContext(ctx context.Context, args []string, out, errOut io.Writer) in
 	root.SetArgs(args)
 	// newRootCommand sets the root's output to its tracked stdout.
 	stdout := root.OutOrStdout().(*trackedWriter)
+	// Before anything gets the arguments: a program's seat only sends mail to
+	// its person.
+	if err := checkProgramSeat(args); err != nil {
+		return reportCommandError(root, stdout, err, slices.Contains(args, "--json") || slices.Contains(args, "--json=true"))
+	}
 	// The commands dispatched before cobra runs read the same context.
 	root.SetContext(ctx)
 	if code, dispatched, err := dispatchFrameworkCommand(root, args); dispatched {
@@ -183,7 +189,10 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	for verb := range frameworkVerbs {
 		root.AddCommand(newFrameworkCommand(verb))
 	}
+	root.AddCommand(newRefreshCommand())
 	root.AddCommand(newMachineCommand())
+	root.AddCommand(newCoordinatorsCommand())
+	root.AddCommand(newThreadCommand())
 	root.AddCommand(newProtectedAdmissionWorker())
 	hidePlumbing(root)
 	return root

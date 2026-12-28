@@ -18,6 +18,21 @@ export const joinBytes = (dir, name) => Buffer.concat([pathBytes(dir), SEPARATOR
  *  bytes (Buffer.compare): `readdirSync`'s Dirents, `withFileTypes`. */
 export const entriesAsBytes = (dir) => readdirSync(pathBytes(dir), { encoding: "buffer", withFileTypes: true }).sort((a, b) => Buffer.compare(a.name, b.name));
 
+/** Whether a tree holds more than 5,000 entries or 256 MB, `skip` (names at its root) left out: by the
+ *  entries and their sizes, with no file opened, and no look further than the limit. A home as its spawn
+ *  left it has about a hundred files and some megabytes. */
+export function tooLargeToRead(root, skip = new Set()) {
+  let entries = 0, bytes = 0;
+  const over = (dir, top) => entriesAsBytes(dir).some(({ name }) => {
+    if (top && skip.has(name.toString("utf8"))) return false;
+    const path = joinBytes(dir, name), stat = lstatSync(path);
+    entries += 1;
+    if (stat.isFile()) bytes += stat.size;
+    return entries > 5_000 || bytes > 256 * 1024 * 1024 || (stat.isDirectory() && over(path, false));
+  });
+  return over(root, true);
+}
+
 /** Recursively copy a tree the way `cpSync(..., { recursive: true })` would —
  * except catchably.
  *

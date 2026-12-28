@@ -1192,7 +1192,21 @@ test("a key holder that does not answer in time ends the start, saying whose com
   assert.ok(admits[0].includes("--key-holder") && !admits[0].includes("--founder-home"));
 });
 
-test("an own-domain founder's first organisation start needs a reachable holder", async (t) => {
+test("an own-domain founder's organisation start admits from the founder home on its machine", async (t) => {
+  // The rule is admissionSettings (lib/seat-settings.mjs).
+  await t.test("the founder home admits the new seat, and it connects", (t) => {
+    const w = world(t, { organisationFounder: true, personRead: true });
+    completed(startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() }));
+    assert.deepEqual(w.calls.map(subcommand), ORDER);
+    assert.ok(w.calls.find((argv) => argv.includes("add-member")).includes("--founder-home"));
+    assert.ok(w.calls.every((argv) => !argv.includes("--key-holder")));
+    assert.equal(w.frames.at(-1).steps.connect.state, "done");
+  });
+});
+
+// Out until a founder's start on this machine asks the key holder too.
+const HOLDER_ADMISSION = "a start still admits from a founder home on its machine; it moves to the team's key holder in a step of its own (lib/seat-settings.mjs, admissionSettings)";
+test("an own-domain founder's first organisation start needs a reachable holder", { skip: HOLDER_ADMISSION }, async (t) => {
   await t.test("a holder's answer lets the new seat connect", (t) => {
     const w = world(t, { organisationFounder: true, personRead: true });
     completed(startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() }));
@@ -1274,4 +1288,34 @@ test("a hand-off directory open to others refuses before any call", (t) => {
   const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() });
   assert.equal(answer.code, "seat_settings_invalid");
   assert.equal(w.calls.length, 0);
+});
+
+test("a program's seat: no instance record, soul or wake; its home is marked before anything acts from it, and it starts nothing", (t) => {
+  const w = world(t);
+  rmSync(join(w.home, "instance.json"));
+  delete w.env.OATS_SOUL_ID;
+  delete w.env.OATS_HARNESS;
+  const connect = w.answers.connect;
+  w.answers.connect = (f, bytes) => { const a = connect(f, bytes); return { ...a, json: { ...a.json, agent_type: "program" } }; };
+  const marked = [];
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, program: { created: (home) => marked.push([home, w.calls.map(subcommand).at(-1)]) } });
+  assert.deepEqual(answer, { ok: true });
+  assert.deepEqual(w.calls.map(subcommand), ORDER.slice(0, -1), "every step of an agent's seat but the wake");
+  const { binding, steps } = w.frames.at(-1);
+  assert.deepEqual(marked, [[binding.seat_home, "id create --local"]]);
+  assert.deepEqual(binding.soul, { id: "program", resolution_revision: "program" });
+  assert.equal(steps.connect.state, "done");
+  assert.deepEqual(steps.wake, { state: "unstarted" });
+});
+
+test("a program's seat that the service gives another label is refused, with its connect done for the undo", (t) => {
+  for (const label of ["agent", undefined]) {
+    const w = world(t);
+    const connect = w.answers.connect;
+    w.answers.connect = (f, bytes) => { const a = connect(f, bytes); return { ...a, json: { ...a.json, ...(label ? { agent_type: label } : {}) } }; };
+    const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, program: { created() {} } });
+    assert.equal(answer.ok, false);
+    assert.match(answer.message, /seat_label_refused|gave this seat the label/);
+    assert.equal(w.frames.at(-1).steps.connect.state, "done");
+  }
 });

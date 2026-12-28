@@ -251,19 +251,19 @@ test("a tmux home is unchanged: its receipt records no composition, and nothing 
 // A package capability beside the fake (a member, which an upgrade never moves): `acme.one`, whose
 // launch hook tells which version of it ran.
 const PACKAGED = "acme.one";
-const packageFiles = (version) => {
+const packageFiles = (version, { upgrade = true } = {}) => {
   const base = `oats-package/capabilities/${PACKAGED}`;
   return {
     "oats-package/oats-package.json": { json: { package: "acme.pkg", version, capabilities: [`capabilities/${PACKAGED}`] } },
-    [`${base}/oats.json`]: { json: { capability: PACKAGED, version, description: "Fixture capability", hooks: { launch: "launch.mjs", retire: "retire.mjs", upgrade: "upgrade.mjs" } } },
+    [`${base}/oats.json`]: { json: { capability: PACKAGED, version, description: "Fixture capability", hooks: { launch: "launch.mjs", retire: "retire.mjs", ...(upgrade ? { upgrade: "upgrade.mjs" } : {}) } } },
     [`${base}/launch.mjs`]: `import { appendFileSync } from "node:fs"; import { join } from "node:path";\nappendFileSync(join(process.env.HOME, "fake-session", "packaged.log"), ${JSON.stringify(version)} + "\\n");\nconsole.log("{}");\n`,
     [`${base}/retire.mjs`]: 'console.log("{}");\n',
     [`${base}/upgrade.mjs`]: `import { appendFileSync } from "node:fs"; import { join } from "node:path";\nappendFileSync(join(process.env.HOME, "fake-session", "upgrade-hook.log"), JSON.stringify({ phase: process.env.OATS_UPGRADE_PHASE, settings: process.env.OATS_SETTINGS }) + "\\n");\nconsole.log(JSON.stringify(process.env.OATS_UPGRADE_PHASE === "plan" ? { adopt: true } : { meta: {} }));\n`,
   };
 };
 const lockPackage = (fx, version) => writeLock(fx.dep, { lockfileVersion: 3, packages: { "acme.pkg": { source: `git:${fx.key}@main`, url: fx.ref, path: "oats-package", version, commit: git(fx.member, "rev-parse", "HEAD"), integrity: contentDigest(join(fx.member, "oats-package")), capabilities: [PACKAGED] } } });
-async function upgradable(t, name) {
-  const fx = providerDeployment(t, { files: packageFiles("1.0.0"), souls: { dev: { soul: { capabilities: { "oats.core": "off", [FAKE_CAPABILITY]: { from: "here" }, [PACKAGED]: { from: "package" } } } } } });
+async function upgradable(t, name, { oldUpgrade = true } = {}) {
+  const fx = providerDeployment(t, { files: packageFiles("1.0.0", { upgrade: oldUpgrade }), souls: { dev: { soul: { capabilities: { "oats.core": "off", [FAKE_CAPABILITY]: { from: "here" }, [PACKAGED]: { from: "package" } } } } } });
   fx.commit({ "oats-workspace.yaml": { yaml: { schemaVersion: 2, name: "acme", members: [fx.ref], defaults: { knowledge: "none", messaging: "none", tasks: "none" }, packages: { "acme.pkg": `git:${fx.key}@main` } } } });
   lockPackage(fx, "1.0.0");
   const { home } = await fx.launch(name);
@@ -374,6 +374,25 @@ test("an undo of a provider home's upgrade names the kernel's previous copies an
   assert.deepEqual(rowOf(fx, "undone-move").moduleCopy, { runs: "kernel-copy", homeCopy: "same", differs: [] });
   await fx.inEnv(() => stopInstanceSession(home, {}));
   await assert.rejects(plan({ undo: true }), (e) => e.code === "E_UPGRADE_UNDO");
+});
+
+// On an undo to a copy with no upgrade hook, the hook of the copy it leaves answers for it, except
+// on a provider home, which keeps the refusal (docs/capabilities.md, "The upgrade event").
+test("an undo of a provider home back to a copy with no upgrade hook still refuses with the respawn remedy: the hook of the copy it leaves is not asked, and nothing moves back", async (t) => {
+  const { fx, home, plan, apply } = await upgradable(t, "hookless-undo", { oldUpgrade: false });
+  const planned = await plan();
+  assert.equal((await apply({ planRevision: planned.planRevision, idempotencyKey: "move-1" })).status, "complete");
+  const moved = readFileSync(receiptOf(home), "utf8");
+  const log = join(fx.fake, "upgrade-hook.log");
+  const asked = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").length : 0);
+  const before = asked();
+  const back = await plan({ undo: true });
+  const row = back.modules.find((m) => m.capability === PACKAGED);
+  assert.equal(row.provider.decision, "refuse");
+  assert.match(row.provider.reason, /does not declare an upgrade hook; respawn/);
+  await assert.rejects(apply({ undo: true, planRevision: back.planRevision, idempotencyKey: "undo-1" }), (e) => e.code === "E_UPGRADE_REFUSED");
+  assert.equal(asked(), before, "the hook of the copy the undo leaves was not asked");
+  assert.equal(readFileSync(receiptOf(home), "utf8"), moved, "nothing moved back");
 });
 
 test("an upgrade of a provider home is not resumed from the journal in its home", async (t) => {

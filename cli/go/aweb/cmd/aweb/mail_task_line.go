@@ -10,10 +10,11 @@ import (
 	"github.com/awebai/aw/aweb/internal/termtext"
 )
 
-// A thread's Task line (`task: <slug|none>`, reyero.app-threads, "Three quiet
-// lines, v1") is written by `mail send --task` and `mail ask --task`, never by
-// hand (mail_hand_lines.go). The lines that a send writes beside its mail go
-// in one order: the parent line, then the task line.
+// A thread's Task line (`task: <slug|none>`; the app's document
+// docs/mail-forms-v1.md of github.com/awebai/aweb-ui, branch reyero, "Three
+// quiet lines, v1") is written by `mail send --task` and `mail ask --task`,
+// never by hand (mail_hand_lines.go). The lines that a send writes beside its
+// mail go in one order: the parent line, then the task line.
 //
 //   - A new thread with --parent (not none): the parent line opens it, then
 //     the task line, then the mail.
@@ -30,9 +31,6 @@ import (
 // writes no line twice and opens no second thread.
 
 const codeTaskInvalid = "task_invalid"
-
-// taskLinePrefix starts a thread's task line.
-const taskLinePrefix = "task: "
 
 // taskFlag is --task's value: a Task's slug or none.
 func taskFlag(raw string) (string, error) {
@@ -99,19 +97,51 @@ func sendMailWithLines(c messaging, send mailRequestSender, req *awid.SendMessag
 			mails++
 		}
 	}
-	if mails > 1 && req.MessageID == "" && (req.EncryptE2EE || c.SignsMail()) {
-		id, err := awid.GenerateUUID4()
-		if err != nil {
-			return nil, nil, err
-		}
-		chooseMessageID(req, id)
-		resp, names, err := sendMailAndItsLines(send, req, parent, task, bodyless)
-		if resp != nil && resp.Result == resultSent {
-			resp.Result = "" // It is said of an ID that the caller chose.
-		}
-		return resp, names, err
+	all := func() (*awid.SendMessageResponse, []string, error) {
+		return sendMailAndItsLines(send, req, parent, task, bodyless)
 	}
-	return sendMailAndItsLines(send, req, parent, task, bodyless)
+	if mails > 1 {
+		return sendUnderOneID(c, req, all)
+	}
+	return all()
+}
+
+// sendMailAfterLine is sendMailWithLines for a line of a thread's own command,
+// which goes before req into a thread that exists.
+func sendMailAfterLine(c messaging, send mailRequestSender, req *awid.SendMessageRequest, line threadLine, again sendAgain) (*awid.SendMessageResponse, []string, error) {
+	resp, names, err := sendUnderOneID(c, req, func() (*awid.SendMessageResponse, []string, error) {
+		if req.SettleByMessageID {
+			line.messageID = lineMessageID(req.MessageID, line.name)
+		}
+		resp, err := sendMailAndLines(send, req, []threadLine{line})
+		return resp, []string{line.name}, err
+	})
+	if err != nil {
+		var half *halfSentError
+		if errors.As(err, &half) {
+			half.again = again
+		}
+		return nil, nil, chosenSendError(err)
+	}
+	return resp, names, nil
+}
+
+// sendUnderOneID is all, which sends more than one mail for req, under an ID
+// chosen here when the caller of the command chose none.
+func sendUnderOneID(c messaging, req *awid.SendMessageRequest, all func() (*awid.SendMessageResponse, []string, error)) (*awid.SendMessageResponse, []string, error) {
+	if req.MessageID != "" || !req.EncryptE2EE && !c.SignsMail() {
+		return all()
+	}
+	id, err := awid.GenerateUUID4()
+	if err != nil {
+		return nil, nil, err
+	}
+	chooseMessageID(req, id)
+	resp, names, err := all()
+	if resp != nil && resp.Result == resultSent {
+		resp.Result = "" // It is said of an ID that the caller chose.
+	}
+	return resp, names, err
 }
 
 func sendMailAndItsLines(send mailRequestSender, req *awid.SendMessageRequest, parent, task string, bodyless bool) (*awid.SendMessageResponse, []string, error) {
@@ -274,6 +304,10 @@ type halfSentError struct {
 type sendAgain struct {
 	mailbox   string
 	plaintext bool
+	// asked are the questions that --question gave (questionFlags), and noText
+	// whether nothing was said before them.
+	asked  []awid.ThreadQuestion
+	noText bool
 }
 
 func (e *halfSentError) what() string {
@@ -305,6 +339,9 @@ func (e *halfSentError) Error() string {
 // writes nothing twice. Lines alone whose IDs one command cannot give have a
 // command each.
 func (e *halfSentError) rest() string {
+	if commands := e.threadCommands(); commands != nil {
+		return strings.Join(commands, "\n  ")
+	}
 	if e.mail || len(e.missing) == 1 {
 		return e.command(e.missing)
 	}
@@ -360,6 +397,54 @@ func (e *halfSentError) command(lines []threadLine) string {
 		command += " --priority " + shellQuoteIfNeeded(termtext.Line(string(priority)))
 	}
 	return command + " --body-file FILE"
+}
+
+// threadCommands are rest for a mail that only `aweb thread` sends (news, and
+// questions given with --question), each as a command, or nil.
+func (e *halfSentError) threadCommands() []string {
+	if !e.mail || e.req.ThreadAct == nil {
+		return nil
+	}
+	var commands []string
+	command := "aweb thread "
+	flag := func(name, value string) { command += " --" + name + " " + shellQuoteIfNeeded(termtext.Line(value)) }
+	switch {
+	case e.req.ThreadAct.Act == awid.ThreadUpdate:
+		command += "update" + e.again.mailbox + " --conversation-id " + e.conversationID
+		for _, line := range e.missing {
+			points, _ := updateListOf(line.body)
+			for _, point := range points {
+				if point.Done {
+					flag("done", point.Name)
+				} else {
+					flag("point", point.Name)
+				}
+			}
+		}
+	case len(e.again.asked) > 0:
+		// The command that asks takes neither --parent nor --task.
+		if len(e.missing) > 0 {
+			lines := *e
+			lines.mail = false
+			commands = []string{lines.rest()}
+		}
+		command += "ask" + e.again.mailbox + " --conversation-id " + e.conversationID
+		for _, question := range e.again.asked {
+			flag("question", question.Text)
+			for _, choice := range question.Choices {
+				flag("choice", choice)
+			}
+		}
+	default:
+		return nil
+	}
+	if e.req.SettleByMessageID {
+		command += " --message-id " + e.req.MessageID
+	}
+	if !e.again.noText {
+		command += " --body-file FILE"
+	}
+	return append(commands, command)
 }
 
 // halfSentCause is what stopped the rest of a command whose first mail went.

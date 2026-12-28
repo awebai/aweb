@@ -38,10 +38,12 @@ from test_messages_http import (
     _insert_agent_encryption_assertion,
 )
 from member_rows import member_name_prefix
+from prompt_server import PromptServer
 
 
 def _socket():
-    sock = socket.socket()
+    # The protocol by name, as in privacy_stack: no 40 ms wait for each answer.
+    sock = socket.socket(proto=socket.IPPROTO_TCP)
     sock.bind(("127.0.0.1", 0))
     return sock
 
@@ -52,7 +54,7 @@ def _origin(sock):
 
 @asynccontextmanager
 async def _listener(app, sock):
-    server = uvicorn.Server(
+    server = PromptServer(
         uvicorn.Config(app, lifespan="off", log_level="error", ws="none")
     )
     serving = asyncio.create_task(server.serve(sockets=[sock]))

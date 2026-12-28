@@ -102,10 +102,12 @@ export function turnBoundary(home, { startedAt, harness = null } = {}) {
  *  `event` or an `at` that is an instant, a row with no `startedAt` and no pending start, a record from before the start that counts, and a
  *  Claude Code turn-start older than CLAUDE_OPEN_TURN_MAX_MS. A record's other keys are not read.
  *  Never throws. */
-export function tmuxActivity(home, { startedAt, harness = null, now = Date.now() } = {}) {
+export function tmuxActivity(home, options) { return lastTurn(home, options)?.activity ?? null; }
+/** The same with its time → `{ activity, at }` (`at` in ms), or null when nothing says it. */
+export function lastTurn(home, { startedAt, harness = null, now = Date.now() } = {}) {
   const last = turnBoundary(home, { startedAt, harness });
   if (!last) return null;
-  if (last.event === TURN_EVENT.END) return ACTIVITY.IDLE;
+  if (last.event === TURN_EVENT.END) return { activity: ACTIVITY.IDLE, at: last.at };
   if (harness === "claude" && now - last.at > CLAUDE_OPEN_TURN_MAX_MS) return null;
-  return ACTIVITY.WORKING;
+  return { activity: ACTIVITY.WORKING, at: last.at };
 }

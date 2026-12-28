@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/internal/founderauth"
+	"github.com/awebai/aw/aweb/internal/termtext"
 )
 
 // heldApplyWait is how long a command waits for the yes to an apply in the
@@ -40,7 +41,7 @@ func appliedInBrowser(ctx context.Context, show io.Writer, poll time.Duration, c
 			return refuse("apply_refused", "aweb-org.yaml wasn't put into effect: %s.", why)
 		}
 		if now.ApproveURL != "" && !shown {
-			fmt.Fprintf(show, "To put aweb-org.yaml into effect, say yes in your browser:\n  %s\n%s", now.ApproveURL, heldCompares(commit, ""))
+			fmt.Fprintf(show, "To put aweb-org.yaml into effect, say yes in your browser:\n  %s\n%s", termtext.Line(now.ApproveURL), heldCompares(commit, ""))
 			shown = true
 		}
 		if !time.Now().Before(until) {

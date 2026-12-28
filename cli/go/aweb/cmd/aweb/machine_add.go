@@ -18,6 +18,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/awebai/aw/aweb/internal/wakeservice"
 	"github.com/spf13/cobra"
 )
@@ -108,6 +109,8 @@ func newMachineCommand() *cobra.Command {
 	machine.AddCommand(add)
 	machine.AddCommand(newMachineActServiceCommand())
 	machine.AddCommand(newMachineReportAgentsCommand(confirmReports))
+	machine.AddCommand(newMachineAppLinkCommand())
+	machine.AddCommand(newMachineCheckCommand())
 	machine.AddCommand(newMachineRemoveCommand())
 	machine.AddCommand(newMachineReparentCommand())
 	return machine
@@ -326,11 +329,7 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 	if err != nil {
 		return machineAddOutput{}, err
 	}
-	name := person.Address
-	if name == "" {
-		name = "you"
-	}
-	question := fmt.Sprintf("Add this machine, so the agents on it act for %s? aweb will also run in the background so mail reaches them, and Claude Code will trust their folders. [y/N] ", name)
+	question := machineAddQuestion(person.Address)
 	if err := personSignsFor(ctx, machine, machineID, machineKey, person, question, resolver); err != nil {
 		return machineAddOutput{}, err
 	}
@@ -365,6 +364,15 @@ func personSignsFor(ctx context.Context, home standinghome.Home, id, key string,
 	}
 	_, err = executeIDParentImport(ctx, home, response, idParentImportInput{Domain: person.Domain, Resolver: resolver, Issuer: read})
 	return err
+}
+
+// machineAddQuestion asks the person at address whether the machine is theirs.
+func machineAddQuestion(address string) string {
+	name := termtext.Line(address)
+	if name == "" {
+		name = "you"
+	}
+	return fmt.Sprintf("Add this machine, so the agents on it act for %s? aweb will also run in the background so mail reaches them, and Claude Code will trust their folders. [y/N] ", name)
 }
 
 // machineRequest is the request the machine makes of the person, and the

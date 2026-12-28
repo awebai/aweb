@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
@@ -169,7 +170,7 @@ func TestCheckNewThreadParent(t *testing.T) {
 				c.person = &humanSigningSession{}
 			}
 			asked := false
-			err := checkNewThreadParent(c, tc.parent, func() (bool, error) { asked = true; return tc.isPerson, tc.isErr })
+			err := checkNewThreadParent(t.Context(), c, tc.parent, func() (bool, error) { asked = true; return tc.isPerson, tc.isErr })
 			if tc.want == "error" {
 				if !errors.Is(err, failed) {
 					t.Fatalf("err %v; want the failed check", err)
@@ -182,7 +183,7 @@ func TestCheckNewThreadParent(t *testing.T) {
 			}
 		})
 	}
-	err := checkNewThreadParent(messaging{Home: agentSeat(t, leadRecord())}, "", func() (bool, error) { return true, nil })
+	err := checkNewThreadParent(t.Context(), messaging{Home: agentSeat(t, leadRecord())}, "", func() (bool, error) { return true, nil })
 	var r *refusal
 	if !errors.As(err, &r) || r.exit != 2 || r.message != "Your thread with the person needs its parent: --parent <conversation_id>. Ask your coordinator (kingsley) for it; nothing was sent" {
 		t.Fatalf("the refusal: %+v", err)
@@ -310,6 +311,54 @@ func TestTiedAgentsIn(t *testing.T) {
 	}
 	if got := tiedAgentsIn(rows, testParentUUID2, "weasley-other"); len(got) != 0 {
 		t.Fatalf("the resolving agent counts itself: %+v", got)
+	}
+}
+
+// The agents are read from the agent's own organisation folder; an identity
+// with no record reads nothing; a read that fails refuses with exit 75.
+func TestTiedAgentsOf(t *testing.T) {
+	previous := readStatusRows
+	t.Cleanup(func() { readStatusRows = previous })
+	var read []string
+	rows, readErr := []statusRow(nil), error(nil)
+	readStatusRows = func(_ context.Context, deployment string) ([]statusRow, error) {
+		read = append(read, deployment)
+		return rows, readErr
+	}
+	if got, err := tiedAgentsOf(context.Background(), agentSeat(t, nil), testParentUUID1); err != nil || got != nil || len(read) != 0 {
+		t.Fatalf("no record: %+v, %v, read %v; want nothing read", got, err, read)
+	}
+	noFolder := leadRecord()
+	delete(noFolder, "workspace")
+	if got, err := tiedAgentsOf(context.Background(), agentSeat(t, noFolder), testParentUUID1); err != nil || got != nil || len(read) != 0 {
+		t.Fatalf("no organisation folder: %+v, %v, read %v; want nothing read", got, err, read)
+	}
+	rows = []statusRow{{Instance: "writer-fix", LiveState: "idle", ForThread: &struct {
+		ConversationID string `json:"conversationId"`
+	}{testParentUUID1}}}
+	got, err := tiedAgentsOf(context.Background(), agentSeat(t, leadRecord()), testParentUUID1)
+	if err != nil || !reflect.DeepEqual(got, []tiedAgent{{"writer-fix", "idle"}}) || !reflect.DeepEqual(read, []string{"/org"}) {
+		t.Fatalf("a lead's thread: %+v, %v, read %v", got, err, read)
+	}
+	readErr = errors.New("the framework\nfailed")
+	_, err = tiedAgentsOf(context.Background(), agentSeat(t, leadRecord()), testParentUUID1)
+	var r *refusal
+	if !errors.As(err, &r) || r.code != codeAgentsCheckUnavailable || r.exit != exitParentCheckUnavailable || !strings.Contains(r.message, "(the framework failed)") {
+		t.Fatalf("a failed read: %+v; want %s with exit %d", err, codeAgentsCheckUnavailable, exitParentCheckUnavailable)
+	}
+	// A read that does not answer is cut at the deadline: the resolve does
+	// not wait on it.
+	previousTimeout := agentsCheckTimeout
+	t.Cleanup(func() { agentsCheckTimeout = previousTimeout })
+	agentsCheckTimeout = 20 * time.Millisecond
+	readStatusRows = func(ctx context.Context, _ string) ([]statusRow, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	_, err = tiedAgentsOf(context.Background(), agentSeat(t, leadRecord()), testParentUUID1)
+	if !errors.As(err, &r) || r.code != codeAgentsCheckUnavailable || r.exit != exitParentCheckUnavailable ||
+		!strings.Contains(r.message, "(the framework's status did not answer within 20ms)") {
+		t.Fatalf("a read that does not answer: %+v; want %s with exit %d", err, codeAgentsCheckUnavailable, exitParentCheckUnavailable)
 	}
 }
 

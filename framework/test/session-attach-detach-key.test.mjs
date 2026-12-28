@@ -14,7 +14,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
-import { SESSION_DETACHED_EXIT, isDetachKey, prepareSessionViewer, tmuxForwardsBoundKey } from "../lib/session-viewer.mjs";
+import { SESSION_DETACHED_EXIT, isDetachKey, prepareSessionViewer, tmuxForwardsBoundKey, tmuxReadsPasteMarks } from "../lib/session-viewer.mjs";
 import { fixtureBase, isolateSessionEnvironment, systemExecutable, waitUntil } from "./helpers/host-fixture.mjs";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
 
@@ -61,6 +61,8 @@ const LOCKED_PREFIX = "oatsview-locked-prefix";
 /** Every viewer has tables of its own, named as its session; a viewer without a key has a C-b
  *  table beside it, `<session>-prefix`, on a tmux that forwards a key after C-b (#1502 part D). */
 const FORWARDS = tmuxForwardsBoundKey(execFileSync(REAL_TMUX, ["-V"], { encoding: "utf8", timeout: 10000 }));
+/** Whether this tmux reads the marks that a terminal puts around a paste. */
+const PASTE_MARKS = tmuxReadsPasteMarks(execFileSync(REAL_TMUX, ["-V"], { encoding: "utf8", timeout: 10000 }));
 /** The keys a viewer without a key holds in its own table: every viewer's, and the C-b that enters
  *  its C-b table. */
 const lockedBindings = () => (FORWARDS ? bindings("C-b") : bindings());
@@ -94,15 +96,17 @@ process.stdout.write("pane-ready:");
 // for mouse reports (button events, SGR encoding), so a wheel turn is its own to read.
 const grabbingProgram = join(base, "agent-pane-mouse.mjs");
 writeFileSync(grabbingProgram, readFileSync(paneProgram, "utf8").replace('process.stdout.write("pane-ready:");', 'process.stdout.write("\\u001b[?1000h\\u001b[?1006hpane-ready:");'));
+// The same agent when it asks its terminal to mark a paste, as Claude Code does.
+const pastedProgram = join(base, "agent-pane-paste.mjs");
+writeFileSync(pastedProgram, readFileSync(paneProgram, "utf8").replace('process.stdout.write("pane-ready:");', 'process.stdout.write("\\u001b[?2004hpane-ready:");'));
 tmuxOn(AGENTS, "new-session", "-d", "-s", SESSION, "-n", "hq", "-x", "120", "-y", "40", "-c", base, "cat");
-// press() sends a whole key sequence at once. Before 3.7, tmux takes keys it handles less than
-// `assume-paste-time` (1 ms) apart for a paste and, from the third key, gives them to the pane
-// without reading any key table: 3.4 as keys, 3.6 as the terminal's bytes (Up is `^[OA` from a
-// terminal in keypad mode). tmux 3.7 no longer guesses for a terminal that brackets its pastes, as
-// TERM does. Off, every key pressed here goes through the viewer's tables on every tmux, whatever
-// its timing. Typed keys that reach tmux buffered (a slow link) can still meet the guess on 3.6:
-// that is tmux's, with or without a viewer (tmux/tmux#5031), not what these tests check (#1735).
-tmuxOn(AGENTS, "set-option", "-g", "assume-paste-time", "0");
+// press() sends a whole key sequence at once, as keys arrive that a slow line held back. Before 3.7, tmux
+// takes keys it handles less than `assume-paste-time` (1 ms) apart for a paste and, from the third key,
+// gives them to the pane without reading any key table (#1735, tmux/tmux#5031). From 3.4 on the viewer
+// turns that guess off for its own session, so nothing here does it for the server. An older tmux needs
+// the guess, because it does not read a paste's marks: there it is off for this server only, so that every
+// key pressed goes through the viewer's tables on every tmux.
+if (!PASTE_MARKS) tmuxOn(AGENTS, "set-option", "-g", "assume-paste-time", "0");
 // The terminals. A pane stays after its command so that a failure can show what it printed.
 tmuxOn(TERM, "new-session", "-d", "-s", "term", "-n", "hold", "-x", "120", "-y", "40", "-c", base, "cat");
 tmuxOn(TERM, "set-option", "-g", "remain-on-exit", "on");
@@ -197,6 +201,16 @@ async function view(a, { key, front, attach = true, group = false, extra = [] } 
   }
   return viewer;
 }
+/** SIGKILL a viewer's `oats` and its client together, as oomd or a stop timeout does. `oats` is stopped
+ *  first, so that neither sees the other go: with `oats` gone its shell ends and the terminal hangs up on
+ *  the client, which then leaves with a word to tmux, and tmux runs no client-detached hook for it (the
+ *  next attach's sweep removes that viewer); with the client gone, `oats` cleans up itself. */
+function killTogether(viewer) {
+  const oats = viewer.pid(), client = viewer.clientPid();
+  process.kill(oats, "SIGSTOP");
+  process.kill(client, "SIGKILL");
+  process.kill(oats, "SIGKILL");
+}
 /** An SGR report of the wheel turned up over column 10, row 5: what a terminal sends tmux. */
 const WHEEL_UP = "\u001b[<64;10;5M";
 
@@ -277,10 +291,11 @@ for (const order of ["keyed, then plain", "plain, then keyed"]) {
     assert.equal(plain.isAttached(), true);
     assert.equal(plain.status(), null);
 
-    // The key in the keyed viewer: that client leaves, its agent never reads the key.
-    keyed.press("C-\\");
+    // The key in the keyed viewer: that client leaves, its agent never reads the key, also when the key
+    // comes in one piece with the keys before it.
+    keyed.press("y", "z", "C-\\");
     assert.equal(await keyed.ended(), SESSION_DETACHED_EXIT, keyed.shows());
-    assert.equal(typed(keyedAgent), "^Bd", "the key is taken from the agent's input");
+    await waitUntil(() => typed(keyedAgent) === "^Bdyz", `the key is taken from the agent's input (it read ${JSON.stringify(typed(keyedAgent))})`);
     assert.equal(plain.isAttached(), true, "the other viewer is untouched");
     assert.equal(plain.status(), null);
     assert.deepEqual(viewerSessions(), [plain.session]);
@@ -398,15 +413,16 @@ test("a viewer without a detach key: its status line names its scroll keys; C-b 
   viewer.press("q");
   await waitUntil(() => inMode(a) === "0", "q left copy mode");
   assert.equal(typed(a), "", "the agent read nothing of C-b [ or q");
-  // Every other key after C-b: both keys, in order, nothing lost and no timeout.
-  viewer.press("C-b", "n", "C-b", "c", "C-b", "C-b", "C-b", "Up", "z");
-  await waitUntil(() => typed(a) === "^Bn^Bc^B^B^B^[[Az", `the agent read every key (it read ${JSON.stringify(typed(a))})`);
+  // Every other key after C-b: both keys, in order, nothing lost and no timeout. The key before the first
+  // C-b makes the key after it the third of one piece, which tmux took for a paste (the C-b was lost).
+  viewer.press("x", "C-b", "n", "C-b", "c", "C-b", "C-b", "C-b", "Up", "z");
+  await waitUntil(() => typed(a) === "x^Bn^Bc^B^B^B^[[Az", `the agent read every key (it read ${JSON.stringify(typed(a))})`);
   // C-b then the wheel: the C-b reaches the agent, and the wheel scrolls as it does alone.
   viewer.press("C-b"); viewer.send(WHEEL_UP);
   await waitUntil(() => inMode(a) === "1", `the wheel after C-b put the pane in copy mode; the terminal shows: ${viewer.shows()}`);
   viewer.press("q");
   await waitUntil(() => inMode(a) === "0", "q left copy mode");
-  assert.equal(typed(a), "^Bn^Bc^B^B^B^[[Az^B");
+  assert.equal(typed(a), "x^Bn^Bc^B^B^B^[[Az^B");
   // The lock: the viewer keeps one window, and its agent's window ending ends it.
   assert.deepEqual(lines(tmuxOn(AGENTS, "list-windows", "-t", `=${viewer.session}`, "-F", "#{window_name}")), [a.name]);
   assert.equal(viewer.isAttached(), true);
@@ -437,6 +453,31 @@ test("a viewer without a detach key: its status line names its scroll keys; C-b 
   tmuxOn(AGENTS, "kill-window", "-t", quiet.target);
   assert.equal(await third.ended(), 0, third.shows());
   nothingLeft("the quiet viewer's agent window ended");
+});
+
+test("a paste is text for the agent, with its marks, whatever is in it: C-b [ enters no copy mode, and the detach key leaves no viewer; and a paste while the pane is scrolled back leaves it there, with nothing typed at the agent", { skip: !PASTE_MARKS && "before 3.4 tmux does not read a paste's marks: only its guess by speed keeps one out of the key tables" }, async (t) => {
+  t.after(sweep);
+  const paste = (text) => `\u001b[200~${text}\u001b[201~`;
+  for (const [name, key, text, shown] of [["paste-plain", undefined, "abc\u0002[def", "abc^B[def"], ["paste-keyed", "C-\\", "abc\u001cdef", "abc^\\def"]]) {
+    const a = await agent(name, { program: pastedProgram }), viewer = await view(a, { key });
+    viewer.send(paste(text));
+    await waitUntil(() => typed(a) === `^[[200~${shown}^[[201~`, `${name}: the agent read the paste (it read ${JSON.stringify(typed(a))})`);
+    assert.equal(inMode(a), "0", name);
+    assert.equal(viewer.isAttached(), true, name);
+    // Scrolled back: the q in the paste is no key of copy mode. The key after the paste says that tmux read all of it.
+    const before = typed(a);
+    viewer.send(WHEEL_UP);
+    await waitUntil(() => inMode(a) === "1", `${name}: the wheel put the pane in copy mode`);
+    viewer.send(paste("abc quit now"));
+    viewer.press("q");
+    await waitUntil(() => inMode(a) === "0", `${name}: q left copy mode`);
+    viewer.press("z");
+    await waitUntil(() => typed(a).endsWith("z"), `${name}: the agent read z (it read ${JSON.stringify(typed(a))})`);
+    assert.equal(typed(a), `${before}z`, `${name}: nothing of the paste was typed at the agent`);
+    tmuxOn(AGENTS, "kill-window", "-t", a.target);
+    assert.equal(await viewer.ended(), 0, viewer.shows());
+  }
+  nothingLeft("two viewers that were pasted into");
 });
 
 test("KNOWN tmux LIMITATION, pinned so nobody \"fixes\" it by accident: a C-b pending in one viewer when another viewer opens is dropped (setting any session's key-table returns every client to its default table, tmux options.c), so the key after it reaches the agent alone; with no viewer opening, C-b and the next key arrive together; no viewer's opening touches another's tables (#1502 part D)", { skip: !FORWARDS && "no C-b table before tmux 3.3" }, async (t) => {
@@ -671,9 +712,7 @@ test("a viewer whose attach and client are SIGKILLed together leaves no session 
   for (const key of [undefined, "F12"]) {
     const what = key === undefined ? "plain" : "keyed";
     const viewer = await view(a, { key });
-    const client = viewer.clientPid();
-    process.kill(viewer.pid(), "SIGKILL");
-    process.kill(client, "SIGKILL");
+    killTogether(viewer);
     await waitUntil(() => viewerSessions().length === 0 && viewerTables().length === 0, `${what}: the killed viewer's session and table are gone; sessions ${viewerSessions()}, tables ${viewerTables()}`);
     nothingLeft(`a SIGKILLed ${what} viewer`);
     assert.ok(sessionsOf(AGENTS).includes(SESSION), `${what}: the agents' server is running`);
@@ -785,9 +824,7 @@ test("the one global hook entry the kernel owns, session-closed[900], is set onc
   assert.equal(hooks.length, 2, hooks.join(" | "));
   assert.match(hooks[0], /^session-closed\[0\] set-option -g @operator-closed 1$/);
   assert.match(hooks[1], /^session-closed\[900\] if-shell -F /);
-  const client = first.clientPid();
-  process.kill(first.pid(), "SIGKILL");
-  process.kill(client, "SIGKILL");
+  killTogether(first);
   await waitUntil(() => viewerTables().length === 1, `the killed viewer's table is gone; tables ${viewerTables()}`);
   assert.deepEqual(viewerTables(), [second.session]);
   second.press("F12");
@@ -806,9 +843,7 @@ test("a killed keyed viewer that no hook removed (its own client-detached hook g
   const killed = await view(a, { key: "F12", front });
   assert.deepEqual(closedHooks().filter((h) => h.startsWith("session-closed[900]")), [], "no hook entry");
   tmuxOn(AGENTS, "set-hook", "-u", "-t", `=${killed.session}:`, "client-detached");
-  const client = killed.clientPid();
-  process.kill(killed.pid(), "SIGKILL");
-  process.kill(client, "SIGKILL");
+  killTogether(killed);
   await waitUntil(() => !attached().includes(killed.session), "the killed viewer's client is gone");
   assert.deepEqual(viewerSessions(), [killed.session], "its session is left");
   assert.deepEqual(viewerTables(), [killed.session], "its table is left");

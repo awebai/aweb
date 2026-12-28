@@ -205,6 +205,12 @@ test("T3: waitingOnYou is the producers' claim, read while the session is there 
   assert.deepEqual(waiting({ present: true, state: "unknown", running: null }), ["Which branch?", "Which branch?"], "an idle session can be the one waiting");
   assert.deepEqual(waiting({ present: true, state: "shell", running: false }), [null, null]);
   assert.deepEqual(waiting({ present: false, state: "stopped", running: false }), [null, null], "a session that is gone, a lost one included");
+  // That the agent cannot hear its mail is a field of its own, by the same rule.
+  setWaiting(home, { producer: "aweb.messaging", waiting: true, reason: "attention", message: "It cannot hear its mail: HTTP 503" });
+  assert.deepEqual(waiting({ present: true, state: "unknown", running: null }), ["Which branch?", "Which branch?"]);
+  assert.equal(rowOf(fx, "asker").cannotHearMail.message, "It cannot hear its mail: HTTP 503");
+  waiting({ present: false, state: "stopped", running: false });
+  assert.equal(Object.hasOwn(rowOf(fx, "asker"), "cannotHearMail"), false);
   // A home OATS stopped carries none, and inspect does not ask its provider.
   fx.control({});
   await fx.inEnv(() => stopInstanceSession(home, {}));

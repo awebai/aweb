@@ -346,7 +346,7 @@ async def test_an_idle_minute_costs_the_same_with_10_and_with_40_teams(
             redis=env.redis,
             registry_client=env.app.state.awid_registry_client,
             on_mutation=None,
-            interval_seconds=0.001,
+            interval_seconds=0,
         )
         assert result.presence is not None
         return result.presence

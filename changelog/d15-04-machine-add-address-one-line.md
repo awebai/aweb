@@ -1,0 +1,1 @@
+- The question of `aweb machine add` prints your address as one line. A line break, a tab or another control character in it is shown as an escape, such as `\x0a`.
