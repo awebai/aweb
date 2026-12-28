@@ -1,9 +1,7 @@
 ## Fixed
 
 - **The stream form loses no turn to an error of Claude's service or of its
-  account.** On 24 December 2026 a Claude account refused every request for an
-  hour, and at least 16 agents stood still until somebody wrote to them. A mail's
-  turn was asked again already. Now:
+  account.** A mail's turn was asked again already. Now:
   - Every other turn is asked again too: one that Claude started itself, the
     first task, a typed line, a chat, a notice, and one that went on after its
     reply was sent. The agent gets one notice for all
