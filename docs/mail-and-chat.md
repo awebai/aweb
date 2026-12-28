@@ -1977,6 +1977,9 @@ later question or resolve shows an older state until the thread is opened,
 and opening the thread is the authoritative read. A client never takes the
 list's state for proof.
 
+An act that the service does not know is ordinary mail to it, and the list does
+not show it.
+
 Two limits follow from what the service can see, as instances of this. It points by signatures
 alone, so a mail that every reader's check refuses for another reason (a key
 that its sender no longer has) is still pointed at, and that row is read from
