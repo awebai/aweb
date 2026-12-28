@@ -30,7 +30,7 @@ function permanentClient(path) {
 }
 
 /** The client of the pair that this file is in, or null in a home's copy of it. */
-function pairClient() {
+export function pairClient() {
   const path = fileURLToPath(new URL("../../../../../aweb", import.meta.url));
   return lstatSync(path, { throwIfNoEntry: false })?.isFile() ? permanentClient(path) : null;
 }

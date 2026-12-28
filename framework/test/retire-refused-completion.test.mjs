@@ -341,7 +341,6 @@ test("a scheduled self-retire that fails after a retire hook started: its marker
 });
 
 test("a scheduled self-retire whose removal of the home fails part way, with no hook started: its marker stays; the workspace's log holds the retired row and then the retire-refused one", async (t) => {
-  if (ROOT) { t.skip(SKIP_FOR_ROOT); return; }
   const f = deployment(t);
   const i = await f.spawn("partial");
   // A home whose record names no repository and says that no capability has a retire hook: its
@@ -349,12 +348,13 @@ test("a scheduled self-retire whose removal of the home fails part way, with no 
   const { repo, ...record } = readJson(join(i.home, "instance.json"));
   assert.equal(typeof repo, "string", "fixture premise: the spawn recorded the repository");
   writeFileSync(join(i.home, "instance.json"), JSON.stringify({ ...record, capabilityRuntime: [] }, null, 2) + "\n");
-  // The inspections and the recovery copy read it; the removal cannot empty it.
-  mkdirSync(join(i.home, "notes", "ro"), { recursive: true });
-  writeFileSync(join(i.home, "notes", "ro", "f"), "in a read-only directory\n");
-  chmodSync(join(i.home, "notes", "ro"), 0o555);
-  const scheduled = await f.schedule(i);
-  await f.ended(scheduled.completionPid);
+  mkdirSync(join(i.home, "notes"));
+  // An older kernel's marker names no completion: it is this scheduling's, whoever completes it.
+  const intent = f.intent(i);
+  writeFileSync(i.marker, JSON.stringify(intent, null, 2) + "\n");
+  // The system refuses the removal of one of the home's folders.
+  const run = f.completeGated(intent, [{ name: "removal", fn: "rmSync", path: join(i.home, "notes"), throws: "EBUSY" }]);
+  try { await run.done; } finally { await run.finish(); }
 
   const outcome = readJson(i.result);
   assert.deepEqual({ ok: outcome.ok, code: outcome.error.code }, { ok: false, code: "E_LIFECYCLE_FAILED" });
