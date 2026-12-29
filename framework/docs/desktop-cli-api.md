@@ -7215,6 +7215,12 @@ A first retire prints the **raw receipt**, not an envelope:
   removed unplanned (OATS 0.52.0; it was `E_PLAN_STALE`, a code that says
   nothing happened, answered after the hooks: #895).
   The key is additive.
+- A folder of the home that cannot be emptied, because it is another user's or
+  the system refuses a write into it, stops the retire with
+  `E_WORK_PRESERVATION_FAILED` naming the folder before anything runs (no
+  session stop, no retire hook), `--force` included. One that only lacks its
+  owner's write permission stops nothing: the retire opens it
+  ([the removal of the home](souls-and-instances.md#the-removal-of-the-home)).
 - `warnings` also says what the retire left the attached children of a tree
   it moved or removed with, one string per child, for `work/` and for each
   extra tree. A child that could not be repointed to a retained tree:
@@ -7398,7 +7404,10 @@ hooks and judges the cleanup, and writes its `retired` row, with their
 `meta` as if it had run them. A hook that had not ended is run again. Only
 a take-over reads the list: a retire that returns removes its claim, so
 the retry of a quarantined home, and each retry a self-retire's completion
-makes of a cleanup its hooks left incomplete, runs every hook again. A
+makes of a cleanup its hooks left incomplete, runs every hook again. One other
+retire skips the hooks that were done: the one after a removal of the home that
+failed, which reads them from `.oats-retirement/removals/<instance>.json`
+([the removal of the home](souls-and-instances.md#the-removal-of-the-home)). A
 claim without the list, or whose list names another incarnation, skips
 nothing, and of a list only the entries that name a capability of this
 home with a retire hook count. Until

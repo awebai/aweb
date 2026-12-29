@@ -140,6 +140,7 @@ export { exactTreeDigest, fingerprintTree, generatedWorkDigest, KERNEL_HOME_RECE
 import { canonicalJson, parseStrictJson } from "./canonical-json.mjs";
 import { readPortableBytes } from "./bounded-read.mjs";
 import { copyTreeSafe, entriesAsBytes, joinBytes, pathBytes, tooLargeToRead, treeDisagreement } from "./tree-copy.mjs";
+import { dropRemovalRecord, foldersThatStay, openFolders, readRemovalRecord, removeHome, writeRefused, writeRemovalRecord } from "./retire-removal.mjs";
 import { readAheadConsumed, readingAhead } from "./read-ahead.mjs";
 import { hashFile, readFilePieces, readFileUpTo } from "./file-pieces.mjs";
 import { PROVIDER_TREE_GIT, assertSameWorktreeHead, filterOverrides, gitRead, gitRefPresence, gitRepoRead, gitRepoRun, headName, workTreeOverrides, worktreeCommitUnreached, worktreeHead } from "./instance-git.mjs";
@@ -1599,8 +1600,9 @@ export function runLifecycleHooks(event, o) {
  *  of a capability that publishes its receipt (`spawnReceipt`), which it yields for (runReceiptHook).
  *  `receipts` (the spawn's): `{ commit(meta), onStart(group), survived() }`, the marker's writer for
  *  each frame, handed the hooks' meta with that frame's receipt in it, for the hook's group, and
- *  what is told when that group survived its ending. */
-function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta = {}, extraEnv = {}, assertRoots, finished, onFinished, receipts }) {
+ *  what is told when that group survived its ending. `retry`: a retire of a home whose cleanup did
+ *  not finish before (pairHook). */
+function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta = {}, extraEnv = {}, assertRoots, finished, onFinished, receipts, retry = false }) {
   const results = { meta: {}, briefs: [], warnings: [], order: [], launch: {}, env: {}, failures: [], contributions: [], volatileEnv: {}, dialogClaims: {}, refusals: {} };
   // OATS_SOUL is set for EVERY hook: a caller that does not name the soul (launch,
   // retire) gets the directory the home's spawn recorded.
@@ -1644,7 +1646,7 @@ function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId
     // (A hook whose environment cannot be made has failed, as one that ran and failed.)
     try { env = lifecycleHookEnv(event, cap, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta, extraEnv }); }
     catch (e) { ran = { error: e }; }
-    const ofPair = pairHook(event, cap, priorMeta[cap.id]);
+    const ofPair = pairHook(event, cap, priorMeta[cap.id], { retry });
     if (ofPair) delete env?.NODE_OPTIONS;
     if (!ran && event === "spawn" && cap.spawnReceipt === true) {
       if (!receipts) throw new Error(`lifecycleHookSteps: ${cap.id}'s spawn hook publishes its receipt, and this spawn has no marker for it`);
@@ -7366,11 +7368,11 @@ function nestedGitRoots(root) {
 }
 
 /** Whether the recovery can copy the branch recorded at spawn: only when Git
- *  shows it (exit 0). Asked by a quarantine retry for a worktree that is gone:
- *  a failed spawn's rollback may have deleted the branch. A branch Git cannot
- *  show (absent, or a damaged ref) is not copied; no retire deletes it, so it
- *  stays in the repository, and the quarantine's own check of the branch says
- *  whether it could be shown gone. */
+ *  shows it (exit 0). Asked by a retire for a worktree that is gone: a failed
+ *  spawn's rollback may have deleted the branch, and so may the agent, once its
+ *  work was merged. A branch Git cannot show (absent, or a damaged ref) is not
+ *  copied; no retire deletes it, so it stays in the repository, and the
+ *  quarantine's own check of the branch says whether it could be shown gone. */
 function recordedBranchExists(repo, branch) {
   if (!repo || !branch) return true;
   const r = retireGitProbe(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
@@ -9937,9 +9939,9 @@ function inspectRetirementWork(home, work, isWorktree, { recordedBranch, worktre
     // Never stamp hook-created or authored execution bytes as disposable.
     if (readdirSync(work).length) classes.push("directory work bytes");
   }
-  // For a quarantine retry whose worktree is gone, whether the recorded branch
-  // is still there to copy. Every other retire takes it to be there. Not asked
-  // for a link that leads nowhere: nothing is copied through a link (#973).
+  // For a worktree that is gone, whether the recorded branch is still there to
+  // copy: an agent can have removed both itself, once its work was merged. Not
+  // asked for a link that leads nowhere: nothing is copied through a link (#973).
   const branchExists = !directory && !link && recordedBranch && !existsSync(work) ? recordedBranchExists(recordedBranch.repo, recordedBranch.branch) : true;
   // Before anything of the worktree is read: its status describes it, not another directory.
   if (!directory && isWorktree && existsSync(work)) assertWorktreeTopLevel(work, disclosure);
@@ -11629,6 +11631,11 @@ export function claimHomeFor(verb, name, home, { waitMs = 0, [READ_CLAIM_WHEN_UN
     // that serialize a takeover (lib/claim.mjs takeOver) are of other files.
     let tookOver = null;
     const me = acquireClaim(lock, { ...refusals, facts: { action: verb }, waitMs, endHolderStep: (holder, at) => { if (at === lock) tookOver = holder; return {}; } });
+    // What this verb does may be the retire hooks' to undo: a retire whose removal failed no longer
+    // says that they are done (lib/retire-removal.mjs).
+    if (verb !== "retire" && verb !== "stop") {
+      try { dropRemovalRecord(home); } catch (e) { releaseClaim(lock, me); throw claimUnavailable(lock, e); }
+    }
     return { lock, me, tookOver };
   } catch (refusal) {
     const unwritable = readInstead ? unwritableCode(refusal) : undefined;
@@ -11994,7 +12001,7 @@ function retireSteps(root, name, o, found, at) {
   // First inspection is non-destructive. Only after it succeeds may OATS quiesce
   // the managed harness; recovery copying never races a live managed Pi.
   const owesWorktree = !!quarantine && (quarantine.cleanup.outstanding?.git || []).includes("worktree");
-  const recordedBranch = quarantine ? { repo: meta.repo, branch: meta.branch } : undefined;
+  const recordedBranch = { repo: meta.repo, branch: meta.branch };
   // Whether this retire removes the worktree, when it gets to that step.
   const worktreeRemoval = { removes: !!(o.discardWorktree || owesWorktree), repo: workMeta.repo };
   // An inspection of the home and the work. Whatever fails in it, a walk that meets an entry it
@@ -12025,6 +12032,31 @@ function retireSteps(root, name, o, found, at) {
       throw oatsError("E_WORK_PRESERVATION_FAILED", `${name}: ${locked.map((t) => `the extra worktree ${t.path} is locked${t.locked ? ` (${t.locked})` : ""}`).join("; ")}; Git will neither move nor remove a locked worktree. Unlock it with \`git worktree unlock\`, or move it out of the home, then retire again; nothing was run or removed`);
     }
   }
+  // A folder that the removal could not empty is known now too, so it refuses here, and not once the
+  // hooks have given back what the home stood for (lib/retire-removal.mjs): one of another user's, or
+  // one that the system refuses a write into. This user's own that lack the permission are given it by
+  // the steps that remove them, after every check that can still refuse. --force does not bypass it. A
+  // tree that is moved needs its own folder writable and no more. Asked again once the session has
+  // stopped, before the hooks.
+  const homeTrees = (observation) => {
+    const trees = [], extra = o.keepDir ? [] : observation.extraTrees.map((t) => t.path);
+    const ownWork = isWorktree && workIs.at === "directory";
+    if (!o.keepDir) trees.push({ path: found.home, without: [...(ownWork ? [workPath] : []), ...extra] });
+    if (ownWork && workMeta.repo && !orphanedWork) trees.push({ path: workPath, rootOnly: !worktreeRemoval.removes });
+    return [...trees, ...extra.map((path) => ({ path, rootOnly: true }))];
+  };
+  const refuseWhatStays = (observation, said) => {
+    const beside = dirname(found.home), closed = o.keepDir ? null : writeRefused(beside);
+    if (closed) throw oatsError("E_WORK_PRESERVATION_FAILED", `${name}: its home cannot be removed: the system refuses a write into ${beside} (${closed.code}). Make it writable (chmod u+w ${shq(beside)}), then retire again. ${said}`);
+    const staying = foldersThatStay(homeTrees(observation));
+    if (!staying.length) return;
+    const [first] = staying, more = staying.length > 1 ? `, and ${staying.length - 1} more of its folders` : "";
+    const why = first.uid !== undefined
+      ? `the folder ${first.path}${more} cannot be emptied: it belongs to another user (uid ${first.uid}). Make it yours (sudo chown -R "$(id -u)" ${shq(first.path)}), then retire again`
+      : `the folder ${first.path}${more} cannot be emptied: the system refuses a write into it (${first.code}). Make it writable, then retire again`;
+    throw oatsError("E_WORK_PRESERVATION_FAILED", `${name}: ${why}. ${said}`);
+  };
+  refuseWhatStays(initialObservation, `${nothingYet()}.`);
   // Harness identity is destructive authority. The mutable child metadata may
   // describe it for humans, but only the independent baseline can authorize the
   // endpoint that proves quiescence.
@@ -12209,6 +12241,7 @@ function retireSteps(root, name, o, found, at) {
       throw statedFailure(e, "E_WORK_INSPECTION_FAILED", `No recovery was written and nothing was deleted: ${soFar("its home is kept")}`);
     }
   }
+  refuseWhatStays(stableObservation, beforeHooks());
   // One recovery per retirement. The snapshot taken here, before the retire
   // hooks, is the gate: it is verified before any hook runs and is never
   // rewritten. What the hooks change is added to it afterwards. A copy that
@@ -12228,6 +12261,9 @@ function retireSteps(root, name, o, found, at) {
   // e.g. aweb signing keys) is removed. The knowledge integration harvests notes/ here;
   // the kernel itself is memory-agnostic.
   let hookResults;
+  // The home these hooks run for: its record's own time, or the time of the marker its failed start left.
+  const incarnation = [meta.createdAt, quarantine?.createdAt].find(nonEmptyString);
+  let hooksDone = [];
   if (hookRepo && !isCapturedHome(meta)) {
     // The hooks this home recorded at spawn. A home an earlier kernel spawned
     // without them needs explicit --force (retireCleanupAdmission); a captured
@@ -12243,13 +12279,14 @@ function retireSteps(root, name, o, found, at) {
     // The hooks that end are recorded in this retire's claim as they end, after those a gone
     // retire it took over from had recorded: a retire that takes this one's claim over does not
     // run them again (finishedRetireHooks). The claim is beside the home, so nothing is written
-    // into the home; a record that cannot be written leaves the hook to be run again.
+    // into the home; a record that cannot be written leaves the hook to be run again. So is a hook
+    // that a retire had done whose removal of the home then failed (lib/retire-removal.mjs).
     const claim = o[RETIRE_CLAIM];
-    const finished = finishedRetireHooks(claim?.tookOver, meta.createdAt, resolved.capabilities);
+    const finished = new Map([readRemovalRecord(found.home), claim?.tookOver].flatMap((record) => [...finishedRetireHooks(record, incarnation, resolved.capabilities)]));
     const ended = [...finished].map(([capability, answered]) => ({ capability, ...(answered !== undefined ? { meta: answered } : {}) }));
     const recordEnded = () => {
-      if (!claim?.me || typeof meta.createdAt !== "string" || !meta.createdAt) return;
-      try { recordInClaim(claim.lock, claim.me, { retireHooks: ended, retireHooksFor: meta.createdAt }); } catch { /* that hook is run again by a take-over */ }
+      if (!claim?.me || !incarnation) return;
+      try { recordInClaim(claim.lock, claim.me, { retireHooks: ended, retireHooksFor: incarnation }); } catch { /* that hook is run again by a take-over */ }
     };
     if (ended.length) recordEnded();
     hookResults = runLifecycleHooks("retire", {
@@ -12258,7 +12295,9 @@ function retireSteps(root, name, o, found, at) {
       ...(nonEmptyString(meta.soulId) ? { soulId: meta.soulId } : {}),
       contextDir: hookRepo, workspaceDir: workspaceOf(root), rootDir: root, resolved, priorMeta: meta.capabilityMeta || {},
       finished, onFinished: (capability, answered) => { ended.push({ capability, ...(isPlainObject(answered) ? { meta: answered } : {}) }); recordEnded(); },
+      retry: !!quarantine,
     });
+    hooksDone = ended.filter((hook) => hookCleanupComplete(hook.meta));
     // The hooks ran: their warnings are events now, whatever the retire does
     // next (a refusal, a quarantine), so an action a hook names outlives the
     // answer (#1749). Recorded as given, in the workspace log only.
@@ -12521,6 +12560,7 @@ function retireSteps(root, name, o, found, at) {
     for (const row of rows) {
       if (row.disposition === "remove") {
         try {
+          openFolders([{ path: row.path }]);
           git(row, ["worktree", "remove", row.path]);
           git(row, ["worktree", "prune"]);
           const real = canonicalHomePath(row.path);
@@ -12532,6 +12572,7 @@ function retireSteps(root, name, o, found, at) {
       } else {
         try {
           mkdirSync(dirname(row.movedTo), { recursive: true });
+          openFolders([{ path: row.path, rootOnly: true }]);
           git(row, ["worktree", "move", row.path, row.movedTo]);
         } catch (e) { throw failed(row, `could not be re-homed to ${row.movedTo}`, e); }
         extraWorktrees.push({ ...row, outcome: "retained" });
@@ -12596,7 +12637,7 @@ function retireSteps(root, name, o, found, at) {
         const real = canonicalHomePath(workPath);
         try {
           if (gitDir.error) throw new Error(gitDir.error);
-          if (present) gitRepoRun(gitDir.dir, ["worktree", "remove", "--force", workPath]);
+          if (present) { openFolders([{ path: workPath }]); gitRepoRun(gitDir.dir, ["worktree", "remove", "--force", workPath]); }
           gitRepoRun(gitDir.dir, ["worktree", "prune"]);
           if (entryAt(workPath) || parseWorktreeList(gitRepoRun(gitDir.dir, ["worktree", "list", "--porcelain", "-z"])).some((r) => canonicalHomePath(r.worktree) === real)) throw new Error("it is still there after `git worktree remove`");
         } catch (e) {
@@ -12610,6 +12651,7 @@ function retireSteps(root, name, o, found, at) {
       try {
         const gitDir = workRepoGitDir();
         if (gitDir.error) throw new Error(gitDir.error);
+        openFolders([{ path: workPath, rootOnly: true }]);
         gitRepoRun(gitDir.dir, ["worktree", "move", workPath, dest]);
       } catch (e) {
         throw oatsError("E_WORK_PRESERVATION_FAILED", `${name}: the worktree at ${workPath} could not be re-homed to ${dest} (${String(e.stderr ?? e.message ?? "").trim()})${alreadyDone() ? `.${alreadyDone()} The` : "; the"} home is kept so nothing is lost — resolve and retry, or pass --discard-worktree to remove the worktree instead`);
@@ -12788,10 +12830,15 @@ function retireSteps(root, name, o, found, at) {
         sessionSaid()].join("; ") + treesDone();
     };
     at.lead = () => `${name}: the directory at ${found.home} could not be removed`;
-    rmSync(found.home, { recursive: true, force: true });
+    // From here on a next retire finds a home whose hooks may be done and what they read may be gone:
+    // it is told which are done. A record that cannot be written leaves them to be run again.
+    if (incarnation) try { writeRemovalRecord(found.home, hooksDone, incarnation); } catch { /* see above */ }
+    openFolders([{ path: found.home }]);
+    removeHome(found.home);
     at.lead = () => `${name}: its home was removed, and a file the retire leaves beside it could not be`;
     // (The kernel's own copies of a provider home's modules go with the home.)
     removeModulesStore(found.home);
+    dropRemovalRecord(found.home);
     rmSync(directoryFallbackPath, { force: true });
     // The owed retirement is paid: clear the pending marker, and the failed
     // outcome an earlier deferred attempt may have left beside the home; a
