@@ -26,5 +26,15 @@ teams:
       - aweb.team/weasley
       - aweb.team/luna
       - aweb.team/moody
-  juan: {souls: [aweb-agent]}
+  juan:
+    warm-coordinator: aweb.team/kingsley
+    souls:
+      - aweb-agent
+      - aweb.team/kingsley
+      - aweb.team/aweb-expert
+      - aweb.team/ui-expert
+      - aweb.team/coordination-expert
+      - aweb.team/weasley
+      - aweb.team/luna
+      - aweb.team/moody
   pepe: {souls: []}
