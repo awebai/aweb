@@ -172,6 +172,7 @@ describe('a Task in a Project of the hosted service, with no mark of its own', (
     const ran = await aworkWith(mark, 'ana', task ? ['set', task, '--project', project] : ['add', '--project', project, unique('Disk')]);
     expect(ran.acted).toBe(true);
     expectRefused(ran, `${project} belongs to the hosted service`);
+    if (!task) expect(ran.out).toMatch(/add_work_item\(task-[a-z0-9-]+\)/);
     expect(await rows('work_project_task_slugs', { project })).toEqual([]);
   });
 

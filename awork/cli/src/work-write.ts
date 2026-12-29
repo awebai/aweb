@@ -778,6 +778,8 @@ export async function createTaskRecord(
       }
     }
   });
+  // A later step that fails names the Task that stands.
+  completed[0] = `add_work_item(${slug})`;
   if (input.areaSlug) {
     await runStep(completed, `link_task_for_area(${input.areaSlug})`, () =>
       ctx.client.invokeMutation('link_task_for_area', { task: slug, area: input.areaSlug }),
@@ -786,7 +788,7 @@ export async function createTaskRecord(
   // After the Area: when the Project does not take it, the Task still stands in a list.
   const project = input.projectSlug;
   if (project) {
-    await runStep(completed, `${slug}, link_task_for_project(${project})`, () =>
+    await runStep(completed, `link_task_for_project(${project})`, () =>
       joinProject(ctx.client, 'awork add', slug, project, async () => input.holder),
     );
   }
@@ -2227,10 +2229,13 @@ async function cmdWorkConfirm(args: readonly string[], ctx: WorkWriteContext): P
   await linkReplaced(ctx, completed, note, replaces);
   const freed = await setFreeWaitingTasks(ctx.client, 'Task', slug);
   // The mark of the hosted service can be newer than the proposal.
-  const stays = move !== undefined && (await hostedBy(ctx.client, move.kind, move.slug)) !== null;
-  const moves = move && (stays
-    ? `it moves nothing now: ${move.slug} belongs to the hosted service, and only its holder hands it over`
-    : `it ${movesLine(move.slug, move.to)}, with any person's key: awork set ${move.slug} --owner ${move.to} --by-decision ${note}`);
+  // The decision is written: when this read fails, the answer says so, and is no error.
+  const stays = move === undefined ? false : await hostedBy(ctx.client, move.kind, move.slug).then((by) => by !== null, () => null);
+  const moves = move && (stays === null
+    ? `the decision stands. Whether it moves ${move.slug} now could not be read: awork ${move.slug}`
+    : stays
+      ? `it moves nothing now: ${move.slug} belongs to the hosted service, and only its holder hands it over`
+      : `it ${movesLine(move.slug, move.to)}, with any person's key: awork set ${move.slug} --owner ${move.to} --by-decision ${note}`);
   return {
     text: [
       `confirmed ${slug} -> ${note} (part ${part}, yes: ${yes.join(', ')})`,
@@ -2238,7 +2243,7 @@ async function cmdWorkConfirm(args: readonly string[], ctx: WorkWriteContext): P
       ...(moves ? [moves] : []),
       ...freed.map((f) => `set free: ${f}`),
     ].join('\n'),
-    json: { verb: 'confirm', proposal: slug, part, decided: true, yes, note, ...(move ? { move_to: move.to, movable: !stays } : {}), completed_on: today, ...(replaces ? { replaces } : {}), ...(freed.length > 0 ? { freed } : {}) },
+    json: { verb: 'confirm', proposal: slug, part, decided: true, yes, note, ...(move ? { move_to: move.to, movable: stays === null ? null : !stays } : {}), completed_on: today, ...(replaces ? { replaces } : {}), ...(freed.length > 0 ? { freed } : {}) },
     exitCode: EXIT_OK,
     logTarget: `confirm:${note}`,
   };
