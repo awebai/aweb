@@ -15,7 +15,7 @@ rules:
   every-agent-answers-to-a-person: true
 teams:
   admin: {}
-  main: {souls: []}
+  main: {souls: [aweb.team/kingsley]}
   joan:
     warm-coordinator: aweb.team/kingsley
     souls:
