@@ -10,7 +10,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { WorkClient, type Params } from '../cli/src/client.ts';
 import { repositoryOf } from '../cli/src/clone.ts';
-import { awork, aworkWith, must, newProject, printed, rows, unique } from './base.ts';
+import { awork, must, printed, rows, unique } from './base.ts';
 
 const folder = mkdtempSync(path.join(tmpdir(), 'awork-clone-'));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
@@ -32,7 +32,7 @@ function commit(files: Record<string, string>, published = true): string {
 
 const LINE = 'The string holds up to forty kilos.';
 git('init', '-q', '-b', 'main');
-git('remote', 'add', 'origin', 'https://git.example.com/example/kite.git');
+git('remote', 'add', 'origin', 'https://github.com/example/kite.git');
 const CODE = 'func hold(kilos int) bool {\n\tif kilos > 40 {\n\t\treturn false // too heavy\n\t}\n\treturn true\n}\n';
 const first = commit({ 'string.md': `# The string\n\n${LINE}\nIt is red.\n`, 'short.md': 'a\nb\n', 'src/hold.go': CODE, 'src/more.go': CODE, 'escape.md': 'It is \u001b[31mred\u001b[0m, and not blue.\n' });
 
@@ -76,7 +76,6 @@ describe('the server alone, for ever', () => {
       const a = unique('empty').replaceAll(' ', '-');
       const good = { slug: a, text: 'x', place: 'line 1', version: 'y', source };
       await expect(write('add_snap', { ...good, text: empty })).rejects.toThrow();
-      await expect(write('add_snap', { ...good, place: empty })).rejects.toThrow();
       await expect(write('add_fact', { slug: a, name: empty, part, snap, person: 'per-ana' })).rejects.toThrow();
       await write('add_snap', { ...good, place: null });
       expect((await rows<{ place?: string | null }>('snap', { slug: a }))[0]!.place ?? null).toBeNull();
@@ -87,11 +86,11 @@ describe('the server alone, for ever', () => {
 describe('the clone', () => {
   it('is known by where it fetches from, not by where it pushes to', async () => {
     const part = await newPart();
-    git('remote', 'set-url', 'origin', 'https://git.example.com/fox/kite.git');
-    git('remote', 'set-url', '--push', 'origin', 'https://git.example.com/example/kite.git');
+    git('remote', 'set-url', 'origin', 'https://github.com/fox/kite.git');
+    git('remote', 'set-url', '--push', 'origin', 'https://github.com/example/kite.git');
     const ran = await awork('ben', ['fact', 'add', unique('A fact'), '--about', part, ...proof]);
     git('config', '--unset', 'remote.origin.pushurl');
-    git('remote', 'set-url', 'origin', 'https://git.example.com/example/kite.git');
+    git('remote', 'set-url', 'origin', 'https://github.com/example/kite.git');
     expect([ran.code, ran.out]).toEqual([1, expect.stringContaining('no clone of example/kite')]);
   });
 
@@ -112,16 +111,6 @@ it('--at HEAD is the commit that is checked out, not the default branch', async 
   git('symbolic-ref', '-d', 'refs/remotes/origin/HEAD');
   git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   expect(json.snap.version).toBe(git('rev-parse', 'HEAD'));
-});
-
-describe('a Task that changes its Project', () => {
-  it('stays in the old one when the new one does not take it', async () => {
-    const [old, next] = [await newProject('ana'), await newProject('cora')];
-    const task = (await must('ana', ['add', '--project', old, unique('Task')])).json.slug;
-    const ran = await aworkWith(() => must('cora', ['set', next, '--hosted', 'yes']), 'ana', ['set', task, '--project', next]);
-    expect([ran.acted, ran.code]).toEqual([true, 1]);
-    expect((await rows<{ slug: string }>('work_task_projects', { task })).map((p) => p.slug)).toEqual([old]);
-  });
 });
 
 describe('the parts', () => {
@@ -300,7 +289,7 @@ describe('when the code changes', () => {
       git('config', 'uploadpack.allowFilter', 'true');
       execFileSync('git', ['clone', '-q', '--no-checkout', '--filter=blob:none', `file://${folder}`, path.join(half, 'kite')], { stdio: 'ignore' });
       const inHalf = (...args: string[]): Buffer => execFileSync('git', ['-C', path.join(half, 'kite'), ...args], { stdio: ['ignore', 'pipe', 'ignore'] });
-      inHalf('remote', 'set-url', 'origin', 'ssh://git.example.com/example/kite');
+      inHalf('remote', 'set-url', 'origin', 'ssh://github.com/example/kite');
       inHalf('config', 'core.sshCommand', `touch ${ran}; false`);
       const { json } = await must('ana', ['facts', '--part', part, '--to-check', '--clone', path.join(half, 'kite')]);
       expect([json.facts, json.not_compared]).toEqual([[], [fact]]);
@@ -341,8 +330,34 @@ describe('a decision or an idea', () => {
   });
 });
 
+it('only a repository on github.com counts, and no file whose name says that it holds secrets', async () => {
+  const part = await newPart();
+  git('remote', 'set-url', 'origin', 'https://git.example.com/example/kite.git');
+  const other = await awork('ben', ['fact', 'add', unique('A fact'), '--about', part, ...proof]);
+  git('remote', 'set-url', 'origin', 'https://github.com/example/kite.git');
+  expect([other.code, other.out]).toEqual([1, expect.stringContaining('no clone of example/kite')]);
+  for (const address of ['https://github.com.example.com/example/kite', 'https://example.com/github.com/example/kite', 'git@example.com:github.com/kite']) expect(repositoryOf(address)).toBeNull();
+  commit({ '.env': 'COLOUR_OF_THE_KITE=red and nothing else\n', 'deploy/prod.env': 'COLOUR_OF_THE_KITE=red and nothing else\n', 'keys/kite.pem': 'not a key, only twelve letters\n' });
+  for (const file of ['.env', 'deploy/prod.env', 'keys/kite.pem']) {
+    const ran = await awork('ben', ['fact', 'add', unique('A fact'), '--about', part, '--file', file, '--lines', '1', ...at]);
+    expect([ran.code, ran.out]).toEqual([1, expect.stringContaining('can hold secrets')]);
+  }
+});
+
+it('a word that only begins like a Part opens as before', async () => {
+  const [now, part] = [await awork('ana', ['part-of-nothing']), await newPart()];
+  expect(now.out).not.toContain('no Part');
+  expect(now.out).toContain((await awork('ana', ['parted-of-nothing'])).out.replace('parted-of-nothing', 'part-of-nothing'));
+  expect(await printed('ana', [part])).toContain(`${part}  Part`);
+});
+
+it('a Part needs no line on what it does', async () => {
+  const { json } = await must('ana', ['part', 'add', unique('Bare'), '--area', 'kite']);
+  expect(await printed('ben', [json.slug])).not.toContain('does:');
+});
+
 it('the address of a remote gives owner and name', () => {
-  for (const address of ['https://git.example.com/example/kite.git', 'git@git.example.com:example/kite.git', 'ssh://git@git.example.com/example/kite', 'https://git.example.com/example/kite/']) {
+  for (const address of ['https://github.com/example/kite.git', 'git@github.com:example/kite.git', 'ssh://git@github.com/example/kite', 'https://github.com/example/kite/']) {
     expect(repositoryOf(address)).toBe('example/kite');
   }
   expect(repositoryOf('kite')).toBeNull();

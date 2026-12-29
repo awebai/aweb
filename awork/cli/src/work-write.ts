@@ -366,15 +366,6 @@ async function hostedBy(client: WorkClient, kind: HeldKind, slug: string): Promi
   return projects.find((p) => p.hosted === true)?.slug ?? null;
 }
 
-/** Puts a Task into a Project. The Project's mark is read in the same step: it can be a new one. */
-async function joinProject(client: WorkClient, label: string, task: string, project: string, holder: () => Promise<PersonRow>): Promise<void> {
-  await client.atOnce(async (at) => {
-    const { slug } = await holder();
-    if ((await hostedBy(client, 'project', project)) !== null) await assertHoldsHosted(client, label, project, await personOrRefuse(client, label, slug));
-    await client.invokeMutation('link_task_for_project', { task, project }, at);
-  });
-}
-
 /** A decision moves nothing of the hosted service: the person who holds it hands it over. */
 async function assertMovable(client: WorkClient, label: string, kind: HeldKind, slug: string): Promise<void> {
   if ((await hostedBy(client, kind, slug)) === null) return;
@@ -717,7 +708,7 @@ export interface CreateTaskRecordInput {
   name: string;
   status: 'inbox' | 'next' | 'someday';
   /** The person whose team holds the Task. */
-  holder: PersonRow;
+  holder: string;
   /** The person who does the Task; null for an agent. */
   assignedTo: string | null;
   kind?: TaskKind | null;
@@ -767,7 +758,7 @@ export async function createTaskRecord(
           brief: null,
           body: input.body ?? null,
           completed_on: null,
-          holder: input.holder.slug,
+          holder: input.holder,
           raised_by: ctx.me.slug,
         });
         return;
@@ -778,16 +769,14 @@ export async function createTaskRecord(
       }
     }
   });
+  if (input.projectSlug) {
+    await runStep(completed, `link_task_for_project(${input.projectSlug})`, () =>
+      ctx.client.invokeMutation('link_task_for_project', { task: slug, project: input.projectSlug }),
+    );
+  }
   if (input.areaSlug) {
     await runStep(completed, `link_task_for_area(${input.areaSlug})`, () =>
       ctx.client.invokeMutation('link_task_for_area', { task: slug, area: input.areaSlug }),
-    );
-  }
-  // After the Area: when the Project does not take it, the Task still stands in a list.
-  const project = input.projectSlug;
-  if (project) {
-    await runStep(completed, `${slug}, link_task_for_project(${project})`, () =>
-      joinProject(ctx.client, 'awork add', slug, project, async () => input.holder),
     );
   }
   if (input.assignedTo) {
@@ -1766,7 +1755,7 @@ async function cmdWorkAdd(args: readonly string[], ctx: WorkWriteContext): Promi
     freeSlug,
     name: what,
     status: 'inbox',
-    holder,
+    holder: holder.slug,
     assignedTo: assigned?.slug ?? null,
     kind,
     hosted,
@@ -2162,7 +2151,7 @@ async function cmdWorkConfirm(args: readonly string[], ctx: WorkWriteContext): P
 
   const today = dayOf(ctx.now);
   const completed: string[] = [];
-  let done: { note: string | null; part: Part; yes: string[]; holder: PersonRow | null; replaces: string | null; move?: { kind: HeldKind; slug: string; to: string } } | undefined;
+  let done: { note: string | null; part: Part; yes: string[]; holder: PersonRow | null; replaces: string | null; move?: { slug: string; to: string } } | undefined;
   await runStep(completed, `confirm(${slug})`, async () => {
     // Who said yes is read in the same step that writes the decision: two confirms at one
     // instant make one decision, and a yes that is there already is not counted again.
@@ -2204,7 +2193,7 @@ async function cmdWorkConfirm(args: readonly string[], ctx: WorkWriteContext): P
         const moveTo = about.kind === 'area' ? {} : { move_to: proposal.move_to ?? null };
         await ctx.client.invokeMutation(`confirm_proposal_two_about_${about.kind}`, { ...decision, ...moveTo, first: yes[0], second: ctx.me.slug }, at);
       }
-      return { note, part, yes: [...yes, ctx.me.slug], holder, replaces, ...(proposal.move_to && about.kind !== 'area' ? { move: { kind: about.kind, slug: about.slug, to: proposal.move_to } } : {}) };
+      return { note, part, yes: [...yes, ctx.me.slug], holder, replaces, ...(proposal.move_to ? { move: { slug: about.slug, to: proposal.move_to } } : {}) };
     });
   });
   const { note, part, yes, holder, replaces, move } = done!;
@@ -2226,19 +2215,14 @@ async function cmdWorkConfirm(args: readonly string[], ctx: WorkWriteContext): P
   }
   await linkReplaced(ctx, completed, note, replaces);
   const freed = await setFreeWaitingTasks(ctx.client, 'Task', slug);
-  // The mark of the hosted service can be newer than the proposal.
-  const stays = move !== undefined && (await hostedBy(ctx.client, move.kind, move.slug)) !== null;
-  const moves = move && (stays
-    ? `it moves nothing now: ${move.slug} belongs to the hosted service, and only its holder hands it over`
-    : `it ${movesLine(move.slug, move.to)}, with any person's key: awork set ${move.slug} --owner ${move.to} --by-decision ${note}`);
   return {
     text: [
       `confirmed ${slug} -> ${note} (part ${part}, yes: ${yes.join(', ')})`,
       ...(replaces ? [`it ${replacesLine(replaces)}`] : []),
-      ...(moves ? [moves] : []),
+      ...(move ? [`it ${movesLine(move.slug, move.to)}, with any person's key: awork set ${move.slug} --owner ${move.to} --by-decision ${note}`] : []),
       ...freed.map((f) => `set free: ${f}`),
     ].join('\n'),
-    json: { verb: 'confirm', proposal: slug, part, decided: true, yes, note, ...(move ? { move_to: move.to, movable: !stays } : {}), completed_on: today, ...(replaces ? { replaces } : {}), ...(freed.length > 0 ? { freed } : {}) },
+    json: { verb: 'confirm', proposal: slug, part, decided: true, yes, note, ...(move ? { move_to: move.to } : {}), completed_on: today, ...(replaces ? { replaces } : {}), ...(freed.length > 0 ? { freed } : {}) },
     exitCode: EXIT_OK,
     logTarget: `confirm:${note}`,
   };
@@ -3309,18 +3293,17 @@ async function cmdWorkSet(args: readonly string[], ctx: WorkWriteContext): Promi
           await write('unlink_task_for_project', { task: slug, project: oldProj });
         }
       } else {
-        // The new Project first: when it does not take the Task, the Task is where it was.
-        if (!meta.projects.includes(projectRaw)) {
-          await joinProject(ctx.client, 'awork set --project', slug, projectRaw, () => assertHolder(ctx, 'awork set', 'task', slug));
-        }
-        const primaryArea = targetProjectAreas[0];
-        if (primaryArea && !directAreas.includes(primaryArea)) {
-          await write('link_task_for_area', { task: slug, area: primaryArea });
-        }
         for (const oldProj of meta.projects) {
           if (oldProj !== projectRaw) {
             await write('unlink_task_for_project', { task: slug, project: oldProj });
           }
+        }
+        if (!meta.projects.includes(projectRaw)) {
+          await write('link_task_for_project', { task: slug, project: projectRaw });
+        }
+        const primaryArea = targetProjectAreas[0];
+        if (primaryArea && !directAreas.includes(primaryArea)) {
+          await write('link_task_for_area', { task: slug, area: primaryArea });
         }
       }
       updated.push('project');

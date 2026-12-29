@@ -307,8 +307,6 @@ export class WorkClient {
     if (mode === 'write' && status === 403) {
       throw new WorkError('awork: this key may not write here.');
     }
-    // The limit of the server, or a lower one of the proxy before it.
-    if (status === 413) throw new WorkError('awork: this text is too large for the server (at most 1 MB in one request). Nothing was written.');
     if (isServiceFailure(status, body) || status === 404) {
       throw new UnreachableError();
     }

@@ -16,7 +16,7 @@ import {
 import type { CommandOutput } from './commands.ts';
 import { resolveDayArg } from './day-arg.ts';
 import { loadConfig, openKeyFile, resolveNow, unsafeAddress } from './env.ts';
-import { FACT_VERBS, dispatchFacts, isFactVerb } from './facts.ts';
+import { FACT_VERBS, dispatchFacts, isFactVerb, verbOfSlug } from './facts.ts';
 import { appendLog, detectCaller } from './log.ts';
 import { inOneLine, printable, printableJson } from './plain.ts';
 import { EXIT_ERROR, EXIT_OK, EXIT_UNREACHABLE, EXIT_USAGE, HELP, MAYBE_BLOCKED, UNREACHABLE_MESSAGE } from './verbs.ts';
@@ -123,8 +123,10 @@ async function dispatch(args: readonly string[], ctx: DispatchContext): Promise<
 
   const client = ctx.getClient();
   const writes = isWorkWriteVerb(verb);
-  if (writes || isFactVerb(verb)) {
+  const ofSlug = writes || isFactVerb(verb) ? null : await verbOfSlug(client, verb);
+  if (writes || ofSlug || isFactVerb(verb)) {
     const write = { client, me: await client.me(), now, env, secretTokens: ctx.secretTokens, readStdin: ctx.readStdin };
+    if (ofSlug) return dispatchFacts(ofSlug, args, write);
     return writes ? dispatchWorkWrite(verb, rest, write) : dispatchFacts(verb, rest, write);
   }
   switch (verb) {

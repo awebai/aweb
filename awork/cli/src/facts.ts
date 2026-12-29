@@ -19,13 +19,19 @@ import { normalizeAreaInput } from './work.ts';
 export const FACT_VERBS = ['part', 'parts', 'fact', 'facts', 'snap'] as const;
 export type FactVerb = (typeof FACT_VERBS)[number];
 
-/** These verbs, and a Part, a Fact or a Snap that is named by its slug alone. */
 export function isFactVerb(word: string | undefined): boolean {
-  return word !== undefined && ((FACT_VERBS as readonly string[]).includes(word) || /^(?:part|fact|snap)-/.test(word));
+  return word !== undefined && (FACT_VERBS as readonly string[]).includes(word);
+}
+
+/** The verb for a Part, a Fact or a Snap that is named by its slug alone; null for every other word, which opens as before. */
+export async function verbOfSlug(client: WorkClient, word: string): Promise<'part' | 'fact' | 'snap' | null> {
+  const kind = /^(part|fact|snap)-/.exec(word)?.[1] as 'part' | 'fact' | 'snap' | undefined;
+  if (!kind || !(await client.catalog()).some((q) => q.name === kind)) return null;
+  return (await client.storedRows(kind, { slug: word })).length > 0 ? kind : null;
 }
 
 const PART_USAGE =
-  'usage: awork part add "<name>" --area <area> --does "<one line>" | awork part <part> | awork part set <part> [--name "<name>"] [--does "<one line>"] [--gone yes|no] | awork part uses <part> <part> [--how "<for what>"] [--no-more] | awork part note <part> <idea|decision>';
+  'usage: awork part add "<name>" --area <area> [--does "<one line>"] | awork part <part> | awork part set <part> [--name "<name>"] [--does "<one line>"] [--gone yes|no] | awork part uses <part> <part> [--how "<for what>"] [--no-more] | awork part note <part> <idea|decision>';
 const PARTS_USAGE = 'usage: awork parts [--area <area>]';
 const PROOF = '(--file <path> --lines <12-14> [--at <commit|branch>] [--clone <folder>] | --said "<your exact words>" --where "<where all can read or heard it>" --on <YYYY-MM-DD|today|unknown>)';
 const FACT_USAGE = `usage: awork fact add "<one sentence>" --about <part> [--about <part>] ${PROOF} [--replaces <fact> --why "<words>"] | awork fact <fact> | awork fact still <fact> ${PROOF} | awork fact about <fact> <part> | awork fact drop <fact> --why "<words>"`;
@@ -38,7 +44,7 @@ interface FactRow { slug: string; name: string; checked_at: string; archived?: b
 interface FactOfPartRow { slug: string; name: string; checked_at: string; part: string }
 export interface SnapRow {
   slug: string; text: string; place?: string; version: string; created_at: string;
-  source: string; kind: 'file' | 'page' | 'talk'; repository?: string; path?: string; where?: string;
+  source: string; kind: 'file' | 'talk'; repository?: string; path?: string; where?: string;
   /** Whose words these are. Only a read of a few Snaps asks for it. */
   said_by?: string;
 }
@@ -217,16 +223,16 @@ async function ensureSnap(ctx: WorkWriteContext, label: string, usage: string, {
 async function addPart(args: readonly string[], ctx: WorkWriteContext): Promise<CommandOutput> {
   const { flags, positionals } = parseFlags(args, new Set(['--area', '--does']));
   const [name, does, areaRaw] = [positionals[0]?.trim(), oneFlag(flags, '--does')?.trim(), oneFlag(flags, '--area')];
-  if (positionals.length !== 1 || !name || !does || !areaRaw) throw new UsageError(PART_USAGE);
+  if (positionals.length !== 1 || !name || does === '' || !areaRaw) throw new UsageError(PART_USAGE);
   const areas = await ctx.client.storedRows<Named>('work_product_areas');
   const area = areas.find((a) => a.slug === normalizeAreaInput(areaRaw));
   if (!area) throw new WorkError(`awork part add: unknown Area "${areaRaw}". Areas: ${areas.map((a) => a.slug).join(', ')}`);
   const slug = `part-${slugifyWords(name)}`;
   await ctx.client.atOnce(async (now) => {
     if ((await ctx.client.storedRows('part', { slug })).length > 0) throw new WorkError(`awork part add: ${slug} is there already: awork ${slug}`);
-    await ctx.client.invokeMutation('add_part', { slug, name, does, area: area.slug }, now);
+    await ctx.client.invokeMutation('add_part', { slug, name, does: does ?? null, area: area.slug }, now);
   });
-  return out('part_add', [`added ${slug} in ${area.slug}: ${name}: ${does}`], { slug, name, does, area: area.slug }, slug);
+  return out('part_add', [`added ${slug} in ${area.slug}: ${name}${does ? `: ${does}` : ''}`], { slug, name, does: does ?? null, area: area.slug }, slug);
 }
 
 async function setPart(args: readonly string[], ctx: WorkWriteContext): Promise<CommandOutput> {
@@ -494,8 +500,5 @@ export async function dispatchFacts(verb: string, args: readonly string[], ctx: 
       if (args.length !== 1) throw new UsageError(SNAP_USAGE);
       return showSnap(ctx.client, sub!);
   }
-  if (verb.startsWith('part-')) return showPart(ctx.client, [verb, ...args]);
-  if (verb.startsWith('fact-')) return showFact(ctx.client, [verb, ...args]);
-  if (args.length > 0) throw new UsageError(SNAP_USAGE);
-  return showSnap(ctx.client, verb);
+  throw new UsageError(FACTS_USAGE);
 }

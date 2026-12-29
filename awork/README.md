@@ -50,13 +50,13 @@ Beside the work, the base can hold how a product is built, so that an agent asks
 | Source | The whole thing that a Snap is a part of. Of a file, the base holds the name and not the text |
 
 ```bash
-awork part add "Registry" --area aweb --does "who is who"
+awork part add "Registry" --area aweb --does "who is who"      # --does is optional
 awork fact add "The registry never holds a private key" --about registry --file docs/awid-sot.md --lines 32
 awork part registry
 awork facts --to-check
 ```
 
-Run it in a clone of a repository that an Area lists, or name one with `--clone`. `awork` copies the lines itself, from a commit that is on a branch of that repository. It never fetches, and it takes the address that the clone fetches from.
+Run it in a clone of a repository on github.com that an Area lists, or name one with `--clone`. `awork` copies the lines itself, from a commit that is on a branch of that repository. It never fetches, and it takes the address that the clone fetches from.
 
 - **The server refuses a Fact with no Snap or no Part,** and a Snap with no words or no Source.
 - **Nobody confirms a Fact.** Its lines prove it. When the lines of its newest Snap are no longer in the file, `awork` shows it as "to check". A Fact that this clone cannot look at, for example one of another repository, is marked "not compared". Look again: `awork fact still` with the new lines, `awork fact add ... --replaces` with a newer sentence, or `awork fact drop`. Nothing is deleted.
@@ -105,16 +105,7 @@ Close every other path. Run the export on the server itself, against the local a
 
 A key goes only to an `https://` address, or to a server on the same machine.
 
-The server takes at most 1 MB in one request, and says so when a text is larger. Let the proxy take 2 MB, so that this answer reaches the caller.
-
 `awork` tells its reader that ten refused keys block an address for 15 minutes. Set the proxy so, or change that text (`awork/cli/src/client.ts`, `awork/cli/src/verbs.ts`, `awork/backup.ts`).
-
-**After a load, build the indexes.** Without them each answer is right, and slower. The first rows of a kind that `awork` writes bring missing ones back: do it again at a later planned stop. While the server is stopped:
-```bash
-omnigraph index build --target <base> --graph work --claim --as act-admin-ana --json      # prints lock_id
-omnigraph cluster force-unlock <lock_id> --target <base>
-omnigraph index status --target <base> --graph work --branch main --json                  # each one is `current`
-```
 
 **A new version with new kinds** goes into a base that holds rows, and changes none of them. Stop the server, run the `cluster apply` of step 2 on the same base with the new `graph` folder, and start it again.
 

@@ -126,9 +126,9 @@ node Part @instruction("One piece of a product, with no end: a server, a program
     updatedAt: DateTime
 }
 
-node Source @instruction("The whole thing that something comes from: a file of a repository, a page, a talk. What it is not: a Snap (the exact part of it). For a file, repository (owner/name) and path say which one, and its text is NOT copied here. where says how to find any other one.") {
+node Source @instruction("The whole thing that something comes from: a file of a repository, or a talk. What it is not: a Snap (the exact part of it). For a file, repository (owner/name) and path say which one, and its text is NOT copied here. where says how to find any other one.") {
     slug: String @key
-    kind: enum(file, page, talk) @index
+    kind: enum(file, talk) @index
     repository: String?
     path: String?
     where: String?
@@ -136,7 +136,7 @@ node Source @instruction("The whole thing that something comes from: a file of a
     updatedAt: DateTime
 }
 
-node Snap @instruction("The exact part of ONE Source (SnapOfSource) that proves something, copied and never changed. text is the copy, and place says where in the Source it stands (lines 12-14; omitted when there is no such place, as in a talk). version says of which state: the full commit of a file, the day when a page was read, the day when words were said, or `added YYYY-MM-DD` when nobody knows that day. One Snap can prove several Facts and decisions. The words of a person link that person (SnapSaidByPerson), and only the key of that person adds them. No private talk, no secret.") {
+node Snap @instruction("The exact part of ONE Source (SnapOfSource) that proves something, copied and never changed. text is the copy, and place says where in the Source it stands (lines 12-14; omitted when there is no such place, as in a talk). version says of which state: the full commit of a file, the day when words were said, or `added YYYY-MM-DD` when nobody knows that day. One Snap can prove several Facts and decisions. The words of a person link that person (SnapSaidByPerson), and only the key of that person adds them. No private talk, no secret.") {
     slug: String @key
     text: String
     place: String?
@@ -144,7 +144,6 @@ node Snap @instruction("The exact part of ONE Source (SnapOfSource) that proves 
     createdAt: DateTime
     updatedAt: DateTime
     @check(text, "[^\\s]")
-    @check(place, "[^\\s]")
 }
 
 node Fact @instruction("One sentence about a Part that is true now. What it is not: a decision (a choice that persons made; that is a Note), nor work. name is the sentence. It stands on at least one Snap. checked_at is when somebody last saw that it is true. A Fact that is no longer true is archived, never deleted, and why_archived says why; the newer one that takes its place links it (LinkedFact).") {
