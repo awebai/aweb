@@ -1113,3 +1113,205 @@ query work_tasks_waiting_for_project($project: String)
     order { $t.slug asc }
     limit 500
 }
+
+// What is known of a product: Part, Source, Snap, Fact.
+
+query part($slug: String)
+  @description("One Part, with the product that it belongs to.") {
+    match {
+        $p: Part { slug: $slug }
+        $p partOfArea $a
+    }
+    return { $p.slug as slug, $p.name as name, $p.does as does, $p.archived as archived, $a.slug as area }
+    limit 1
+}
+
+query parts()
+  @description("Every Part, with the product that it belongs to.") {
+    match {
+        $p: Part
+        $p partOfArea $a
+    }
+    return { $p.slug as slug, $p.name as name, $p.does as does, $p.archived as archived, $a.slug as area }
+    order { $p.slug asc }
+    limit 1000
+}
+
+query part_uses()
+  @description("Which Part uses which, and for what.") {
+    match {
+        $p: Part
+        $p $e:partUsesPart $u
+    }
+    return { $p.slug as part, $u.slug as uses, $e.how as how }
+    order { $p.slug asc, $u.slug asc }
+    limit 1000
+}
+
+query fact($slug: String)
+  @description("One Fact.") {
+    match {
+        $f: Fact { slug: $slug }
+    }
+    return { $f.slug as slug, $f.name as name, $f.checked_at as checked_at, $f.archived as archived, $f.why_archived as why_archived }
+    limit 1
+}
+
+query facts()
+  @description("The Facts that hold, each with a Part that it is about.") {
+    match {
+        $f: Fact
+        not { $f.archived = true }
+        $f factAboutPart $p
+    }
+    return { $f.slug as slug, $f.name as name, $f.checked_at as checked_at, $p.slug as part }
+    order { $f.slug asc, $p.slug asc }
+    limit 2000
+}
+
+query fact_parts($fact: String)
+  @description("The Parts that a Fact is about.") {
+    match {
+        $f: Fact { slug: $fact }
+        $f factAboutPart $p
+    }
+    return { $p.slug as slug, $p.name as name }
+    order { $p.slug asc }
+    limit 100
+}
+
+query fact_snaps($fact: String)
+  @description("The Snaps that prove a Fact, the newest first, each with its Source.") {
+    match {
+        $f: Fact { slug: $fact }
+        $f $e:factFromSnap $s
+        $s snapOfSource $o
+    }
+    return { $s.slug as slug, $s.text as text, $s.place as place, $s.version as version, $s.createdAt as created_at, $o.slug as source, $o.kind as kind, $o.repository as repository, $o.path as path, $o.where as where }
+    order { $e.at desc }
+    limit 100
+}
+
+query fact_snaps_all()
+  @description("The Snaps of the Facts that hold, the newest first, each with its Source.") {
+    match {
+        $f: Fact
+        not { $f.archived = true }
+        $f $e:factFromSnap $s
+        $s snapOfSource $o
+    }
+    return { $f.slug as fact, $s.slug as slug, $s.text as text, $s.place as place, $s.version as version, $s.createdAt as created_at, $o.slug as source, $o.kind as kind, $o.repository as repository, $o.path as path, $o.where as where }
+    order { $f.slug asc, $e.at desc }
+    limit 4000
+}
+
+query fact_person($fact: String)
+  @description("The person whose key added a Fact.") {
+    match {
+        $f: Fact { slug: $fact }
+        $f factByPerson $p
+    }
+    return { $p.slug as slug, $p.name as name }
+    limit 1
+}
+
+query fact_replaces($fact: String)
+  @description("The older Facts that a Fact took the place of.") {
+    match {
+        $f: Fact { slug: $fact }
+        $f linkedFact $o
+    }
+    return { $o.slug as slug, $o.name as name }
+    order { $o.slug asc }
+    limit 20
+}
+
+query fact_replaced_by($fact: String)
+  @description("The newer Fact that took the place of a Fact.") {
+    match {
+        $f: Fact { slug: $fact }
+        $n: Fact
+        $n linkedFact $f
+    }
+    return { $n.slug as slug, $n.name as name }
+    order { $n.slug asc }
+    limit 20
+}
+
+query snap($slug: String)
+  @description("One Snap, with its Source.") {
+    match {
+        $s: Snap { slug: $slug }
+        $s snapOfSource $o
+    }
+    return { $s.slug as slug, $s.text as text, $s.place as place, $s.version as version, $s.createdAt as created_at, $o.slug as source, $o.kind as kind, $o.repository as repository, $o.path as path, $o.where as where }
+    limit 1
+}
+
+query snap_person($snap: String)
+  @description("Whose words a Snap holds.") {
+    match {
+        $s: Snap { slug: $snap }
+        $s snapSaidByPerson $p
+    }
+    return { $p.slug as slug, $p.name as name }
+    limit 1
+}
+
+query source($slug: String)
+  @description("One Source.") {
+    match {
+        $o: Source { slug: $slug }
+    }
+    return { $o.slug as slug, $o.kind as kind, $o.repository as repository, $o.path as path, $o.where as where }
+    limit 1
+}
+
+query part_notes($part: String)
+  @description("The ideas about a Part, and the decisions about it that still bind.") {
+    match {
+        $p: Part { slug: $part }
+        $n: Note
+        not { $n.archived = true }
+        $n noteAboutPart $p
+    }
+    return { $n.slug as slug, $n.name as name, $n.kind as kind }
+    order { $n.slug asc }
+    limit 200
+}
+
+query note_snaps($note: String)
+  @description("What a decision or an idea stands on.") {
+    match {
+        $n: Note { slug: $note }
+        $n noteFromSnap $s
+        $s snapOfSource $o
+    }
+    return { $s.slug as slug, $s.text as text, $s.place as place, $s.version as version, $s.createdAt as created_at, $o.slug as source, $o.kind as kind, $o.repository as repository, $o.path as path, $o.where as where }
+    order { $s.createdAt desc }
+    limit 100
+}
+
+query snap_facts($snap: String)
+  @description("The Facts that a Snap proves.") {
+    match {
+        $s: Snap { slug: $snap }
+        $f: Fact
+        $f factFromSnap $s
+    }
+    return { $f.slug as slug, $f.name as name }
+    order { $f.slug asc }
+    limit 100
+}
+
+query snap_notes($snap: String)
+  @description("The decisions and ideas that a Snap proves.") {
+    match {
+        $s: Snap { slug: $snap }
+        $n: Note
+        $n noteFromSnap $s
+    }
+    return { $n.slug as slug, $n.name as name }
+    order { $n.slug asc }
+    limit 100
+}

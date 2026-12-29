@@ -431,3 +431,81 @@ query unlink_task_for_goal($task: String, $goal: String)
   @description("Remove a TaskForGoal edge between a task and a goal.") {
     delete TaskForGoal where @src = $task and @dst = $goal
 }
+
+// What is known of a product: Part, Source, Snap, Fact.
+
+query add_part($slug: String, $name: String, $does: String?, $area: String)
+  @description("A piece of a product, with the product that it belongs to.") {
+    insert Part { slug: $slug, name: $name, does: $does, createdAt: now(), updatedAt: now() }
+    insert PartOfArea { from: $slug, to: $area }
+}
+
+query set_part($slug: String, $name: String, $does: String?, $archived: Bool?)
+  @description("The name of a Part, what it does, and whether it is gone.") {
+    update Part set { name: $name, does: $does, archived: $archived, updatedAt: now() } where slug = $slug
+}
+
+query link_part_uses($part: String, $uses: String, $how: String?) @description("One Part needs another one.") {
+    insert PartUsesPart { from: $part, to: $uses, how: $how }
+}
+
+query unlink_part_uses($part: String, $uses: String) @description("One Part does not need the other one any more.") {
+    delete PartUsesPart where from = $part and to = $uses
+}
+
+query add_source($slug: String, $kind: String, $repository: String?, $path: String?, $where: String?)
+  @description("The whole thing that a Snap is a part of.") {
+    insert Source { slug: $slug, kind: $kind, repository: $repository, path: $path, where: $where, createdAt: now(), updatedAt: now() }
+}
+
+query add_snap($slug: String, $text: String, $place: String?, $version: String, $source: String)
+  @description("The exact part of a Source, with that Source.") {
+    insert Snap { slug: $slug, text: $text, place: $place, version: $version, createdAt: now(), updatedAt: now() }
+    insert SnapOfSource { from: $slug, to: $source }
+}
+
+query add_snap_of_words($slug: String, $text: String, $place: String?, $version: String, $source: String, $person: String)
+  @description("The exact words of a person, with their Source and the person.") {
+    insert Snap { slug: $slug, text: $text, place: $place, version: $version, createdAt: now(), updatedAt: now() }
+    insert SnapOfSource { from: $slug, to: $source }
+    insert SnapSaidByPerson { from: $slug, to: $person }
+}
+
+query add_fact($slug: String, $name: String, $part: String, $snap: String, $person: String)
+  @description("A Fact, with the Part that it is about, the Snap that proves it, and the person whose key adds it.") {
+    insert Fact { slug: $slug, name: $name, checked_at: now(), createdAt: now(), updatedAt: now() }
+    insert FactAboutPart { from: $slug, to: $part }
+    insert FactFromSnap { from: $slug, to: $snap, at: now() }
+    insert FactByPerson { from: $slug, to: $person }
+}
+
+query add_fact_in_place_of($slug: String, $name: String, $part: String, $snap: String, $person: String, $old: String, $why: String)
+  @description("A Fact that takes the place of an older one, which is archived, in one write.") {
+    insert Fact { slug: $slug, name: $name, checked_at: now(), createdAt: now(), updatedAt: now() }
+    insert FactAboutPart { from: $slug, to: $part }
+    insert FactFromSnap { from: $slug, to: $snap, at: now() }
+    insert FactByPerson { from: $slug, to: $person }
+    insert LinkedFact { from: $slug, to: $old }
+    update Fact set { archived: true, why_archived: $why, updatedAt: now() } where slug = $old
+}
+
+query link_fact_about_part($fact: String, $part: String) @description("One more Part that a Fact is about.") {
+    insert FactAboutPart { from: $fact, to: $part }
+}
+
+query add_fact_snap($fact: String, $snap: String) @description("A newer Snap for a Fact that is still true.") {
+    insert FactFromSnap { from: $fact, to: $snap, at: now() }
+    update Fact set { checked_at: now(), updatedAt: now() } where slug = $fact
+}
+
+query archive_fact($slug: String, $why: String) @description("A Fact that is no longer true, and why. Nothing is deleted.") {
+    update Fact set { archived: true, why_archived: $why, updatedAt: now() } where slug = $slug
+}
+
+query link_note_about_part($note: String, $part: String) @description("A decision or an idea about a Part.") {
+    insert NoteAboutPart { from: $note, to: $part }
+}
+
+query link_note_from_snap($note: String, $snap: String) @description("The exact words or lines that a decision or an idea stands on.") {
+    insert NoteFromSnap { from: $note, to: $snap }
+}

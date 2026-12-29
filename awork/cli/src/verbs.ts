@@ -55,5 +55,15 @@ Decide
   awork decide --part hosted ...       only the person who holds the hosted service
   awork decide --part team ...         a choice inside the work of your own team
 
+What is known of a product (any key; run it in a clone of the repository)
+  awork parts                          its parts, and which part uses which
+  awork part <part>                    one part, and the facts about it
+  awork facts [--part <part>] [--to-check]    --to-check: their lines are no longer in the file
+  awork fact add "<one sentence>" --about <part> --file <path> --lines <12-14>
+                                       the lines prove it: awork copies them at their commit
+  awork fact still|drop <fact> ...     after a look: it is still true, with new lines, or it is not
+  awork part add|set|uses|note ...     |  awork snap add --for <idea|decision> ...
+  Only what all persons of this base may read. No open fault of security.
+
 A <person> is per-<x> or <x>. Each verb without its arguments prints its full usage.
 --json prints JSON. Exit: 0 done, 1 refused, 2 wrong usage, 3 the base cannot be reached.`;

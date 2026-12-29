@@ -38,6 +38,32 @@ AWORK_KEY=<your key>
 
 A longer text comes in on standard input (`--body-file -`). As a file, `awork` takes it only from the temporary folder and from the agent's own folder (`OATS_INSTANCE_HOME`, with its `work`), and never a hidden one. It writes no text that looks like a private key. All persons of the base read what you write.
 
+## What is known of a product
+
+Beside the work, the base can hold how a product is built, so that an agent asks it and does not read every document again.
+
+| Kind | It is |
+|---|---|
+| Part | One piece of the product, and which piece uses which |
+| Fact | One sentence about a Part that is true now |
+| Snap | What proves it: the exact lines of a file at a commit, or words that a person said |
+| Source | The whole thing that a Snap is a part of. Of a file, the base holds the name and not the text |
+
+```bash
+awork part add "Registry" --area aweb --does "who is who"      # --does is optional
+awork fact add "The registry never holds a private key" --about registry --file docs/awid-sot.md --lines 32
+awork part registry
+awork facts --to-check
+```
+
+Run it in a clone of a repository on github.com that an Area lists, or name one with `--clone`. `awork` copies the lines itself, from a commit that is on a branch of that repository. It never fetches, and it takes the address that the clone fetches from.
+
+- **The server refuses a Fact with no Snap or no Part,** and a Snap with no words or no Source.
+- **Nobody confirms a Fact.** Its lines prove it. When the lines of its newest Snap are no longer in the file, `awork` shows it as "to check". A Fact that this clone cannot look at, for example one of another repository, is marked "not compared". Look again: `awork fact still` with the new lines, `awork fact add ... --replaces` with a newer sentence, or `awork fact drop`. Nothing is deleted.
+- **Words of a person** (`--said`) go in only with that person's own key. `--on` is the day when they were said. When nobody knows it, `--on unknown` writes the day when they went in, and shows that it is this day.
+- **The repository keeps the full text,** and it wins when the two differ.
+- All persons of the base read it: no private talk, no secret, and no fault of security that is open.
+
 ## Start the server
 
 1. **The rules with your persons.** In both files of `awork/graph/policies/`, put your own actors into the groups in place of the invented ones. The actor `act-<x>` is the person `per-<x>`. Take two admins, so that one can take the other out.
@@ -89,6 +115,8 @@ omnigraph index build --target <base> --graph work --claim --as act-admin-ana --
 omnigraph cluster force-unlock <lock_id> --target <base>
 omnigraph index status --target <base> --graph work --branch main --json                  # each one is `current`
 ```
+
+**A new version with new kinds** goes into a base that holds rows, and changes none of them. Stop the server, run the `cluster apply` of step 2 on the same base with the new `graph` folder, and start it again.
 
 **To change the rules later,** an admin sends them to the running server: `omnigraph cluster apply --target <server> --config graph`. It takes an HTTPS address, which the proxy does not serve to the outside. A new key, or one that you take away, needs a restart. Details: `awork/graph/policies/graph.policy.yaml`.
 

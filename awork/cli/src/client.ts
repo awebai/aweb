@@ -128,7 +128,7 @@ export function redactSecrets(text: string, tokens?: string | readonly (string |
 }
 
 /** The fields that can have more than one line. */
-const TEXTS: ReadonlySet<string> = new Set(['body', 'brief', 'outcome']);
+const TEXTS: ReadonlySet<string> = new Set(['body', 'brief', 'outcome', 'text']);
 
 /** A row as it is read: what is unknown is left out, and a name or other words of one line have one line. */
 export function readRow<T>(row: unknown): T {

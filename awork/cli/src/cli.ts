@@ -16,6 +16,7 @@ import {
 import type { CommandOutput } from './commands.ts';
 import { resolveDayArg } from './day-arg.ts';
 import { loadConfig, openKeyFile, resolveNow, unsafeAddress } from './env.ts';
+import { FACT_VERBS, dispatchFacts, isFactVerb, verbOfSlug } from './facts.ts';
 import { appendLog, detectCaller } from './log.ts';
 import { inOneLine, printable, printableJson } from './plain.ts';
 import { EXIT_ERROR, EXIT_OK, EXIT_UNREACHABLE, EXIT_USAGE, HELP, MAYBE_BLOCKED, UNREACHABLE_MESSAGE } from './verbs.ts';
@@ -121,15 +122,12 @@ async function dispatch(args: readonly string[], ctx: DispatchContext): Promise<
   }
 
   const client = ctx.getClient();
-  if (isWorkWriteVerb(verb)) {
-    return dispatchWorkWrite(verb, rest, {
-      client,
-      me: await client.me(),
-      now,
-      env,
-      secretTokens: ctx.secretTokens,
-      readStdin: ctx.readStdin,
-    });
+  const writes = isWorkWriteVerb(verb);
+  const ofSlug = writes || isFactVerb(verb) ? null : await verbOfSlug(client, verb);
+  if (writes || ofSlug || isFactVerb(verb)) {
+    const write = { client, me: await client.me(), now, env, secretTokens: ctx.secretTokens, readStdin: ctx.readStdin };
+    if (ofSlug) return dispatchFacts(ofSlug, args, write);
+    return writes ? dispatchWorkWrite(verb, rest, write) : dispatchFacts(verb, rest, write);
   }
   switch (verb) {
     case 'me':
@@ -192,7 +190,7 @@ export async function runCli(argv: readonly string[], opts: RunOptions = {}): Pr
   const config = loadConfig(env);
   const secretTokens = [config?.token];
   const { json, args } = parseGlobalArgs(argv);
-  const verbs = ['me', 'new', 'needs', 'find', 'ideas', 'goals', 'for', 'item', 'stale', 'help'];
+  const verbs = ['me', 'new', 'needs', 'find', 'ideas', 'goals', 'for', 'item', 'stale', 'help', ...FACT_VERBS];
   // The log gets a verb that is known, never what a caller typed.
   const verbForLog = isWorkWriteVerb(args[0]) || verbs.includes(args[0] ?? '') ? args[0]! : 'read';
   let logTarget = '-';
