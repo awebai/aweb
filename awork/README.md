@@ -79,7 +79,16 @@ Close every other path. Run the export on the server itself, against the local a
 
 A key goes only to an `https://` address, or to a server on the same machine.
 
+The server takes at most 1 MB in one request, and says so when a text is larger. Let the proxy take 2 MB, so that this answer reaches the caller.
+
 `awork` tells its reader that ten refused keys block an address for 15 minutes. Set the proxy so, or change that text (`awork/cli/src/client.ts`, `awork/cli/src/verbs.ts`, `awork/backup.ts`).
+
+**After a load, build the indexes.** Without them each answer is right, and slower. The first rows of a kind that `awork` writes bring missing ones back: do it again at a later planned stop. While the server is stopped:
+```bash
+omnigraph index build --target <base> --graph work --claim --as act-admin-ana --json      # prints lock_id
+omnigraph cluster force-unlock <lock_id> --target <base>
+omnigraph index status --target <base> --graph work --branch main --json                  # each one is `current`
+```
 
 **To change the rules later,** an admin sends them to the running server: `omnigraph cluster apply --target <server> --config graph`. It takes an HTTPS address, which the proxy does not serve to the outside. A new key, or one that you take away, needs a restart. Details: `awork/graph/policies/graph.policy.yaml`.
 

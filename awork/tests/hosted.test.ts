@@ -165,6 +165,28 @@ describe('a Task in a Project of the hosted service, with no mark of its own', (
     expect(await rows('work_task_projects', { task })).toEqual([]);
   });
 
+  it.each(['add', 'set --project'])('is not joined by another holder when the mark comes just before the write: %s', async (way) => {
+    const project = await newProject('cora');
+    const mark = () => must('cora', ['set', project, '--hosted', 'yes']);
+    const task = way === 'add' ? null : await newTask('ana');
+    const ran = await aworkWith(mark, 'ana', task ? ['set', task, '--project', project] : ['add', '--project', project, unique('Disk')]);
+    expect(ran.acted).toBe(true);
+    expectRefused(ran, `${project} belongs to the hosted service`);
+    if (!task) expect(ran.out).toMatch(/add_work_item\(task-[a-z0-9-]+\)/);
+    expect(await rows('work_project_task_slugs', { project })).toEqual([]);
+  });
+
+  it('is not said to move when the mark is newer than the proposal', async () => {
+    const task = await newTask('cora');
+    const words = ['--about', task, '--date', '2026-01-15', '--words', 'x', '--means', unique('Rule'), '--source', 'a test', '--move-to', 'per-ben'];
+    const [first, second] = [await must('ben', ['propose', '--part', 'product', ...words]), await must('ben', ['propose', '--part', 'product', ...words.with(7, unique('Rule'))])];
+    expect(await printed('ana', ['confirm', first.json.slug])).toContain(`it moves ${task} to per-ben`);
+    await must('cora', ['set', task, '--hosted', 'yes']);
+    const says = await printed('ana', ['confirm', second.json.slug]);
+    expect(says).toContain('it moves nothing now');
+    expect(says).not.toContain('--by-decision');
+  });
+
   it('says so where a person reads it', async () => {
     const project = await hostedProject();
     const task = await inProject(project);
@@ -177,5 +199,15 @@ describe('a Task in a Project of the hosted service, with no mark of its own', (
     const task = await hostedTask();
     await must('cora', ['set', task, '--project', await newProject('ana')]);
     expectRefused(await propose(task), NEVER(task));
+  });
+});
+
+describe('a Task that changes its Project', () => {
+  it('stays in the old one when the new one does not take it', async () => {
+    const [old, next] = [await newProject('ana'), await newProject('cora')];
+    const task = (await must('ana', ['add', '--project', old, unique('Task')])).json.slug;
+    const ran = await aworkWith(() => must('cora', ['set', next, '--hosted', 'yes']), 'ana', ['set', task, '--project', next]);
+    expect([ran.acted, ran.code]).toEqual([true, 1]);
+    expect((await rows<{ slug: string }>('work_task_projects', { task })).map((p) => p.slug)).toEqual([old]);
   });
 });

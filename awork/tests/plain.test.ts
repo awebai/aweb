@@ -121,3 +121,10 @@ describe('the address of the server', () => {
     expect((await withKey('dev-ana', ['me'], { AWORK_URL: url })).code).toBe(3);
   });
 });
+
+it('a text that is too large says so, and nothing is written', async () => {
+  const name = unique('Large');
+  const ran = await awork('ana', ['add', '--area', 'kite', name, '--body', 'a '.repeat(600_000)]);
+  expect([ran.code, ran.out]).toEqual([1, expect.stringContaining('too large for the server')]);
+  expect((await must('ana', ['find', name])).json.tasks).toEqual([]);
+});
