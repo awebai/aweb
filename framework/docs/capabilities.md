@@ -1084,7 +1084,10 @@ and must not be encoded into this persisted spawn command.
 
 Spawn order is by capability name; retirement reverses successful
 spawn order. Hooks run from the instance's own copy
-(`<home>/.oats/modules/<cap>/`).
+(`<home>/.oats/modules/<cap>/`). The one exception is made by the installed
+aweb for its own messaging: it runs its own hook for a permanent agent's launch
+and retire, and for the retire of any home that a retire before it, or a failed
+start, left with a cleanup that is not done.
 
 A retire hook must be safe to run again, and safe to run beside itself. A
 retire whose process is killed while one of its retire hooks runs leaves that

@@ -8,6 +8,7 @@ instances/.oats-retirement/
 instances/.oats-retirement/baselines/
 instances/.oats-retirement/baselines/<retirement-key>.json
 instances/.oats-retirement/claims/
+instances/.oats-retirement/removals/
 soul -> <base>/deployment/agents/dev/souls/<commit12>
 souls/
 souls/<commit12>/

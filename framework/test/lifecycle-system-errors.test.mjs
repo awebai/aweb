@@ -16,8 +16,8 @@ import "../scripts/test-file-tmpdir.mjs";
 //     retire's answer at "before-effects" only; past it the answer is E_LIFECYCLE_FAILED, a defect
 //     that names the code and the phase (units of lib/core.mjs retireFailure).
 //
-// Every case runs the real CLI against a file shape that fails the same way each time: no pause, no
-// second process. Each `reached` is compared with what is on disk in the same test.
+// Every case runs the real CLI against a file shape that fails the same way each time, or against one
+// call that the system refuses (helpers/fs-gate-preload.mjs): no pause, no second process. Each `reached` is compared with what is on disk in the same test.
 import test from "node:test";
 import assert from "node:assert/strict";
 import cp, { execFileSync, spawnSync } from "node:child_process";
@@ -28,6 +28,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
+import { runFaulted } from "./helpers/fs-gate-preload.mjs";
 import { ensureOatsSocketDir, waitUntil } from "./helpers/host-fixture.mjs";
 import { retireFailure, stillRunningOf, stopInstanceSession } from "../lib/core.mjs";
 import { BEFORE_EFFECT_CODES, oatsError, reportDefect } from "../lib/errors.mjs";
@@ -627,19 +628,17 @@ test("instance stop --apply replaying a receipt an older kernel stored, with a s
 
 // ---- 5. the removal of the home fails (the code path of the ENOTEMPTY of awebai/oats#866) ----
 
-// This shape, a read-only directory that still holds a file, is awebai/oats#894 item 3, which a later
-// PR (PR 6) makes succeed: this test will then need another way to fail the removal.
+// The system's refusal is made at the call that removes one of the home's folders: a retire opens a
+// read-only one itself (lib/retire-removal.mjs, test/retire-removal.test.mjs).
 test("retire of a home whose removal the system refuses: E_LIFECYCLE_FAILED at the removal, naming the complete recovery and what is left at the home", async (t) => {
-  if (ROOT) { t.skip(SKIP_FOR_ROOT); return; }
   const w = await instance(t, "a6");
-  // The inspections and the recovery copy read it; the removal cannot empty it.
-  mkdirSync(join(w.home, "notes", "ro"), { recursive: true });
-  writeFileSync(join(w.home, "notes", "ro", "f"), "in a read-only directory\n");
-  chmodSync(join(w.home, "notes", "ro"), 0o555);
+  mkdirSync(join(w.home, "notes"));
+  writeFileSync(join(w.home, "notes", "f"), "in a folder that stays\n");
 
-  const error = refusal(w.retire("--json"));
+  const gate = { name: "removal", fn: "rmSync", path: join(w.home, "notes"), throws: "EBUSY" };
+  const error = refusal(runFaulted([CLI, "retire", "a6", "--json", "--dir", w.fx.dep], { cwd: w.fx.dep, env: w.fx.env, gateDir: join(w.fx.base, "gates"), gates: [gate] }));
   assert.equal(error.code, "E_LIFECYCLE_FAILED");
-  systemCause(error); // which errno is the system's business
+  assert.equal(systemCause(error), "EBUSY");
   const copies = w.recoveries();
   assert.equal(copies.length, 1, `one recovery, and no half-made one: ${copies.join(", ")}`);
   assert.match(copies[0], /^a6-/);
@@ -655,7 +654,7 @@ test("retire of a home whose removal the system refuses: E_LIFECYCLE_FAILED at t
   assert.equal(w.hookRuns(), 1, "hooksStarted: true, and the retire hook ran exactly once");
   assert.equal(lstatSync(w.home).isDirectory(), true, "home: partial, the directory is still there");
   assert.equal(readJson(join(recovery, "recovery.json")).phase, "complete", "the recovery's own manifest says complete");
-  assert.equal(readFileSync(join(recovery, "home", "notes", "ro", "f"), "utf8"), "in a read-only directory\n", "and it holds what the home held");
+  assert.equal(readFileSync(join(recovery, "home", "notes", "f"), "utf8"), "in a folder that stays\n", "and it holds what the home held");
   const events = readFileSync(join(w.fx.dep, ".agents", "events", "dev--a6.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
   assert.equal(events.filter((event) => event.kind === "retired").length, 1, "its retired event is recorded in the workspace log");
 });

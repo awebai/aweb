@@ -15,9 +15,10 @@ import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn as spawnChild, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { deferredRetireResultPath, retireClaimPath, retirePendingMarkerPath } from "../lib/core.mjs";
+import { openFolders } from "../lib/retire-removal.mjs";
 import { bootId, readBootNote, resumeSessions } from "../lib/session-resume.mjs";
 import { OUTCOME, ROW_REASON, SESSION_END } from "../lib/session-resume-contract.mjs";
 import { processStartToken } from "../lib/worktree-hooks.mjs";
@@ -156,6 +157,30 @@ test("a retire that fails after its stop leaves a home that reads stopped, its s
   assert.equal(f.row(f.sweep(), i), undefined, "a stopped home is not the sweep's");
   assert.equal(f.resume(i.home).error?.code, "E_RESUME_NOT_LOST");
   assert.equal(f.launches(i.name), 1);
+});
+
+test("a removal that stops half-way leaves a home that reads stopped: the sweep does not resume it, and the next retire ends it", { skip: TMUX.skip || (process.getuid?.() === 0 && "root empties a folder whatever its mode") }, async (t) => {
+  const f = fixture(t);
+  const i = await f.lostHome("r3b");
+  const run = startGated([CLI, "retire", i.name, "--json"], { cwd: f.fx.dep, env: f.fx.env, gateDir: join(f.fx.base, "gates", "r3b"),
+    gates: [{ name: "half", fn: "rmSync", path: join(i.home, ".oats"), waitMs: 120000 }] });
+  const closed = join(i.home, ".oats", "closed");
+  try {
+    await run.waitGate("half");
+    // The retire has looked at the folders already, and this one it cannot empty.
+    mkdirSync(closed);
+    writeFileSync(join(closed, "file"), "kept\n");
+    chmodSync(closed, 0o555);
+    run.release("half");
+    const r = await run.done;
+    assert.deepEqual([r.code, r.timedOut, JSON.parse(r.stdout).error.details.reached.home], [1, [], "partial"], r.stdout + r.stderr);
+    assert.deepEqual([existsSync(join(i.home, "AGENTS.md")), existsSync(closed), f.status()[i.name].sessionEnd], [false, true, SESSION_END.STOPPED]);
+    assert.equal(f.row(f.sweep(), i), undefined, "a stopped home is not the sweep's");
+    assert.equal(f.resume(i.home).error?.code, "E_RESUME_NOT_LOST");
+    assert.equal(f.launches(i.name), 1);
+    const again = f.cli(["retire", i.name, "--json"]);
+    assert.deepEqual([again.retired, existsSync(i.home), f.claimFiles(i)], [i.name, false, []], JSON.stringify(again));
+  } finally { await run.finish(); openFolders([{ path: f.fx.base }]); } // the recovery keeps the folder's mode
 });
 
 test("a resume holds the claim: a retire that arrives is refused E_LIFECYCLE_BUSY naming the resume, and the home is left as the resume made it", TMUX, async (t) => {

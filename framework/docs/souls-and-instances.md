@@ -756,7 +756,10 @@ copy. The copy's verification compares every entry's bytes, leaving out only
 the worktree's own `.git` and those of the nested repositories the copy
 rebuilds from a clone; any other entry named `.git` (a dangling link, or the
 Git directory of a repository inside a nested one, carried as files) is
-compared like any other. A recovery that
+compared like any other. A worktree that is gone is copied from its recorded
+branch; when the repository has that branch no more (an agent removed both once
+its work was merged), there is no work to copy, and the recovery holds the home
+alone. A recovery that
 cannot be verified refuses with `E_WORK_PRESERVATION_FAILED` and keeps the
 home. **`--force` does not skip work preservation.** It forces only past a
 missing or unusable cleanup marker and past incomplete hook cleanup
@@ -1636,6 +1639,37 @@ the child's `instance.json` is not rewritten, and its AGENTS.md and TASK.md
 still name the old path. A child attached to one of the home's extra trees
 is handled the same way, tree by tree
 ([extra trees at retire](#extra-trees-at-retire)).
+
+<a id="the-removal-of-the-home"></a>
+#### The removal of the home
+
+The home is removed last, after the hooks have given back what it stood for. So
+what would stop that removal is looked for first:
+
+- **A folder without its owner's write permission** (a Go module cache has mode
+  555) is opened by the retire itself: it gives the owner that permission, right
+  before the step that removes the folder, and after every check that can still
+  refuse. It changes real folders inside the home that belong to the user who
+  retires, and nothing else: it follows no link and changes no file. A retire
+  that is refused leaves the modes as they were, and so do the recovery's copy
+  and a worktree that is kept.
+- **A folder that it cannot open** refuses the retire with
+  `E_WORK_PRESERVATION_FAILED`, `--force` included: one of another user's, or
+  one that the system refuses a write into (a folder marked immutable, a
+  read-only file system). So does the folder that holds the homes. The refusal
+  names the folder and comes before the session is stopped and before any hook
+  runs; it is looked for again once the session has stopped, before the hooks.
+  `--keep-dir` removes no home and asks for none of this.
+
+A removal can fail all the same (`E_LIFECYCLE_FAILED`, `reached.phase`
+`"removal"`). What is left can then still be retired, and still reads as stopped
+or exited, so no sweep starts it: `.oats`, `instance.json` and the framework's
+own marks in the home (each file whose name starts with `.oats-`) go last. The
+retire records which hooks were done in
+`.oats-retirement/removals/<instance>.json` beside the homes. The next
+retire of that same home does not run a finished hook again, since what it reads
+can be gone; one whose cleanup was not done runs again. The record goes with the
+home, and when the home is started or used again.
 
 #### Retiring a home on a session provider
 
