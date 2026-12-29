@@ -1258,10 +1258,15 @@ seat identity home, and what the client keeps beside it
 (`.aweb-standing-seat-local`). It has the bridge's `.aweb-stream`, where a reply
 that could not be sent is.
 
-- It runs the client that the home's settings pin when a move set another
-  client there ([Upgrade](#upgrade)) and that client's bytes are
-  `client_sha256`. Otherwise it runs the binding's client, the client of the
-  start, as before.
+- In the installed pair it runs that pair's own client: the client of the
+  start can be gone with its version. Elsewhere it runs the client that the
+  home's settings pin when a move set another client there
+  ([Upgrade](#upgrade)) and that client's bytes are `client_sha256`, and
+  otherwise the binding's client, the client of the start.
+- The first retire of a home runs the home's own copy of this hook. When its
+  cleanup did not finish, the next retire runs the installed pair's own hook:
+  the home's copy had its try, and what it could not settle a later version
+  may.
 - Retire removes the home's wake registration with `aweb wake deregister`.
 - For a connected own-domain seat it uses the receipt's exact workspace and
   certificate with `aweb workspace delete WORKSPACE_ID --retire-member
@@ -1272,9 +1277,16 @@ that could not be sent is.
   request. Retire keeps the home on uncertain or pending outcomes. A retry
   with a confirmed cleanup receipt resumes revocation without a second
   delete.
-- If connect began and its exact workspace is unconfirmed, the result is
-  `seat_workspace_unsettled`. Retire preserves the seat credential for
-  workspace cleanup before revocation.
+- If connect began and its answer never came, retire runs it again with its
+  own intent: the service has one workspace for a member, so this makes no
+  second one, and the answer names the workspace to release. While no answer
+  names it, the result is `seat_workspace_unsettled`, with what the service
+  said. Retire preserves the seat credential for workspace cleanup before
+  revocation. A connect can be refused for good, for example because another
+  agent has the name (`alias_active`): the answer then also names the command
+  that ends the member, and once the registry shows its certificate as revoked,
+  the next retire is done, with a warning that the team can show the workspace
+  for a while.
 - If connect never began, retire releases the exact certificate through
   `aweb id team remove-member --founder-home` or
   `aweb id team leave --key-holder`. On a hosted team, the seat's own key
@@ -1291,49 +1303,65 @@ that could not be sent is.
   the retire that rolls back a failed start too. A leave through the key's
   holder is not waited for.
 
-- A start a machine ran on its owner's act (`owner_act_file`) in a hosted
-  team, whose accept did not end (admit `intended`), is settled by the
-  seat's own record of that accept. Retire asks for it with
-  `aweb id team accept-invitation --outcome`, on the start's own intent,
-  which reads the record and sends nothing. `not_admitted` (the seat kept no
-  request, or the service refused the one it sent) leaves no member to
-  release: retire removes the invitation file the start wrote for the seat
-  (the path its pinned intent names, outside the home), retire is done and
-  the kernel removes the home, so the owner's next start of that name is a
-  new one. `admitted` names the member, which
-  is released as above. `unknown`, an answer that is not this attempt's, or
-  no answer keeps the home (`seat_admission_unsettled`). A hosted seat that
-  no act started is asked nothing and keeps its home, as before.
-- Retire retries the original request of a start that asked a key holder. A
-  confirmed admission can proceed to cleanup. A pending native result keeps
-  the home and its receipt (`seat_admission_unsettled`).
-- A hand-off start whose admission by a founder home did not end (admit
-  `intended`) is settled the same way. Only the founder home's own record of
-  that attempt says how far it went, so retire runs the start's own request
-  again (`aweb id team add-member --founder-home`), which answers from that
-  record. A hosted or a team-key-home binding asks no founder home.
-  The founder home signs for what the request names, so retire first checks
-  that the request at the fixed artifact path is the bytes that the receipt
-  pins: one that changed, or that cannot be read, runs nothing and keeps the
-  home (`seat_admission_unreadable`). The member that the answer names is
-  then released as above. Where the start had admitted nothing, this run
-  admits the seat, and the same retire releases it. A certificate that the
-  team's registry shows revoked, from an earlier retire, leaves nothing to
-  release. Any other answer keeps the home (`seat_admission_unsettled`), and
-  the next retire asks again.
-  One such answer never changes: the founder home signed the seat's
-  certificate and kept it, but its one request to the team's registry never
-  arrived. The founder home never sends a kept certificate again, so the
-  request answers `pending` on every retire, and the home is kept each time.
-  The seat is no member of the team: the registry holds no certificate of
-  it. No command of this release settles that home.
+- An admission that did not end (admit `intended`) is settled first, since the
+  home does not say whether the agent became a member:
+  - **A hosted team.** The seat's own record of its accept says it. Retire asks
+    for it with `aweb id team accept-invitation --outcome`, on the start's own
+    intent, which reads the record and sends nothing. `not_admitted` (the seat
+    kept no request, or the service refused the one it sent) leaves no member
+    to release: retire removes the invitation file the start wrote for the seat
+    (the path its pinned intent names, outside the home), retire is done and
+    the kernel removes the home, so the next start of that name is a new one.
+    `admitted` names the member, which is released as above. When the record
+    cannot say it (`unknown`, an answer that is not this attempt's, no answer,
+    or a request that is gone from the home), the team's registry is asked, as
+    below. There "no certificate" settles nothing, because the service can
+    finish a join later: the home is kept (`seat_admission_unsettled`). Nor do
+    revoked certificates of the agent's name alone, when the home no longer
+    holds its key: they can be an earlier agent's.
+  - **Any other team, 10 minutes after the last ask** (or after the last retire,
+    which can have asked). Nobody can still answer the start's request then, so
+    the team's registry says what came of it: retire reads its list of
+    certificates, the revoked ones too (`aweb id team members
+    --include-revoked`). No certificate of this agent, or only revoked ones:
+    nothing is left to release, and retire is done. An active one is released as
+    above. A list that did not come, or that names no member at all, is never
+    read as "no certificate".
+  - **Any other team, before that.** Retire asks the start's own request again:
+    the key holder, or for a hand-off binding the founder home
+    (`aweb id team add-member --founder-home`), which answers from its own
+    record of that attempt. The member that the answer names is released as
+    above. Where the start had admitted nothing, this run admits the seat, and
+    the same retire releases it. The founder home signs for what the request
+    names, so retire first checks that the request at the fixed artifact path is
+    the bytes that the receipt pins: one that changed runs nothing and keeps the
+    home (`seat_admission_unreadable`). Any other answer keeps the home
+    (`seat_admission_unsettled`) and starts the 10 minutes again. So a request
+    that a holder never answers, or a certificate that a founder home signed and
+    never sent, ends at the registry.
+  - **A request that was handed over as a file** (`team_admission_handoff`)
+    has no end while the file is there. Retire keeps the home and names the
+    file: remove it, and retire again 10 minutes later.
+- Retire knows the agent in the registry by its key, from what the receipt
+  pins. Another member of the same name has another key, and retire never ends
+  it. Where nothing in the home holds the key, an active member of the agent's
+  name keeps the home: the answer names its certificate, the command that ends it
+  if it is this agent, and `aweb retire <agent> --force` if it is not.
+- A home can have lost a part of itself, when the removal of an earlier version
+  stopped half-way. When what the receipt pins is gone, the registry says whether
+  the agent is still a member. Without its key the agent cannot leave by itself:
+  the founder home removes the member, or the answer names the certificate and
+  the command (`seat_member`).
+- A leave that the service or the key holder refuses is done when the registry
+  shows the agent's own certificate as revoked: somebody else ended the member.
 - A step that fails keeps the home, and the next retire goes on:
   `seat_wake_registered`, `seat_member`, or `seat_workspace_unsettled`.
-  `seat_member` also reports a missing controller selector and names the
-  certificate to reconcile.
-- So does an admission that did not end with no key holder to ask, and no
-  founder home for a hand-off binding (`seat_admission_unsettled`), or whose
-  result is not the one the receipt pins (`seat_admission_unreadable`).
+  `seat_member` is also the answer of a team whose key is on another computer
+  (no founder home and no key holder in the settings): it names the certificate
+  and the command that ends it there, and once the registry shows it as revoked
+  the next retire is done.
+- So does an admission whose result is not the one the receipt pins
+  (`seat_admission_unreadable`).
 - With no step started and no seat home, there is `nothing-to-delete`.
 - An incomplete cleanup that keeps the home is also a seat home the receipt does not account for
   (`seat_home_unaccounted`), a home moved since its binding
@@ -1349,16 +1377,10 @@ that could not be sent is.
 seat of a program that is no agent, with this capability's start and retire
 (`startSeat` and `retireSeat` with `program`). The page is
 `docs/program-seats.md` in the aweb repository. It differs from an agent's seat
-in this:
-
-- The start reads no `instance.json`: the binding's soul is `program`. It marks
-  the seat's home as soon as `create` made it, ends after `connect` with no wake
-  registration, and refuses a seat that the team's service gives another label
-  than `program` (`seat_label_refused`).
-- The retire settles two outcomes itself, since nobody else undoes the seat: a
-  hosted accept that did not end, by the seat's own record of it, as for an
-  owner's act; and a `connect` that was not confirmed, by the same command with
-  the same intent, whose answer names the workspace to release.
+in its start, which reads no `instance.json`: the binding's soul is `program`. It
+marks the seat's home as soon as `create` made it, ends after `connect` with no
+wake registration, and refuses a seat that the team's service gives another
+label than `program` (`seat_label_refused`).
 
 ## Upgrade
 

@@ -108,8 +108,7 @@ func HeldMailEnded(selection personlocal.Selection, teamID, code string) error {
 func MayComeBack(err error) bool {
 	var refused *Error
 	if !errors.As(err, &refused) {
-		var none *unreachable
-		return errors.As(err, &none)
+		return Unanswered(err)
 	}
 	switch refused.Code {
 	case "read_failed", "mail_unavailable":

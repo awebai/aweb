@@ -11,6 +11,7 @@ instances/.oats-retirement/baselines/
 instances/.oats-retirement/baselines/<retirement-key>.json
 instances/.oats-retirement/baselines/<retirement-key>.json
 instances/.oats-retirement/claims/
+instances/.oats-retirement/removals/
 instances/dev-owner/
 instances/dev-owner/.agents/
 instances/dev-owner/.agents/skills/
