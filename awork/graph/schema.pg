@@ -3,9 +3,12 @@
 //
 // What can change later, in a base that holds rows (Omnigraph 0.18.0): a new optional field; an
 // optional field to a required one, when each row has it; a field that goes; a link that asks for
-// less. Refused: a required field to an optional one, a link that asks for more, a @check that
-// comes or goes. These need a new base, loaded from an export. So a Snap and a Fact are strict
-// from the start (the server refuses the rest), and every field that can wait is optional.
+// less; a new value of a list; a new index. Refused: a required field to an optional one, a link
+// that asks for more, a @check that comes or goes, a key (the slug of each kind) that changes, a
+// @unique on a link that goes (two things have at most one link of a kind), an @index that goes,
+// a value of a list that goes. These need a new base, loaded from an export. So a Snap and a Fact
+// are strict from the start (the server refuses the rest), and every field that can wait is
+// optional.
 
 node Person @instruction("A human who works in this base. What it is not: an Agent. The slug is per-<x>, and the key of that person signs in as the actor act-<x>. holds_hosted is true for the ONE person who holds the hosted service: only that person's yes makes a decision of the part hosted (omitted for everybody else). mail_address is the address that takes mail from the other teams (omitted when not known). Only the admin adds a Person or moves holds_hosted.") {
     slug: String @key

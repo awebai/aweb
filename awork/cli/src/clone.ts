@@ -40,11 +40,11 @@ function git(folder: string, args: readonly string[]): string | null {
 
 /** `owner/name` of the address of a remote on github.com, or null: the same name on another host is another repository. */
 export function repositoryOf(address: string): string | null {
-  return /^(?:(?:https|ssh|git):\/\/(?:[^@/\s]+@)?github\.com(?::\d+)?\/|(?:[^@/:\s]+@)?github\.com:)([^/:\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(address.trim())?.[1] ?? null;
+  return /^(?:(?:https|ssh|git):\/\/(?:[^@/\s?#\\]+@)?github\.com(?::\d+)?\/|(?:[^@/:\s]+@)?github\.com:)([^/:\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(address.trim())?.[1] ?? null;
 }
 
-/** A file with such a name can hold secrets, also when it is committed. */
-const SECRETS = /^(?:\.env(?:\..*)?|.*\.env|.*\.(?:pem|key|p12|pfx|jks|keystore)|id_(?:rsa|dsa|ecdsa|ed25519)|\.netrc|\.npmrc|\.pgpass|credentials(?:\..*)?|secrets?(?:\..*)?)$/i;
+/** A file with such a name can hold secrets, also when it is committed. The name of its folder says nothing. */
+const SECRETS = /^(?:\.env(?!\.(?:example|sample|template)$)(?:\..*)?|.*\.env|.*\.(?:pem|key|p12|pfx|jks|keystore)|id_(?:rsa|dsa|ecdsa|ed25519)|\.netrc|\.npmrc|\.pgpass|(?:credentials|secrets?)(?:\.(?:json|ya?ml|toml|ini|txt))?)$/i;
 
 /** The clone in this folder, when one of its remotes is one of these repositories. */
 export function findClone(folder: string, repositories: readonly string[]): Clone | null {
@@ -63,7 +63,7 @@ export function cloneOrRefuse(label: string, folder: string, repositories: reado
   if (clone) return clone;
   throw new RefusedWithWays([
     `awork ${label}: this folder is no clone of ${repositories.join(' or ') || 'a repository of an Area'}.`,
-    'Run it in one, or name one: --clone <folder>',
+    'Run it in one, or name one: --clone <folder>. Its remote must be on github.com, by an address like https://github.com/<owner>/<name> or git@github.com:<owner>/<name>.',
   ]);
 }
 
@@ -102,7 +102,7 @@ export function pathInRepository(label: string, raw: string): string {
   if (path.posix.isAbsolute(file) || file === '.' || file.startsWith('..')) {
     throw new WorkError(`awork ${label}: --file is a path from the top of the repository, like docs/README.md.`);
   }
-  if (file.split('/').some((name) => SECRETS.test(name))) throw new WorkError(`awork ${label}: ${file} is a file that can hold secrets. A Snap takes no line of it.`);
+  if (SECRETS.test(path.posix.basename(file))) throw new WorkError(`awork ${label}: ${file} is a file that can hold secrets. A Snap takes no line of it.`);
   return file;
 }
 

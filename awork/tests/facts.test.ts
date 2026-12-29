@@ -337,8 +337,13 @@ it('only a repository on github.com counts, and no file whose name says that it 
   git('remote', 'set-url', 'origin', 'https://github.com/example/kite.git');
   expect([other.code, other.out]).toEqual([1, expect.stringContaining('no clone of example/kite')]);
   for (const address of ['https://github.com.example.com/example/kite', 'https://example.com/github.com/example/kite', 'git@example.com:github.com/kite']) expect(repositoryOf(address)).toBeNull();
-  commit({ '.env': 'COLOUR_OF_THE_KITE=red and nothing else\n', 'deploy/prod.env': 'COLOUR_OF_THE_KITE=red and nothing else\n', 'keys/kite.pem': 'not a key, only twelve letters\n' });
-  for (const file of ['.env', 'deploy/prod.env', 'keys/kite.pem']) {
+  for (const address of ['https://other.example#@github.com/example/kite', 'https://other.example?@github.com/example/kite']) expect(repositoryOf(address)).toBeNull();
+  const line = 'COLOUR_OF_THE_KITE=red and nothing else\n';
+  const held = ['.env', '.env.local', 'deploy/prod.env', 'keys/kite.pem', 'deploy/secrets.yaml', '.aws/credentials'];
+  const open = ['.env.example', 'secrets/how-to.md', 'docs/secrets.md'];
+  commit(Object.fromEntries([...held, ...open].map((file) => [file, line])));
+  for (const file of open) await must('ben', ['fact', 'add', unique('A fact'), '--about', part, '--file', file, '--lines', '1', ...at]);
+  for (const file of held) {
     const ran = await awork('ben', ['fact', 'add', unique('A fact'), '--about', part, '--file', file, '--lines', '1', ...at]);
     expect([ran.code, ran.out]).toEqual([1, expect.stringContaining('can hold secrets')]);
   }

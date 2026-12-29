@@ -157,7 +157,8 @@ const lookedLine = (where: Look | null, repos: readonly string[]): string =>
 interface KnownFact { slug: string; name: string; checked_at: string; parts: string[]; state: FactState; snaps: SnapRow[] }
 
 /** Every Fact that holds, with its Parts, its Snaps and its state. */
-async function knownFacts(client: WorkClient, where: Look | null): Promise<KnownFact[]> {
+/** The Facts, each with its state. With `part`, only those about it: the state costs two calls of git for each. */
+async function knownFacts(client: WorkClient, where: Look | null, part?: string): Promise<KnownFact[]> {
   const [rows, snaps] = await Promise.all([
     client.storedRows<FactOfPartRow>('facts'),
     client.storedRows<SnapRow & { fact: string }>('fact_snaps_all'),
@@ -168,8 +169,9 @@ async function knownFacts(client: WorkClient, where: Look | null): Promise<Known
     if (known) known.parts.push(part);
     else facts.set(slug, { slug, name, checked_at, parts: [part], state: 'unknown', snaps: snaps.filter((s) => s.fact === slug) });
   }
-  for (const fact of facts.values()) fact.state = stateOf(fact.snaps, where);
-  return [...facts.values()];
+  const wanted = [...facts.values()].filter((f) => part === undefined || f.parts.includes(part));
+  for (const fact of wanted) fact.state = stateOf(fact.snaps, where);
+  return wanted;
 }
 
 const factLines = (fact: KnownFact, where: Look | null): string[] => [
@@ -286,7 +288,7 @@ async function showPart(client: WorkClient, args: readonly string[]): Promise<Co
   const [links, notes, known] = await Promise.all([
     client.storedRows<UseRow>('part_uses'),
     client.storedRows<Named & { kind: string }>('part_notes', { part: part.slug }),
-    knownFacts(client, where),
+    knownFacts(client, where, part.slug),
   ]);
   const uses = links.filter((l) => l.part === part.slug);
   const usedBy = links.filter((l) => l.uses === part.slug);
@@ -432,7 +434,7 @@ async function listFacts(client: WorkClient, args: readonly string[]): Promise<C
   const part = partRaw === undefined ? null : await partOrRefuse(client, 'facts', partRaw);
   const [where, repos] = await Promise.all([look(client, 'facts', parsed), repositories(client)]);
   const toCheck = parsed.bools.has('--to-check');
-  const known = (await knownFacts(client, where)).filter((f) => !part || f.parts.includes(part.slug));
+  const known = await knownFacts(client, where, part?.slug);
   const facts = toCheck ? known.filter((f) => f.state === 'to check') : known;
   const unknown = known.filter((f) => f.state === 'unknown');
   const lines = [
