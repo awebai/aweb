@@ -180,7 +180,8 @@ test("a removal that stops half-way leaves what says how the session ended: a st
       closedFolder(home, ".oats", "modules");
       const endOf = () => sessionEndOf(home, readJson(join(home, "instance.json")));
       assert.equal(endOf(), end, "fixture premise");
-      assert.throws(() => removeHome(home), { code: "EACCES" });
+      // The folder that cannot be emptied (EACCES), or on macOS the one above it, which is then not empty (ENOTEMPTY).
+      assert.throws(() => removeHome(home), { code: /^(EACCES|ENOTEMPTY)$/ });
       assert.deepEqual([readdirSync(home).sort(), readdirSync(join(home, "work")), endOf()], [[".oats", mark, "instance.json", "work"], [], end]);
       openFolders([{ path: home }]);
       removeHome(home);
