@@ -100,11 +100,11 @@ When it is signed, record the sign-off, and put the plan into the Task. The plan
 
 This part holds where the organisation's file switches it on. Its end says what holds without the switch.
 
-**A thread is open exactly while something is owed in it.** aweb counts it, and no act of yours closes a thread or holds it open. So you send no resolve and no state of a wait: `aweb mail resolve`, `aweb mail state waiting` and `aweb mail state idle` are refused in a thread with the person, and the refusal lists what is owed. These are owed:
+**A thread is open exactly while something is owed in it.** aweb counts it, and no act of yours closes a thread or holds it open. So you send no resolve and no state of a wait: `aweb mail resolve`, `aweb mail state waiting` and `aweb mail state idle` are refused in a thread with the person, and the refusal names the command that lists what is owed. These are owed:
 
 - **An open question to the person.** The thread then needs the person.
 - **A message of the person,** until your turn on it ends.
-- **The thread's Task, while it is in progress.** A Task that waits, or that is not started, is not owed: record the wait on the Task with its reason, and the thread shows it. When several threads name one Task, only the newest one holds it. When the Task cannot be read (for example one that your Task system does not hold), the thread stays as it was: name a Task that can be read, or `--task none`.
+- **The thread's Task, while it is in progress.** A Task that waits, or that is not started, is not owed: record the wait on the Task with its reason, and the thread shows it. When several threads name one Task, only the newest one holds it. When the Task system does not answer, the thread stays as it was. A Task that it does not hold keeps no thread open, and neither does any Task where the organisation's file names no Task reader: there, only open points count.
 - **Open points,** in a thread with no Task: a list with boxes that is not done.
 - **An agent that you started for the thread, while it runs.**
 - **An open thread under it.**
@@ -113,11 +113,11 @@ So each turn on the person's mail ends in one of these ways: you asked the quest
 
 When you work on the thread's matter and no message of the person started that work (a timer, another agent's mail): `aweb mail state working --conversation-id <id>`, and again about every 2 minutes. In a turn on the person's mail, the bridge sends that for you.
 
-**Where the switch is off, a thread does not close by itself.** The switch is one line of the organisation's file (`rules: threads-close-by-themselves: true`). Without it, none of the three commands above is refused for that reason, and a notice after your turn asks you for one of these. Each turn in a thread with the person then ends in one of three ways:
+**Where the switch is off, a thread does not close by itself.** The switch is one line of the organisation's file (`rules: { threads-close-by-themselves: true }`). Without it, none of the three commands above is refused for that reason, and a notice after your turn asks you for one of these. Each turn in a thread with the person then ends in one of three ways:
 
 - **You asked the person a question:** `aweb mail ask`.
 - **The work goes on without you:** `aweb mail state waiting "<note>" --on <thread:<conversation_id> | agent:<name> | task:<slug>> --conversation-id <id>`.
-- **The matter is finished:** `aweb mail resolve <conversation_id>`. It is refused while something in the thread is open: a thread under it, an agent that works for it, a point of its list. Then say what the thread waits for. Your own open question you withdraw first, or close with the person's words.
+- **The matter is finished:** `aweb mail resolve <conversation_id>`. It is refused while something in the thread is open: a thread under it, an agent that works for it, a point of its list. Then say what the thread waits for, or tick the point that is done. Your own open question you withdraw first, or close with the person's words.
 
 When the thing that a thread waits for has ended, also in a turn that the person did not start, do one of the three again.
 
